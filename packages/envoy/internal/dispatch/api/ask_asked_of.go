@@ -36,8 +36,7 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
-	// (refusePersonPodDecision), on both routes that hand one on.
-	if refusePersonPodDecision(w, r, "handing the ask to another person") {
+	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}
 	if named == "" {

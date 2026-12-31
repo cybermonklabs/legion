@@ -53,6 +53,57 @@ func newProfileRig(t *testing.T, backend runtime.Backend, profile string) *profi
 	return &profileRig{byIDRig: r, profiles: profiles}
 }
 
+func TestARegisteredBackendRoundTripStartsCodexInANewHome(t *testing.T) {
+	t.Parallel()
+	for _, intermediate := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
+		t.Run(string(intermediate), func(t *testing.T) {
+			const priorThread = "01991617-91b2-7000-8000-000000000007"
+			h := newBareHarness(t)
+			profiles := &profileSpecs{testSpecs: h.specs, backend: intermediate, profile: runtime.LegacyRoleProfile}
+			h.deps.Specs = profiles
+			c := queuedClaim()
+			c.Generation, c.SessionAgent = 7, stepAgentA
+			c.Session = priorThread
+			c.SessionFile = "/claim/7/sessions/rollout-" + priorThread + ".jsonl"
+			c.SessionRun.Backend = runtime.BackendCodex
+			c.SessionRun.CodexFreshGeneration, c.SessionRun.CodexHomeGeneration = 7, 7
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+
+			h.must(RequestSpawn{Claim: c.Token, Start: StartWork{Agent: stepAgentA}})
+			if spec := h.wantCalls("Spawn", 1)[0].Spec; spec.Backend != intermediate || spec.Generation != 8 {
+				t.Fatalf("the first replacement is generation %d on %q, want generation 8 on %q", spec.Generation, spec.Backend, intermediate)
+			}
+			h.relaunched()
+			stored := h.store.load(c.Token)
+			if stored.Session != session || stored.RecordedSessionBackend() != intermediate {
+				t.Fatalf("the intermediate registration is %q on %q, want %q on %q", stored.Session, stored.RecordedSessionBackend(), session, intermediate)
+			}
+			h.must(RequestEnd{Claim: c.Token})
+			h.wantState(StateQueued)
+			profiles.lock.Lock()
+			profiles.backend = runtime.BackendCodex
+			profiles.lock.Unlock()
+			h.restart()
+
+			h.must(RequestSpawn{Claim: c.Token, Start: StartWork{Agent: stepAgentA}})
+			h.wantCalls("Resume", 0)
+			spec := h.wantCalls("Spawn", 2)[1].Spec
+			home, err := runtime.CodexHome("/claim", spec)
+			if err != nil || home != "/claim/9" || spec.CodexFreshGeneration != 9 || spec.ResumeSessionID != "" || spec.ResumeSessionFile != "" {
+				t.Fatalf("the returning Codex launch uses generation %d, scope %d, home %q (%v), resume %q at %q; want a fresh launch in /claim/9",
+					spec.Generation, spec.CodexFreshGeneration, home, err, spec.ResumeSessionID, spec.ResumeSessionFile)
+			}
+			if run := stored.SessionRun; run.CodexFreshGeneration != 8 || run.CodexHomeGeneration != 0 {
+				t.Fatalf("switching away from Codex stored scope %d and home generation %d, want scope 8 with the old home retired",
+					run.CodexFreshGeneration, run.CodexHomeGeneration)
+			}
+		})
+	}
+}
+
 type profileRelaunch struct {
 	name    string
 	task    string

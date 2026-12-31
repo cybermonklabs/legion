@@ -51,6 +51,8 @@ const (
 
 func TestSerial() {
 	// Not parallel: the test changes the environment.
+	// Sequential: the subtests share one server.
+	_ = 2 // The window is 2 s, sized by the keeper's first report.
 }
 
 //line original.go:42
@@ -100,6 +102,7 @@ const (
 
 func TestSerial() {
 	// Not parallel: the test changes the environment.
+	_ = 2
 }
 
 //line original.go:42

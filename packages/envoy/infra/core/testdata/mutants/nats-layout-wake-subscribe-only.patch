@@ -1,0 +1,14 @@
+# nats-layout-wake-subscribe-only: fan-out's wake crossing is a stream into FANOUT, so FANOUT receives the wakes and its own publish reaches no stream.
+# package: ./infra/core/
+# must fail: TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts/wake/fanout
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -282,7 +282,7 @@
+ 	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
+ 	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
+ 	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+-	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
++	b.stream(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"))
+ 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
+ 
+ 	// ROLE: the readiness get of fan-out's state, and nothing else of it, and the mailbox stream's

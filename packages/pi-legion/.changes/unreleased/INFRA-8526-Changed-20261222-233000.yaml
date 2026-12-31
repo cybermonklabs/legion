@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The skill scenarios' daemon stand-in reads a controller notice under an outbox key with `:r<n>`
+  after it, the key the daemon sends once the Envoy listener refused the notice n times, as the
+  daemon's read-back does, and refuses `:r0`, a count with a leading zero and a count after a key
+  of the row's id alone with `400 INVALID_KEY`.
+time: 2026-12-22T23:30:00Z
+custom:
+  Issue: INFRA-8526

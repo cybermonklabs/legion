@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Controller process checks run independently within their existing deadlines and
+    install prepacked plugins. Default world, launch and plan checks remain required
+    in a separate target, and developer runs prepare plugin archives before the cases.
+time: 2026-12-26T10:55:00Z
+custom:
+    Issue: INFRA-9886

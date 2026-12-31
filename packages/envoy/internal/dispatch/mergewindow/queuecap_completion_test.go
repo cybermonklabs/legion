@@ -1,13 +1,14 @@
 package mergewindow_test
 
 import (
-	"fmt"
 	"math/rand"
 	randv2 "math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type capReadiness uint8
@@ -53,31 +54,25 @@ type capSample struct {
 	edges           []edge
 }
 
-func (c capSample) snapshot(override map[int]capReadiness) mergewindow.Snapshot {
-	with := func(n int, r capReadiness) func(*mergewindow.PullRequest) {
-		if value, ok := override[n]; ok {
-			r = value
-		}
-		return r.apply
-	}
-	var prs []mergewindow.PullRequest
+func (c capSample) snapshot() mergewindow.Snapshot {
+	prs := make([]mergewindow.PullRequest, 0, len(c.stack)+len(c.other)+2)
 	base := "main"
 	for k, r := range c.stack {
 		n := k + 1
-		edits := []func(*mergewindow.PullRequest){with(n, r)}
+		p := pull(n, issueAt("ACME", c.stackRank[k]), r.apply)
 		if len(c.stack) > 1 {
-			edits = append(edits, layerOf(5, base))
+			layerOf(5, base)(&p)
 		}
-		prs = append(prs, pull(n, issueAt("ACME", c.stackRank[k]), edits...))
-		base = fmt.Sprintf("b%d", n)
+		prs = append(prs, p)
+		base = p.HeadRef
 	}
 	for k, r := range c.other {
 		n := 11 + k
-		prs = append(prs, pull(n, issueAt("ACME", c.rank[k]), with(n, r)))
+		prs = append(prs, pull(n, issueAt("ACME", c.rank[k]), r.apply))
 	}
 	prs = append(prs,
-		pull(21, issueAt("ACME", c.lowerRank), layerOf(9, "main"), with(21, c.lower)),
-		pull(22, issueAt("ACME", c.upperRank), layerOf(9, "b21"), with(22, c.upper)),
+		pull(21, issueAt("ACME", c.lowerRank), layerOf(9, "main"), c.lower.apply),
+		pull(22, issueAt("ACME", c.upperRank), layerOf(9, "b21"), c.upper.apply),
 	)
 	var entries []mergewindow.QueueEntry
 	if c.occupied != 0 {
@@ -108,14 +103,28 @@ func capEffect(v mergewindow.VerdictKind) capOutcome {
 	}
 }
 
-func capOutcomes(s mergewindow.Snapshot, edges []edge) map[int]capOutcome {
-	out := map[int]capOutcome{}
-	for _, h := range evaluate(s, edges...).Heads {
+func capOutcomes(e mergewindow.Evaluation, out map[int]capOutcome) map[int]capOutcome {
+	clear(out)
+	for _, h := range e.Heads {
 		for _, p := range h.PullRequests {
 			out[p.Number] = capEffect(p.Kind)
 		}
 	}
 	return out
+}
+
+func capEvaluate(s mergewindow.Snapshot, edges []edge, answers mergewindow.Answers) mergewindow.Evaluation {
+	clear(answers)
+	conflictFiles := []string{"s.txt"}
+	for _, q := range mergewindow.Needed(s) {
+		verdict, files := conflicts.VerdictClean, []string{}
+		if slices.Contains(edges, edge{q.Head, q.Protected}) {
+			verdict, files = conflicts.VerdictConflict, conflictFiles
+		}
+		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] =
+			conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
+	}
+	return mergewindow.Evaluate(s, answers)
 }
 
 type capOracle struct {
@@ -167,7 +176,13 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 	t.Run("stacks and holders", func(t *testing.T) {
 		r := rand.New(rand.NewSource(2331))
 		var oracle capOracle
-		for iter := range 20000 {
+		answers := make(mergewindow.Answers)
+		got, out := make(map[int]capOutcome), make(map[int]capOutcome)
+		var blocked mergewindow.PullRequest
+		capChangesRequested.apply(&blocked)
+		const trials = 20000
+		var eligible, evaluatedWorlds int
+		for iter := range trials {
 			var c capSample
 			for k := 0; k < 1+r.Intn(3); k++ {
 				c.stack = append(c.stack, capReadiness(r.Intn(int(capReadinessCount))))
@@ -194,26 +209,34 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 					}
 				}
 			}
-			s := c.snapshot(nil)
-			var unread []int
-			for _, p := range s.PullRequests {
+			s := c.snapshot()
+			unread := make([]int, 0, 4)
+			for i, p := range s.PullRequests {
 				if len(p.Unread) != 0 && !p.Draft {
-					unread = append(unread, p.Number)
+					unread = append(unread, i)
 				}
 			}
 			if len(unread) == 0 || len(unread) > 4 {
 				continue
 			}
+			eligible++
+			worlds := 1 << len(unread)
+			capOutcomes(capEvaluate(s, c.edges, answers), got)
+			completion := s
+			completion.PullRequests = slices.Clone(s.PullRequests)
+			for _, i := range unread {
+				completion.PullRequests[i].Unread = nil
+			}
 			var possible [23]capOutcome
-			for mask := range 1 << len(unread) {
-				override := make(map[int]capReadiness, len(unread))
-				for i, n := range unread {
-					override[n] = capChangesRequested
-					if mask&(1<<i) != 0 {
-						override[n] = capReady
+			for mask := range worlds {
+				for bit, i := range unread {
+					p := &completion.PullRequests[i]
+					p.ChangesRequested = nil
+					if mask&(1<<bit) == 0 {
+						p.ChangesRequested = blocked.ChangesRequested
 					}
 				}
-				out := capOutcomes(c.snapshot(override), c.edges)
+				capOutcomes(capEvaluate(completion, c.edges, answers), out)
 				for _, n := range numbers {
 					if kind, ok := out[n]; ok {
 						possible[n] |= kind
@@ -222,19 +245,22 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 					}
 				}
 			}
-			for n, got := range capOutcomes(s, c.edges) {
-				if got == capPass && possible[n] != capPass && oracle.wrongPass < 3 {
+			evaluatedWorlds += worlds
+			for n, kind := range got {
+				if kind == capPass && possible[n] != capPass && oracle.wrongPass < 3 {
 					t.Logf("trial %d snapshot: %+v", iter, c)
 				}
-				oracle.check(t, iter, n, got, possible[n], false)
+				oracle.check(t, iter, n, kind, possible[n], false)
 			}
 		}
 		oracle.report(t, true)
+		t.Logf("evaluated %d eligible partial inputs from %d draws and evaluated %d completions", eligible, trials, evaluatedWorlds)
 	})
 	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads", "rank-only candidates", "unread queue place", "unread stack"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := randv2.New(randv2.NewPCG(19019, 92841))
 			var oracle capOracle
+			out := make(map[int]capOutcome)
 			for iter := range 500 {
 				read, completions := capCompletionSnapshots(r, scenario)
 				const subject = 10
@@ -245,10 +271,10 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				if scenario == "unread queue place" && read.QueueCap == 2 {
 					edges = []edge{{"h10", "h11"}}
 				}
-				got := capOutcomes(read, edges)[subject]
+				got := capOutcomes(evaluate(read, edges...), out)[subject]
 				var want capOutcome
 				for _, completed := range completions {
-					outcome := capOutcomes(completed, edges)[subject]
+					outcome := capOutcomes(evaluate(completed, edges...), out)[subject]
 					if outcome == 0 {
 						t.Fatalf("UNKNOWN: %s trial %d omitted #%d from a completion", scenario, iter, subject)
 					}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The delivery intake tests move a fake hold clock only while the hold's renewal loop waits for a later tick, so a slow renewal no longer loses a hold the test still needs. TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription waits for the stopped intake to release its hold, drives replacement retries only after each attempt ends, and moves the replacement's hold clock until its finalizer returns.
+time: 2026-12-27T05:11:58.23948083Z
+custom:
+    Issue: pr14507

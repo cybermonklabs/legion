@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  The `gcp:Dispatch` Pulumi component accepts an optional `brokerServiceAccount` alongside its broker URL, proxy URL, and certificate ConfigMap. It passes the account to the Dispatch app without changing the image, migration job, or permissions. Existing inputs still work without it.
+time: 2026-12-27T03:22:44Z

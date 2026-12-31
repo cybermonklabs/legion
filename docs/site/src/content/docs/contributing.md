@@ -92,7 +92,7 @@ generators, and `bun run generate` (part of `dev` and `build`) runs them under t
 - **Failure.** A generator that exits non-zero, or exits zero without writing a page, fails the
   build.
 - **Route authentication.** The API generator describes every auth kind that
-  `packages/envoy/internal/dispatch/api/routes_table.go` declares, including routes that need a
+  `packages/envoy/internal/dispatch/api/route_callers.go` declares, including routes that need a
   person's current sign-in and refuse agent tokens. An unknown auth kind fails generation instead
   of getting a default description.
 

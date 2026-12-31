@@ -1,17 +1,10 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,100 +22,6 @@ func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
 	}
 }
 
-type noRows struct{}
-
-func (noRows) QueryRow(context.Context, string, ...any) pgx.Row { return emptyRows{} }
-
-func (noRows) Query(context.Context, string, ...any) (pgx.Rows, error) { return emptyRows{}, nil }
-
-func (noRows) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
-
-type emptyRows struct{ pgx.Rows }
-
-func (emptyRows) Close()                        {}
-func (emptyRows) Err() error                    { return nil }
-func (emptyRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
-func (emptyRows) Next() bool                    { return false }
-func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
-
-type termListWalk struct {
-	name string
-	n    int
-	walk func(t *testing.T, n int) func() int
-}
-
-func termListWalks() []termListWalk {
-	const root = "ACME-1"
-	roots := []string{root}
-	return []termListWalk{
-		{"the unread list of a judgment", 1_000, func(t *testing.T, n int) func() int {
-			issue, rooted := "ACME-2", root
-			document := specFormDocument{
-				artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, version: 1,
-				specScope: specScope{scope: specScopeCovered, root: &rooted},
-				findings: []specFormFinding{{Document: "spec.md", ArtifactID: "judged", Version: 1,
-					Finding: specform.Finding{Node: "s", Kind: specform.KindStatement, Where: "spec.md version 1", Rule: "sentences"}}},
-			}
-			for index := range n {
-				unread := fmt.Sprintf("ACME-%d", index+3)
-				document.list.Unread = append(document.list.Unread, specFormUnread{
-					Document: "spec.md", ArtifactID: fmt.Sprintf("unread-%d", index), Issue: unread, Version: 1,
-					Line: specform.UnreadLine("spec.md", 1, unread),
-				})
-			}
-			result := specFormResult{documents: []specFormDocument{document}}
-			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
-				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
-			}
-			return func() int { return len(result.summary("judged").Unread) }
-		}},
-		{"the documents of many definitions of one term", 1_000, func(t *testing.T, n int) func() int {
-			documents := make([]approvedSpecDocument, n)
-			contested := map[int][]string{}
-			for index := range documents {
-				documents[index] = approvedSpecDocument{
-					id: fmt.Sprintf("document-%d", index), name: "spec.md", issue: fmt.Sprintf("ACME-%d", index+2),
-					version: 1, terms: []specform.Term{{Name: "lease", Definition: "The hold of one session on one work unit."}},
-				}
-				contested[index] = []string{"lease"}
-			}
-			return func() int {
-				joins, _, err := definitionJoins(context.Background(), noRows{}, root, roots, documents, contested)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return len(joins)
-			}
-		}},
-		{"the parents of many issues", 1_000, func(_ *testing.T, n int) func() int {
-			history := parentHistory{}
-			keys := make([]string, n)
-			for index := range keys {
-				keys[index] = fmt.Sprintf("ACME-%d", index+2)
-				history[keys[index]] = []parentChange{{event: int64(index + 1), parent: fmt.Sprintf("ACME-%d", n+index+2)}}
-			}
-			return func() int { return len(history.above(keys)) }
-		}},
-		{"one issue that moved many times inside the root", 4_000, func(_ *testing.T, n int) func() int {
-			history := parentHistory{
-				"ACME-4": {{event: 1, parent: root}},
-				"ACME-5": {{event: 2, parent: root}},
-				"ACME-3": {{event: 10, parent: "ACME-2"}, {event: 11, parent: "ACME-4"}},
-			}
-			for index := range n {
-				parent := map[bool]string{true: "ACME-5", false: "ACME-4"}[index%2 == 0]
-				history["ACME-3"] = append(history["ACME-3"], parentChange{event: int64(index + 12), parent: parent})
-			}
-			return func() int {
-				if event, arrived := history.arrival("ACME-3", root, roots); arrived {
-					return int(event)
-				}
-				return 0
-			}
-		}},
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 	t.Parallel()
@@ -132,6 +31,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 	}
 	for _, row := range termListWalks() {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			sizes := []int{row.n, 4 * row.n}
 			found := []int{row.walk(t, sizes[0])(), row.walk(t, sizes[1])()}
 			if found[0] == 0 || found[1] == 0 {
@@ -168,16 +68,6 @@ func seedTwoDocumentLists(t *testing.T, sizes []int) (*store.Store, []string) {
 		}
 	}
 	return tree.database, roots
-}
-
-func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root string) int {
-	t.Helper()
-	form := SpecForm{roots: roots}
-	approved, err := form.approvedSpecTexts(t.Context(), db.Pool, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(approved.definitions)
 }
 
 // If this test fails because it is brittle, delete it.

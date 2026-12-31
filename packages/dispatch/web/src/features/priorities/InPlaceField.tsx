@@ -2,6 +2,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -152,6 +153,11 @@ export function InPlaceField({
   value: string;
 }): ReactNode {
   const [draft, setDraft] = useState(value);
+  const currentDraft = useRef(value);
+  const changeDraft = useCallback((text: string) => {
+    currentDraft.current = text;
+    setDraft(text);
+  }, []);
   const [ownKept, setOwnKept] = useState(NOTHING_KEPT);
   const kept = keptByPage ?? ownKept;
   const setKept = onKeptChange ?? setOwnKept;
@@ -166,8 +172,8 @@ export function InPlaceField({
   const made = useRef(value);
   const [madeOn] = useState(() => new Map<string, string>());
   const seen = useRef(value);
-  const latest = useRef({ draft, kept, onSave, required, setKept });
-  latest.current = { draft, kept, onSave, required, setKept };
+  const latest = useRef({ kept, onSave, required, setKept });
+  latest.current = { kept, onSave, required, setKept };
 
   const write = (text: string, on = made.current) => {
     base.current = text;
@@ -181,7 +187,7 @@ export function InPlaceField({
   };
   const save = () => {
     stopTimer(timer);
-    const text = heldText(latest.current.draft, base.current, latest.current.required);
+    const text = heldText(currentDraft.current, base.current, latest.current.required);
     if (text !== base.current) write(text);
   };
   const saveNow = useRef(save);
@@ -190,8 +196,8 @@ export function InPlaceField({
   useEffect(() => {
     if (value === seen.current) return;
     seen.current = value;
-    const { draft: current, kept: mine, required: needed, setKept: keep } = latest.current;
-    const next = arrival(value, heldText(current, base.current, needed), {
+    const { kept: mine, required: needed, setKept: keep } = latest.current;
+    const next = arrival(value, heldText(currentDraft.current, base.current, needed), {
       base: base.current,
       kept: mine,
       made: made.current,
@@ -203,8 +209,8 @@ export function InPlaceField({
     if (next.kept !== mine) keep(next.kept);
     if (!next.take) return;
     stopTimer(timer);
-    setDraft(value);
-  }, [value]);
+    changeDraft(value);
+  }, [changeDraft, value]);
 
   useEffect(() => {
     const leave = () => saveNow.current();
@@ -222,7 +228,6 @@ export function InPlaceField({
     node.setSelectionRange(node.value.length, node.value.length);
   }, [opened]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` and `opened` are the triggers; the box is read as it stands
   useLayoutEffect(() => {
     const node = box.current;
     if (closed !== "heading" || node === null) return;
@@ -233,7 +238,7 @@ export function InPlaceField({
   const putBack = (text: string) => {
     stopTimer(timer);
     setKept(NOTHING_KEPT);
-    setDraft(text);
+    changeDraft(text);
     const newest = sent.current.at(-1);
     if (newest?.text === text && newest.state === "out") return;
     const on = usedOn(text, kept, (one) => madeOn.get(one) ?? keptMadeOn?.(one)) ?? made.current;
@@ -253,7 +258,7 @@ export function InPlaceField({
   const placed = noticeAt ? createPortal(notice, noticeAt) : notice;
   const saveAndClose = () => {
     save();
-    setDraft((typed) => heldText(typed, base.current, required));
+    changeDraft(heldText(currentDraft.current, base.current, required));
     setOpened(false);
   };
   const focusClosed = (node: HTMLElement | null) => {
@@ -262,7 +267,7 @@ export function InPlaceField({
     returningFocus.current = false;
   };
   const took = (text: string) => {
-    setDraft(oneLine(text));
+    changeDraft(oneLine(text));
     stopTimer(timer);
     timer.current = window.setTimeout(save, SAVE_AFTER_MS);
   };

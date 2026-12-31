@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The delivery audit's tests wait until the outbox has settled every delivery attempt, so a slow machine no longer reads a refused attempt as pending.
+custom:
+  Issue: deliveryaudit-settled-intents

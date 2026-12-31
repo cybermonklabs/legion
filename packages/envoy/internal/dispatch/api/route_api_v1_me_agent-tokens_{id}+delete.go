@@ -2,14 +2,12 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/me/agent-tokens/{id}",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerPersonApprove},
 	Sight:   sightOwn,
 	Description: "Revoke a personal agent token, read-only or not; a revoked token answers 401 TOKEN_REVOKED." +
 		" A token that does not exist or belongs to a different person returns 404 NOT_FOUND. The " +
@@ -18,7 +16,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodDelete, "/me/agent-tokens/{id}"),
 	WriteClass:  scopeSession,
 	ID:          &idRoute{Reason: "a personal agent token id"},
-	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly: true,
 	Shape:       routeShape{Status: http.StatusNoContent},
 })

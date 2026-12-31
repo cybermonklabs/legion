@@ -1,0 +1,5 @@
+kind: Fixed
+body: |
+  The Claude plugin builds from a read-only package manifest, and the Codex plugin builds from read-only skill files.
+  Input permissions do not set the modes of the Codex package manifest or its executable launcher.
+time: 2026-12-26T13:58:39Z

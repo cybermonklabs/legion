@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/agents/{session_id}/artifacts",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerOwnSession},
 	Sight:   sightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
 		"its bytes): ref_key agent/<session_id>/<slug>, addressed " +

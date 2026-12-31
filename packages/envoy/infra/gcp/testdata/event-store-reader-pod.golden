@@ -21,7 +21,7 @@
         "env": [
           {
             "name": "LEGION_READER_NATS_URLS",
-            "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
+            "value": "nats://example-nats.envoy.svc.cluster.local:4222"
           },
           {
             "name": "LEGION_READER_NATS_NKEY_FILE",

@@ -399,15 +399,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if !overflowed.SettledEmitted {
 				t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 			}
-			js, err := r.conn.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			logger := logging.New("overflow-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-			if err != nil {
-				t.Fatal(err)
-			}
+			writer := r.writer("overflow-writer")
 			var runs []contracts.CIObservation
 			longName := strings.Repeat("<", 2044)
 			for i := range 60 {
@@ -469,6 +461,133 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			t.Fatalf("the watch took its hold %d times, want one across both attaches", takes)
 		}
 	})
+}
+
+func (r *recordWatchRig) fold(attempt int, startedAt string) {
+	r.t.Helper()
+	if err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
+		SHA: watchH1, SuiteID: "100", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "9001",
+		Attempt: attempt, RunStartedAt: startedAt}); err != nil {
+		r.t.Fatalf("fold attempt %d of suite 100 into acme/tools#%d: %v", attempt, watchedPull, err)
+	}
+}
+
+func (r *recordWatchRig) writer(name string) *cistore.Writer {
+	r.t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	logger := logging.New(name)
+	writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return writer
+}
+
+func (r *recordWatchRig) list(suite string) {
+	r.t.Helper()
+	writer := r.writer("reconcile-writer")
+	head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
+	if changed, err := writer.RecordWorkflowRuns(r.ctx, head, nil, []string{suite}); err != nil || !changed {
+		r.t.Fatalf("list suite %s of acme/tools#%d with no run of it: changed %t, %v", suite, watchedPull, changed, err)
+	}
+}
+
+func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	client := r.startKeyedIntake()
+	r.awaitAttaches(1)
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	r.barrier()
+	r.row("a delivery that adds a suite", true, func() { r.fold(1, "2026-12-10T23:00:35Z") })
+	var claimed cistore.State
+	r.row("the listener's claim, which adds nothing", false, func() { claimed = r.claim(watchedPull, watchH1) })
+	r.row("a delivery that adds a second attempt with no start", true, func() { r.fold(2, "") })
+	r.row("a delivery that gives the second attempt its start", true, func() { r.fold(2, "2026-12-10T23:21:56Z") })
+	r.row("a late run older than the one Checks holds", true, func() { r.record(watchedPull, watchH1, "job-a", 900, "completed", "success") })
+	r.row("a listing that adds a suite held as listed, with no facts and no attempt", true, func() { r.list("200") })
+
+	client.Connection().Close()
+	r.awaitAttaches(2)
+	r.row("the settled record, whose facts the watch read again at its attach", false, func() { r.settle(watchedPull, watchH1, claimed) })
+}
+
+func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	held := map[int]time.Time{}
+	for number, from := range map[int]string{watchedPull: "-1 minute", betweenPull: "30 minutes"} {
+		var at time.Time
+		if err := r.pool.QueryRow(r.ctx, `update pull_request_heads set ci_record_expires_at = now() + $3::interval where repo = $1 and number = $2 returning ci_record_expires_at`,
+			marksRepo, number, from).Scan(&at); err != nil {
+			t.Fatalf("set the expiry of acme/tools#%d: %v", number, err)
+		}
+		held[number] = at
+	}
+	if at, kept := r.expiresAt(sentinelPull); kept {
+		t.Fatalf("#79 keeps the expiry %s before its first put, want none", at)
+	}
+	r.startKeyedIntake()
+	r.awaitAttaches(1)
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	r.record(betweenPull, watchH1, "job-a", 771, "completed", "success")
+	r.barrier()
+	if at, kept := r.expiresAt(watchedPull); !kept || !at.Equal(held[watchedPull]) {
+		t.Errorf("#70's expiry is %s (kept %t), want the passed one it held, %s: a put after it leaves it", at, kept, held[watchedPull])
+	}
+	for _, number := range []int{betweenPull, sentinelPull} {
+		put, err := r.bucket().Get(testnats.Context(t), watchKey(number, watchH1))
+		if err != nil {
+			t.Fatalf("read the record of acme/tools#%d: %v", number, err)
+		}
+		want := put.Created().Add(time.Hour).Truncate(time.Microsecond)
+		if at, kept := r.expiresAt(number); !kept || !at.Equal(want) {
+			t.Errorf("#%d's expiry is %s (kept %t), want its latest put plus the bucket's hour, %s", number, at, kept, want)
+		}
+	}
+
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set ci_record_expires_at = '-infinity', ci_read_sha = null where repo = $1 and number = $2`,
+		marksRepo, watchedPull); err != nil {
+		t.Fatalf("leave acme/tools#%d unread at -infinity: %v", watchedPull, err)
+	}
+	r.row("a put of a running job at #70, unread at -infinity", true, func() {
+		r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "")
+	})
+	var passed, unread bool
+	if err := r.pool.QueryRow(r.ctx, `select ci_record_expires_at = '-infinity', ci_read_sha is null from pull_request_heads where repo = $1 and number = $2`,
+		marksRepo, watchedPull).Scan(&passed, &unread); err != nil {
+		t.Fatalf("read the expiry of acme/tools#%d: %v", watchedPull, err)
+	}
+	if !passed || !unread {
+		t.Errorf("#70 after the put holds -infinity %t and no stamp %t, want both: a put leaves the -infinity the CI reconcile left", passed, unread)
+	}
+}
+
+func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
+	t.Parallel()
+	st := cistore.State{
+		Checks:     map[string]cistore.Check{"job-a": {Name: "job-a", CheckRunID: 901, Status: "completed", Conclusion: "success"}},
+		Runs:       map[string][]cistore.Check{"job-a": {{Name: "job-a", CheckRunID: 900, Status: "completed", Conclusion: "success"}}},
+		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "push", Attempts: []cistore.Attempt{{Number: 1}}}},
+	}
+	put := time.Date(2026, 12, 10, 23, 0, 0, 0, time.UTC)
+	seen := recordFacts{}
+	if !seen.see("acme.tools.pr70.h1", st, put) {
+		t.Fatal("the first put of a suite's facts adds nothing")
+	}
+	seen.forget(put.Add(time.Hour-time.Second), time.Hour)
+	if seen.see("acme.tools.pr70.h1", st, put) {
+		t.Fatal("a put of the facts the watch saw before the record expired adds something")
+	}
+	seen.forget(put.Add(time.Hour), time.Hour)
+	if _, kept := seen["acme.tools.pr70.h1"]; kept {
+		t.Fatal("the watch keeps what it saw of a record the bucket's age limit expired")
+	}
 }
 
 func (r *recordWatchRig) bucketConsumers() []string {

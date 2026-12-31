@@ -86,8 +86,6 @@
 ["TestTheFactsOfTheWantedIssuesAreTheirFactsAmongEveryIssue"]	300
 ["TestTheFactsShareOutEachIssuesBarHours"]	300
 ["TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan"]	300
-["TestTheFillCommitsBatchByBatch"]	300
-["TestTheFillReadsEventsByItsKey"]	300
 ["TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations"]	300
 ["TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot"]	300
 ["TestTheIntakeRecordsAReportedTreeOfAnyLength"]	300
@@ -107,6 +105,5 @@
 ["TestTheSplittingTableNamesAFilerByThePhaseWordsOfTables"]	300
 ["TestTheTriggerReadsAndWritesOneRowAnEvent"]	300
 ["TestTimeInIceboxIsParkedAndOutOfTheWorkTime"]	300
-["TestTwoFillsEachReturnOnlyOnceTheFillHasEnded"]	300
 ["TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar"]	300
 ["TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar"]	300

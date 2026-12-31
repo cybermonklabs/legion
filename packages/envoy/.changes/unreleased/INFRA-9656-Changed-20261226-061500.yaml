@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge-bot runner's required-check inventory, `runner.RequiredChecks`, is a function that
+  builds its list on first use, where it was a package variable the package built when it
+  initialized. The list and every answer it gives are unchanged.
+time: 2026-12-26T06:15:00Z
+custom:
+    Issue: INFRA-9656

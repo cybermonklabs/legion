@@ -1,0 +1,5 @@
+kind: Fixed
+body: Use the migrated ClickHouse test service for 7 single-test telemetry container targets that previously migrated an empty database inside their test budget.
+time: 2026-12-27T13:17:00Z
+custom:
+  Issue: INFRA-9932

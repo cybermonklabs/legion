@@ -22,6 +22,15 @@ func initEnd(status corev1.ContainerStatus) *corev1.ContainerStateTerminated {
 	return ended
 }
 
+func issueWorkDiskSidecar(pod *corev1.Pod, name string) bool {
+	if name != workDiskHelper {
+		return false
+	}
+	return slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
+		return c.Name == name && c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
+	})
+}
+
 func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {
 	if pod.DeletionTimestamp != nil {
 		return false
@@ -29,7 +38,8 @@ func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {
 	if ended := initEnd(status); ended != nil && ended.Reason == "ContainerStatusUnknown" {
 		return false
 	}
-	return phaseOf(pod) == corev1.PodPending && status.Name == initContainer && status.RestartCount <= initRestartGrace
+	retriesInit := status.Name == initContainer || issueWorkDiskSidecar(pod, status.Name)
+	return phaseOf(pod) == corev1.PodPending && retriesInit && status.RestartCount <= initRestartGrace
 }
 
 func failedInit(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
@@ -37,6 +47,11 @@ func failedInit(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
 		return "", nil
 	}
 	for _, status := range pod.Status.InitContainerStatuses {
+		// The issue helper leaves the propagated mount in place across restarts.
+		// Replacing a running pod because the helper exited would discard its disk.
+		if (phaseOf(pod) == corev1.PodRunning || status.State.Running != nil) && issueWorkDiskSidecar(pod, status.Name) {
+			continue
+		}
 		if ended := initEnd(status); ended != nil && !startingAgain(pod, status) {
 			return status.Name, ended
 		}
@@ -67,6 +82,9 @@ func provisioning(pod *corev1.Pod) bool {
 		return false
 	}
 	return slices.ContainsFunc(pod.Status.InitContainerStatuses, func(status corev1.ContainerStatus) bool {
+		if issueWorkDiskSidecar(pod, status.Name) {
+			return false
+		}
 		return status.State.Running != nil || (initEnd(status) != nil && startingAgain(pod, status))
 	})
 }

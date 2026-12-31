@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_ANSWER_NOT_KEPT, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import { settled } from "@legion/test-fixtures/wait";
 import { acceptUserTurn, type UserTurnRefusal } from "./accept-user-turn";
 
 const SESSION = "ses_pi";
@@ -166,7 +167,7 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
     },
   });
 
-  await configuring.promise;
+  await settled("acceptUserTurn to reach its Dispatch configuration", configuring.promise);
   open = false;
   configured.resolve();
 

@@ -1,42 +1,59 @@
 ---
 name: legion-stalled-work
-description: "Use when Legion work stops converging: the same work sent back again, or one review or test round that runs for hours. Load it in a fresh subagent that diagnoses the issue's record for its architect."
+description: "Use when Legion returns the same work more than once or a review or test round runs for hours. Give a fresh, shell-capable subagent a read-only assignment to diagnose the issue for its architect."
 ---
 
 # Stalled work
 
-You are the architect's debugging partner for work that stops converging. Read the issue's record, and name each entry of the advice below that its evidence calls for, with that evidence. Or say that none does.
+Diagnose stalled work from the issue's record and give the architect the evidence and possible remedies.
 
-**Done when:** the architect has your diagnosis. It names each entry that applies, the evidence for it and the act it suggests. Or it says that no entry applies, with what you read.
+**Done when:** The architect has a read-only diagnosis that accounts for every row of advice.
+If nothing matches, say what you read and that none applies.
 
-Each entry is advice that the architect weighs against the evidence. None is a limit, a count or a gate. The stop after the third round, in the last part, is the person's rule, not an entry.
+The advice sets no limit, count or gate.
+[The third-round rule](#a-pull-request-at-its-third-round) is the person's rule, not advice.
 
 ## Steps
 
-1. **Read the record.** The architect gives you the issue's record: each round's findings, the plan, the handoffs and the pull request's state. Read also the issue's other open pull requests and their merge queue entries. Read how long each round and each CI run took.
-2. **Rule out what is not stalled work.** A misread pull request state, such as a conflicting head with no checks read as broken CI, is no entry. A blocker that is not real is no entry either. Name each such misreading on its own.
-3. **Match the evidence to the advice.** Take each row whose signal the record shows.
-4. **Report.** For each row that applies, give the signal that you saw and the act that it suggests here. Give its evidence: a round, a comment, a run or a time. Name the rows that you checked and that do not apply. Give the architect the choice: you advise, and the architect decides.
+1. **Read the record.** Take the architect's brief: each round's findings, the plan, the handoffs and the pull request's state.
+   Verify the brief's facts against their sources.
+   Read each other open pull request on the issue, its changed files and merge queue entry.
+   For the advice about many open pull requests, check the root issue and its descendants.
+   Read the durations of each round and CI run.
+
+2. **Separate misreadings from stalls.** List each mistaken reading of a pull request or supposed blocker separately from the advice.
+
+3. **Match the evidence.** Take every row whose signal the record shows.
+
+4. **Report to the architect.** For each match, give the signal, the action it suggests here and the evidence: a round, a comment, a run or a time.
+   List the rows you checked that do not match.
+   Give advice; the architect decides what to do.
 
 ## The advice
 
 | Signal in the record | Advice |
 | --- | --- |
-| Several approved pull requests of one delivery wait for the merge queue. | Combine them, and send them through the queue in one trip. |
-| A pull request stays open a long time, or goes through many rounds. | It may be too big to review well. Split it into parts that each merge alone. |
-| Many pull requests of the tree are open at once. | Finish and merge some before starting more. |
-| So much work is in flight that the work conflicts with itself. | Lower the work in progress, and order the parts that touch the same files. |
-| A pull request has nobody who drives it to its merge. | Name its owner, and have that owner take it to the merge. |
-| Workers wait for another daemon turn to answer each other. | Have them talk directly on Envoy and settle the open points at one head. |
-| The same blocker is reported again. | Ask what changed since the last report, what evidence makes it real, and what work can go on meanwhile. |
+| Several approved pull requests for the same delivery await the merge queue. | Ask their merger agents to queue the pull requests together. |
+| A pull request stays open a long time, or goes through many rounds. | Check whether it is too big to review well. Count the merge-train runs a proposed split into independently mergeable parts would need. Plan elements can share a pull request. |
+| Many pull requests for the root issue and its descendants are open at once. | Finish and merge the next independently deployable change before starting more. Do not forecast a future pull request count. |
+| Changes in progress conflict with each other. | Compare files changed by open pull requests before starting more work in parallel. Resolve or separate the conflicting edits first. Then sequence the work that still touches the same files. |
+| No one owns a pull request through merge. | Assign an owner to get it merged. |
+| Workers wait for the daemon to relay answers. | Have them talk directly on Envoy and resolve the open questions against the same commit. |
+| A finding comes back after its repair. | Find why the repair failed. Change the approach that failed before starting another round. |
+| The same blocker is reported again. | Ask what changed since the last report and what evidence shows the blocker is real. Diagnose it and assign its repair before starting work outside the path to the goal. |
+| A blocker on the path to the goal has no one fixing it, including a stuck P0 in that position. | Diagnose it and assign its repair before starting work outside the path to the goal. Ask the person only for a decision or access the team cannot provide. |
+| Someone stops a task to pause its work. | A task stop does not free an admission slot its phase holds. Have the project's controller move the issue to `backlog`. An architect can instead move a child it owns to `backlog` or `icebox` only at a person's request or to start that child's restart. |
+| Work waits for Legion to admit another issue. | Do the needed work in this pod or team within the person's approval and security boundaries. Coordinate overlapping files through Envoy. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
-| One round runs for hours. | Look for work that iterates on a full run where a smaller case would give the same signal in minutes. `skill://legion-fast-feedback` describes that loop. Elapsed time alone is no proof that a worker is idle: read its own progress first. |
-| A step keeps failing in the same way. | Start its agent again in a new session: pass its claim token to the controller's `fresh_session` or to the operator's `legion claims retry --fresh-session`. The architect asks the controller for it with `escalate`. |
+| One round runs for hours. | Read the worker's progress before deciding it is idle. Look for a case that takes minutes and gives the same feedback as the full run. Use `skill://legion-fast-feedback` for that loop. |
+| A step keeps failing in the same way. | The architect uses the `legion` tool's `escalate` to request a fresh session for the exact agent. The controller passes the agent token from `read_state` as `claim` to `fresh_session`. An operator can use `legion claims retry --fresh-session --claim <token>`. |
 
 ## A pull request at its third round
 
-Each test fail and each request for changes that sends the work back is a round. The daemon counts no rounds, so count them from the record. At the third round, the rounds stop: no fourth round starts. The planner, the tester and the reviewer step back on Envoy and write one new plan; then the implementer, the tester and the reviewer work through it together in one pass.
+Count each return of work after a test failure or request for changes as a round.
+Use the recorded return count.
 
-Weigh what every round found, and name the root cause: the architectural problem that the findings come from. Suggest how the new plan of the planner, the tester and the reviewer fixes it at the root, in place of one patch for each finding. Where part of the work cannot settle in this pull request, also suggest a split: move that part to another pull request of the same team. It stays a requirement until a spec version that the person approves says otherwise.
-
-A finding that changes what the spec requires or a check proves is also a spec change for the person. It never takes the place of the new plan.
+After the third return, the planner, tester and reviewer write a repair plan together on Envoy.
+The implementer, tester and reviewer carry it out together.
+Keep recording verdicts and returning failures. Review later failures together and update the plan when they change the diagnosis.
+When diagnosing that third round, use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.

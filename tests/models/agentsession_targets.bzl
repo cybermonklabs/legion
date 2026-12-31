@@ -4,7 +4,7 @@ load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _AGENTSESSION_PARTS = {
-    "scripted": ["cpu:16", "exclusive-if-local"],
+    "scripted": ["cpu:16"],
     "inductive-init": ["cpu:2"],
     "inductive-false-init": ["cpu:2"],
     "inductive-gateway": ["cpu:2"],
@@ -15,21 +15,16 @@ _AGENTSESSION_PARTS = {
     "inductive-crash": ["cpu:2"],
     "inductive-log": ["cpu:2"],
     "inductive-start": ["cpu:2"],
-    "hold-one": [],
-    "hold-two": [],
-    "hold-three": [],
-    "hold-four": [],
-    "hold-five": [],
-    "hold-six": [],
-    "witness-one": [],
-    "witness-two": [],
-    "witness-three": [],
-    "witness-four": [],
-    "witness-five": [],
+    "witness-one": ["cpu:2"],
+    "witness-two": ["cpu:2"],
+    "witness-three": ["cpu:2"],
+    "witness-four": ["cpu:2"],
+    "witness-five": ["cpu:2"],
+    "witness-six": ["cpu:2"],
     "fault-fence": ["cpu:3"],
     "fault-log": ["cpu:3"],
     "fault-cancel": ["cpu:3"],
-    "fault-starting": [],
+    "fault-starting": ["cpu:2"],
 }
 
 AGENTSESSION_PART_IDS = ["agentsession/" + part for part in _AGENTSESSION_PARTS]
@@ -50,7 +45,10 @@ def agentsession_targets(catalog_reads):
             ],
             data = catalog_reads + ["matrix-leg.sh"],
             deadline = 59,
-            tags = ["block-network"] + tags,
+            # Each part runs after all other work, alone. `bazel test` analyses the graph a second time
+            # when its options differ from those of the `bazel build` before it (ci.yaml), and a part
+            # that starts meanwhile gets half a CPU and runs out of its deadline.
+            tags = ["block-network", "exclusive-if-local"] + tags,
             test = "//bazel/sh:checkout.sh",
             tools = [
                 "git",

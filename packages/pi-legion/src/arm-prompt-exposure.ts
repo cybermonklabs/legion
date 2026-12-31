@@ -54,6 +54,8 @@ const lookupChannel = "legion:trial-prompt:lookup:v1";
 
 export class TrialPromptLineage {
   readonly #roots = new Map<string, LaunchTrialPrompt | undefined>();
+  readonly #issues = new Map<string, string>();
+  readonly #assignees = new Map<string, string | null>();
   #channel: BroadcastChannel | undefined;
 
   constructor(private readonly roster?: TrialRoster) {}
@@ -68,19 +70,36 @@ export class TrialPromptLineage {
     this.#listen();
   }
 
+  registerIssue(rootSessionID: string, issueKey: string): void {
+    this.#issues.set(rootSessionID, issueKey);
+    this.#listen();
+  }
+
+  registerAssignee(issueKey: string, assignee: string | undefined): void {
+    this.#assignees.set(issueKey, assignee ?? null);
+    this.#listen();
+  }
+
   #listen(): void {
     if (!isMainThread || !this.roster || this.#channel) return;
     this.#channel = new BroadcastChannel(lookupChannel);
     this.#channel.unref();
     this.#channel.onmessage = ({ data }: { data: unknown }) => {
       const request = recordOf(data);
-      if (
-        typeof request?.sessionID !== "string" ||
-        typeof request?.reply !== "string" ||
-        !/^[0-9a-f-]{36}$/.test(request.reply)
-      )
+      if (typeof request?.reply !== "string" || !/^[0-9a-f-]{36}$/.test(request.reply)) return;
+      let resolved: unknown;
+      if (request.want === "assignee") {
+        if (typeof request.issueKey !== "string" || !this.#assignees.has(request.issueKey)) return;
+        resolved = { assignee: this.#assignees.get(request.issueKey) };
+      } else if (typeof request.sessionID !== "string") {
         return;
-      const resolved = this.#resolve(request.sessionID);
+      } else if (request.want === "issue") {
+        const issue = this.#issueOf(request.sessionID);
+        if (issue === undefined) return;
+        resolved = { issue };
+      } else {
+        resolved = this.#resolve(request.sessionID);
+      }
       if (!resolved) return;
       const reply = new BroadcastChannel(`${lookupChannel}:${request.reply}`);
       try {
@@ -93,9 +112,52 @@ export class TrialPromptLineage {
 
   forget(rootSessionID: string): void {
     this.#roots.delete(rootSessionID);
-    if (this.#roots.size === 0) {
+    const issue = this.#issues.get(rootSessionID);
+    this.#issues.delete(rootSessionID);
+    if (issue !== undefined && ![...this.#issues.values()].includes(issue))
+      this.#assignees.delete(issue);
+    if (this.#roots.size === 0 && this.#issues.size === 0 && this.#assignees.size === 0) {
       this.#channel?.close();
       this.#channel = undefined;
+    }
+  }
+
+  async issueOf(sessionID: string, timeoutMs = 1_000): Promise<string | undefined> {
+    if (isMainThread) return this.#issueOf(sessionID);
+    if (!sessionID) return undefined;
+    const answer = recordOf(await this.#ask({ sessionID, want: "issue" }, timeoutMs));
+    return typeof answer?.issue === "string" ? answer.issue : undefined;
+  }
+
+  async assigneeOf(issueKey: string, timeoutMs = 1_000): Promise<string | null | undefined> {
+    if (isMainThread) return this.#assignees.get(issueKey);
+    const answer = recordOf(await this.#ask({ issueKey, want: "assignee" }, timeoutMs));
+    if (answer === undefined || !("assignee" in answer)) return undefined;
+    return typeof answer.assignee === "string" ? answer.assignee : null;
+  }
+
+  #issueOf(sessionID: string): string | undefined {
+    if (!this.roster || !sessionID) return undefined;
+    const root = this.#issues.has(sessionID)
+      ? sessionID
+      : rootSessionOf(sessionID, this.roster.list());
+    return root === undefined ? undefined : this.#issues.get(root);
+  }
+
+  async #ask(request: Record<string, string>, timeoutMs: number): Promise<unknown> {
+    const reply = crypto.randomUUID();
+    const receive = new BroadcastChannel(`${lookupChannel}:${reply}`);
+    const send = new BroadcastChannel(lookupChannel);
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    const clock = setTimeout(() => resolve(undefined), timeoutMs);
+    receive.onmessage = ({ data }) => resolve(data);
+    try {
+      send.postMessage({ ...request, reply });
+      return await promise;
+    } finally {
+      clearTimeout(clock);
+      send.close();
+      receive.close();
     }
   }
 
@@ -187,6 +249,26 @@ export class TrialPromptLineage {
   }
 }
 
+export function rootSessionOf(
+  sessionID: string,
+  roster: readonly TrialRosterEntry[]
+): string | undefined {
+  const own = roster.filter((entry) => entry.session?.sessionManager.getSessionId() === sessionID);
+  if (own.length !== 1 || own[0]?.kind !== "sub") return undefined;
+  const seen = new Set([own[0].id]);
+  let current = own[0];
+  while (current.parentId !== undefined && !seen.has(current.parentId)) {
+    const parents = roster.filter((entry) => entry.id === current.parentId);
+    const parent = parents[0];
+    if (parents.length !== 1 || !parent) return undefined;
+    if (parent.kind === "main") return parent.session?.sessionManager.getSessionId();
+    if (parent.kind !== "sub") return undefined;
+    current = parent;
+    seen.add(current.id);
+  }
+  return undefined;
+}
+
 const lineageKey = Symbol.for("@legion/pi-legion/authenticated-trial-prompts");
 const registries = globalThis as typeof globalThis & {
   [lineageKey]?: WeakMap<object, TrialPromptLineage>;
@@ -234,6 +316,12 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
 
 export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
   return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
+}
+
+export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
+  return trialJournal(entries).findLast(
+    (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"
+  )?.data;
 }
 
 export function readLaunchTrialPrompt(

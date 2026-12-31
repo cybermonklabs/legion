@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  A native Codex worker keeps running when the daemon refuses a turn outcome because the worker's plugin contract is stale. The refused outcome is not recorded as accepted.
+time: 2026-12-27T04:36:49Z
+custom:
+  Issue: VLX-6475

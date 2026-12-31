@@ -50,13 +50,6 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - Use [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
-## Researcher requests in `INFRA`
-
-If your Legion project is `INFRA` and a researcher asks for a change to Legion or Dispatch, learn what the researcher needs and what gets in their way.
-You can make a quick prototype to get their feedback.
-Document what you learn, what you try, and the feedback you get.
-For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` for every change to Legion or Dispatch.
-
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
@@ -68,10 +61,16 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
 
 - For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
   Put examples or placeholders in the local test rig.
-  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, agent-infra supply its own account, and the local rig supply an example account.
+  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, the operator supply its own account, and the local rig supply an example account.
   Comments and documentation may refer to deployment resources within the privacy rule above.
 
-- Do not add comments except documentation comments on exported names and tool directives.
+- Do not add comments except the ones `tools/uncomment` keeps.
+  It reads Go, TypeScript, JavaScript, Starlark and shell files.
+  In TypeScript and JavaScript, it keeps a JSDoc comment that has an `@internal`, `@deprecated`, `@overload` or `@import` tag, and it removes a JSDoc comment of prose alone, on an exported name too.
+  In JavaScript, it also keeps a JSDoc comment with a tag that TypeScript parses as a kind of its own, such as `@type`, `@param`, `@returns` or `@throws`, but not `@author` or `@see`, and it removes one whose tags are all of other kinds, such as `@example` or `@todo`.
+  In Go, it keeps the doc comment of the package and of each exported function, method, type, constant and variable, and it removes the doc comment of a struct field or an interface method, outside the few paths that `tools/uncomment/policy.go` names.
+  In each file it reads, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, a generated-file header, and markers such as `// Not parallel: <reason>` in Go, `// SLOW(>=2s): <why>` in TypeScript and the `@stack` header of an `.e2e.ts` file; `tools/uncomment` holds the whole list.
+  In a file it does not read, such as YAML, SQL or Python, add only a comment that a guide or a test asks for, a documentation comment on an exported name, or a tool directive.
   A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.
   A commit message says what changed and why.

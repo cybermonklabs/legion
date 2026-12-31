@@ -131,7 +131,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	projects := keysOf(t, top["projects"])
 	assertKeys(t, "settings.projects", projects, []string{"LEGION", "WIDGETS"})
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
-		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
+		"memory", "experiments", "production_check", "default_steps", "deploys",
 	})
 	if got := string(top["role_types"]); got != `["security"]` {
 		t.Errorf("settings.role_types = %s, want [\"security\"]", got)
@@ -216,9 +216,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	if issue := settings.Runtime.Kubernetes.Resources.Issue; issue != (ReservationSettings{CPU: "4", CPURequest: "4", Memory: "24Gi", MemoryRequest: "24Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}) {
 		t.Errorf("resources.issue = %+v, want the file's cpu and memory, each requested in full, with the default disk bound", issue)
-	}
-	if want := []string{"C0123ABCD", "C0123ABCE"}; !slices.Equal(settings.Projects["LEGION"].SlackChannels, want) {
-		t.Errorf("projects.LEGION.slack_channels = %q, want %q", settings.Projects["LEGION"].SlackChannels, want)
 	}
 	if want := map[string]string{"pool-capacity": "the pool is sized by hand for the admission cap"}; !maps.Equal(settings.Capabilities.Decided, want) {
 		t.Errorf("capabilities.decided = %q, want %q", settings.Capabilities.Decided, want)
@@ -536,37 +533,6 @@ func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	}
 }
 
-func TestSettingsOfLeavesOutTheWatchedWorkflows(t *testing.T) {
-	t.Parallel()
-	const repository, file = "acme/watched", "nightly-only.yaml"
-	body := strings.Replace(settingsFixtureFile, "  WIDGETS:\n", "  WIDGETS:\n    watched_workflows:\n      - "+repository+"/"+file+"@schedule,push\n", 1)
-	if body == settingsFixtureFile {
-		t.Fatal("the fixture's WIDGETS project was not given the key")
-	}
-	cfg := apifixture.LoadSettings(t, body)
-	if got := cfg.Projects["WIDGETS"].WatchedWorkflows; len(got) != 1 || got[0].Repository.String() != repository || got[0].File != file {
-		t.Fatalf("the fixture's project carries %v, want %s/%s: the assertions below would prove nothing", got, repository, file)
-	}
-	encoded, err := json.Marshal(SettingsOf(cfg))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var document any
-	if err := json.Unmarshal(encoded, &document); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	for _, key := range everyKey(document, "settings") {
-		if strings.HasSuffix(key, ".watched_workflows") {
-			t.Errorf("settings carry the key %s: %s", key, encoded)
-		}
-	}
-	for _, named := range []string{repository, file} {
-		if bytes.Contains(encoded, []byte(named)) {
-			t.Errorf("settings carry the configured %s: %s", named, encoded)
-		}
-	}
-}
-
 func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
 	t.Parallel()
 	const declared = `    experiments:
@@ -611,7 +577,7 @@ func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
 	}
 	projects := keysOf(t, keysOf(t, encoded)["projects"])
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
-		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
+		"memory", "experiments", "production_check", "default_steps", "deploys",
 	})
 	if got := string(keysOf(t, projects["LEGION"])["experiments"]); got != "[]" {
 		t.Errorf("a project that declares no experiment under the key carries experiments = %s, want []: the key always rides the wire, so a reader tells such a project from a daemon too old to know it (contract 141)", got)

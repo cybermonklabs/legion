@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -80,24 +81,35 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 			return err
 		}
 		head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
-		answers, runs := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
+		answers, _ := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
 		selected := answers[name]
 		ignored := cichecks.IsWholeSuiteJob(name)
 		if !ignored && eventBridgeMarker(selected).id != 0 {
 			return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
 		}
-		if !eventAbsenceVerified(recorded) || !ignored && !eventJobAbsent(name, selected, runs) {
+		if !eventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
 			return refused(eventAbsenceDetail(selected))
 		}
 		return nil
 	}
 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
-	decision := bucket.job(name, cichecks.IsWholeSuiteJob(name))
-	if decision.problem != "" {
-		return refused(decision.problem)
+	if cichecks.IsWholeSuiteJob(name) {
+		if bucket.problem != "" {
+			return refused(bucket.problem)
+		}
+		return nil
 	}
-	if decision.run != nil {
-		return refused(fmt.Sprintf("the listener records an Actions run at %s in %s", sha, tested.repo))
+	maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
+	if err != nil {
+		return err
+	}
+	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
+	selected, _, problem := bucket.selection(maps[refs.RepoKey(tested.repo)], name, tested.current, head)
+	if problem != "" {
+		return refused(problem)
+	}
+	if !selected.AbsenceEligible {
+		return refused(eventAbsenceDetail(selected))
 	}
 	return nil
 }
@@ -148,31 +160,6 @@ func fallbackAt(result *displaymodel.CheckResult, repo, sha string) bool {
 	return result.CIAbsent && result.CommitRepo != nil && result.CommitSHA == sha && strings.EqualFold(*result.CommitRepo, repo)
 }
 
-func ciOKProvesNothing(run *ciRun) bool {
-	return legacyCIOKProvesNothing(run.name, run.startedAt)
-}
-
-func supersessionOf(run *ciRun) ciSupersedingRun {
-	if run.status == ciRunCompleted && !ciOKProvesNothing(run) {
-		switch delivery.ProofOfCheckRun(run.conclusion).Verdict {
-		case model.CIStateFail:
-			return ciSupersedingRun{id: run.id, outcome: ciSupersededFailure}
-		case model.CIStatePass:
-			return ciSupersedingRun{id: run.id, outcome: ciSupersededPass}
-		}
-	}
-	return ciSupersedingRun{id: run.id, outcome: ciSupersededOther}
-}
-
-func supersessionAdvances(old, seen ciSupersedingRun) bool {
-	if old.id != seen.id {
-		return seen.id > old.id
-	}
-	return old.outcome == ciNeverSuperseded ||
-		seen.outcome == ciSupersededFailure && old.outcome != ciSupersededFailure ||
-		old.outcome == ciSupersededOther && seen.outcome == ciSupersededPass
-}
-
 const ciResultSuperseded = "the named CI job has authority at this repository and commit"
 
 const wholeCIJobAbsentText = "Dispatch treats the whole-suite job named ci as absent for individual checks. "
@@ -189,18 +176,6 @@ func eventSelectionAbsent(answer cichecks.Answer) bool {
 	return answer.Case == cichecks.CaseAbsent || answer.Case == "" && answer.Conclusion == "skipped"
 }
 
-func eventJobAbsent(name string, answer cichecks.Answer, runs map[int64]*ciRun) bool {
-	if !eventSelectionAbsent(answer) {
-		return false
-	}
-	for _, run := range runs {
-		if run.name == name && (run.status != ciRunCompleted || run.conclusion != "skipped" || run.app.id != cichecks.GitHubActionsAppID) {
-			return false
-		}
-	}
-	return true
-}
-
 func eventAbsenceDetail(answer cichecks.Answer) string {
 	if !eventSelectionAbsent(answer) && answer.Detail != "" {
 		return answer.Detail
@@ -210,7 +185,7 @@ func eventAbsenceDetail(answer cichecks.Answer) string {
 
 func eventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
 	var id int64
-	if answer.Case == "" && answer.Conclusion != "skipped" {
+	if answer.Case == "" && cievidence.Conclusion(answer.Conclusion).Ended() && !cievidence.Conclusion(answer.Conclusion).RanNothing() {
 		for _, run := range answer.Runs {
 			id = max(id, run.ID)
 		}
@@ -229,109 +204,72 @@ func eventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
 }
 
 func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, selected cichecks.Answer, runs map[int64]*ciRun,
-	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, words lineWords,
+	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
 	if cichecks.IsWholeSuiteJob(name) {
 		if verified {
 			return checkStateCI{}, nil
 		}
-		return bridgeUnread(check, name, at, eventAbsenceDetail(selected), words), nil
+		return bridgeUnreadCase(check, name, at, eventAbsenceDetail(selected), words, unreadCase), nil
 	}
-	if marker := eventBridgeMarker(selected); marker.id != 0 {
-		if rememberCI {
-			if err := markCISupersession(ctx, pool, &check, at.Repo, at.HeadSHA, marker); err != nil {
+	if !eventSelectionAbsent(selected) {
+		if marker := eventBridgeMarker(selected); rememberCI && marker.id != 0 {
+			if err := markCISupersession(ctx, pool, &check, strings.ToLower(at.Repo), at.HeadSHA, marker); err != nil {
 				return checkStateCI{}, err
 			}
 		}
-		answer, result := ciAnswerOfSelection(check, name, at, selected, runs, words, ciCaseRecordUndecided)
+		answer, result := ciAnswerOfSelection(check, name, at, selected, runs, words, unreadCase)
 		return checkStateCI{ci: answer, result: result}, nil
 	}
-	outcome, err := readCISupersession(ctx, pool, &check, at.Repo, at.HeadSHA)
-	if err != nil {
-		return checkStateCI{}, err
+	if !verified || !selected.AbsenceEligible {
+		return bridgeUnreadCase(check, name, at, eventAbsenceDetail(selected), words, unreadCase), nil
 	}
-	switch outcome {
-	case ciSupersededFailure:
-		return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateFail, ciCaseFailure,
-			"Dispatch observed a failure from the named CI job at this repository and commit.", words)}, nil
-	case ciNeverSuperseded:
-		if verified && eventJobAbsent(name, selected, runs) {
-			return checkStateCI{}, nil
+	superseded := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.CISuperseded != 0 && fallbackAt(&result, at.Repo, at.HeadSHA) && sameFallbackWords(&result)
+	})
+	if !superseded {
+		var err error
+		superseded, err = supersessions.superseded(ctx, pool, &check, at.Repo, at.HeadSHA)
+		if err != nil {
+			return checkStateCI{}, err
 		}
-		return bridgeUnread(check, name, at, eventAbsenceDetail(selected), words), nil
-	default:
-		return bridgeUnread(check, name, at, "The named CI job superseded the agent's result, but its verdict is not available.", words), nil
 	}
+	if superseded {
+		return bridgeUnreadCase(check, name, at, "The named CI job superseded the agent's result, but its verdict is not available from the current selection.", words, unreadCase), nil
+	}
+	return checkStateCI{}, nil
 }
 
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
-	name string, at delivery.NewestHead, keepExpired, rememberCI bool, words lineWords,
+	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
+	if bucket.readFailed {
+		unreadCase = ciCaseReadFailed
+	}
 	if cichecks.IsWholeSuiteJob(name) {
-		if problem := bucket.job(name, true).problem; problem != "" && !(keepExpired && bucket.expired) {
-			return bridgeUnread(check, name, at, problem, words), nil
-		}
-		return checkStateCI{}, nil
-	}
-	repo := strings.ToLower(at.Repo)
-	var marker ciSupersedingRun
-	for i := range check.Results {
-		result := &check.Results[i]
-		if result.CISuperseded != 0 && fallbackAt(result, repo, at.HeadSHA) && sameFallbackWords(result) {
-			seen := ciSupersedingRun{id: result.CISupersedingRunID, outcome: ciSupersession(result.CISuperseded)}
-			if supersessionAdvances(marker, seen) {
-				marker = seen
-			}
-		}
-	}
-	if bucket.retained != nil {
-		run, exists := bucket.retained.Checks[contracts.CheckNameKey(name)]
-		if exists && (run.AppID != contracts.GithubActionsAppID || run.CheckRunID == 0) {
-			return bridgeUnread(check, name, at, "The retained CI run cannot be identified as a GitHub Actions run.", words), nil
-		}
-		if exists && run.Conclusion != "skipped" {
-			return settledCIAnswer(check, name, at, ciRunFromRecord(name, run), words), nil
-		}
-	}
-	decision := bucket.job(name, false)
-	if decision.run != nil {
-		answer := settledCIAnswer(check, name, at, decision.run, words)
-		if decision.problem == "" || answer.ci.State == model.CIStateFail {
-			if rememberCI {
-				seen := supersessionOf(decision.run)
-				if supersessionAdvances(marker, seen) {
-					if err := markCISupersession(ctx, pool, &check, repo, at.HeadSHA, seen); err != nil {
-						return bridgeUnread(check, name, at, "Dispatch could not preserve the named job's authority.", words), err
-					}
-				}
+		if bucket.problem != "" {
+			answer := bridgeUnreadCase(check, name, at, bucket.problem, words, unreadCase)
+			if !bucket.readFailed {
+				answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: bucket.problem}
 			}
 			return answer, nil
 		}
+		return checkStateCI{}, nil
 	}
-	if (keepExpired && bucket.expired) || (marker.outcome == ciNeverSuperseded && decision.problem == "") {
-		var err error
-		marker.outcome, err = readCISupersession(ctx, pool, &check, repo, at.HeadSHA)
-		if err != nil {
-			return bridgeUnread(check, name, at, "Dispatch could not read the named job's stored authority.", words), err
+	selected, runs, problem := bucket.selection(ciMap, name, !keepExpired, at)
+	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
+		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
+		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
+		if !bucket.readFailed {
+			answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: problem, Missing: selected.Missing}
 		}
+		return answer, nil
 	}
-	switch marker.outcome {
-	case ciSupersededFailure:
-		return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateFail, ciCaseFailure,
-			"Dispatch observed a failure from the named CI job at this repository and commit.", words)}, nil
-	case ciSupersededPass:
-		if keepExpired && bucket.expired {
-			return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStatePass, "success",
-				"Dispatch observed a pass from the named CI job at this repository and commit.", words)}, nil
-		}
-		return bridgeUnread(check, name, at, "The verified listener record no longer shows the named CI pass.", words), nil
-	case ciSupersededOther:
-		return bridgeUnread(check, name, at, "The named CI job superseded the agent's result, but its verdict is not available.", words), nil
+	answer, err := eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, supersessions, words, unreadCase)
+	if selected.Case == cichecks.CaseAmbiguous && selected.AttemptsUnrecorded {
+		answer.cannotDecide = selected
 	}
-	if decision.problem != "" && !(keepExpired && bucket.expired) {
-		return bridgeUnread(check, name, at, decision.problem, words), nil
-	}
-	return checkStateCI{}, nil
+	return answer, err
 }
 
 func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *comparisonReader) (map[ciHeadKey]checkStateHead, error) {
@@ -358,7 +296,6 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 		if !held {
 			subject = checkStateHead{repo: head.Repo, sha: head.HeadSHA, keepExpired: true}
 		}
-		subject.merged = subject.merged || head.MergedAt != nil
 		rowRepo := head.RowRepo()
 		if !slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
 			return pr.number == head.Number && strings.EqualFold(pr.rowRepo, rowRepo)
@@ -370,25 +307,26 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 	return heads, nil
 }
 
-func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead,
-	check displaymodel.CheckBlock, name string, head delivery.NewestHead, words lineWords,
+func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead, at ciAtHead,
+	check displaymodel.CheckBlock, name string, head delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	bucket, held := cache[key]
 	if !held {
-		bucket = readHeadCIRecords(ctx, s.deps.CIRecords, subject)
-		if subject.merged && bucket.expired {
-			retained, held, err := delivery.MergedHeadCI(ctx, s.deps.Store.Pool, head.Repo, head.HeadSHA)
-			if err != nil {
-				return bridgeUnread(check, name, head, "Dispatch could not read the retained CI record for this merged head.", words), err
-			}
-			if held {
-				bucket.retained = &retained
-			}
+		if at.bucket != nil {
+			bucket = *at.bucket
+		} else {
+			bucket = readHeadCIRecords(ctx, s.deps.CIRecords, subject)
 		}
 		cache[key] = bucket
 	}
-	return bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, subject.keepExpired, false, words)
+	if listed && !cichecks.IsWholeSuiteJob(name) {
+		selected := at.answers[name]
+		if !eventSelectionAbsent(selected) || !selected.AbsenceEligible {
+			return eventBridgeCIAnswer(ctx, s.deps.Store.Pool, false, selected, at.read.byID, check, name, head, false, supersessions, words, unreadCase)
+		}
+	}
+	return bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, at.ciMap, subject.keepExpired, false, supersessions, words, unreadCase)
 }
 
 func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*model.CheckCI) {
@@ -407,4 +345,81 @@ func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*
 			result.NotCounted = ciResultSuperseded
 		}
 	}
+}
+
+type headCIRecords struct {
+	reads      []ciRecordRead
+	problem    string
+	settled    bool
+	readFailed bool
+}
+
+func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
+	if records == nil {
+		return headCIRecords{problem: "Dispatch runs with no CI bucket, so it holds no verified listener record."}
+	}
+	owner, repo, err := refs.SplitGitHubRepo(head.repo)
+	if err != nil {
+		return headCIRecords{problem: err.Error()}
+	}
+	if len(head.pullRequests) == 0 {
+		return headCIRecords{problem: "Dispatch knows no pull request at this head."}
+	}
+	var numbers []int
+	for _, pr := range head.pullRequests {
+		if !slices.Contains(numbers, pr.number) {
+			numbers = append(numbers, pr.number)
+		}
+	}
+	reads, err := readCIRecords(ctx, records, owner, repo, numbers, head.sha)
+	return headCIRecordsOf(reads, err)
+}
+
+func headCIRecordsOf(reads []ciRecordRead, err error) headCIRecords {
+	if err != nil {
+		return headCIRecords{problem: fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err), readFailed: true}
+	}
+	bucket := headCIRecords{reads: reads, settled: listenerAbsenceVerified(reads)}
+	var held bool
+	for _, read := range reads {
+		switch {
+		case read.overflow != nil:
+			bucket.problem = "The listener's CI record overflowed, so it holds no whole run list."
+			return bucket
+		case read.held:
+			held = true
+		}
+	}
+	if !held {
+		bucket.problem = "The listener's CI bucket holds no record of this head."
+	} else if !bucket.settled {
+		bucket.problem = "Not every pull request's listener record has a verified settlement for this commit."
+	}
+	return bucket
+}
+
+func (b headCIRecords) gap(noBucket bool) string {
+	gap := ciRecordGap(ciRecordedHeadOf(b.reads), noBucket, true)
+	if gap != "" {
+		return gap
+	}
+	for _, read := range b.reads {
+		if gap := ciRecordGap(ciRecordedHeadOf([]ciRecordRead{read}), false, true); gap != "" {
+			return gap
+		}
+	}
+	if !b.settled {
+		return "settlement not verified"
+	}
+	return ""
+}
+
+func (b headCIRecords) selection(ciMap cichecks.Map, name string, current bool, at delivery.NewestHead) (cichecks.Answer, map[int64]*ciRun, string) {
+	selected, runs := ciSelectRecorded(ciRecordedHeadOf(b.reads), ciMap, []string{name}, current, at)
+	answer := selected[name]
+	problem := b.problem
+	if answer.Case == cichecks.CaseReadFailed && problem == "" {
+		problem = answer.Detail
+	}
+	return answer, runs, problem
 }

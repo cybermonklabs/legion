@@ -107,19 +107,20 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		drift func(*podUpdateRig)
+		roles []podUpdateRole
+		waits func(*podUpdateRig)
 		want  string
 	}{
-		{name: "a start that waits", drift: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) },
+		{name: "a start that waits", waits: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) },
 			want: "start of checker waits for pod " + podUpdatePod + ", built without checker"},
-		{name: "a claim of a role the pod lacks", drift: func(r *podUpdateRig) {
-			r.driftsBy(runtime.DriftReason{Kind: runtime.DriftRoles, Text: "roles implementer, tester, without checker"})
-		}, want: "roles implementer, tester, without checker"},
+		{name: "a claim of a role the pod lacks", roles: []podUpdateRole{suspendedChecker()}, waits: func(r *podUpdateRig) {
+			r.wantCheckerWaitsUncharged("the operator's resume", r.operatorResumes())
+		}, want: checkerRolesDrift},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			tc.drift(rig)
+			rig := podBuiltBeforeChecker(t, append(tc.roles, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))...)
+			tc.waits(rig)
 			rig.tick()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				c := rig.awaitRound(role, podUpdateRound)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -29,10 +30,11 @@ const (
 )
 
 func ColumnWrites(columns string) []*regexp.Regexp {
+	issues := sqltext.TablePattern("issues")
 	return []*regexp.Regexp{
-		regexp.MustCompile(`\bupdate\s+(only\s+)?(public\.)?issues\b(\s+(as\s+)?\w+)?\s+set\b[^;]{0,400}?\b` + columns + `\s?=`),
-		regexp.MustCompile(`\binsert\s+into\s+(public\.)?issues\s?\([^)]*\b` + columns + `\b`),
-		regexp.MustCompile(`\bcopy\s+(public\.)?issues\s?\([^)]*\b` + columns + `\b`),
+		regexp.MustCompile(`\bupdate\s+(only\s+)?` + issues + `(\s+(as\s+)?(\w+|"[^"]+"))?\s+set\b[^;]{0,400}?"?\b` + columns + `"?\s?=`),
+		regexp.MustCompile(`\binsert\s+into\s+` + issues + `\s?\([^)]*\b` + columns + `\b`),
+		regexp.MustCompile(`\bcopy\s+` + issues + `\s?\([^)]*\b` + columns + `\b`),
 	}
 }
 
@@ -78,12 +80,15 @@ func run(pass *analysis.Pass) (any, error) {
 		if !names {
 			continue
 		}
-		for _, call := range routeSetCalls(file.Syntax) {
+		for _, set := range SetCalls(file.Syntax) {
+			if set.Column != "route" {
+				continue
+			}
 			if isWriter {
 				calls++
 				continue
 			}
-			report.Reportf(pass, call.Pos(), "%s names the route column in a set(\"route\", ...) call; only %s may write it. %s", site.Path, Writer, appendTheEvent)
+			report.Reportf(pass, set.Call.Pos(), "%s names the route column in a set(\"route\", ...) call; only %s may write it. %s", site.Path, Writer, appendTheEvent)
 		}
 	}
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
@@ -120,8 +125,18 @@ func writesRoute(statement string) bool {
 	return false
 }
 
-func routeSetCalls(file *ast.File) []*ast.CallExpr {
-	var calls []*ast.CallExpr
+// SetCall is a call of the PATCH's column builder, set("<column>", ...): Written is its column as
+// the literal holds it, and Column is the name PostgreSQL reads, with unquoted names folded to
+// lower case. Column is empty when the literal is not a single identifier.
+type SetCall struct {
+	Call            *ast.CallExpr
+	Column, Written string
+}
+
+// SetCalls finds each call of the PATCH's column builder in file: a call of a function named set
+// whose first argument is a string literal.
+func SetCalls(file *ast.File) []SetCall {
+	var calls []SetCall
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok || len(call.Args) == 0 {
@@ -132,8 +147,21 @@ func routeSetCalls(file *ast.File) []*ast.CallExpr {
 			return true
 		}
 		if literal, ok := call.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
-			if value, err := strconv.Unquote(literal.Value); err == nil && value == "route" {
-				calls = append(calls, call)
+			if written, err := strconv.Unquote(literal.Value); err == nil {
+				column, count := "", 0
+				failure := pgmigrate.WalkTokens(written, func(part pgmigrate.Token) {
+					if part.Kind == pgmigrate.TokenSpace || part.Kind == pgmigrate.TokenComment {
+						return
+					}
+					count++
+					if name, ok := part.Identifier(written); ok {
+						column = name
+					}
+				})
+				if failure >= 0 || count != 1 {
+					column = ""
+				}
+				calls = append(calls, SetCall{Call: call, Column: column, Written: written})
 			}
 		}
 		return true

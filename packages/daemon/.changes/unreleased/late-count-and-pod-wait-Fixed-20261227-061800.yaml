@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Three daemon tests watch for their whole time that something does not happen:
+  a second close notice, a second late count waiting on the project's lock, and a pod
+  replaced too early.
+time: 2026-12-27T06:18:00Z
+custom:
+  Issue: INFRA-7828

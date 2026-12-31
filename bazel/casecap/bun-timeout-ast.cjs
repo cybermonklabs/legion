@@ -195,8 +195,11 @@ function scan(file, text) {
       : null;
   }
 
-  function inspect(node, scopes = []) {
-    if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
+  // `dirty` says that an enclosing describe's name is one the code computes, so no name under
+  // it is the literal registration of a case.
+  function inspect(node, scopes = [], dirty = false) {
+    if (!ts.isCallExpression(node))
+      return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     const api = callee(node.expression);
     const [root, modifier] = api?.split(".") ?? [];
     if (
@@ -212,7 +215,7 @@ function scan(file, text) {
         /^(?:each|if|skipIf|todoIf|failingIf|serialIf|concurrentIf)$/.test(modifier) &&
         !ts.isCallExpression(node.expression))
     ) {
-      return ts.forEachChild(node, (child) => inspect(child, scopes));
+      return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
     const [title, body, third] = node.arguments;
     const isFunction = (argument) =>
@@ -237,13 +240,13 @@ function scan(file, text) {
           : root === "describe"
             ? "describe"
             : null;
-    if (!kind) return ts.forEachChild(node, (child) => inspect(child, scopes));
-    if (
+    if (!kind) return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
+    const computedName =
       (kind === "row" || kind === "describe") &&
       (api.split(".").includes("each") ||
         !title ||
-        !(ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)))
-    ) {
+        !(ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)));
+    if (computedName) {
       computedNames = true;
     }
     const table = kind === "row" && api.split(".").includes("each");
@@ -285,7 +288,8 @@ function scan(file, text) {
           `${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`
         );
       node.arguments.forEach((arg, index) => {
-        inspect(arg, index === callbackSlot ? [...scopes, label] : scopes);
+        inspect(arg, index === callbackSlot ? [...scopes, label] : scopes,
+                index === callbackSlot ? dirty || computedName : dirty);
       });
       return;
     }
@@ -308,6 +312,9 @@ function scan(file, text) {
     calls.push({
       kind,
       table,
+      // Whether this call's own name, or an enclosing describe's, is one the code computes: a
+      // case the source does not name literally is no literal registration of that case.
+      computed: computedName || dirty,
       key: JSON.stringify([...identity, ordinal]),
       id: [file, ...scopes, label],
       raw,
@@ -318,16 +325,20 @@ function scan(file, text) {
       line: lineOf(node),
     });
     node.arguments.forEach((arg) => {
-      inspect(arg, scopes);
+      inspect(arg, scopes, dirty);
     });
   }
   inspect(source);
   return {
     calls,
     problems,
-    staticRows: computedNames
-      ? null
-      : calls.filter((call) => call.kind === "row").map((call) => call.id),
+    // Whether any name of this file is one the code computes. The rows below are the ones the
+    // source does name literally, which a file with a computed name beside them still has: only
+    // the computed name is left out, not every literal name beside it.
+    computedNames,
+    staticRows: calls
+      .filter((call) => call.kind === "row" && !call.computed)
+      .map((call) => call.id),
   };
 }
 

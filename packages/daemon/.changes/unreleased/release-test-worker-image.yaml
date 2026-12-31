@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Build the worker test image from a selected commit with `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>`. The worker image records that commit and is published only under its test tag.
+custom:
+  Issue: release-test-worker-image

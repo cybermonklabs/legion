@@ -182,7 +182,8 @@ const (
 // own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
-	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
+	// one whose read leaves a record that carries nothing or whose look into the bucket after the
+	// read's writes fails (unreadHeads, stampRead, leaveUnread),
 	// keeps when each head's record expires (ci_record_expires_at, checkExpired), reads the head a
 	// read or verify request names (headStanding), takes the lock of a pull request's head across
 	// the final check and the write of a read (delivery.LockPullRequestHead), marks the issues
@@ -249,6 +250,7 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
+	VerifyEvery  time.Duration
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
 	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of each
 	// project's default repository, and asks which projects default to it. Nil reads no run, which

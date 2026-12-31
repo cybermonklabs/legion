@@ -554,7 +554,9 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 	t.Helper()
 	sub := filepath.Join(victim, "sub")
 	landed, trials := 0, 0
-	deadline := time.Now().Add(testwait.Bounded(t, 2*time.Minute, 10*time.Second))
+	began := time.Now()
+	bound := testwait.Bounded(t, 2*time.Minute, 10*time.Second)
+	deadline := began.Add(bound)
 	for landed < enough && trials < tries && time.Now().Before(deadline) {
 		trials++
 		buildRacedEntry(t, victim, sub, at)
@@ -573,7 +575,10 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 		}
 	}
 
-	t.Logf("the swap to %s landed inside the removal in %d of %d trials", target, landed, trials)
+	t.Logf("the swap to %s landed inside the removal in %d of %d trials, which took %s", target, landed, trials, time.Since(began).Round(time.Millisecond))
+	if trials == 0 {
+		t.Fatalf("the swap to %s was tried in no trial: its bound, the earlier of 2m and the test binary's deadline less 10s, was %s when the target began, so the case's time ran out before its first trial", target, bound)
+	}
 	if landed == 0 {
 		t.Fatalf("the swap to %s landed in none of %d trials: the window this case drives never opened, so it shows nothing", target, trials)
 	}

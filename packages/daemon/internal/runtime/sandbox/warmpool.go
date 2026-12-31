@@ -469,6 +469,9 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 		if !ownedBy(pod, s.UID) || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
 			continue
 		}
+		if pod.Labels[r.sandboxConfig.Virtual.MetadataDenialLabel] != metadataDenied {
+			continue
+		}
 		if r.pool.session(s.Name, string(pod.UID)) == nil {
 			continue
 		}
@@ -486,7 +489,7 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 // half, the secrets and the launcher's adoption, is completeAdoption's, which every launch into an
 // adopted warm pod's live pod runs.
 func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
-	if !r.adopts(*l) {
+	if l.runsCodex() || !r.adopts(*l) {
 		return nil, nil
 	}
 	if s, err := r.storedSandbox(l.name); err != nil || s != nil {

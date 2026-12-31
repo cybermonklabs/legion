@@ -293,6 +293,10 @@ func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 	hold.Env = append(os.Environ(), memoryGuardRoleEnv+"=hold")
 	hold.ExtraFiles = []*os.File{ready}
 	hold.Stdout, hold.Stderr = os.Stdout, os.Stderr
+	if _, err := hold.StdinPipe(); err != nil {
+		fmt.Fprintln(os.Stderr, "role-init: the holder's pipe:", err)
+		os.Exit(1)
+	}
 	hold.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:                    true,
 		Cloneflags:                 syscall.CLONE_NEWUSER,
@@ -319,7 +323,7 @@ func memoryGuardHold(t *testing.T) {
 	ready := os.NewFile(3, "ready")
 	fmt.Fprintln(ready, "ready")
 	_ = ready.Close()
-	time.Sleep(2 * time.Minute)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	runtime.KeepAlive(held)
 	exitHelper(t)
 }

@@ -309,7 +309,7 @@ const roleNamespaceDrain = 2 * time.Second
 
 var roleDrainBound = roleNamespaceDrain
 
-var coverAdminDir = mountAdminDir
+var coverAdminDir = mountEmptyReadOnlyDir
 
 const (
 	roleDrainEmptied = "the role's namespace emptied"

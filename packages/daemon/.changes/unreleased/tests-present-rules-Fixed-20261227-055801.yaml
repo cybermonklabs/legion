@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    Four daemon tests follow the daemon's present rules for a role's wake, the outbox's
+    goal-check timer, a claim's state and the role prompts that the daemon composes.
+time: 2026-12-27T05:58:01Z
+custom:
+    Issue: INFRA-7828

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Auth: authAny,
+		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: callerRule{Kind: callerLegionDaemon, Record: "an attestation record"},
 		Sight: sightPath,
 		Description: "Write the attestation of {task} by step {place} of {attester} in {generation}, under the " +
 			"attested task's own pull request {owner}/{repo} #{number}. Dispatch stores the repository in lowercase. " +

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -61,6 +61,26 @@ const binary = (): string => {
 
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
+const cleanup: (() => Promise<void>)[] = []
+const cleanupFailures: unknown[] = []
+const skippedCleanupFailures: unknown[] = []
+afterEach(async () => {
+  skippedCleanupFailures.push(...cleanupFailures.splice(0))
+  const failures: unknown[] = []
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length === 1) cleanupFailures.push(failures[0])
+  if (failures.length > 1) {
+    cleanupFailures.push(
+      new AggregateError(failures, `${failures.length} of the row's releases failed`),
+    )
+  }
+}, 150_000)
 const ROOT_PREFIX = "claude-reference"
 const makeRoot = temporaryDirectories(ROOT_PREFIX, {
   root: socketRoot(
@@ -71,6 +91,16 @@ const makeRoot = temporaryDirectories(ROOT_PREFIX, {
       }).refusal,
   ),
 })
+afterEach(() => {
+  const failures = cleanupFailures.splice(0)
+  if (failures.length > 0) throw failures[0]
+})
+afterAll(() => {
+  const lost = [...skippedCleanupFailures.splice(0), ...cleanupFailures.splice(0)]
+  if (lost.length > 0) {
+    throw new AggregateError(lost, "release failures whose report a failed afterEach skipped")
+  }
+})
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   buildPlugin(plugin)
@@ -79,11 +109,6 @@ const WAIT_MS = 60_000
 const ASSIGNMENT = "SUBAGENT-ASSIGNMENT: report that you are done."
 const SUBAGENT_PROMPT = "Run a subagent."
 const DISPATCH_TOKEN = fixtureSecret("dsp")
-
-const cleanup: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step()
-}, 150_000)
 
 type Block =
   | { readonly type: "text"; readonly text: string }

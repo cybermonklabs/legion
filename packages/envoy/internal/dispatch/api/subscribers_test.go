@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -994,6 +995,175 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_LINKED"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
+}
+
+func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL})
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Document subscriber boundaries", "# Spec\n")
+	deleted := createProjectDocument(t, rig.handler, brokerTestProject, "Deleted subscriber notes", "# Retained\n")
+	live := createProjectDocument(t, rig.handler, brokerTestProject, "Live subscriber notes", "# Live\n")
+	const sessionA, sessionB = "document-remover-a", "document-subscriber-b"
+	const token = "document-remover"
+	caller := newBrokerCaller(t)
+	answer := liveJobNamedToken(caller.jkt)
+	answer.Session = sessionA
+	rig.broker.Says(token, answer)
+	deletedTopic := documentSubscriberBase(deleted.Project, deleted.Slug) + ".>"
+	liveTopic := documentSubscriberBase(live.Project, live.Slug) + ".>"
+	original := []string{deletedTopic, liveTopic, "notifications.agent." + sessionB}
+	listener.mu.Lock()
+	listener.interests[sessionB] = slices.Clone(original)
+	listener.mu.Unlock()
+	markDeleted(t, rig.database, deleted.ID, 1)
+	retained := func(t *testing.T) {
+		t.Helper()
+		if rows := countRows(t, rig.database, `
+			select count(*) from artifacts a join artifact_deletions d on d.artifact_id = a.id
+			where a.id = $1 and a.project_key = $2 and a.issue_key is null and a.session_id is null
+			  and d.deleted_at is not null and d.deleted_by is not null and d.delete_count = 1
+		`, deleted.ID, brokerTestProject); rows != 1 {
+			t.Fatalf("the retained project document has %d marked artifact rows, want one", rows)
+		}
+	}
+	unchanged := func(t *testing.T, calls int, events int64) {
+		t.Helper()
+		listener.mu.Lock()
+		got := slices.Clone(listener.interests[sessionB])
+		listener.mu.Unlock()
+		if !slices.Equal(got, original) {
+			t.Errorf("subscriber B's interests = %v, want unchanged %v", got, original)
+		}
+		if got := len(listener.unsubscribeCalls()); got != calls {
+			t.Errorf("listener unsubscribe calls = %d, want %d", got, calls)
+		}
+		if got := countRows(t, rig.database, `
+			select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
+		`); got != events {
+			t.Errorf("subscription events = %d, want %d", got, events)
+		}
+	}
+	requireRefusal := func(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
+		t.Helper()
+		var refusal refusalAnswer
+		err := json.Unmarshal(response.Body.Bytes(), &refusal)
+		if response.Code != status || err != nil || refusal.Code != code {
+			t.Errorf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
+		}
+	}
+	retained(t)
+	for index, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			base := "/api/" + version + "/artifacts/"
+			listener.mu.Lock()
+			listener.interests[sessionA] = []string{liveTopic}
+			listener.mu.Unlock()
+			calls := len(listener.unsubscribeCalls())
+			events := countRows(t, rig.database, `
+				select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
+			`)
+			wrong := rig.serve(caller.presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionB, token, nil))
+			requireRefusal(t, "another session's live subscription", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+			unchanged(t, calls, events)
+
+			gone := rig.serve(caller.presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil))
+			requireRefusal(t, "another session's retained deleted document", gone, http.StatusGone, "ARTIFACT_DELETED")
+			retained(t)
+			unchanged(t, calls, events)
+			if version == "v1" {
+				request := caller.presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil)
+				request.Body = io.NopCloser(strings.NewReader(`{"actor":`))
+				request.ContentLength = int64(len(`{"actor":`))
+				request.Header.Set("Content-Type", "application/json")
+				requireRefusal(t, "a deleted document before its optional actor body is decoded", rig.serve(request), http.StatusGone, "ARTIFACT_DELETED")
+				unchanged(t, calls, events)
+			}
+
+			own := rig.serve(caller.presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
+			if own.Code != http.StatusNoContent || own.Body.Len() != 0 {
+				t.Fatalf("the live document's own subscriber: status=%d body=%s, want 204", own.Code, own.Body.String())
+			}
+			listener.mu.Lock()
+			remaining := slices.Clone(listener.interests[sessionA])
+			listener.mu.Unlock()
+			if len(remaining) != 0 {
+				t.Errorf("the live document's own subscriber still has interests %v, want none", remaining)
+			}
+			unchanged(t, calls+1, events+2)
+			if rows := countRows(t, rig.database, `
+				select count(*) from events where artifact_id = $1 and type = 'subscription.removed'
+				  and payload->>'session_id' = $2 and actor->>'kind' = 'session' and actor->>'id' = $2
+			`, live.ID, sessionA); rows != int64(index+1) {
+				t.Errorf("the own-session removal has %d completion events after %s, want one per mount", rows, version)
+			}
+		})
+	}
+
+	agentFile := multipartRequest(t, rig.handler, "/api/v1/agents/"+sessionA+"/artifacts",
+		map[string]string{"name": "subscriber-control.png"}, "subscriber-control.png", "image/png", pngBytes("subscriber control"), brokerTestPerson)
+	if agentFile.Code != http.StatusCreated {
+		t.Fatalf("create agent-owned control: status=%d body=%s", agentFile.Code, agentFile.Body.String())
+	}
+	agentID := decodeBody[uploaded](t, agentFile).Artifact.ID
+	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "HIDE", "name": "Hidden subscriber notes",
+	}); response.Code != http.StatusCreated {
+		t.Fatalf("create hidden project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	hidden := createProjectDocument(t, rig.handler, "HIDE", "Hidden notes", "# Hidden\n")
+	markDeleted(t, rig.database, hidden.ID, 1)
+	seedExec(t, rig.database, "make the marked document's project private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
+	`)
+	public := liveJobPublicToken(caller.jkt)
+	public.Session = sessionA
+	rig.broker.Says("document-remover-public", public)
+	calls := len(listener.unsubscribeCalls())
+	events := countRows(t, rig.database, `
+		select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
+	`)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"-other-targets", func(t *testing.T) {
+			base := "/api/" + version + "/artifacts/"
+			for _, id := range []string{uuid.NewString(), hidden.ID} {
+				response := rig.serve(caller.presenting(t, http.MethodDelete, base+id+"/subscribers/"+sessionB, "document-remover-public", nil))
+				requireRefusal(t, "a missing or hidden document", response, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+			}
+			for _, target := range []struct{ id, code string }{
+				{issue.PrimaryArtifactID, "ARTIFACT_LINKED"},
+				{agentID, "ARTIFACT_AGENT_OWNED"},
+			} {
+				wrong := rig.serve(caller.presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionB, "document-remover-public", nil))
+				requireRefusal(t, "another session before non-project-document validation", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+				own := rig.serve(caller.presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionA, "document-remover-public", nil))
+				requireRefusal(t, "the own session's non-project document", own, http.StatusBadRequest, target.code)
+			}
+			unchanged(t, calls, events)
+			retained(t)
+		})
+	}
+
+	t.Run("v2-own-session-replay-after-deletion", func(t *testing.T) {
+		replayable := createProjectDocument(t, rig.handler, brokerTestProject, "Replayed subscriber notes", "# Replayed\n")
+		listener.mu.Lock()
+		listener.interests[sessionA] = []string{documentSubscriberBase(replayable.Project, replayable.Slug) + ".>"}
+		listener.mu.Unlock()
+		remove := func() *httptest.ResponseRecorder {
+			t.Helper()
+			request := caller.presenting(t, http.MethodDelete, "/api/v2/artifacts/"+replayable.ID+"/subscribers/"+sessionA, token, nil)
+			request.Header.Set(contracts.IdempotencyKeyHeader, "document-removal-held")
+			return rig.serve(request)
+		}
+		if first := remove(); first.Code != http.StatusNoContent || replayed(first) {
+			t.Fatalf("the own session's keyed removal: status=%d headers=%v body=%s, want a new 204", first.Code, first.Header(), first.Body.String())
+		}
+		markDeleted(t, rig.database, replayable.ID, 1)
+		if again := remove(); again.Code != http.StatusNoContent || !replayed(again) {
+			t.Errorf("the same removal retried once its document is deleted: status=%d headers=%v body=%s, want its saved 204",
+				again.Code, again.Header(), again.Body.String())
+		}
+	})
 }
 
 func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval(t *testing.T) {

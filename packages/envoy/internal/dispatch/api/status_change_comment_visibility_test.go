@@ -120,31 +120,31 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 		t.Fatalf("expected the summary and its list as separate blocks: %s", blockResponse.Body)
 	}
 	block := "dispatch://" + parent + "/comment/" + id + "#b-" + indexed.Blocks[1].ID
-	for _, path := range []string{
-		list,
-		"/api/v2/issues/" + parent + "/comments",
-		"/api/v1/comments/" + id,
-		"/api/v1/comments/" + id + "/blocks",
-		"/api/v2/comments/" + id + "?include=blocks",
-		bodyPath,
-		"/api/v1/references?to=" + url.QueryEscape(block),
-		"/api/v1/references?to=" + url.QueryEscape(block+"@v1"),
-		"/api/v1/issues/" + parent + "/events",
-		"/api/v2/issues/" + parent + "/events",
+	for _, read := range []struct{ name, path string }{
+		{"the issue's comments on v1", list},
+		{"the issue's comments on v2", "/api/v2/issues/" + parent + "/comments"},
+		{"the comment itself on v1", "/api/v1/comments/" + id},
+		{"the comment's blocks on v1", "/api/v1/comments/" + id + "/blocks"},
+		{"the comment with its blocks on v2", "/api/v2/comments/" + id + "?include=blocks"},
+		{"the comment's body on v2", bodyPath},
+		{"references to the comment's block", "/api/v1/references?to=" + url.QueryEscape(block)},
+		{"references to the comment's block at v1", "/api/v1/references?to=" + url.QueryEscape(block+"@v1")},
+		{"the issue's events on v1", "/api/v1/issues/" + parent + "/events"},
+		{"the issue's events on v2", "/api/v2/issues/" + parent + "/events"},
 	} {
-		t.Run(path, func(t *testing.T) {
-			inside := rig.asPerson(t, http.MethodGet, path, nil)
-			requireTaken(t, "authorized read", inside, http.StatusOK)
+		t.Run(read.name, func(t *testing.T) {
+			inside := rig.asPerson(t, http.MethodGet, read.path, nil)
+			requireTaken(t, "authorized read of "+read.path, inside, http.StatusOK)
 			for _, value := range []string{child, foreignStatus, local + " " + localStatus} {
 				if !strings.Contains(inside.Body.String(), value) {
-					t.Fatalf("authorized read lacks %q: %s", value, inside.Body)
+					t.Fatalf("authorized read of %s lacks %q: %s", read.path, value, inside.Body)
 				}
 			}
-			outside := rig.send(t, scopedToken, http.MethodGet, path, nil)
-			requireTaken(t, "parent-only read", outside, http.StatusOK)
+			outside := rig.send(t, scopedToken, http.MethodGet, read.path, nil)
+			requireTaken(t, "parent-only read of "+read.path, outside, http.StatusOK)
 			if strings.Contains(outside.Body.String(), child) || strings.Contains(outside.Body.String(), foreignStatus) ||
 				!strings.Contains(outside.Body.String(), local+" "+localStatus) {
-				t.Errorf("parent-only read: want the local move but not private details: %s", outside.Body)
+				t.Errorf("parent-only read of %s: want the local move but not private details: %s", read.path, outside.Body)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 )
 
 func TestTheReleaseRecordsRouteAnswersRouteRemoved(t *testing.T) {
+	t.Parallel()
 	const reason = "This route is removed: the daemon releases no issue pod that a claim holds, so it keeps no release records, and nothing replaces this read."
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", claim.RoleImplementer)

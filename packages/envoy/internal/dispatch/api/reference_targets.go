@@ -28,9 +28,8 @@ import (
 const referenceTargetsMax = contracts.ReferenceTargetsMax
 
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
