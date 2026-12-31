@@ -23,6 +23,7 @@ const (
 	overloadRecoversAfter  = time.Minute
 	overloadLeftOutShare   = 1.0 / 10000
 	overloadPartBusy       = 0.80
+	overloadWorkerCPUs     = 9
 	overloadOutsideCPU     = 0.02
 	overloadOutsideWrites  = 60e6
 	overloadListedAnswers  = 10
@@ -843,6 +844,36 @@ func (d *overloadData) leftOut() []string {
 	return out
 }
 
+// tooFewCPUs names each helper that used more than its share of its CPUs in a minute. Such a run sets
+// the highest load by the helper, so every run is made again with more of them. A worker with
+// production's CPUs is not among them.
+func (d *overloadData) tooFewCPUs(minutes []overloadMinute, cpus map[string]float64) (short, told []string) {
+	for _, part := range []string{partGenerator, partAddress, partProxy, partWorker} {
+		name := part
+		if part == partWorker {
+			name = partServerPrefix + partWorker
+		}
+		given := cpus[part]
+		var most float64
+		var at time.Time
+		for _, m := range minutes {
+			if m.CPUs[name] > most {
+				most, at = m.CPUs[name], m.At
+			}
+		}
+		if given == 0 || most <= overloadPartBusy*given {
+			continue
+		}
+		says := fmt.Sprintf("%s: the %s used %.1f of its %g CPUs", at.Format(time.TimeOnly), part, most, given)
+		if part == partWorker && given >= overloadWorkerCPUs {
+			told = append(told, says+", as many as production's has")
+			continue
+		}
+		short = append(short, says)
+	}
+	return short, told
+}
+
 // void names what makes a run void. A run that dropped requests at the generator's cap and fails a
 // line all the same is no void run: it failed on less than the full load.
 func (d *overloadData) void(minutes []overloadMinute, cpus map[string]float64, failed bool) []string {
@@ -863,15 +894,6 @@ func (d *overloadData) void(minutes []overloadMinute, cpus map[string]float64, f
 		}
 		if m.Unread != "" {
 			out = append(out, at+": a reading of the machine failed: "+m.Unread)
-		}
-		for _, part := range []string{partGenerator, partAddress, partProxy, partWorker} {
-			used := m.CPUs[part]
-			if part == partWorker {
-				used = m.CPUs[partServerPrefix+partWorker]
-			}
-			if given := cpus[part]; given > 0 && used > overloadPartBusy*given {
-				out = append(out, fmt.Sprintf("%s: the %s used %.1f of its %g CPUs", at, part, used, given))
-			}
 		}
 		if d.shared {
 			continue
@@ -979,6 +1001,7 @@ type overloadVerdict struct {
 	Minutes []overloadMinute `json:"minutes"`
 	Facts   overloadFacts    `json:"facts"`
 	NotRead []string         `json:"not_read,omitempty"`
+	TooFew  []string         `json:"too_few_cpus,omitempty"`
 }
 
 func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
@@ -1003,7 +1026,7 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 		out.NotRead = append(out.NotRead, fmt.Sprintf("%d readings of Postgres's sessions failed, so the sessions in use are those of the others", unread))
 	}
 	if d.shared {
-		out.NotRead = append(out.NotRead, "a trial on a shared machine: work outside the run voids nothing here")
+		out.NotRead = append(out.NotRead, "a trial on a shared machine: neither work outside the run nor a helper with too few CPUs voids it")
 	}
 	if len(cpus) == 0 {
 		out.NotRead = append(out.NotRead, "without -cpus nothing says whether the generator, the address, the proxy or work outside the run was too busy")
@@ -1017,6 +1040,12 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 		}
 	}
 	out.Void = append(out.Void, d.void(minutes, cpus, !out.Pass)...)
+	short, told := d.tooFewCPUs(minutes, cpus)
+	if out.NotRead = append(out.NotRead, told...); d.shared {
+		out.NotRead = append(out.NotRead, short...)
+	} else {
+		out.Void, out.TooFew = append(out.Void, short...), short
+	}
 	return out
 }
 
@@ -1107,8 +1136,8 @@ func runOverloadJudge(args []string) error {
 	logs := fs.String("logs", "", "the servers' logs, comma-separated, in the order of the pods (required)")
 	leftOut := fs.String("left-out", "", "entries of the mix named before the first run, as <METHOD> <route>, separated by commas, or @<file> with one on each line: no line counts them")
 	failOnly := fs.String("failures-alone", "", "families that the base misses at the lowest step, as <family> <read|write> or search, separated by commas: judged on failures alone")
-	shared := fs.Bool("shared-machine", false, "for a trial: work outside the run voids nothing")
-	cpuText := fs.String("cpus", "", "the CPUs given to each part, generator=16,address=4,proxy=4,...: above 80 % of them in a minute the run is void")
+	shared := fs.Bool("shared-machine", false, "for a trial: work outside the run and helpers with too few CPUs void nothing")
+	cpuText := fs.String("cpus", "", "the CPUs given to each part, generator=16,address=4,proxy=4,worker=9,...: above 80 % of them in a minute the run is void, but for a worker with production's 9")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}

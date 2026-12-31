@@ -35,7 +35,7 @@
 #   OVERLOAD_LISTENER_GONE seconds between the listener's end and its next start (default 0)
 #   OVERLOAD_LEFT_OUT      entries of the mix that the rig cannot send, separated by commas, beside those
 #                          that prepare finds and names in left-out.txt
-#   OVERLOAD_MOST_FACTOR   the highest overload, as a factor of the reference load (default 5)
+#   OVERLOAD_MOST          the highest overload, as a multiple of the highest load (default 4)
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -451,6 +451,9 @@ cmd_run() {
 held() {
   local name=$1
   cmd_run "$@"
+  if jq -e '.too_few_cpus // [] | length > 0' "$RUNS/$name/verdict.json" >/dev/null; then
+    die "$name: $(jq -r '.too_few_cpus | join("; ")' "$RUNS/$name/verdict.json"): give them more (OVERLOAD_CPUS) and make every run again"
+  fi
   if jq -e '.void | length > 0' "$RUNS/$name/verdict.json" >/dev/null; then
     mv "$RUNS/$name" "$RUNS/$name-void-$(date +%s)"
     [[ $name == search-* ]] || "$here/overload.sh" install "$(state .installed)" || die "$name: the rows could not be set back for its second try"
@@ -520,34 +523,71 @@ cmd_burst() {
 }
 
 # cmd_overload: twice the highest load, raised until 5 % of the answers are refusals.
-# The overload is twice the highest load and grows until refusals are 5 % of the answers. The base then
-# runs the schedule that the head needed, which is the check's control.
-cmd_overload() {
-  local build=$1 factor share reached=true
+# overload_at BUILD FACTOR: the overload step and its recovery, once, at that factor of the reference load.
+overload_at() {
+  local build=$1 factor=$2 share
+  if [ -d "$RUNS/overload-$build" ]; then
+    rm -rf "$RUNS/overload-$build-at-$(state ".overload_at.$build")"
+    mv "$RUNS/overload-$build" "$RUNS/overload-$build-at-$(state ".overload_at.$build")"
+  fi
+  cmd_install "$build"
+  held "overload-$build" "$(state .reference)" "reference=$(minutes 5)@1,overload=$(minutes 3)@$factor,after=$(minutes 5)@1" || true
+  share=$(jq '[.minutes[] | select(.step == "overload")] | ([.[] | .refused_at_start + .refused_after_start] | add) / ([.[] | .ok + .failed] | add)' "$RUNS/overload-$build/verdict.json")
+  state_set --arg b "$build" --arg f "$factor" --argjson s "$share" '.overload_at[$b] = $f | .refusal_share[$b] = $s'
+  note "overload of $build at factor $factor: refusals are $share of the answers"
+}
+# over_most FACTOR: whether the factor passes OVERLOAD_MOST times the highest load.
+over_most() { awk -v f="$1" -v m="${OVERLOAD_MOST:-4}" -v h="$(state .highest)" -v r="$(state .reference)" 'BEGIN { exit !(f * r > m * h * 1.0001) }'; }
+
+# The overload is twice the highest load and grows until refusals are 5 % of the head's answers.
+overload_head() {
+  local factor next reached=true
   factor=$(awk -v h="$(state .highest)" -v r="$(state .reference)" 'BEGIN { printf "%.4g\n", 2 * h / r }')
-  [ "$build" != base ] || factor=$(state .overload.factor || echo "$factor")
   while :; do
-    cmd_install "$build"
-    held "overload-$build" "$(state .reference)" "reference=$(minutes 5)@1,overload=$(minutes 3)@$factor,after=$(minutes 5)@1" || true
-    share=$(jq '[.minutes[] | select(.step == "overload")] | ([.[] | .refused_at_start + .refused_after_start] | add) / ([.[] | .ok + .failed] | add)' "$RUNS/overload-$build/verdict.json")
-    note "overload of $build at factor $factor: refusals are $share of the answers"
-    if [ "$build" = base ] || awk -v s="$share" 'BEGIN { exit !(s >= 0.05) }'; then break; fi
-    if awk -v f="$factor" -v m="${OVERLOAD_MOST_FACTOR:-5}" 'BEGIN { exit !(f * 1.25 > m) }'; then
+    overload_at head "$factor"
+    if awk -v s="$(state .refusal_share.head)" 'BEGIN { exit !(s >= 0.05) }'; then break; fi
+    next=$(times "$factor" 1.25)
+    if over_most "$next"; then
       reached=false
-      note "the overload of $build stays below 5 % refusals up to a factor of $factor"
+      note "the overload of the head stays below 5 % refusals up to a factor of $factor"
       break
     fi
-    mv "$RUNS/overload-$build" "$RUNS/overload-$build-at-$factor"
-    factor=$(times "$factor" 1.25)
+    factor=$next
   done
-  if [ "$build" = head ]; then
-    state_set --arg f "$factor" --argjson s "$share" --argjson reached "$reached" '.overload = {factor: ($f | tonumber), refusal_share: $s, reached: $reached}'
-    return
-  fi
-  state_set --argjson v "$(jq '{fails_e: any(.lines[]; .line == "e" and (.pass | not)), fails_c: any(.lines[]; .line == "c" and (.step | endswith("90 % of the answers")) and (.pass | not))}' "$RUNS/overload-base/verdict.json")" \
-    --arg f "$factor" '.control = $v + {factor: ($f | tonumber), works: ($v.fails_e or $v.fails_c)}'
-  note "the control: $(jq -c .control "$STATE")"
+  state_set --arg f "$factor" --argjson reached "$reached" '.overload = {factor: ($f | tonumber), refusal_share: .refusal_share.head, reached: $reached}'
 }
+
+# The control is the overload that the head needed, on the base. It has to fail (e) after the overload,
+# or the half of (c) that asks for 90 % of the answers. Where it fails neither and the head failed no
+# line, the overload grows by a quarter on both builds until the base fails.
+overload_base() {
+  local factor verdict works outcome
+  factor=$(state .overload.factor) || die "overload head first"
+  while :; do
+    overload_at base "$factor"
+    verdict=$RUNS/overload-base/verdict.json
+    works=$(jq 'any(.lines[]; (.pass | not) and (.line == "e" or .line == "c" and (.step | endswith("90 % of the answers"))))' "$verdict")
+    if [ "$works" = true ]; then
+      outcome="the base fails, as it must"
+      break
+    fi
+    if ! jq -e .pass "$RUNS/overload-head/verdict.json" >/dev/null; then
+      outcome="the base does not fail: no pass for the head, and each line that it failed stays failed"
+      break
+    fi
+    factor=$(times "$factor" 1.25)
+    if over_most "$factor"; then
+      outcome="the base has not failed, and the next step would pass ${OVERLOAD_MOST:-4} times the highest load: INFRA-7170 decides"
+      break
+    fi
+    note "the control is too weak: both builds run the overload again at a factor of $factor"
+    overload_at head "$factor"
+    state_set --arg f "$factor" '.overload.factor = ($f | tonumber) | .overload.refusal_share = .refusal_share.head'
+  done
+  state_set --argjson w "$works" --arg o "$outcome" '.control = {works: $w, factor: .overload.factor, outcome: $o}'
+  note "the control: $outcome"
+}
+cmd_overload() { "overload_$1"; }
 
 cmd_stalls() {
   cmd_install "$1"
@@ -615,7 +655,7 @@ cmd_report() {
   local f
   {
     printf '# The overload check\n\n'
-    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(if .control == null then "not run" elif .control.works then "fails as it must" else "DOES NOT FAIL" end) \(.control // "")"' "$STATE"
+    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(.control.outcome // "not run")"' "$STATE"
     printf '\nProduction runs two workers beside its two servers. This installation has one, on %s CPUs where each of production'"'"'s has 9, and each run lists the background work that it did.\n' "${CPU_COUNT[worker]}"
     jq -r '"\nFiles of the base that name OVERLOADED or DATABASE_BUSY: \(if (.base_refusals // "") == "" then "none, so it gives neither refusal" else .base_refusals end)"' "$STATE"
     printf '\nNamed before the first run as entries that the rig cannot send:\n\n'

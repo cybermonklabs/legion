@@ -55,6 +55,7 @@ On a cluster, the pods' events and the readings come from its own records, in th
 - **A void run** is named with its reason, kept beside the others and made again once.
 - **The control** is the overload on the base, with the schedule that the head needed.
   It has to fail line (e), or the half of (c) that asks for 90 % of the answers.
+  Where it fails neither and the head failed nothing, both builds run the overload again at a quarter more, up to four times the highest load.
 
 ## What stands in for production
 
@@ -62,7 +63,10 @@ On a cluster, the pods' events and the readings come from its own records, in th
 
 - **The roles:** as in production, the two servers run `api,rooms` and the worker runs `worker`, so each has production's pools.
   The address hands the worker no connection.
-  Production runs two workers. A run in which the one worker uses more than 80 % of its CPUs is void: give it more, on both builds.
+  Production runs two workers.
+- **CPUs:** a run in which the worker, the generator, the address or the proxy uses more than 80 % of its CPUs is void, and every run has to be made again with more of them.
+  So begin with enough.
+  A worker with production's 9 CPUs voids nothing.
 - **Kubernetes:** `loadgen pods` asks production's three probes, takes a server that is not ready out of the address, and starts one again that is not alive, has ended or uses more memory than its limit.
 - **The front door:** while no server is ready, the address answers 503 at once.
 - **A disk that stalls:** each commit waits for a standby that does not exist. PostgreSQL would end that wait for a cancel request, which a stalled disk does not do, so the proxy holds the cancel requests back.

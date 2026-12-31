@@ -686,11 +686,37 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 			t.Parallel()
 			d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 1, ms: 1} })
 			row.change(d)
-			why := strings.Join(d.void(d.minutes(), cpus, row.failed), "; ")
+			short, _ := d.tooFewCPUs(d.minutes(), cpus)
+			why := strings.Join(append(d.void(d.minutes(), cpus, row.failed), short...), "; ")
 			if row.why == "" && why != "" || !strings.Contains(why, row.why) {
 				t.Errorf("void for %q, want %q", why, row.why)
 			}
 		})
+	}
+}
+
+func TestAWorkerWithProductionsCPUsVoidsNoRun(t *testing.T) {
+	t.Parallel()
+	d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 1, ms: 1} })
+	for i := range 90 {
+		s := float64(i) * 5
+		d.samples = append(d.samples, overloadSample{At: d.steps[0].From.Add(time.Duration(i) * 5 * time.Second), CPUSeconds: map[string]float64{partServerPrefix + partWorker: 8.5 * s}})
+	}
+	for _, row := range []struct {
+		given       float64
+		short, told int
+	}{{9, 0, 1}, {8, 1, 0}, {12, 0, 0}} {
+		short, told := d.tooFewCPUs(d.minutes(), map[string]float64{partWorker: row.given})
+		if len(short) != row.short || len(told) != row.told {
+			t.Errorf("with %g CPUs the worker that uses 8.5 voids by %v and is told by %v", row.given, short, told)
+		}
+	}
+	if v := d.verdict(map[string]float64{partWorker: 8}); len(v.TooFew) != 1 || !slices.Contains(v.Void, v.TooFew[0]) {
+		t.Errorf("the verdict is void for %v and names too few CPUs in %v", v.Void, v.TooFew)
+	}
+	d.shared = true
+	if v := d.verdict(map[string]float64{partWorker: 8}); len(v.TooFew) != 0 || !slices.ContainsFunc(v.NotRead, func(s string) bool { return strings.Contains(s, "the worker used 8.5") }) {
+		t.Errorf("a trial is void for %v, and tells %v", v.TooFew, v.NotRead)
 	}
 }
 
