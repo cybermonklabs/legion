@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whatever the other checks say, until a later attempt of that check passes or its slot is cancelled. " +
 			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
-			"A reason from a person or the current managing parent permits cancellation when verification finds unfinished work and no child is open. " +
+			"A reason from a person or the current managing parent's proven architect permits cancellation when verification finds unfinished work and no direct child is open. " +
 			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor}. " +
 			"A verified close instead records disposition verified. The event and record commit in one transaction. " +
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +

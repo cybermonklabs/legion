@@ -133,7 +133,7 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	cut := slices.DeleteFunc(beneath, func(member record.Issue) bool { return !stopEligibleForRelease(ctx, member, reaches) })
-	reason := fmt.Sprintf("%s was cancelled by its managing parent", left.Key)
+	reason := fmt.Sprintf("%s was cancelled", left.Key)
 	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
 	for _, member := range append(cut, issue) {
 		if err := e.superviseIssueClaims(ctx, tx, member, request, false); err != nil {

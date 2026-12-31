@@ -231,21 +231,24 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 	}
 }
 
-// closeCheckResultRows is every check result the issue recorded, with the retractions and
-// supersessions that name one of them, as one text the test compares before and after a close.
-func closeCheckResultRows(t *testing.T, rig testserver.CloseRig) string {
+// closeCheckResultRows is every check result recorded on the issue or against one of its checks,
+// with every retraction and supersession that names one of them, as one text the test compares
+// before and after a close, and the number of those results that failed.
+func closeCheckResultRows(t *testing.T, rig testserver.CloseRig) (string, int) {
 	t.Helper()
 	var rows string
-	if err := rig.Database.Pool.QueryRow(t.Context(), `with recorded as (select * from check_results where issue_key = $1)
+	var failed int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `with recorded as (select * from check_results where issue_key = $1 or check_issue_key = $1)
 		select jsonb_build_object(
 			'results', coalesce((select jsonb_agg(to_jsonb(r) order by r.id::text) from recorded r), '[]'::jsonb),
-			'retractions', (select count(*) from check_result_retractions x where x.result_id::text in (select id::text from recorded)),
-			'supersessions', (select count(*) from check_result_supersessions s
-				where s.later_result_id::text in (select id::text from recorded) or s.earlier_result_id::text in (select id::text from recorded))
-		)::text`, rig.Issue).Scan(&rows); err != nil {
+			'retractions', coalesce((select jsonb_agg(to_jsonb(x) order by x.result_id::text) from check_result_retractions x
+				where x.result_id::text in (select id::text from recorded)), '[]'::jsonb),
+			'supersessions', coalesce((select jsonb_agg(to_jsonb(s) order by s.later_result_id::text) from check_result_supersessions s
+				where s.later_result_id::text in (select id::text from recorded) or s.earlier_result_id::text in (select id::text from recorded)), '[]'::jsonb)
+		)::text, (select count(*) from recorded where verdict = 'fail')`, rig.Issue).Scan(&rows, &failed); err != nil {
 		t.Fatalf("read the check results of %s: %v", rig.Issue, err)
 	}
-	return rows
+	return rows, failed
 }
 
 // A person can close an issue whose check never passed: with a reason the close is a cancellation.
@@ -307,7 +310,10 @@ func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) 
 				t.Fatalf("the refused reasoned closes left %s %s with %d close records, want it open with %d", rig.Issue, rig.Status(t), rig.CloseRecords(t), records)
 			}
 
-			results := closeCheckResultRows(t, rig)
+			results, failed := closeCheckResultRows(t, rig)
+			if failed == 0 {
+				t.Fatalf("before the reasoned close %s holds no failed check result: %s", rig.Issue, results)
+			}
 			request, expected := uuid.NewString(), rig.Revision(t)
 			record := testserver.WantClosed(t, rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": expected, "reason": reason}),
 				core.CloseOutcomeClosedForTest)
@@ -328,7 +334,7 @@ func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) 
 				state.Request == nil || state.Request.Reason != reason {
 				t.Fatalf("the close state is %+v, want the cancellation, its request %s and its close record with reason %q", state, request, reason)
 			}
-			if after := closeCheckResultRows(t, rig); after != results {
+			if after, _ := closeCheckResultRows(t, rig); after != results {
 				t.Fatalf("the reasoned close changed the check results of %s:\nbefore %s\nafter  %s", rig.Issue, results, after)
 			}
 		})
@@ -362,6 +368,40 @@ func TestAPersonsReasonedCloseIsRefusedWhileADirectChildIsOpen(t *testing.T) {
 			}), apicode.CloseChildOpen, child.Key)
 			if status, closed := rig.Status(t), rig.Events(t, "issue.closed"); status == "done" || closed != 0 {
 				t.Fatalf("after the refused close %s is %s with %d issue.closed events, want it open and none", rig.Issue, status, closed)
+			}
+		})
+	}
+}
+
+// A person's reason does not make a close that nothing blocks a cancellation: the issue closes
+// verified, as it does without a reason, and the issue.closed holds no reason.
+func TestAPersonsReasonedCloseThatNothingBlocksClosesVerified(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		token         bool
+	}{
+		{name: "the signed-in person", project: "VCRM"},
+		{name: "a personal token", project: "VCRN", token: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			rig.ProtectedMerge(t, 70)
+			caller := testserver.TourPerson("alice")
+			if tc.token {
+				caller = testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			request := uuid.NewString()
+			testserver.WantClosed(t, rig.CloseWith(t, caller, map[string]any{
+				"request_id": request, "expected_revision": rig.Revision(t), "reason": "The work is finished.",
+			}), core.CloseOutcomeClosedForTest)
+			if status := rig.Status(t); status != "done" {
+				t.Fatalf("after the reasoned close %s is %s, want done", rig.Issue, status)
+			}
+			mark := rig.ClosedMark(t)
+			if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request || mark.Reason != "" {
+				t.Fatalf("the issue.closed marks %+v, want verified under request %s with no reason", mark, request)
 			}
 		})
 	}
