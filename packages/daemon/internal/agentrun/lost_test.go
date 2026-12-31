@@ -22,7 +22,6 @@ const (
 	advice  = "\n\nLook at what each job did before you start it again."
 	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
 	goOn    = " Then go on with your work where it stopped."
-	rest    = "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs. After that, do only what a message that came after the stop asks for."
 	livesOn = "while the launcher and its adapter live on"
 	promise = "Your background job One ended. Its result is still to come."
 )
@@ -127,17 +126,17 @@ func TestASecondDeathInTheTurnThatReadsOfTheFirstDoesNotTellItAgain(t *testing.T
 	})
 }
 
-// After a stop the agent hears of its jobs, and is not asked to go on with what was stopped. A message after the stop is
-// new work, which goes on.
-func TestADeathAfterAStopNamesTheJobsAndLeavesTheWorkStopped(t *testing.T) {
+// After a stop nothing starts by itself. The next turn that begins for another reason brings the word about the jobs: that of
+// the next message, or the new try of the turn that was at work in the death.
+func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		ends, again bool
-		want        string
+		next        string
 	}{
-		"the stopped turn had ended":              {ends: true, want: anew + rest},
-		"the stopped turn was still open":         {want: anew + rest},
-		"a turn after the stop was still at work": {ends: true, again: true, want: anew + goOn},
+		"the stopped turn had ended":              {ends: true, next: "\nGo on."},
+		"the stopped turn was still open":         {next: "\nGo on."},
+		"a turn after the stop was still at work": {ends: true, again: true, next: "was interrupted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -160,13 +159,46 @@ func TestADeathAfterAStopNamesTheJobsAndLeavesTheWorkStopped(t *testing.T) {
 					pass(time.Second)
 				}
 				r.agent.Play = nil
+				before := len(r.prompts())
 				r.dies()
 				pass(time.Hour)
-				wantShown(t, r, began+ran+"\n- job One"+advice+test.want, 1)
+				if !test.again {
+					if got := r.prompts()[before:]; len(got) != 0 {
+						t.Fatalf("a person stopped the work, and after its restart the launcher sent %q", got)
+					}
+					wantHeld(t, r, "job:One")
+					r.turn("m-9", "Go on.").next()
+					pass(time.Hour)
+				}
+				got := r.prompts()[before:]
+				if len(got) != 1 || !strings.HasPrefix(got[0], began+ran+"\n- job One"+advice+anew+"\n") || !strings.Contains(got[0], test.next) {
+					t.Fatalf("after the death the prompts are %q, want one with the word about the job before %q", got, test.next)
+				}
 				wantHeld(t, r)
 			})
 		})
 	}
+}
+
+// A cancel by the controller is no wish of a person that the agent waits.
+func TestADeathAfterACancelNamesTheJobsAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.starts("One")
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		byTheController(r, r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn)
+		pass(time.Second)
+		r.agent.Play = nil
+		r.dies()
+		pass(time.Hour)
+		wantTexts(t, r, "Start them.", "Do it.", began+ran+"\n- job One"+advice+anew)
+		wantHeld(t, r)
+	})
 }
 
 func TestTheNextDeathDoesNotNameTheJobsOfTheLastOne(t *testing.T) {
@@ -343,9 +375,11 @@ func TestAResultThatOnlyTheProgramHadIsToldAsLostAfterADeath(t *testing.T) {
 						r.turn("m-2", "Go on.").next()
 					}
 					pass(time.Hour)
+					r.turn("m-9", "Go on.").next()
+					pass(time.Hour)
 					got := r.prompts()
-					if last := got[len(got)-1]; last != began+done+"\n- job One"+afterDeath(name) {
-						t.Fatalf("the last prompt is %q, want that the result may be lost", last)
+					if said := strings.Count(strings.Join(got, "\n"), began+done+"\n- job One"+advice); said != 1 {
+						t.Fatalf("the prompts say %d times that the result may be lost: %q", said, got)
 					}
 					if said := len(got) - len(slices.DeleteFunc(slices.Clone(got), func(prompt string) bool { return prompt == promise })); idle && said != 1 || !idle && said != 0 {
 						t.Errorf("the prompts %q promise the result %d times", got, said)

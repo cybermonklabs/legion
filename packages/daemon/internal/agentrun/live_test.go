@@ -176,16 +176,14 @@ func (r *liveRun) subagentLeavesACommand(t *testing.T, program liveProgram, ask 
 // after the stop, and no client sees a word of that.
 func (r *liveRun) stopTakesWhatCameIn(t *testing.T) {
 	eventually(t, 2*time.Minute, "the turn of the case before did not end", func() bool { return r.daemon.last().Turn == "" })
-	v, before, file := r.join(t), len(r.daemon.ends()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	turn := r.liveTurn(t, "Call no tool. Write all the numbers from 1 to 300, each spelled out in English words on a line of its own.")
-	var got legionacp.SteeringResult
-	if err := json.Unmarshal(v.asks(legionacp.MethodSteering, "into the turn", []acp.ContentBlock{acp.TextBlock("Run now exactly the shell command `touch " + file + "`.")})(), &got); err != nil || got.Outcome != legionacp.OutcomeInjected {
-		t.Fatalf("the message did not go into the turn: %+v, %v", got, err)
+	file := filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
+	before, tries := 0, 0
+	for ; !r.stopsBeforeTheFirstWord(t, file, &before); tries++ {
+		if tries == 9 {
+			t.Fatal("the model wrote before the stop each time")
+		}
 	}
-	answer := send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
-	if words := v.saw("agent_message_chunk") + v.saw("agent_thought_chunk"); words > 0 {
-		t.Fatalf("the model wrote before the stop, which got the answer %+v", answer)
-	}
+	t.Logf("the model wrote before the stop %d times, and then did not", tries)
 	time.Sleep(20 * time.Second)
 	r.liveTurn(t, "Call no tool. Say the word FINCH only.")
 	eventually(t, time.Minute, "the turn after the stop did not end", func() bool { return len(r.daemon.ends()) >= before+2 })
@@ -197,6 +195,21 @@ func (r *liveRun) stopTakesWhatCameIn(t *testing.T) {
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the agent carried out the message that the stop took: %v", err)
 	}
+}
+
+// stopsBeforeTheFirstWord sends a message, a second one into its turn, and the stop. It says whether that was all before
+// the first word. In before it puts how many turns had ended until then.
+func (r *liveRun) stopsBeforeTheFirstWord(t *testing.T, file string, before *int) bool {
+	eventually(t, 2*time.Minute, "the turn before did not end", func() bool { return r.daemon.last().Turn == "" })
+	v := r.join(t)
+	*before = len(r.daemon.ends())
+	turn := r.liveTurn(t, "Call no tool. Write all the numbers from 1 to 300, each spelled out in English words on a line of its own.")
+	var got legionacp.SteeringResult
+	if err := json.Unmarshal(v.asks(legionacp.MethodSteering, uuid.NewString(), []acp.ContentBlock{acp.TextBlock("Run now exactly the shell command `touch " + file + "`.")})(), &got); err != nil || got.Outcome != legionacp.OutcomeInjected {
+		t.Fatalf("the message did not go into the turn: %+v, %v", got, err)
+	}
+	send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
+	return v.saw("agent_message_chunk")+v.saw("agent_thought_chunk") == 0
 }
 
 func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob, named ...string) {
@@ -219,8 +232,13 @@ func (r *liveRun) diesAfterAStop(t *testing.T, program liveProgram, command live
 	send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
 	eventually(t, time.Minute, "the stopped turn did not end", func() bool { return len(r.daemon.ends()) > before })
 	r.dies(t)
-	r.tellsOfTheDeath(t, program, before+2, "Your work had been stopped on purpose.", "These background jobs of yours still ran then.")
-	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) || runs(held) {
+	time.Sleep(20 * time.Second)
+	if turn := r.daemon.last().Turn; len(r.daemon.ends()) != before+1 || turn != "" {
+		t.Errorf("a person stopped the work, and after the restart %d turns ended, and the turn %q runs", len(r.daemon.ends())-before-1, turn)
+	}
+	r.liveTurn(t, "Say what became of your background job, in one sentence.")
+	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours still ran then.")
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the agent went on with the stopped work: %v", err)
 	}
 }

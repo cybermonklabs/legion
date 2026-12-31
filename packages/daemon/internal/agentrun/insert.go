@@ -34,12 +34,15 @@ import (
 // turn that points to it.
 //
 // A program that dies takes with it the jobs that ran and the results that only it had, and a launcher that
-// dies also the results that it held, except one that waits for the next turn after a person's stop. One item
-// then names all these jobs. Those that a person's stop ended keep their own.
+// dies also the results that it held, except one that waits for the next turn after a person's stop. One item then names all
+// these jobs. Those that a person's stop ended keep their own. The item of the lost jobs goes before the next prompt,
+// whatever that is for. It starts a turn only when nothing else is due, and none after a person's stop.
 type item struct {
 	id     string
 	jobs   []journal.Held
 	blocks []acp.ContentBlock
+	// alone stands in the place of blocks when lost jobs start a turn.
+	alone  []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
 	// told is set when the model has the text of the item.
@@ -77,10 +80,7 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	// A turn that was open at the death is the last one, and recover has not ended it yet.
-	open, found := r.journal.OpenTurn()
-	stopped := open.Stopped || open.Settled || !found && r.personStopped()
-	return append(items, lostItem(lost, r.hasTask(), stopped)...)
+	return append(items, lostItem(lost, r.hasTask())...)
 }
 
 // cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
@@ -94,9 +94,8 @@ func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 }
 
 // lostItem gives one item for all these jobs, whose results are gone. A command can outlive the program that
-// started it. An agent whose launcher started again has no launch until it asks for its task again. After a stop the agent
-// hears of its jobs too, and must not take that for a request to go on.
-func lostItem(jobs []journal.Held, taskAgain, stopped bool) []*item {
+// started it. An agent whose launcher started again has no launch until it asks for its task again.
+func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -116,17 +115,18 @@ func lostItem(jobs []journal.Held, taskAgain, stopped bool) []*item {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
 	text += "\n\nLook at what each job did before you start it again."
-	switch {
-	case taskAgain && !stopped:
-		text += goOn(true)
-	case taskAgain:
-		text += anew
+	alone := text
+	if taskAgain {
+		text, alone = text+anew, text+goOn(true)
 	}
-	if stopped {
-		text += "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs. After that, do only what a message that came after the stop asks for."
-	}
-	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
+	return []*item{{
+		id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs,
+		blocks: []acp.ContentBlock{acp.TextBlock(text)}, alone: []acp.ContentBlock{acp.TextBlock(alone)},
+	}}
 }
+
+// lost says whether the item names the jobs that a death took.
+func (it *item) lost() bool { return it.alone != nil }
 
 func (r *runner) hold(jobs ...journal.Held) bool {
 	err := r.failure(r.journal.Hold(jobs...))
@@ -208,7 +208,7 @@ func (r *runner) lose(items []*item) {
 		lost = append(lost, it.jobs...)
 		r.forget(it)
 	}
-	r.items = append(r.items, lostItem(lost, false, r.personStopped())...)
+	r.items = append(r.items, lostItem(lost, false)...)
 }
 
 // personStopped says whether a person stopped the turn that runs, or else the last one.
@@ -220,9 +220,9 @@ func (r *runner) personStopped() bool {
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-// before gives the text of the quiet items, and of the results that waited after a person's stop, that goes
-// before the prompt of this turn. A program reads a command, such as /compact, only at the start of a prompt,
-// so none goes before one. The journal has it that a note goes before this prompt, or none does. The runner holds r.mu.
+// before gives the text of the quiet items, of the lost jobs, and of the results that waited after a person's stop, that
+// goes before the prompt of this turn. A program reads a command, such as /compact, only at the start of a prompt, so none
+// goes before one. The journal has it that a note goes before this prompt, or none does. The runner holds r.mu.
 func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
@@ -231,10 +231,10 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	var lines []string
 	for _, it := range r.items {
 		switch {
-		case it.sought:
-		case it.quiet:
+		case it.sought, !it.quiet && r.journal.Message(it.id).State != journal.MessageUnknown:
+		case it.quiet, it.lost():
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
-		case r.rests() && it.result() != "" && r.journal.Message(it.id).State == journal.MessageUnknown:
+		case r.rests() && it.result() != "":
 			items, lines = append(items, it), append(lines, UnreadNote+it.result())
 		}
 	}
@@ -251,9 +251,6 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	}
 	return note
 }
-
-// lost says whether the item names the jobs that a death took (lostItem).
-func (it *item) lost() bool { return it.id != it.jobs[0].ID }
 
 // result gives the text of a result that the launcher holds, and nothing for each other item.
 func (it *item) result() string {
@@ -310,7 +307,7 @@ func (r *runner) nextItem() func() {
 		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
-		case r.starts(it):
+		case r.starts():
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
@@ -320,11 +317,10 @@ func (r *runner) nextItem() func() {
 	return nil
 }
 
-// starts says whether the runner may start a turn for an item now. After a person's stop the agent hears at once only of
-// the jobs that a death took.
-func (r *runner) starts(it *item) bool {
+// starts says whether the runner may start a turn for an item now.
+func (r *runner) starts() bool {
 	retry, _ := r.journal.Retry()
-	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && (it.lost() || !r.rests())
+	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && !r.rests()
 }
 
 // rests says whether a person stopped the last turn that ended. The agent then waits for a turn that begins for
@@ -353,12 +349,15 @@ func (r *runner) startFor(it *item) {
 		blocks = it.untold()
 	}
 	r.mu.Lock()
+	if it.lost() && !r.personStopped() { // What the controller cancelled does not go on.
+		blocks = it.alone
+	}
 	var err error
 	switch {
 	case len(blocks) == 0:
 		r.went(it)
 	case it.told:
-	case r.starts(it):
+	case r.starts():
 		it.blocks = blocks
 		err = r.begin(journal.KindWork, it.id, blocks)
 	}
@@ -435,7 +434,7 @@ func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 func (r *runner) pointTo(it *item, steps int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.starts(it) || r.steps != steps {
+	if !r.starts() || r.steps != steps {
 		return false
 	}
 	blocks := unreadPrompt()

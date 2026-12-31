@@ -238,8 +238,8 @@ func codexStops(t *testing.T) map[string][]recorded {
 	return all
 }
 
-// The launcher dies after any of the recorded lines between the stop and the next message. It names the jobs that ran, or
-// whose results it does not have, and starts nothing of what was stopped.
+// The launcher dies after any of the recorded lines between the stop and the next message. It starts nothing. The next message
+// brings the word about the jobs that ran, or whose results it does not have.
 func TestWhatAStopEndsStaysEndedAfterADeathOnCodex(t *testing.T) {
 	t.Parallel()
 	for name, lines := range codexStops(t) {
@@ -253,7 +253,9 @@ func TestWhatAStopEndsStaysEndedAfterADeathOnCodex(t *testing.T) {
 					sent := len(r.prompts())
 					r.dies()
 					pass(time.Hour)
-					r.wantOnlyJobsNamed(sent)
+					if got := r.prompts()[sent:]; len(got) != 0 {
+						t.Fatalf("after its restart the launcher sent %q", got)
+					}
 					r.worksOn()
 				})
 			})
