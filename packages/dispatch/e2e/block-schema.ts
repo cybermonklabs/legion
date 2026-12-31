@@ -155,10 +155,12 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
   );
 }
 
-async function setCreateStaged(on: boolean): Promise<void> {
+async function setCreateStaged(on: boolean, imageLinksOnly = false): Promise<void> {
   for (const process of harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const)) {
     const path = "/api/v1/artifacts/_test/create-staged";
-    const { body, status } = await processHook(process, "PUT", path, { body: { on } });
+    const { body, status } = await processHook(process, "PUT", path, {
+      body: { image_links_only: imageLinksOnly, on },
+    });
     if (status !== 204) {
       throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
     }
@@ -172,6 +174,10 @@ export async function whileStagedElementsAreCreated<T>(act: () => Promise<T>): P
   } finally {
     await setCreateStaged(false);
   }
+}
+
+export async function createImageLinks(on: boolean): Promise<void> {
+  await setCreateStaged(on, true);
 }
 
 export async function stageType(): Promise<void> {

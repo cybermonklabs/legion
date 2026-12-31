@@ -13,6 +13,7 @@ E2E_READS = {
         "//packages/envoy/scripts:lib/pg-url.sh",
     ],
     "e2e/chromium-network.ts": ["e2e/chromium-netlink.c"],
+    "e2e/csp.e2e.ts": ["e2e/fixtures/file-kinds/clip.webm"],
     "e2e/disk-stall.ts": ["e2e/fsync-stall.c"],
     "e2e/document-issue-queries.e2e.ts": [
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
