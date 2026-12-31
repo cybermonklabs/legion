@@ -589,6 +589,7 @@ export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
 export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
 export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
+export const CARRY_BY_IMPLEMENTER = "CARRY_BY_IMPLEMENTER";
 
 /** Maximum Unicode characters in the one-line reason for carrying a pass. */
 export const RESULT_CARRY_REASON_MAX = 300;
