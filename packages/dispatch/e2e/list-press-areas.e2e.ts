@@ -14,8 +14,10 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";
-import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
+import { expectView, viewRow } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses } from "./press-areas";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -295,6 +297,84 @@ for (const width of WIDTHS) {
         1,
         "the page's Details"
       );
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+const CHOICE_HEIGHTS = [
+  [1440, 28],
+  [1280, 28],
+  [800, 28],
+  [390, 36],
+] as const;
+
+async function expectOneLineOf(chips: Locator, height: number, where: string): Promise<void> {
+  const boxes = await chips.evaluateAll((all) =>
+    all.map((chip) => {
+      const { height, top } = chip.getBoundingClientRect();
+      return { height: Math.round(height), top: Math.round(top) };
+    })
+  );
+  expect(new Set(boxes.map(({ top }) => top)).size, `the lines of ${where}`).toBe(1);
+  expect(
+    boxes.map((box) => box.height),
+    `the heights of ${where}`
+  ).toEqual(boxes.map(() => height));
+}
+
+for (const [width, height] of CHOICE_HEIGHTS) {
+  // SLOW(>=2s): a sign-in on a touch screen, and the conversation and the spec of an issue.
+  test(`by touch at ${width} px, the views of a conversation are ${height} px high, and each of them and each tab above takes its own 44 px press`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({
+      project: "CORE",
+      spec: "The log keeps each write.",
+      title: "It has a conversation",
+    });
+    await byTouch(browser, width, async (page) => {
+      const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
+      const views = page.getByRole("group", { exact: true, name: "View" }).getByRole("button");
+      for (const [view, address] of [
+        ["All", "conversation"],
+        ["Spec", "spec"],
+      ] as const) {
+        await page.goto(`/issues/${key}/${address}`);
+        await expectView(page, view);
+        const where = `${view} at ${width} px`;
+        const tools = viewRow(page).getByRole("button", { name: "Copy link to block" });
+        await expect(tools, `the document's tools with ${where}`).toHaveCount(
+          view === "Spec" ? 1 : 0
+        );
+        await expectOneLineOf(views, height, `the views, ${where}`);
+        await expectClear(views, 5, `the views, ${where}`);
+        await expectClear(tabs, await tabs.count(), `the tabs, ${where}`);
+      }
+    });
+  });
+
+  // SLOW(>=2s): a sign-in on a touch screen and a load of the issue page's threads.
+  test(`by touch at ${width} px, the choices above the threads are ${height} px high and each takes a 44 px press`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "It has threads" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await page.goto(threadsPath(key));
+      await expect(issuePage(page)).toHaveCount(1);
+      const choices = threadsView(page).locator(SELECTORS.choices).getByRole("button");
+      await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText("All");
+      await expectOneLineOf(choices, height, `the choices at ${width} px`);
+      await expectClear(choices, 4, `the choices at ${width} px`);
     } finally {
       await context.close();
     }
