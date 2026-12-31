@@ -222,16 +222,16 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 func (s *roleSend) origin() string { return s.vouched.firstPublishedOn(s.item.Topic) }
 
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
-	retention := bus.ForwardKeep(s.origin(), s.retention)
+	cfg, retention := s.d.delivery.keepsWhereServed(s.role), bus.ForwardKeep(s.origin(), s.retention)
 	if s.vouched == nil {
 		retention.Keyed = true
-		return keepForNextHolder(*s.d.delivery, s.role, s.item, retention)
+		return keepForNextHolder(cfg, s.role, s.item, retention)
 	}
-	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
+	if err := keepsNothing(cfg, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
 	identity := bus.KeptCopyIdentity{Key: s.item.DedupeKey, Role: s.role, Attempt: s.vouched.attempt}
-	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, identity, retention)
+	return keepRoleMessageUnder(cfg, s.role, s.item, identity, retention)
 }
 
 func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {

@@ -136,7 +136,7 @@ func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 func groupOf(record roles.Group) roleservice.Group {
 	return roleservice.Group{
 		Side: sides[record.Side], From: sides[record.From],
-		StartedAt: record.StartedAt, LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt,
+		StartedAt: record.StartedAt, LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt, Number: record.Number,
 	}
 }
 
