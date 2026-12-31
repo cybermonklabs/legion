@@ -12,9 +12,7 @@ import (
 
 func LaterBuildComments(t *testing.T, database *store.Store) {
 	t.Helper()
-	SeedExec(t, database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-	SeedExec(t, database, "the later build's broadcast link", `alter table comments add column broadcast_id uuid`)
-	SeedExec(t, database, "the later build's index of it", `create index comments_broadcast_position on comments (broadcast_id) where broadcast_id is not null`)
+	SeedExec(t, database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 }
 
 func SeedRelease1Comment(t *testing.T, database *store.Store, issue, broadcast *string) string {
