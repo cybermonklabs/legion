@@ -80,10 +80,14 @@ export interface NewRun {
 
 export type RunEvent =
   | {
+      readonly count: number | undefined;
+      readonly failed: string | undefined;
       readonly kind: "call";
       readonly label: string;
+      readonly noun: string | undefined;
       readonly pair: string | undefined;
       readonly running: boolean;
+      readonly sort: string | undefined;
     }
   | { readonly kind: "reply"; readonly text: string; readonly beforePlan: boolean }
   | { readonly kind: "text"; readonly text: string }
@@ -255,13 +259,21 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
     return undefined;
   }
   switch (event.name) {
-    case "call":
+    case "call": {
+      const count =
+        typeof data === "object" && data !== null ? Reflect.get(data, "count") : undefined;
       return {
+        count:
+          typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : undefined,
+        failed: textOf(data, "failed") || undefined,
         kind: "call",
         label: textOf(data, "label"),
+        noun: textOf(data, "noun") || undefined,
         pair: pairOf(data),
         running: textOf(data, "state") === "running",
+        sort: textOf(data, "kind") || undefined,
       };
+    }
     case "reply":
       return {
         beforePlan: textOf(data, "then") === REPLY_BEFORE_PLAN,
