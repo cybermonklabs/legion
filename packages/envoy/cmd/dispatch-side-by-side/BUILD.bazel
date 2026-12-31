@@ -78,7 +78,10 @@ go_test(
     ],
     embed = [":dispatch-side-by-side_lib"],
     services = ["postgres"],
-    tools = ["postgresql"],  # keep
+    tools = [
+        "go",
+        "postgresql",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/auth",

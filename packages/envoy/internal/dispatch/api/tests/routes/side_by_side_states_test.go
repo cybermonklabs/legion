@@ -122,7 +122,7 @@ func (w *callerWorld) stopQueuedRuns(t *testing.T) {
 	}
 	for _, run := range w.strings(t, `select id::text from going_runs where author_login = 'alice' and state = 'queued' order by created_at, id`) {
 		stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-			testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+			testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourPerson("alice")}, "")
 		if stopped.Code != http.StatusOK {
 			t.Fatalf("stop the queued run %s: %d %s", run, stopped.Code, apitest.CutBody(stopped.Body.String()))
 		}

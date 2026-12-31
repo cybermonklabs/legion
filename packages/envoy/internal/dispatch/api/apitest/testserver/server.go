@@ -131,7 +131,7 @@ func RunTests(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	return apitest.GuardedCode(ran, guards, apitest.SideBySide())
+	return apitest.GuardedCode(ran, guards, apitest.InSideBySideRun())
 }
 
 func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {

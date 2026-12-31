@@ -70,6 +70,34 @@ func TestTwoCheckoutsBuildOneServerWhereTheFilesItIsCompiledFromAreTheSame(t *te
 	}
 }
 
+// The server is its API and every module that is mounted beside it, so a change to a module that the API
+// never imports makes another server, and a change to a command does not.
+func TestAModuleTheServerMountsIsPartOfItsCode(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	server := filepath.Join(envoyDir(root), "internal", "dispatch")
+	writeFile(t, envoyDir(root), "go.mod", "module example\n\ngo 1.24\n")
+	writeFile(t, filepath.Join(server, "api"), "api.go", "package api\n")
+	writeFile(t, filepath.Join(server, "app"), "app.go", "package app\n\nimport (\n\t_ \"example/internal/dispatch/api\"\n\t_ \"example/internal/dispatch/holds\"\n)\n")
+	code := func(module, command string) string {
+		t.Helper()
+		writeFile(t, filepath.Join(server, "holds"), "holds.go", "package holds\n"+module)
+		writeFile(t, filepath.Join(envoyDir(root), "cmd", "tool"), "main.go", "package main\n\nfunc main() {}\n"+command)
+		sum, err := serverCode(t.Context(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	base := code("", "")
+	if code("", "\nconst moved = 1\n") != base {
+		t.Error("a change to a command that is no part of the server makes another server")
+	}
+	if code("\nconst Moved = 1\n", "") == base {
+		t.Error("a change to a module that the server mounts leaves the same server")
+	}
+}
+
 // A run of one server against itself finds no difference whatever the head changed, so its report and its
 // last line say so, before the count that would else read as a judgement of the change.
 func TestARunOfTheSameCodeOnBothSidesSaysSoFirst(t *testing.T) {
