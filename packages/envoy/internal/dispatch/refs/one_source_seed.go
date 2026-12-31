@@ -276,7 +276,7 @@ type OneSourceSeedBatch struct {
 	Held time.Duration
 }
 
-// SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
+// SeedOneSourceBatch runs one batch of the one source seed in a transaction that begin opens and commits
 // it: it takes the cursor of the first kind not yet seeded, reads up to limit sources of that kind past the cursor's key in primary key
 // order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
 // indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
@@ -309,12 +309,12 @@ type OneSourceSeedBatch struct {
 // relay owes each text the release before indexes and settles, and this
 // build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
 // indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
-func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
+func SeedOneSourceBatch(ctx context.Context, begin func(context.Context) (pgx.Tx, error), limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
 	if limit < 1 {
 		limit = 1
 	}
 	began := clk.Now()
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("begin a one source seed batch: %w", err)
 	}
