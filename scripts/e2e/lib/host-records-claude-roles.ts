@@ -242,7 +242,9 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     const startsAgain = async (): Promise<Json> => {
       await beside.kill();
       await beside.start(true, rig.plugin, false);
-      await Bun.sleep(SHOWN_MS * 2);
+      // The listener sends a copy again a minute after a process took it and gave no answer.
+      await soon(async () => Object.values(await now()).every(({ beside: rows }) => rows > 0), MOVES_MS);
+      await Bun.sleep(6_000);
       return now();
     };
     const onceItStartedAgain = await startsAgain();
@@ -250,7 +252,13 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     await host.kill();
     const onceTheFirstIsClosed = await startsAgain();
     await beside.capture("alone");
-    const later = { onceItStartedAgain, onceTheFirstIsClosed, answers: sent.map((each) => copiesOf(each).flatMap((copy) => relay.answers(copy)).length) };
+    const later = {
+      onceItStartedAgain,
+      onceTheFirstIsClosed,
+      answers: sent.map((each) =>
+        copiesOf(each).map((copy) => ({ afterMs: copy.at - clearedAt, said: relay.answers(copy).map(({ data }) => String(data).slice(0, 60)) }))
+      ),
+    };
     record(join(dir, "role-post-not-shown.jsonl"), { at: Date.now(), ...later });
     assert.fail(`A post to the role does not show once in the terminal whose session has it: ${JSON.stringify(later)} ${said}`);
   } finally {
