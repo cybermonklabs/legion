@@ -1606,7 +1606,11 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 			buffered = frames[1]
 		}
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-		resume := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+		planted := fake.NewTimer(relayReceiptWait + relayPauseFirst)
+		time.AfterFunc(300*time.Millisecond, func() { planted.Stop() })
+		expireReceiptWait(t, fake)
+		resume := fake.Now().Add(relayPauseFirst)
+		fake.AwaitArmedAt(t, "the relay to retire the Send on pause", resume)
 		if i < len(replies)-1 {
 			fake.Set(resume)
 			probe := standIn.receive(t, 1)[0]
