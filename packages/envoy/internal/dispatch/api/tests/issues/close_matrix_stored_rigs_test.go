@@ -580,7 +580,51 @@ func closeRefusedUnstoredCases() []closeCase {
 			build: closeRefusedUnstoredRig("branch", closeWriteKeepsNone, false)},
 		{name: "merge_store_fails_and_a_branch_turns", want: map[closePath]closeWant{closeByPatch: refused.confirmedIn(2)},
 			build: closeRefusedUnstoredRig("merge", closeWriteFails, true)},
+		{name: "another_request_stores_the_branch_answer", want: map[closePath]closeWant{
+			closeByPatch: closeTaken.confirmedIn(2), closeByStatusChange: closeTaken, closeByState: closeTaken,
+		}, build: closeRefusedBranchStoredByAnotherRig},
 	}
+}
+
+func closeRefusedBranchStoredByAnotherRig(t *testing.T, _ closePath) closeRig {
+	const (
+		head       = "7b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+		merge      = "7b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+		earlier    = "7b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
+		otherHead  = "7b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b"
+		otherMerge = "7b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+		deployed   = "7b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b"
+	)
+	var other string
+	var merged atomic.Bool
+	rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true}, closeBehind(), closeCommitList,
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+			pulls := []any{}
+			if merged.Load() && r.PathValue("sha") == earlier {
+				pulls = append(pulls, apitest.AfterMergePull(other, 91, otherHead, "legion/x", "main", otherMerge, "2026-11-21T12:00:00Z"))
+			}
+			if err := json.NewEncoder(w).Encode(pulls); err != nil {
+				t.Error(err)
+			}
+		}})
+	rig.open(t, "Another request stores the branch answer that a refused close could not",
+		apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k9", apitest.CiCheckOrdinary+` when="after_merge"`))
+	other = apitest.CreateOutcomeIssue(t, rig.handler, "CLOSE", "Another issue owns the pull request that storage does not take")
+	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 12, head, rig.issue, "main", merge)
+	apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", merge, true)
+	closeHolds(t, rig.database, apitest.CloseCheckRepo, deployed, merge, true)
+	closeCheckRefuseWrites(t, rig.database, "pull_request_heads", "new.number = 91")
+	closeCheckRefuseWrites(t, rig.database, "branch_commits", "new.sha = '"+deployed+"' and not new.on_branch")
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", earlier)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", head)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k9", "pass", deployed)
+	merged.Store(true)
+	testserver.ForgetCommitPullReads(t, rig.served)
+	closeUnstoredPredicate(t, rig.database, apitest.CloseCheckRepo, earlier, rig.issue)
+	rig.atFirstConfirmation(func() {
+		apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", deployed, true)
+	})
+	return rig
 }
 
 func closeRefusedUnstoredRig(fact, effect string, branchTurns bool) func(t *testing.T, path closePath) closeRig {
