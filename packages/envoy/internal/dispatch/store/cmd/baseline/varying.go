@@ -399,7 +399,7 @@ func carried(statement *pg_query.Node, roles []string) bool {
 	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateTableAsStmt, *pg_query.Node_AlterTableStmt, *pg_query.Node_IndexStmt,
 		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
 		*pg_query.Node_CreateTrigStmt, *pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt,
-		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
+		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_TruncateStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
 		*pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
 		return true
 	case *pg_query.Node_RenameStmt:

@@ -163,11 +163,16 @@ export function layoutRuns(
   return laid;
 }
 
+type RowPart = "others" | "result";
+
 class ToolRunStore {
   private focus: FocusMark | undefined;
   private layout: ReadonlyMap<string, MessageRuns>;
   private opened: ReadonlySet<string> = new Set();
-  private rows: ReadonlyMap<string, boolean> = new Map();
+  private rows: Readonly<Record<RowPart, ReadonlyMap<string, boolean>>> = {
+    others: new Map(),
+    result: new Map(),
+  };
   private readonly listeners = new Set<() => void>();
 
   constructor(layout: ReadonlyMap<string, MessageRuns>) {
@@ -189,8 +194,8 @@ class ToolRunStore {
     return this.opened.has(id);
   }
 
-  rowOpen(id: string): boolean | undefined {
-    return this.rows.get(id);
+  rowOpen(id: string, part: RowPart): boolean | undefined {
+    return this.rows[part].get(id);
   }
 
   setLayout(next: Map<string, MessageRuns>): void {
@@ -210,9 +215,12 @@ class ToolRunStore {
     this.emit();
   }
 
-  setRowOpen(id: string, open: boolean): void {
-    this.rows = new Map(this.rows).set(id, open);
-    if (!this.folds(id)) this.opened = changed(this.opened, [id], open);
+  setRowOpen(id: string, part: RowPart, open: boolean): void {
+    this.rows = { ...this.rows, [part]: new Map(this.rows[part]).set(id, open) };
+    if (!this.folds(id)) {
+      const anyOpen = this.rows.others.get(id) === true || this.rows.result.get(id) === true;
+      this.opened = changed(this.opened, [id], anyOpen);
+    }
     this.emit();
   }
 
@@ -283,12 +291,15 @@ export function useRunOpen(ids: readonly string[]): boolean {
 }
 
 export function useToolRowOpen(
-  id: string
+  id: string,
+  part: RowPart = "result"
 ): readonly [boolean | undefined, (open: boolean) => void] {
   const store = useContext(RunsContext);
   const [local, setLocal] = useState<boolean>();
-  const shared = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.rowOpen(id));
-  return store === null ? [local, setLocal] : [shared, (open) => store.setRowOpen(id, open)];
+  const shared = useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
+    store?.rowOpen(id, part)
+  );
+  return store === null ? [local, setLocal] : [shared, (open) => store.setRowOpen(id, part, open)];
 }
 
 export function useRowFocus(id: string): RefObject<HTMLDivElement | null> {
