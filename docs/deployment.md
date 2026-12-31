@@ -1974,6 +1974,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
+  One opened from a pull request gets only its owner's acceptance, which merges that pull request.
   The owner of a `default` or `owner-alone` issue can change only the text of its work task:
   `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch

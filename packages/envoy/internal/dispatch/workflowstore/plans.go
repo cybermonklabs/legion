@@ -229,7 +229,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 				return "", nil, refusal(ErrPlanInput, "invalid plan experiment group %q", write.Group)
 			}
 			if write.Group == "owner-alone" && !ownerOnlyPlan(write.Tasks) {
-				return "", nil, refusal(ErrPlanInput, "the owner-alone plan requires implementation and acceptance by the architect")
+				return "", nil, refusal(ErrPlanInput, "the owner-alone plan requires implementation and acceptance by the architect, or for an issue opened from a pull request the architect's acceptance that merges it")
 			}
 			stated = append(stated, textAttribute(AttributePlanGroup, write.Group))
 		}
@@ -448,7 +448,14 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 }
 
 func ownerOnlyPlan(tasks []PlanTask) bool {
-	return len(tasks) == 2 &&
-		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "implementer" && task.Agent == "owner" }) &&
-		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "acceptance" && task.Agent == "owner" })
+	owners := func(role string) func(PlanTask) bool {
+		return func(task PlanTask) bool { return task.Role == role && task.Agent == "owner" }
+	}
+	switch len(tasks) {
+	case 1:
+		return owners("acceptance")(tasks[0]) && tasks[0].Merges != nil && *tasks[0].Merges && tasks[0].PullRequest != 0
+	case 2:
+		return slices.ContainsFunc(tasks, owners("implementer")) && slices.ContainsFunc(tasks, owners("acceptance"))
+	}
+	return false
 }
