@@ -80,8 +80,11 @@ func plantDirectComment(t *testing.T, f *testserver.SightFixture, parties ...str
 type eventReader struct {
 	name    string
 	marks   string
+	ownOnly bool
 	request func(path string) *http.Request
 }
+
+func (reader eventReader) gets(event plantedEvent) bool { return !event.direct || !reader.ownOnly }
 
 func personReader(t *testing.T, login string) eventReader {
 	return eventReader{name: login, marks: login, request: func(path string) *http.Request {
@@ -110,7 +113,7 @@ func tokenReaderOf(t *testing.T, f *testserver.SightFixture, person string, form
 	token := "an agent of " + person + " with a token of the form " + answer.ProjectScope + " on " + project
 	answer.Session, answer.Person, answer.Projects = uuid.NewString(), person, []string{project}
 	f.Rig.Broker.Says(token, answer)
-	return eventReader{name: token, request: func(path string) *http.Request {
+	return eventReader{name: token, ownOnly: answer.ProjectScope == ciphertoken.ProjectScopeNamed, request: func(path string) *http.Request {
 		return caller.Presenting(t, http.MethodGet, path, token, nil)
 	}}
 }
@@ -351,7 +354,9 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
-	apitest.SeedExec(t, f.Rig.Database, "tie the visible agent to a person of no hidden project", `insert into session_owners (session_id, login) values ($1, $2)`, seen, apitest.SightOutsider)
+	for session, person := range map[string]string{seen: apitest.SightOutsider, f.HiddenSession: apitest.SightControl} {
+		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
+	}
 	agent, placed := map[string]any{"kind": "session", "id": f.HiddenSession}, map[string]any{"kind": "session", "id": f.HiddenSession, "project": f.Hidden.Key}
 	cited := map[string]any{"references_changed": []map[string]any{{"kind": "issue", "id": f.Hidden.Issue}}}
 	refused := "session " + f.HiddenSession + " (" + title + ") does not advertise btw"
@@ -438,7 +443,8 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 // though its person is on the list, whether the token was issued for that person or for one project. A limited member does in the
 // lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
 // authors, whatever project they are of. An answer in a conversation with a visible agent repeats the message that it answers to who
-// may read that message alone. Controls: the member on the list and an agent of theirs with either token on the project get each event
+// may read that message alone; an agent whose token lacks its person's scope gets no such answer, since the visible agent acts for
+// another person. Controls: the member on the list and an agent of theirs with either token on the project get each event
 // whole, and so do the others once the project is public.
 func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
@@ -463,8 +469,8 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 			_, got := eventRows(t, f, path, reader)
 			for _, event := range planted {
 				row, held := got[event.id]
-				if held != lists(event.plantedEvent) {
-					t.Errorf("%s as %s lists %s: %t, want %t", path, reader.name, event.name, held, lists(event.plantedEvent))
+				if want := lists(event.plantedEvent) && reader.gets(event.plantedEvent); held != want {
+					t.Errorf("%s as %s lists %s: %t, want %t", path, reader.name, event.name, held, want)
 				}
 				if !held {
 					continue

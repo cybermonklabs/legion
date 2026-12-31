@@ -45,7 +45,8 @@ func (socket eventSocket) next(t *testing.T, event namingEvent) string {
 // TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open
 // socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so does an agent whose
 // token names only another project, though its person is on the list. What the event says of the visible project stays, and so do its
-// authors. Controls: the member on the list and an agent of theirs on the project get each event whole, and so do the others once
+// authors. An agent whose token lacks its person's scope gets no answer of the conversation with the visible agent, which acts for
+// another person. Controls: the member on the list and an agent of theirs on the project get each event whole, and so do the others once
 // the project is public.
 func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
@@ -58,7 +59,9 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 		socket := openEventSocket(t, f, server, reader)
 		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 		for _, event := range planted {
-			event.check(t, socket.reader, socket.next(t, event), sees)
+			if reader.gets(event.plantedEvent) {
+				event.check(t, socket.reader, socket.next(t, event), sees)
+			}
 		}
 	}
 	unseen := []eventReader{personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key), tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key)}
