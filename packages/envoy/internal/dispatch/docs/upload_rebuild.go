@@ -30,6 +30,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err != nil {
 		return nil, 0, err
 	}
+	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
 	claim, cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, op.rebuildRefused(roomRebuilding)
@@ -49,14 +50,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := write(ctx, op.tx, func(b *store.WriteBatch) error {
-		b.Queue("store the clients of the replaced document history", `
-			insert into doc_retired_clients (artifact_id, client)
-			select $1, unnest($2::bigint[])
-			on conflict do nothing
-		`, artifactID, retiredColumn(retired))
-		return nil
-	}); err != nil {
+	if err := storeRetiredClients(ctx, op.tx, artifactID, retired); err != nil {
 		return nil, 0, err
 	}
 	fork, err := op.write.reseatRebuilt(seed, stored.generation+1)
@@ -65,18 +59,23 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	op.fork = fork
 	op.write.loss = nil
+	ledger, operation := ledgerFrom(ctx), "an "+op.capRebuild.words().noun
 	// kept for one release: decisions-step
 	if op.decisionsStep {
-		ledger := ledgerFrom(ctx)
+		operation = "a decisions step"
 		ledger.stepRebuilt = append(ledger.stepRebuilt, RebuiltDocument{
 			Artifact: artifactID, RemovedUpdates: report.RemovedUpdates, RemovedSnapshots: report.RemovedSnapshots,
 			Head: report.Head, ReplacedHistoryClients: len(retired),
 		})
-		return seed, persistence.Version(report.Head), nil
 	}
-	s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history",
+	fields := []any{
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
-		"head", report.Head, "replaced_history_clients", len(retired))
+		"head", report.Head, "replaced_history_clients", len(retired),
+	}
+	fields = append(fields, waiting.fields()...)
+	ledger.onceCommitted(func() {
+		s.log().Info("dispatch: "+operation+" past the decode cap rebuilt its document's history in its transaction", fields...)
+	})
 	return seed, persistence.Version(report.Head), nil
 }
 
