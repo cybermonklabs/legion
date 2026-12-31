@@ -930,6 +930,44 @@ pub fn main() {
             show(s(1));
             std::fs::remove_file(s(1)).unwrap();
         }
+        // Starts a process for each of these files, which does this to it, and kills that at another moment each time. Then somebody else
+        // has a turn, and after that it looks at what is there itself.
+        "killed" => {
+            let (what, many) = (s(1), s(2).parse::<u64>().unwrap());
+            for number in 0..many {
+                let (path, other) = (format!("d{number}/f"), format!("d{number}/g"));
+                let (at, to) = (c(&path), c(&other));
+                let made = unsafe { fork() };
+                if made == 0 {
+                    unsafe {
+                        match what {
+                            "chmod" => chmod(at.as_ptr(), 0o755),
+                            "unlink" => unlink(at.as_ptr()),
+                            "rename" => rename(at.as_ptr(), to.as_ptr()),
+                            "truncate" => truncate(at.as_ptr(), 0),
+                            "write" => open(at.as_ptr(), O_WRONLY | O_TRUNC),
+                            "creat" => open(to.as_ptr(), O_WRONLY | O_CREAT, 0o644),
+                            "mkdir" => mkdir(to.as_ptr(), 0o755),
+                            "symlink" => symlink(c"f".as_ptr(), to.as_ptr()),
+                            _ => panic!("nobody does {what}"),
+                        };
+                        _exit(0)
+                    }
+                }
+                let until = std::time::Instant::now() + std::time::Duration::from_micros(number % 120 * 5);
+                while std::time::Instant::now() < until {
+                    std::hint::spin_loop();
+                }
+                unsafe { kill(made, SIGKILL) };
+                unsafe { waitpid(made, std::ptr::null_mut(), 0) };
+                println!("{number}");
+                std::io::stdin().read_line(&mut String::new()).unwrap();
+                match what {
+                    "creat" | "mkdir" | "symlink" => drop(std::fs::symlink_metadata(&other)),
+                    _ => drop(std::fs::read(&path)),
+                }
+            }
+        }
         // A network of its own, and a server of its own in it.
         "netns-own" => unsafe {
             must(unshare(CLONE_NEWUSER | CLONE_NEWNET) as _, "unshare");

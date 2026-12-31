@@ -15,6 +15,7 @@
 use crate::accept;
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
+use crate::doings::{Doing, Doings};
 use crate::filter::ARCH_X86_64;
 use crate::guard::Guard;
 use crate::looks::{self, Listens};
@@ -130,6 +131,7 @@ pub struct Asks {
     is_low: bool,
 }
 
+#[cfg(test)]
 impl Asks {
     pub fn call(&self) -> &Call {
         &self.call
@@ -167,6 +169,8 @@ struct State {
     has_netlink: bool,
     /// The processes that set a timer. Its signal ends a wait.
     timers: HashSet<i32>,
+    /// As [`World::doings`].
+    doings: Arc<Doings>,
 }
 
 /// What one watched process used.
@@ -207,6 +211,7 @@ pub struct World {
     moved: AtomicUsize,
     ways: Mutex<Ways>,
     met: Mutex<Met>,
+    pub doings: Arc<Doings>,
 }
 
 /// The directories that the work met. A process holds the one in which it is and each one that it has open, also when somebody moves it.
@@ -290,8 +295,10 @@ impl World {
             canary: false,
             has_netlink: false,
             timers: HashSet::new(),
+            doings: Arc::default(),
         };
         state.owned.races.now = state.spans.now.clone();
+        let doings = state.doings.clone();
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
             st: Mutex::new(state),
@@ -314,6 +321,7 @@ impl World {
             moved: AtomicUsize::new(0),
             ways: Mutex::default(),
             met: Mutex::default(),
+            doings,
         }
     }
 
@@ -560,6 +568,13 @@ impl State {
     fn doer(&mut self, tid: i32) -> Option<Doer> {
         let span = self.spans.target(tid);
         (span != GONE).then(|| Doer { span, program: self.spans.program(tid) })
+    }
+
+    /// The same for what its call changes at a place. It counts as done from now on.
+    fn does(&mut self, tid: i32, name: &[u8]) -> Option<Doer> {
+        let who = self.doer(tid)?;
+        self.doings.begins(tid, who.span, name);
+        Some(who)
     }
 
     /// A program uses what the span itself did at a path. No question says so, but the look has to be known
@@ -920,7 +935,7 @@ impl World {
         let Ok(there) = answer::stat(path, true) else { return };
         let me = unsafe { geteuid() };
         let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
-        let target = state.spans.target(tid);
+        let Some(Doer { span: target, .. }) = state.does(tid, &name) else { return };
         self.close_rights(&mut state, &name);
         if there.st_nlink > 1 {
             // The file has them under its other names too.
@@ -1266,7 +1281,7 @@ impl World {
     /// The same, where that is known and what is there was asked.
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
         let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
-        let Some(who) = state.doer(tid) else { return };
+        let Some(who) = state.does(tid, &name) else { return };
         self.close(&mut state, tid, &name);
         self.close_listing(&mut state, &name);
         if is_link {
@@ -1285,7 +1300,7 @@ impl World {
         }
         // The file can be read by its real name afterwards, so by what the path leads there is asked for too.
         let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
-        let Some(who) = state.doer(tid) else { return };
+        let Some(who) = state.does(tid, &name) else { return };
         let mut names = vec![name.clone()];
         for place in file_at(&name).map_or_else(Vec::new, |there| self.close_file(&mut state, &there)) {
             let is_asked = state.spans.targets[who.span].has(&Item::Path(place, FILE));
@@ -1359,7 +1374,7 @@ impl World {
             return;
         }
         let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
-        let Some(who) = state.doer(tid) else { return };
+        let Some(who) = state.does(tid, &name) else { return };
         self.close(&mut state, tid, &name);
         self.close_listing(&mut state, &name);
         state.moved.remove(&name);
@@ -1452,7 +1467,7 @@ impl World {
         }
         let (from_to, to_to) = (self.way(tid, from, false), self.way(tid, to, false));
         let mut state = self.state();
-        let Some(who) = state.doer(tid) else { return };
+        let Some(who) = state.does(tid, &from_to.name) else { return };
         let target = who.span;
         let is_own = matches!(state.owner(&from_to, LINK, target), Owner::Own);
         if is_dir && !is_own {
@@ -1918,6 +1933,9 @@ impl World {
             return;
         }
         self.has_moved(call.tid);
+        if let Some(lost) = self.doings.comes(call) {
+            self.was_not_made(lost);
+        }
         crate::span::stops(Some(call.tid));
         let mut turns = self.comes(call);
         let mut read = mem::based(|| self.surely(call, || self.read(call)));
@@ -2097,6 +2115,12 @@ impl World {
     /// number, so nothing may be found by that later.
     pub fn awaits(&self, tid: i32, nr: i32) -> Option<Asks> {
         [SYS_bind, SYS_listen].contains(&nr.into()).then(|| self.state().asks.remove(&tid)).flatten()
+    }
+
+    /// The kernel gave up a call that counts as done.
+    fn was_not_made(&self, Doing { span, at }: Doing) {
+        let what = "a process was ended in the middle of a call that was to change this, and nobody saw the kernel make that call";
+        self.state().spans.gap(span, "process", &at, what.to_owned());
     }
 
     /// What the kernel gave for a call that [`World::awaits`] named, or nothing where it can have made the call and nobody could
@@ -3347,6 +3371,8 @@ impl World {
             seen.names.extend(names);
         }
         drop(state);
+        let lost = self.doings.lost_of(|span| span == target || shared.contains(&span));
+        lost.into_iter().for_each(|one| self.was_not_made(one));
         shared.iter().chain((target != SHARED).then_some(&target)).for_each(|whose| self.left(*whose));
         for (whose, name, items) in new {
             seen.knows_root.extend(programs(&items));

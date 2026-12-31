@@ -233,7 +233,7 @@ pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
     let Ok(stat) = text_of(format!("/proc/{tid}/stat")) else { return !is_gone(tid) };
     let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
     // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
-    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|(_, is_ending)| is_ending) {
+    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|end| end.is_near) {
         return false;
     }
     match text_of(format!("/proc/{tid}/syscall")) {
@@ -794,31 +794,55 @@ fn all_of(pid: i32, is_so: fn(i32) -> bool) -> bool {
 
 /// Whether a thread has ended, also where nobody has buried it yet.
 pub fn is_dead(tid: i32) -> bool {
-    state(tid).0
+    end_of(tid).is_there
 }
 
 /// Whether a thread has ended, or is ending and so makes no call any more. By then the kernel can have taken its memory and its
 /// directory from it, so that a look at it says nothing of what it was.
 pub fn is_ending(tid: i32) -> bool {
-    let (is_dead, is_ending) = state(tid);
-    is_dead || is_ending
+    let end = end_of(tid);
+    end.is_there || end.is_near
 }
 
-/// Whether a thread has ended, and whether the kernel is about to end it.
-fn state(tid: i32) -> (bool, bool) {
+/// Whether a signal has ended this thread or is about to, so that it makes no call that it had not begun when that came. One that ended by
+/// itself was not killed, and of one that is buried nobody can tell.
+///
+/// The kernel takes the kill off the thread just before it marks that as killed, and one look sees the mark first and the kill after it.
+/// So it takes two.
+pub fn is_killed(tid: i32) -> bool {
+    (0..2).any(|_| end_of(tid).is_kill)
+}
+
+/// How far a thread is on the way to its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct End {
+    is_there: bool,
+    is_near: bool,
+    /// A signal ends it.
+    is_kill: bool,
+}
+
+fn end_of(tid: i32) -> End {
     match text_of(format!("/proc/{tid}/stat")) {
         Ok(text) => state_in(&text).unwrap_or_default(),
         // Nothing is there of one that is buried. Any other reason not to see it is none to call it ended.
-        Err(_) => (is_gone(tid), is_gone(tid)),
+        Err(_) => {
+            let is_gone = is_gone(tid);
+            End { is_there: is_gone, is_near: is_gone, is_kill: false }
+        }
     }
 }
 
-fn state_in(text: &str) -> Option<(bool, bool)> {
+fn state_in(text: &str) -> Option<End> {
     const PF_EXITING: u64 = 4;
+    const PF_SIGNALED: u64 = 0x400;
+    const KILL: u64 = 1 << (SIGKILL - 1);
     // The name of its program comes before that, and can hold anything.
     let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace();
-    let is_dead = matches!(words.next()?, "Z" | "X");
-    Some((is_dead, words.nth(5)?.parse::<u64>().ok()? & PF_EXITING != 0))
+    let is_there = matches!(words.next()?, "Z" | "X");
+    let flags = words.nth(5)?.parse::<u64>().ok()?;
+    let has_kill = words.nth(21)?.parse::<u64>().ok()? & KILL != 0;
+    Some(End { is_there, is_near: flags & PF_EXITING != 0, is_kill: flags & PF_SIGNALED != 0 || has_kill })
 }
 
 /// Whether the kernel has no such thread any more. It says so itself, since `/proc` can hide a thread that is there.
@@ -1330,18 +1354,27 @@ mod tests {
 
     #[test]
     fn the_state_of_a_thread_stands_behind_the_name_of_its_program() {
-        let text = |name: &str, state: &str, flags: u64| format!("7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0 0 0 0 0\n");
+        let text = |name: &str, state: &str, flags: u64, signals: u64| {
+            format!(
+                "7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 1 0 99 1 1 9 1 1 1 1 1 {signals} 0 0 0\n"
+            )
+        };
+        let end = |is_there, is_near, is_kill| End { is_there, is_near, is_kill };
         for (text, is) in [
-            (text("sh", "S", 0x40_4000), (false, false)),
-            (text("sh", "R", 0x40_0004), (false, true)),
-            (text("sh", "Z", 0x40_800c), (true, true)),
-            (text("sh", "X", 0x40_800c), (true, true)),
-            (text("a) Z 1 7 7 0 -1 4 (b", "S", 0x40_4000), (false, false)),
+            (text("sh", "S", 0x40_4000, 0), end(false, false, false)),
+            (text("sh", "S", 0x40_4000, !0x100), end(false, false, false)),
+            (text("sh", "S", 0x40_4000, 0x100), end(false, false, true)),
+            (text("sh", "R", 0x40_0400, 0), end(false, false, true)),
+            (text("sh", "R", 0x40_0004, 0), end(false, true, false)),
+            (text("sh", "Z", 0x40_800c, 0), end(true, true, false)),
+            (text("sh", "Z", 0x40_840c, 0), end(true, true, true)),
+            (text("sh", "X", 0x40_800c, 0), end(true, true, false)),
+            (text("a) Z 1 7 7 0 -1 4 (b", "S", 0x40_4000, 0), end(false, false, false)),
         ] {
             assert_eq!(state_in(&text), Some(is), "{text}");
         }
-        assert_eq!(state(std::process::id().cast_signed()), (false, false));
-        assert_eq!(state(i32::MAX), (true, true));
+        assert_eq!(end_of(std::process::id().cast_signed()), End::default());
+        assert_eq!(end_of(i32::MAX), end(true, true, false));
     }
 
     /// The kernel can refuse a look for a reason that has nothing to do with who is looked at: here the recorder has no
@@ -1361,9 +1394,9 @@ mod tests {
         }
         let (me, above) = (std::process::id().cast_signed(), unsafe { getppid() });
         let of = Holders { own: vec![me], around: Vec::new(), others: Vec::new() };
-        let look = || (state(me), whose(above), crate::answer::host("identity"));
+        let look = || (end_of(me), whose(above), crate::answer::host("identity"));
         let before = look();
-        assert_eq!((before.0, before.1), ((false, false), Whose::Stranger));
+        assert_eq!((before.0, before.1), (End::default(), Whose::Stranger));
         assert_ne!(before.2, crate::Got::Unknown);
         let mut limit: rlimit = unsafe { std::mem::zeroed() };
         assert_eq!(unsafe { getrlimit(RLIMIT_NOFILE, &raw mut limit) }, 0);
@@ -1371,7 +1404,31 @@ mod tests {
         assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &raw const none) }, 0);
         let (now, held) = (look(), held(&of));
         assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &raw const limit) }, 0);
-        assert_eq!((now, held), (((false, false), Whose::Stranger, crate::Got::Unknown), None));
+        assert_eq!((now, held), ((End::default(), Whose::Stranger, crate::Got::Unknown), None));
+    }
+
+    #[test]
+    fn who_was_killed_is_told_from_who_ended_by_itself() {
+        let until = |what: &str, is: &dyn Fn() -> bool| {
+            let begin = Instant::now();
+            while !is() {
+                assert!(begin.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let bury = |pid| assert_eq!(unsafe { waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        let by_itself = forked(|| ());
+        until("it ends", &|| is_dead(by_itself));
+        assert!(!is_killed(by_itself));
+        bury(by_itself);
+        assert!(!is_killed(by_itself), "nobody can tell any more");
+        let killed = forked(|| unsafe { _ = pause() });
+        assert!(!is_killed(killed));
+        unsafe { kill(killed, SIGKILL) };
+        assert!(is_killed(killed), "from the moment of the kill");
+        until("it ends", &|| is_dead(killed));
+        assert!(is_killed(killed));
+        bury(killed);
     }
 
     /// Makes a process that does this and never comes back. It has nothing open but the first three.

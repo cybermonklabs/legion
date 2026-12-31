@@ -160,7 +160,9 @@ impl Shared {
     fn answer(&self, call: &Notif) {
         let tid = call.pid.cast_signed();
         let mut answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
-        self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
+        let taken = Call { tid, nr: call.nr, arch: call.arch, args: call.args };
+        self.world.take(&taken);
+        let does = self.world.doings.is_one();
         if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
             self.lets_go(guard, call, &mut answer);
             if guard.takes(tid, call.nr, call.args, call.ip) && self.is_hasty {
@@ -178,6 +180,10 @@ impl Shared {
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        if does {
+            // A hasty kernel can take the answer for a thread that was killed before. Who was not killed by now makes the call.
+            self.world.doings.ends(&taken, is_made && !(self.is_hasty && mem::is_killed(tid)));
+        }
         if let Some(asks) = asks.filter(|_| is_made) {
             self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }

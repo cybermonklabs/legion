@@ -161,7 +161,8 @@ The recorder looks at each path from a process of its own. `/proc/self`, `/dev/f
 it reads there where the path leads for the work, and asks about that. A link that the unit itself made into `/proc` counts as
 if the unit had named what it leads to. Where such a link goes on by the directory or an open file of a process, and another
 thread or process can change that before the call is done, it is the gap `process`. So is each link into `/proc` that was there
-before the unit, such as one to `/proc/self/fd`: also where nothing is there for the recorder.
+before the unit, such as one to `/proc/self/fd`: also where nothing is there for the recorder. And so is each path that a call
+was to change whose process was killed before the kernel made that call: what is there then is no doing of the unit.
 
 Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
 namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
@@ -237,6 +238,9 @@ How a signal ends no such call (`src/guard.rs`):
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
 - Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below
   6.18, which was tried, a call that can wait first gets something to do there, after which only a fatal signal ends its wait.
+- There the kernel can also take the answer and still give up a call whose process was just killed. So for a call that changes
+  something the recorder then looks whether its thread was killed. What stays open is a process that is already gone at that look, or
+  a signal whose handler never comes back, while somebody outside does the same thing at the same place in that moment.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.

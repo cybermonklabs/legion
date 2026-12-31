@@ -178,6 +178,11 @@ impl Worker {
         said.trim_end().to_owned()
     }
 
+    /// Sends it a line, and waits for nothing.
+    pub fn says(&mut self, line: &str) {
+        writeln!(self.to, "{line}").and_then(|()| self.to.flush()).expect("the worker takes it");
+    }
+
     /// Waits for the next line that it writes.
     pub fn hear(&mut self) -> String {
         let mut said = String::new();
