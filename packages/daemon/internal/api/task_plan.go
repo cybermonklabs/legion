@@ -56,9 +56,6 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	if s.refuseWhileTaskImportPending(w, r, issue, grant.Tree) {
-		return
-	}
 	if current == nil {
 		snapshot, err := client.WorkflowSnapshot(r.Context(), issue)
 		if err != nil {
