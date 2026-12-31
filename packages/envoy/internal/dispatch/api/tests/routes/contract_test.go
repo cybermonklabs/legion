@@ -23,10 +23,10 @@ import (
 )
 
 // TestContractDispatchDecidesNoSecretRequest: Dispatch's approve and deny of a pending secret
-// request, by its approver or anyone else, each relay the broker's 403 DECIDE_ON_BROKER_PAGE
-// carrying the record's page on the broker, and decide nothing: the record stays pending in its
-// approver's inbox. Approved on that page by its approver, signed in to the broker, the request
-// releases its value, and Dispatch's approve still decides nothing.
+// request, by its approver or anyone else and whatever the browser's body names, each relay the
+// broker's 403 DECIDE_ON_BROKER_PAGE carrying the record's page on the broker, and decide nothing:
+// the record stays pending in its approver's inbox. Approved on that page by its approver, signed
+// in to the broker, the request releases its value, and Dispatch's approve still decides nothing.
 func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
@@ -41,7 +41,7 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	}
 	for _, state := range []string{"approved", "denied"} {
 		for _, login := range []string{apitest.ContractApprover, apitest.ContractOther} {
-			refused(login, map[string]string{"state": state, "code": "ABCD-1234"})
+			refused(login, map[string]string{"state": state, "approver": apitest.ContractApprover, "code": "ABCD-1234"})
 		}
 	}
 	if n := rig.DecisionEvents(t, pending.RecordID); n != 0 {
@@ -219,9 +219,9 @@ func TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner(t *testing.T
 
 // TestContractAPersonRevokesTheirMachineLoginThroughDispatch drives the machine-login page's
 // routes against the real broker: the person who approved their machine's login sees it listed,
-// and nobody else does; another person's revoke is refused; the person's own revoke ends it, and
-// with it the session the machine enrolled, whose grant then releases nothing and whose machine
-// enrolls no one more.
+// and nobody else does; another person's revoke is refused whatever their browser's body names;
+// the person's own revoke ends it, and with it the session the machine enrolled, whose grant then
+// releases nothing and whose machine enrolls no one more.
 func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
@@ -243,7 +243,7 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 	}
 
 	loginPath := "/api/v2/machine-logins/" + credentialID
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, loginPath, nil, apitest.ContractOther)
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, loginPath, map[string]any{"approver": apitest.ContractApprover}, apitest.ContractOther)
 	if resp.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, resp).Code != "NOT_APPROVER" {
 		t.Fatalf("revoke as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractOther, resp.Code, resp.Body.String())
 	}
@@ -269,9 +269,10 @@ func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 // TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch: the Legion daemon's
 // token login, which no person approves and which has no operator, is listed through Dispatch for
 // every signed-in person, naming its service and its ServiceAccount and no approver, and its
-// launcher authenticates; another person's revoke ends it, after which its launcher proofs
-// authenticate nothing; and a device-code login naming the service, which an older daemon would
-// open, is refused SERVICE_LOGS_IN_WITH_TOKEN with nothing for Dispatch to show.
+// launcher authenticates; another person's revoke, whoever their browser's body names, ends it,
+// after which its launcher proofs authenticate nothing; and a device-code login naming the
+// service, which an older daemon would open, is refused SERVICE_LOGS_IN_WITH_TOKEN with nothing
+// for Dispatch to show.
 func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
@@ -290,7 +291,7 @@ func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t 
 	}
 
 	loginPath := "/api/v2/machine-logins/" + credentialID
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, loginPath, nil, apitest.ContractApprover)
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodDelete, loginPath, map[string]any{"approver": apitest.ContractOther}, apitest.ContractApprover)
 	if resp.Code != http.StatusNoContent {
 		t.Fatalf("revoke as %s = %d %s, want 204", apitest.ContractApprover, resp.Code, resp.Body.String())
 	}
@@ -378,8 +379,9 @@ func TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret(t *testing.T)
 // the deadline the broker's clock stamped, the overdue one expired with its deadline. Dispatch's
 // approve and deny of the overdue one are still the broker's 403 DECIDE_ON_BROKER_PAGE. After the
 // broker's sweep ends the overdue request the inbox still holds both, as they were, and a sweep
-// just before the live request's deadline ends nothing. Another person's dismissal is refused; the
-// approver's dismissal answers 200, and the inbox then holds the live request alone.
+// just before the live request's deadline ends nothing. Another person's dismissal is refused
+// whatever their browser's body names; the approver's dismissal answers 200, and the inbox then
+// holds the live request alone.
 func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
@@ -417,13 +419,13 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 		t.Fatalf("the broker's sweep a microsecond before the live request's deadline %s = %d, %v; want nothing expired", due, n, err)
 	}
 
-	refused := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, lateState, map[string]any{"state": "dismissed"}, apitest.ContractOther)
+	refused := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, lateState, map[string]any{"state": "dismissed", "approver": apitest.ContractApprover}, apitest.ContractOther)
 	if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, refused).Code != "NOT_APPROVER" {
 		t.Fatalf("dismiss as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractOther, refused.Code, refused.Body.String())
 	}
 	rig.InboxFor(t, apitest.ContractApprover, both...)
 
-	rig.DismissThroughDispatch(t, late.RecordID, apitest.ContractApprover, nil)
+	rig.DismissThroughDispatch(t, late.RecordID, apitest.ContractApprover, map[string]any{"state": "dismissed"})
 	rig.InboxFor(t, apitest.ContractApprover, live.RecordID+"=pending")
 }
 
@@ -483,7 +485,7 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 	}
 	rig.InboxFor(t, apitest.ContractApprover, both...)
 
-	rig.DismissThroughDispatch(t, expired, apitest.ContractApprover, map[string]any{"approver": apitest.ContractOther})
+	rig.DismissThroughDispatch(t, expired, apitest.ContractApprover, map[string]any{"state": "dismissed", "approver": apitest.ContractOther})
 	rig.InboxFor(t, apitest.ContractApprover, live+"=pending")
 }
 

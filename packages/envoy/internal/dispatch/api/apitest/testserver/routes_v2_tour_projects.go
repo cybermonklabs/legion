@@ -336,11 +336,7 @@ func projectsTourSteps() []TourStep {
 func (tour *RouteTour) ArchitectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.Project(t), tour.ArchitectureRepo(t)
-	saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo,
-		map[string]any{"branch": "main"}, "alice")
-	if saved.Code != http.StatusOK {
-		t.Fatalf("save the architecture source %s of %s: %d %s", repo, project, saved.Code, saved.Body.String())
-	}
+	PutSource(t, tour.Handler, project, repo, "main")
 	return project, repo
 }
 
