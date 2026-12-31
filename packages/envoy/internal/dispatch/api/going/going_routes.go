@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -99,19 +100,22 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if covers.Tied() && project != "" {
-		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if project != "" {
 		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err == nil && covers.Tied() {
+			private, found, readErr := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			err = readErr
+			if err == nil && (!found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)) {
+				err = core.ErrProjectNotFound()
+			}
+		} else if err == nil {
+			err = goingrun.RequireSeen(r.Context(), s.Deps.Store.Pool, viewer, project, "")
+		}
+		if errors.Is(err, goingrun.ErrProjectUnseen) {
+			err = core.ErrProjectNotFound()
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private) {
-			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
 	}
