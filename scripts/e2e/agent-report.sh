@@ -51,7 +51,7 @@ judge() {
     ([$refused[0][]?, $answered[0].reports[]?, $end[0].reports[]? | {key, attempt, launch, why: (.answer // "" | fromjson? | select(.code != null))}]
       | unique_by(which)) as $refusals |
     ([$refusals[] | select(which == ($saved | which)) | .why] | first) as $reason |
-    ([$refusals[] | select(.attempt | IN($l[] | select(.receipt != null) | .id) | not)] | length) as $due |
+    ([$refusals[] | select((which | IN($waits[] | which)) or (.attempt | IN($l[] | select(.receipt != null) | .id) | not))] | length) as $due |
     any($waits[] | which; IN($disk[0].reports[]? | which)) as $kept |
     [
       if all($pod, $disk[0].pod; type == "string" and . != "") and $waits != [] and all($d[]; .receipt == null) then
@@ -86,7 +86,7 @@ judge() {
     (if any($end[0].reports[]?; which == ($saved | which) and .answer == null) then "the report has no answer on the new pod" else empty end),
     (if $case == "refused" then
       (if ($t.architect | length) | . < $due or . > ($refusals | length)
-        then "the architect was told \($t.architect | length) times of \($refusals | length) refused reports, want once for each of the \($due) whose attempt does not count" else empty end),
+        then "the architect was told \($t.architect | length) times of \($refusals | length) refused reports, want once for each of the \($due) that waited during the fault or whose attempt does not count" else empty end),
       (if ($t.worker | length) != ($refusals | length)
         then "the worker was told \($t.worker | length) times of \($refusals | length) refused reports, want once for each" else empty end),
       (if all(($t.architect + $t.worker)[]; . as $text | any($refusals[].why; . as $why | $text | contains($why.code) and contains($why.error | tojson[1:-1]))) | not
@@ -189,7 +189,11 @@ self_test() {
   expect refused "architect was told 0 times" told.json '{"architect":[],"worker":["'"$answer"'"]}'
   expect refused "" told.json '{"architect":["'"$answer"'","'"$answer"'"],"worker":["'"$answer"'","'"$answer"'"]}' \
     refused.json '[{"key":"k","attempt":"a","launch":1,"answer":"'"$answer"'"},{"key":"l","attempt":"a","launch":1,"answer":"'"$answer"'"}]'
-  expect refused "" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"architect":[],"worker":["'"$answer"'"]}'
+  expect refused "architect was told 0 times" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"architect":[],"worker":["'"$answer"'"]}'
+  expect refused "" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"architect":["'"$answer"'"],"worker":["'"$answer"'","'"$answer"'"]}' \
+    refused.json '[{"key":"k","attempt":"a","launch":1,"answer":"'"$answer"'"},{"key":"l","attempt":"a","launch":1,"answer":"'"$answer"'"}]'
+  expect refused "architect was told 1 times" told.json '{"architect":["'"$answer"'"],"worker":["'"$answer"'","'"$answer"'"]}' \
+    refused.json '[{"key":"k","attempt":"a","launch":1,"answer":"'"$answer"'"},{"key":"l","attempt":"a","launch":1,"answer":"'"$answer"'"}]'
   expect refused "architect was told 2 times" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"architect":["'"$answer"'","'"$answer"'"],"worker":["'"$answer"'"]}'
   expect refused "architect was told 2 times" told.json '{"architect":["'"$answer"'","'"$answer"'"],"worker":["'"$answer"'"]}'
   expect refused "worker was told 0 times" told.json '{"architect":["'"$answer"'"],"worker":[]}'
@@ -262,10 +266,14 @@ answered() {
 }
 # A refusal leaves the disk at the end of its turn, and the architect hears of it only then.
 looked() { fault disk >"$dir/disk-last.json" && refusals "$dir/disk-last.json" && fault told >"$dir/told.json"; }
-# The architect need not hear of a refusal whose attempt counts in the end.
+# The daemon tells the architect of each refusal that it gets itself, so also of a report that waited during the
+# fault. Of one that only the worker's own command got, he need not hear when its attempt counts in the end.
 heard() {
-  looked && work_now "$dir/later.json" && jq -e --slurpfile told "$dir/told.json" --slurpfile work "$dir/later.json" '
-    ([.[] | select(.attempt | IN($work[0][] | select(.receipt != null) | .id) | not)] | length) as $due |
+  looked && work_now "$dir/later.json" && jq -e --slurpfile told "$dir/told.json" --slurpfile work "$dir/later.json" \
+    --slurpfile before "$dir/disk-before.json" '
+    def which: {key, attempt, launch};
+    ([.[] | select((which | IN($before[0].reports[] | select(.answer == null) | which))
+      or (.attempt | IN($work[0][] | select(.receipt != null) | .id) | not))] | length) as $due |
     ($told[0].worker | length) == length and ($told[0].architect | length) >= $due' "$dir/refused.json" >/dev/null
 }
 moved() { fault disk >"$dir/disk-end.json" && jq -e --slurpfile before "$dir/disk-before.json" '.pod != $before[0].pod and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
