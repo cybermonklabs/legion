@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -39,7 +40,7 @@ func pickTitledTerms(t *testing.T, srv *api.ServerForTest, project, text, title 
 	t.Helper()
 	ctx := context.Background()
 	apitest.DrainSearchItems(t, ctx, api.ServerDepsForTest(srv).Store)
-	picked, err := api.ServerPickRelatedTermsForTest(srv, ctx, api.ServerDepsForTest(srv).Store.Pool, project, text, title, exclude, model.Actor{}, apitest.EveryProjectViewer, core.DropUnheldTermsForTest)
+	picked, err := api.ServerPickRelatedTermsForTest(srv, ctx, api.ServerDepsForTest(srv).Store.Pool, project, text, title, exclude, apitest.EveryProjectViewer, core.DropUnheldTermsForTest)
 	if err != nil {
 		t.Fatalf("pick related terms: %v", err)
 	}
@@ -475,11 +476,11 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	}
 }
 
-func pickIn(t *testing.T, srv *api.ServerForTest, project, text string, exclude core.RelatedExclusionForTest, who model.Actor, drop bool) core.RelatedTermsForTest {
+func pickIn(t *testing.T, srv *api.ServerForTest, project, text string, exclude core.RelatedExclusionForTest, drop bool) core.RelatedTermsForTest {
 	t.Helper()
-	picked, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, project, text, text, exclude, who, apitest.EveryProjectViewer, drop)
+	picked, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, project, text, text, exclude, apitest.EveryProjectViewer, drop)
 	if err != nil {
-		t.Fatalf("pick the terms of %q in %s as %q: %v", text, project, who.ID, err)
+		t.Fatalf("pick the terms of %q in %s: %v", text, project, err)
 	}
 	return picked
 }
@@ -539,7 +540,7 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 		if _, err := pgx.ForEachRow(rows, []any{&word, &count}, func() error { kept[word] = count; return nil }); err != nil {
 			t.Fatalf("read KEPT's kept word counts: %v", err)
 		}
-		gotItems, got, err := core.ReadRelatedTermCountsForTest(ctx, database.Pool, "KEPT", lexemes, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: issueKey}), model.Actor{}, apitest.EveryProjectViewer)
+		gotItems, got, err := core.ReadRelatedTermCountsForTest(ctx, database.Pool, "KEPT", lexemes, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: issueKey}), apitest.EveryProjectViewer)
 		if err != nil {
 			t.Fatalf("%s, count the words without %q: %v", when, issueKey, err)
 		}
@@ -595,8 +596,7 @@ func TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve %s's projects: %v", login, err)
 		}
-		picked, err := api.ServerPickRelatedTermsForTest(srv, ctx, database.Pool, "VAULT", text, text, core.RelatedExclusionForTest{},
-			model.Actor{Kind: "user", ID: login}, viewer, drop)
+		picked, err := api.ServerPickRelatedTermsForTest(srv, ctx, database.Pool, "VAULT", text, text, core.RelatedExclusionForTest{}, viewer, drop)
 		if err != nil {
 			t.Fatalf("pick VAULT's words as %s: %v", login, err)
 		}
@@ -637,10 +637,9 @@ func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *test
 		t.Fatal("WALKED is off the not-filled list after its recount listed it")
 	}
 	const text = "lighthouse beacon keeper foghorn lamp"
-	gate := model.Actor{Kind: "user", ID: "alice"}
 	before := [2]core.RelatedTermsForTest{
-		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, model.Actor{}, core.DropUnheldTermsForTest),
-		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, gate, core.PriceUnheldTermsForTest),
+		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, core.DropUnheldTermsForTest),
+		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, core.PriceUnheldTermsForTest),
 	}
 	if len(before[0].Terms) == 0 || before[0].Items != wordedRows(t, database, "WALKED") {
 		t.Fatalf("the listed project's check pick = %+v over %d items, want terms over its rows that hold a word, counted live: its kept counts hold none",
@@ -653,8 +652,8 @@ func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *test
 		t.Fatal("WALKED is still on the not-filled list after the walk")
 	}
 	after := [2]core.RelatedTermsForTest{
-		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, model.Actor{}, core.DropUnheldTermsForTest),
-		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, gate, core.PriceUnheldTermsForTest),
+		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, core.DropUnheldTermsForTest),
+		pickIn(t, srv, "WALKED", text, core.RelatedExclusionForTest{}, core.PriceUnheldTermsForTest),
 	}
 	for index, name := range []string{"the check's pick", "the gate's pick"} {
 		if !slices.Equal(after[index].Terms, before[index].Terms) || after[index].Items != before[index].Items {
@@ -662,4 +661,83 @@ func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *test
 				name, after[index].Terms, after[index].Items, before[index].Terms, before[index].Items)
 		}
 	}
+}
+
+func statementsOf(trace *apitest.StatementTrace) []string {
+	var sent []string
+	for _, event := range trace.Recorded() {
+		if !event.Ended {
+			sent = append(sent, event.Sql)
+		}
+	}
+	return sent
+}
+
+// TestOnlyAListedProjectsCountRunsUnderTheCountsOwnLimit: the kept counts of a project off the list
+// answer a pick, which sends no live count and sets no limit of its own.
+func TestOnlyAListedProjectsCountRunsUnderTheCountsOwnLimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	trace := &apitest.StatementTrace{}
+	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: trace})
+	apitest.CreateSuggestionProject(t, handler, "LIMIT")
+	apitest.CreateSearchIssue(t, handler, "LIMIT", "Quokka ledger", "")
+	apitest.DrainSearchItems(t, ctx, database)
+	ownLimit := func() []string {
+		before := len(statementsOf(trace))
+		if picked := pickIn(t, srv, "LIMIT", "quokka", core.RelatedExclusionForTest{}, core.DropUnheldTermsForTest); !slices.Equal(termLexemes(picked), []string{"quokka"}) {
+			t.Fatalf("picked %v, want quokka", termLexemes(picked))
+		}
+		return slices.DeleteFunc(statementsOf(trace)[before:], func(sql string) bool {
+			return sql != core.RelatedTermCountsSQLForTest && sql != store.StatementTimeoutSetting(time.Second)
+		})
+	}
+	if sent := ownLimit(); len(sent) != 0 {
+		t.Errorf("off the list the pick sent %q, want no live count and no limit", sent)
+	}
+	if err := database.RecountSearchWordCounts(ctx, "LIMIT"); err != nil {
+		t.Fatalf("list LIMIT for a recount: %v", err)
+	}
+	if sent, want := ownLimit(), []string{store.StatementTimeoutSetting(time.Second), core.RelatedTermCountsSQLForTest}; !slices.Equal(sent, want) {
+		t.Errorf("on the list the pick sent %q, want %q", sent, want)
+	}
+}
+
+// TestALargeListedProjectsItemsAndCommonWordsComeFromTheStatistics: past the match budget a listed
+// project's item count is its share of search_items in the planner's statistics. Where the limit ends
+// the live count of the words too, a word common in the statistics still falls out of the pick, and a
+// word outside them counts as rare.
+func TestALargeListedProjectsItemsAndCommonWordsComeFromTheStatistics(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	trace := &apitest.StatementTrace{}
+	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: trace})
+	apitest.CreateSuggestionProject(t, handler, "LARGE")
+	const items = core.RelatedMatchBudgetForTest + 1000
+	apitest.SeedExec(t, database, "write the items of LARGE and as many of another project", `
+		insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+		select 'message', p.key || n, p.key, now(), 'message', p.key || n, w.text, to_tsvector('english', w.text)
+		  from (values ('LARGE'), ('OTHER')) p(key)
+		 cross join generate_series(1, $1::int) n
+		 cross join lateral (select case when n = 1 then 'harbour quokka' else 'harbour' end as text) w`, items)
+	apitest.SeedExec(t, database, "read the statistics of search_items", `analyze search_items`)
+	if err := database.RecountSearchWordCounts(ctx, "LARGE"); err != nil {
+		t.Fatalf("list LARGE for a recount: %v", err)
+	}
+	require := func(how string, picked core.RelatedTermsForTest) {
+		t.Helper()
+		if off := picked.Items - items; max(off, -off) > items/100 {
+			t.Errorf("%s LARGE has %d items, want its %d within a hundredth", how, picked.Items, items)
+		}
+		if got := termLexemes(picked); !slices.Equal(got, []string{"quokka"}) {
+			t.Errorf("%s the pick is %v, want quokka alone: every item of LARGE holds harbour", how, got)
+		}
+	}
+	pick := func() core.RelatedTermsForTest {
+		return pickIn(t, srv, "LARGE", "harbour quokka", core.RelatedExclusionForTest{}, core.PriceUnheldTermsForTest)
+	}
+	require("counted live", pick())
+	var cut core.RelatedTermsForTest
+	apitest.CutListedCount(t, database, trace, func() { cut = pick() })
+	require("with its count cut", cut)
 }

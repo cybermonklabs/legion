@@ -625,9 +625,9 @@ func (w *hiddenTwinWorld) viewer(t *testing.T, login string) model.Viewer {
 	return viewer
 }
 
-func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, who model.Actor, drop bool) hiddenTwinAnswer {
+func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, drop bool) hiddenTwinAnswer {
 	t.Helper()
-	picked, err := api.ServerPickRelatedTermsForTest(w.served, t.Context(), w.database.Pool, "HOME", text, title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}), who, w.viewer(t, login), drop)
+	picked, err := api.ServerPickRelatedTermsForTest(w.served, t.Context(), w.database.Pool, "HOME", text, title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}), w.viewer(t, login), drop)
 	if err != nil {
 		t.Fatalf("%s: pick the terms of %q as %s: %v", w.side, title, login, err)
 	}
@@ -793,15 +793,14 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 }
 
 func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
-	creator := model.Actor{Kind: "user", ID: login}
 	return []hiddenRowsRead{
 		{name: login + "'s related-item check's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, model.Actor{}, core.DropUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, core.DropUnheldTermsForTest)
 			}},
 		{name: login + "'s near-copy gate's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsLetInTitle, core.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), creator, core.PriceUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsLetInTitle, core.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), core.PriceUnheldTermsForTest)
 			}},
 		{name: login + "'s near-copy gate, the create no readable row copies", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {

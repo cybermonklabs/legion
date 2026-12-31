@@ -773,6 +773,29 @@ func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	}
 }
 
+// TestANearCopyInAListedProjectIsRefusedThoughItsCountIsCut: a count that its limit ends takes no
+// create past the gate. The gate scores the project's issues by words that no count weighed, and a near
+// copy shares them all.
+func TestANearCopyInAListedProjectIsRefusedThoughItsCountIsCut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	trace := &apitest.StatementTrace{}
+	options := testserver.NearCopyVerdictOptions(t)
+	options.Tracer = trace
+	handler, database, _ := testserver.NewTestServer(t, options)
+	apitest.CreateDuplicateTestProject(t, handler, "CUT")
+	original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("CUT")))
+	apitest.DrainSearchItems(t, ctx, database)
+	if err := database.RecountSearchWordCounts(ctx, "CUT"); err != nil {
+		t.Fatalf("put CUT on the counts' list: %v", err)
+	}
+	var response *httptest.ResponseRecorder
+	apitest.CutListedCount(t, database, trace, func() {
+		response = apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("CUT"))
+	})
+	requireNamesCandidate(t, "the near copy whose count was cut", apitest.RequireDuplicateRefusal(t, response), original.Key)
+}
+
 func requireNamesCandidate(t *testing.T, what string, refusal apitest.DuplicateRefusal, key string) {
 	t.Helper()
 	if !slices.ContainsFunc(refusal.Candidates, func(candidate model.DuplicateCandidate) bool { return candidate.Key == key }) {

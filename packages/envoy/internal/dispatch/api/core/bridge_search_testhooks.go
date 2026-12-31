@@ -700,6 +700,7 @@ var (
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
+	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermReadOptionsForTest            = relatedTermReadOptions
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
