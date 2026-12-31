@@ -162,3 +162,47 @@ fn a_unit_that_its_plug_in_says_changed_its_input_is_kept_where_the_input_holds_
     assert!(!second.contains("moved: "), "UNKNOWN: the recorder saw `in` change under the unit: {second}");
     assert!(second.starts_with("kept"), "NEEDLESS START: the unit ran again, though `in` holds what it read: {second}");
 }
+
+/// A scratch with `in` holding 1, and `other` a second name of the same file.
+fn with_two_names() -> Scratch {
+    let scratch = with_one();
+    fs::hard_link(scratch.path("in"), scratch.path("other")).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    scratch
+}
+
+/// The unit reads `in` and writes the same text again by `other`, a second name of the file. It comes to rest.
+#[test]
+fn a_formatter_that_writes_what_it_read_by_another_name_comes_to_rest() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = with_two_names();
+    let unit: &str = &format!("own=needs:in:cat in; echo 1 > other; sleep 0.02{WAITS}");
+    let ends: Vec<String> = (0..4).map(|_| once(&scratch, unit, None)).collect();
+    println!("test note: the same text by another name: {ends:?}");
+    assert!(ends[0].starts_with("ran"), "UNKNOWN: the first run did not run it: {ends:?}");
+    assert!(ends[1..].iter().all(|end| !end.contains("moved: ")), "UNKNOWN: the recorder saw `in` move: {ends:?}");
+    assert!(
+        ends[1..].iter().all(|end| end.starts_with("kept")),
+        "NEEDLESS START: a formatter that writes the text that it read by another name did not come to rest: {ends:?}"
+    );
+}
+
+/// The unit reads `in` and writes 2 by `other`, a second name of the file, and somebody puts back 1 by `in` while the unit runs.
+/// A build from nothing runs the unit on 1 and leaves 2, so the next run must start it.
+#[test]
+fn a_formatter_that_writes_by_another_name_runs_again_where_somebody_put_back_what_it_read() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = with_two_names();
+    let unit: &str = &format!("own=needs:in:cat in; echo 2 > other{WAITS}");
+    let first = once(&scratch, unit, Some("echo 1 > in"));
+    assert!(first.starts_with("ran"), "UNKNOWN: it did not run: {first}");
+    assert_eq!(scratch.read("in"), "1\n", "UNKNOWN: the stranger did not write last");
+    std::thread::sleep(Duration::from_millis(60));
+    let second = once(&scratch, unit, None);
+    let now = scratch.read("in");
+    println!("test note: put back by another name: first {first}; second {second}; in {now:?}");
+    assert!(
+        second.starts_with("ran") && now == "2\n",
+        "WRONG KEEP: the unit was kept on the text put back: {second}; in {now:?}"
+    );
+}
