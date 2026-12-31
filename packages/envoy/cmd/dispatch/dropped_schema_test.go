@@ -591,7 +591,7 @@ func droppedSchemaOwedBuilds(t *testing.T, database *store.Store) []lineWant {
 	var builds []lineWant
 	for _, index := range owable {
 		if dropped.MatchString(index.Table) {
-			build := []string{"index", index.Name(), "table", index.Schema + "." + index.Table}
+			build := []string{"index", index.Name().String(), "table", index.Schema + "." + index.Table}
 			builds = append(builds, logLine(indexBuildFailedLine, append(build, "sqlstate", "42P01")...), logLine(indexBuildOverdueLine, build...))
 		}
 	}

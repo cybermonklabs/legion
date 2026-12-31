@@ -335,7 +335,7 @@ func frozenMessageClause(alias, viewerParam string) string {
 
 // TestTheSessionRuleReadsADirectPostPastTheSightGate: every read of a direct post to S first
 // passes main's sight rule for its conversation held as a message (access.PartyClause over the
-// parties its root row gives, access.DirectPostPartiesSQL), then the session rule. A direct post to
+// parties its root row gives, access.CommentPartiesSQL), then the session rule. A direct post to
 // S is read by id (v1 GET /comments/{id}, its blocks and its history; v2 GET /comments/{id}, its
 // body, its corrections and its followers; the thread read by its reply's id), through the
 // id-prefix answer (GET /comments/{prefix} at each version), and by reference (v1 and v2 GET

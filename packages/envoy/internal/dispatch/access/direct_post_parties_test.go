@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestDirectPostPartiesSQLMatchesThreadParties: DirectPostPartiesSQL reads each post of a
+// TestCommentPartiesSQLMatchesThreadParties: CommentPartiesSQL reads each post of a
 // conversation of no issue and no document between the parties graphstore.ThreadParties gives
 // its root row: the root's author as graphstore.AuthorOf names it (a person by their canonical
 // login, a session by its id, a personal token's owner by theirs) and the session that owns the
@@ -21,7 +21,7 @@ import (
 // around it, a root by a session and a root by a personal token's owner are read so, and so is a
 // reply in the first and in the third, whose own author is someone else. SQL that read the reply's
 // author rather than its root's fails each reply's row.
-func TestDirectPostPartiesSQLMatchesThreadParties(t *testing.T) {
+func TestCommentPartiesSQLMatchesThreadParties(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -61,11 +61,11 @@ func TestDirectPostPartiesSQLMatchesThreadParties(t *testing.T) {
 		}
 		want := graphstore.ThreadParties(author, new(graphstore.PartySession(root.session)))
 		var got []string
-		if err := database.Pool.QueryRow(ctx, `select `+DirectPostPartiesSQL("$1::uuid"), row.id).Scan(&got); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select `+CommentPartiesSQL("$1::uuid"), row.id).Scan(&got); err != nil {
 			t.Fatalf("read the parties of %s: %v", row.what, err)
 		}
 		if !slices.Equal(got, want) {
-			t.Errorf("DirectPostPartiesSQL of %s = %q, want ThreadParties' %q", row.what, got, want)
+			t.Errorf("CommentPartiesSQL of %s = %q, want ThreadParties' %q", row.what, got, want)
 		}
 	}
 }

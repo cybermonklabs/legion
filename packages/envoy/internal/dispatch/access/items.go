@@ -43,8 +43,8 @@ func DocumentClause(alias, viewerParam string) string {
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
 
-func DirectPostPartiesSQL(idExpr string) string {
-	return fragment("DirectPostPartiesSQL", `(select array_remove(array[
+func CommentPartiesSQL(idExpr string) string {
+	return fragment("CommentPartiesSQL", `(select array_remove(array[
 			case
 				when direct_root.author->>'kind' = 'user' and coalesce(direct_root.author->>'id', '') <> ''
 					then 'person:' || `+canonicalLoginSQL(`direct_root.author->>'id'`)+`
@@ -61,10 +61,10 @@ func DirectPostPartiesSQL(idExpr string) string {
 
 // CommentClause passes a comment, the comments row alias names: one of an issue or a document by
 // ownedClause, its owner's own rule, and one of neither, a direct post, by the parties of its
-// conversation (DirectPostPartiesSQL).
+// conversation (CommentPartiesSQL).
 func CommentClause(alias, ownedClause, viewerParam string) string {
 	return clause("CommentClause", `(case when `+alias+`.issue_key is null and `+alias+`.artifact_id is null
-		then `+PartyClause(DirectPostPartiesSQL(alias+`.id`), viewerParam)+`
+		then `+PartyClause(CommentPartiesSQL(alias+`.id`), viewerParam)+`
 		else `+ownedClause+` end)`)
 }
 
