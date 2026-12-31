@@ -1795,11 +1795,13 @@ describe("executeFallbackTool state on failure", () => {
     const { releases, call } = fallbackSession()
     await call("envoy_subscribe", { topics: [roleTopic, topic] })
     expect(await call("envoy_unsubscribe", {})).toEqual({
-      removed: [roleTopic, topic],
-      kept: [inbox],
+      removed: [topic],
+      kept: [inbox, roleTopic],
     })
-    await call("envoy_subscribe", { topics: [roleTopic] })
-    await call("envoy_unsubscribe", { topics: ["role.reviewer"] })
+    expect(await call("envoy_unsubscribe", { topics: ["role.reviewer"] })).toEqual({
+      removed: [],
+      kept: [roleTopic],
+    })
     expect(releases).toEqual([[topic]])
   })
 

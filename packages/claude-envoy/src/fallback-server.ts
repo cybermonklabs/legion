@@ -472,19 +472,19 @@ export async function executeFallbackTool(
       const args = parseArguments(spec, input)
       return await topicTracker.inOrder(async () => {
         const named = args.topics === undefined ? undefined : followed.endedBy(args.topics)
-        const ended = new Set((named ?? [...followed]).filter((topic) => followed.has(topic)))
-        const forms = expandSubscriptionTopics([...ended]).filter(
-          (topic) => !topic.startsWith(ROLE_TOPIC_PREFIX),
-        )
+        const ending = (named ?? [...followed]).filter((topic) => followed.has(topic))
+        const isForRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX)
+        const followedForRole = ending.filter(isForRole)
+        const ended = new Set(ending.filter((topic) => !isForRole(topic)))
         const topics = noLongerFollowed(
-          forms,
+          expandSubscriptionTopics([...ended]),
           (form) => form === inbox || (followed.has(form) && !ended.has(form)),
         )
         if (topics.length > 0) {
           await client.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
         }
         const removed = [...ended].filter((topic) => followed.delete(topic))
-        return unsubscribeAnswer({ named, removed, inbox })
+        return unsubscribeAnswer({ named, removed, inbox, followedForRole })
       })
     }
     case EnvoyToolOperation.listInterests: {
