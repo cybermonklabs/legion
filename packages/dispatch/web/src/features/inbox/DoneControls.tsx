@@ -135,7 +135,11 @@ function useClaimedRefusal(
   return end;
 }
 
-function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
+function AgreeControl({
+  answer,
+}: {
+  answer: MyAnswerRow & { answer_event_id: number };
+}): ReactNode {
   const view = useContext(DoneViewContext);
   const queryClient = useQueryClient();
   const writes = useWrites();
@@ -153,8 +157,8 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
     target: (press) => agreeTarget(press.askId),
   });
-  const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
-  const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
+  const stood = view?.marks.byEvent.get(answer.answer_event_id)?.current === true;
+  const pressedHere = (sent: AgreePress) => sent.eventId === answer.answer_event_id;
   const standingOf = (sent: AgreePress) => {
     if (!pressedHere(sent)) return "left";
     if (view?.marks.known !== true) return "here";
@@ -172,7 +176,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   const waitingId = useId();
   const press = heldPress(write.isPending || view?.marks.known === false, () => {
     endClaim("settle");
-    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id });
+    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.answer_event_id });
   });
   return (
     <>
@@ -181,7 +185,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
         className={`relative flex h-9 shrink-0 items-center gap-1 rounded-md border px-3 text-sm font-medium xl:any-pointer-coarse:before:absolute xl:any-pointer-coarse:before:inset-x-0 xl:any-pointer-coarse:before:-inset-y-2.25 md:h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${agreed ? surfaceMutedBg : ""}`}
-        data-done-agree={answer.event_id}
+        data-done-agree={answer.answer_event_id}
         onClick={press.onClick}
         type="button"
       >
@@ -219,7 +223,7 @@ export function DoneActLine({
   const answer = newestAnswer(answered.entries);
   if (answer === undefined) return null;
   const reason = unchangeableReason(answer);
-  const eventId = answer.event_id;
+  const eventId = answer.answer_event_id;
   let changeSlot: ReactNode = null;
   if (reason !== undefined) {
     changeSlot = (
@@ -243,7 +247,7 @@ export function DoneActLine({
       data-done-act-line=""
     >
       {answer.current && eventId !== undefined ? (
-        <AgreeControl answer={{ ...answer, event_id: eventId }} key={answer.ask_id} />
+        <AgreeControl answer={{ ...answer, answer_event_id: eventId }} key={answer.ask_id} />
       ) : null}
       {changeSlot}
     </div>

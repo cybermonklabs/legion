@@ -180,7 +180,7 @@ async function markAllFromMore(user: UserEvent): Promise<void> {
 test("one press zeroes the count and draws the rows read, without taking one out of the list", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
-  const settle = Promise.withResolvers<{ marked: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   marked.mockReturnValue(settle.promise);
   renderBar([replyRow("c1", { priority: 1 }), replyRow("c2", { priority: 1 })], 2, {
     priority: ["P1"],
@@ -196,17 +196,16 @@ test("one press zeroes the count and draws the rows read, without taking one out
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
   expect(marked.mock.calls[0]?.[0]).toEqual({
-    kind: ["reply", "agent"],
-    priority: ["P1"],
-    read_through: AS_OF,
+    filter: { kind: ["reply", "agent"], priority: ["P1"] },
+    set: { read_through: AS_OF },
   });
-  settle.resolve({ marked: 2 });
+  settle.resolve({ updated: 2 });
   await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
 });
 
 test("Mark all read hands the focus on at its press", async () => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<{ marked: number }>();
+  const answer = Promise.withResolvers<{ updated: number }>();
   const mark = answerInboxReads().mockReturnValue(answer.promise);
   const row = replyRow("c1");
   const replies = spyOn(api, "listMyReplies").mockResolvedValue(
@@ -227,7 +226,7 @@ test("Mark all read hands the focus on at its press", async () => {
     expect(more).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByRole("main"));
   } finally {
-    await act(async () => answer.resolve({ marked: 1 }));
+    await act(async () => answer.resolve({ updated: 1 }));
     cleanup();
     stopFixup();
     replies.mockRestore();
@@ -293,7 +292,7 @@ test("a press under Threads marks by type, and an old server's 404 refuses it", 
 test("a read of the list asked before Mark all read does not put back the rows the press drew read", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
-  const settle = Promise.withResolvers<{ marked: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   marked.mockReturnValue(settle.promise);
   const before = [replyRow("c1"), replyRow("c2")];
   const after = [replyRow("c1", { unread: false }), replyRow("c2", { unread: false })];
@@ -321,7 +320,7 @@ test("a read of the list asked before Mark all read does not put back the rows t
     expect(listReads()).toBe(1);
 
     await act(async () => {
-      settle.resolve({ marked: 2 });
+      settle.resolve({ updated: 2 });
       await read;
     });
     await waitFor(() => expect(listReads()).toBe(3));
@@ -336,7 +335,7 @@ test("a read of the list asked before Mark all read does not put back the rows t
 test("a read of the unread count asked before Mark all read does not put back the count the press zeroed", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
-  const settle = Promise.withResolvers<{ marked: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   marked.mockReturnValue(settle.promise);
   const before = [replyRow("c1"), replyRow("c2")];
   const after = [replyRow("c1", { unread: false }), replyRow("c2", { unread: false })];
@@ -361,7 +360,7 @@ test("a read of the unread count asked before Mark all read does not put back th
     expect(listMyReplies).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      settle.resolve({ marked: 2 });
+      settle.resolve({ updated: 2 });
       await read;
     });
     await waitFor(() => expect(listMyReplies).toHaveBeenCalledTimes(4));
@@ -376,7 +375,7 @@ test("a read of the unread count asked before Mark all read does not put back th
 test("a read of the list or the count asked while Mark all read is out waits for its answer", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
-  const settle = Promise.withResolvers<{ marked: number }>();
+  const settle = Promise.withResolvers<{ updated: number }>();
   marked.mockReturnValue(settle.promise);
   const before = [replyRow("c1"), replyRow("c2")];
   const after = [
@@ -406,7 +405,7 @@ test("a read of the list or the count asked while Mark all read is out waits for
 
     served = after;
     await act(async () => {
-      settle.resolve({ marked: 2 });
+      settle.resolve({ updated: 2 });
     });
     await waitFor(() => expect(listed()).toBe("3"));
     expect(listMyReplies).toHaveBeenCalled();
@@ -447,7 +446,7 @@ function agentStateEvent(payload: { login: string; session_id: string }): Dispat
 test("a reply thread somebody else starts while Mark all read is out shows once the press's thread-state event has come", async () => {
   const user = userEvent.setup();
   const marked = answerInboxReads();
-  const settled = Promise.withResolvers<{ marked: number }>();
+  const settled = Promise.withResolvers<{ updated: number }>();
   marked.mockReturnValue(settled.promise);
   const before = [replyRow("c1"), replyRow("c2")];
   let served = before;
@@ -492,7 +491,7 @@ test("a reply thread somebody else starts while Mark all read is out shows once 
     expect(inboxCount()).toBe("1");
 
     await act(async () => {
-      settled.resolve({ marked: 2 });
+      settled.resolve({ updated: 2 });
     });
     await waitFor(() => expect(client.isMutating()).toBe(0));
     await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -521,7 +520,7 @@ test("a stopped press reads the list again rather than saying nothing was marked
   jest.useFakeTimers();
   const user = userOnFakeClock();
   answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const reread = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
     page.limit === 1

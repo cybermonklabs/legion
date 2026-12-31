@@ -19,7 +19,6 @@ export function fixtured(
         await page.route(REPLAYED_ROUTES, async (route) => {
           const request = route.request();
           const method = request.method();
-          if (!recordable(method, request.url())) return route.continue();
           const url = new URL(request.url());
           const ask: Ask = {
             body: request.postDataBuffer(),
@@ -32,6 +31,7 @@ export function fixtured(
               ? endpoints.find((candidate) => taken(candidate, ask))
               : undefined;
           if (endpoint === undefined) {
+            if (!recordable(method, request.url())) return route.continue();
             unanswered.push(requestKey(method, url.href, ask.body));
             return route.abort();
           }

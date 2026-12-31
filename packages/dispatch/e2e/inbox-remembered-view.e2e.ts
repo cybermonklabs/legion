@@ -8,8 +8,8 @@ import {
   createIssue,
   createProject,
   devSignInPath,
-  dismissInbox,
   patchIssue,
+  patchMarks,
   resolveAsk,
 } from "./api";
 import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
@@ -567,7 +567,7 @@ test("a filtered Done whose answers read failed shows that failure and does not 
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/me/answers**", (route) =>
+    await page.route("**/api/v2/me/answers**", (route) =>
       route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
     );
     await page.goto("/?show=done&project=KEEP");
@@ -585,7 +585,7 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
   try {
     const page = await context.newPage();
     let refuse = true;
-    await page.route("**/api/v1/me/answers**", (route) =>
+    await page.route("**/api/v2/me/answers**", (route) =>
       refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
     );
     await page.goto("/?show=done");
@@ -594,7 +594,7 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
     await expect(retry).toBeVisible();
     refuse = false;
     const reread = page.waitForResponse(
-      (response) => response.url().includes("/api/v1/me/answers") && response.ok()
+      (response) => response.url().includes("/api/v2/me/answers") && response.ok()
     );
     await retry.focus();
     await page.keyboard.press("Enter");
@@ -701,16 +701,22 @@ test("while Done's second page of dismissed threads is out, the Project list say
   await createProject({ key: "REVD", name: "Review" });
   const review = await createIssue({ project: "REVD", title: "Review queue" });
   await seedBulkReplyThreads({ count: 1, issueKey: review.key, prefix: "Review" });
-  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: review.key });
+  await patchMarks({
+    filter: { issue: review.key },
+    set: { dismissed_through: new Date().toISOString() },
+  });
   const core = await createIssue({ project: "CORE", title: "Mirror retries" });
   await seedBulkReplyThreads({ count: INBOX_DISMISSED_PAGE, issueKey: core.key, prefix: "Mirror" });
-  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: core.key });
+  await patchMarks({
+    filter: { issue: core.key },
+    set: { dismissed_through: new Date().toISOString() },
+  });
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
     const release = Promise.withResolvers<void>();
-    await page.route("**/api/v1/me/replies**", async (route) => {
-      if (new URL(route.request().url()).searchParams.has("cursor")) await release.promise;
+    await page.route("**/api/v2/me/threads**", async (route) => {
+      if (new URL(route.request().url()).searchParams.has("before")) await release.promise;
       await route.fallback();
     });
     await page.goto("/?show=done");
@@ -718,8 +724,8 @@ test("while Done's second page of dismissed threads is out, the Project list say
     await expect(more).toHaveText("Show more");
     const held = page.waitForRequest(
       (request) =>
-        request.url().includes("/api/v1/me/replies") &&
-        new URL(request.url()).searchParams.has("cursor")
+        request.url().includes("/api/v2/me/threads") &&
+        new URL(request.url()).searchParams.has("before")
     );
     await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
     await page.keyboard.press("Enter");

@@ -2,7 +2,7 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
 
-import { api } from "../../api/client";
+import { api, isThreadGone } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -27,7 +27,7 @@ function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
   const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
     label: () => "Thread marked read",
-    method: "PUT",
+    method: (pressed) => (inboxThreadRow(pressed).kind === "agent" ? "PUT" : "PATCH"),
     write: async (pressed, bounds) => {
       const read = inboxThreadRow(pressed);
       if (read.kind === "agent") {
@@ -35,6 +35,9 @@ function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
       }
       await api.markThreadRead(pressed.thread_id, pressed.reply.created_at, bounds);
       return undefined;
+    },
+    onError: (error) => {
+      if (isThreadGone(error)) void queryClient.invalidateQueries({ queryKey: myRepliesKey });
     },
     onSuccess: (state, pressed) => {
       const read = inboxThreadRow(pressed);

@@ -25,7 +25,7 @@ export function answerEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     at: SHIP_ANSWER.at,
     current: true,
     edited_at: null,
-    event_id: 101,
+    answer_event_id: 101,
     kind: "answer",
     owner: { issue: { key: "CORE-1", title: "Release train" } },
     question: "Which release path?",

@@ -20,6 +20,7 @@ import {
   agentRowId,
   asSession,
   holdReadMarks,
+  MARKS_PATH,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -102,7 +103,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
   try {
     const page = await context.newPage();
     await holdReadMarks(page);
-    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${thread}/read`);
+    const readMark = answerTo(page, "PATCH", `${MARKS_PATH}/thread/${thread}`);
     await page.setViewportSize({ height: 900, width: 673 });
     await page.goto(`/issues/${issueKey}`);
     await openInboxDrawer(page);

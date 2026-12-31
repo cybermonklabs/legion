@@ -84,8 +84,11 @@ get '/api/v1/issues/ACME-1/asks?state=open' > asks-open.json
 get /api/v1/issues/ACME-1/decisions > decisions.json
 get /api/v1/issues/ACME-1/coverage > coverage.json
 get /api/v1/issues/ACME-1/results > results.json
-get '/api/v1/me/replies?issue=ACME-1&state=unread' > my-replies.json
+get '/api/v2/me/threads?issue=ACME-1&state=unread&limit=200' |
+  jq '{as_of, limit, offset, rows: .items, total}' > my-replies.json
 ```
+
+`my-replies.json` is the `MyRepliesResponse` that the web client's `listMyReplies` makes of that answer, which names the answer's `items` `rows`.
 
 `changes.json` is the comments of the spec, the read Dashboard finds a Change in, after one Change.
 At 2026-11-25T22:25:12Z that read answered `[]`.

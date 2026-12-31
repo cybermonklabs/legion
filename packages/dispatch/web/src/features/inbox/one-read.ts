@@ -24,9 +24,7 @@ export function withoutAsks(read: MyInboxRead): MyInboxRead {
 export function inboxThreadsOf({ answer, asOf }: MyInboxRead): MyRepliesResponse {
   const rows: MyReplyRow[] = [];
   for (const entry of answer.items ?? []) {
-    if (entry.kind === "thread" && entry.thread != null) {
-      rows.push(entry.thread as unknown as MyReplyRow);
-    }
+    if (entry.kind === "thread" && entry.thread != null) rows.push(entry.thread);
   }
   return {
     as_of: asOf,

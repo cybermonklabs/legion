@@ -1,6 +1,7 @@
+import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
+import { nextDismissedPage } from "./api";
 import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
@@ -16,10 +17,10 @@ export async function openDismissed(page: Page): Promise<Opening> {
   await page.goto("about:blank");
   const answered = page.waitForResponse((response) => isDismissedPage(response));
   await page.goto("/?show=dismissed");
-  const answer = (await (await answered).json()) as MyRepliesResponse;
+  const answer = (await (await answered).json()) as MyThreadsV2;
   await inboxList(page).locator("[data-inbox-row]").first().waitFor();
   return {
-    cursor: answer.next_cursor ?? undefined,
+    cursor: nextDismissedPage(answer),
     ids: pageIds(answer),
   };
 }

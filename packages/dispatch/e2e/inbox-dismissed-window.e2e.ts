@@ -1,7 +1,7 @@
 /** @stack real counts drawn rows over a thousand stored dismissals, and checks focus during
  *  scroll and after a real restore from outside the page */
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, dismissInbox } from "./api";
+import { createIssue, createProject, patchMarks } from "./api";
 import { countDismissedThreads, isDismissedPage, seedDismissedThreads } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
@@ -160,7 +160,9 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     const before = (await readWindow(box)).drawn;
     const listBefore = await box.evaluate((scroller) => scroller.scrollTop);
     const reread = page.waitForResponse((response) => isDismissedPage(response));
-    await dismissInbox({ restore: true, threads: [third] });
+    await patchMarks({
+      items: [{ dismissed: false, id: third.replace(/^reply:/, ""), kind: "thread" }],
+    });
     await reread;
     await frameAndTask(page);
     expect((await readWindow(box)).drawn).toEqual(before);

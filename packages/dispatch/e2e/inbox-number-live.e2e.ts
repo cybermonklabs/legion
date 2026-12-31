@@ -51,7 +51,7 @@ test("another person's comment raises the number in both tabs, and reading it in
     await expect.poll(() => railNumber(second)).toBe(before + 1);
     expect(reads).toContain("/api/v2/me/inbox?shape=counts");
     expect(
-      reads.filter((path) => /\/api\/v1\/me\/replies|\/me\/asks\/waiting-count/.test(path))
+      reads.filter((path) => /\/api\/v2\/me\/threads|\/me\/asks\/waiting-count/.test(path))
     ).toEqual([]);
 
     await second.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);

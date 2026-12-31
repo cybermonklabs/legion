@@ -149,12 +149,9 @@ export type {
   HandoffBody,
   HandoffSummary,
   IDCandidate,
-  InboxDismissRequest,
   InboxDismissResponse,
-  InboxDismissSeen,
   InboxDocument,
   InboxListState,
-  InboxReadRequest,
   InboxReadResponse,
   InboxThreadType,
   InboxTypedDismissRequest,
@@ -215,10 +212,6 @@ export type {
   MyAgreementChange,
   MyAgreementRow,
   MyAgreementsResponse,
-  MyAnswerRow,
-  MyAnswersResponse,
-  MyAnswerToken,
-  MyRepliesResponse,
   MyReplyAgentRow,
   MyReplyRow,
   MyReplyThreadRow,
@@ -300,21 +293,40 @@ export type {
   CreatedAgentToken,
   DispatchUser,
   Member,
+  MyAnswerRow,
+  MyAnswerToken,
   PageOfPersonNode,
   PersonNode,
   ProjectAccess,
   ProjectV2,
 } from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type {
+  IssueCollaboratorAgent,
+  IssueCollaboratorLegion,
+  MyReplyRow,
+} from "@legion/contracts";
 import type {
   AnswerAskStateInput,
   AskThread,
   AskV2,
   MeInboxAsk,
+  MyAnswerRow,
+  MyThreadsV2,
+  PageOfMyAnswerRow,
 } from "@legion/contracts/dispatch-api-v2";
 
 export type { AskThread };
+
+export interface MyAnswersResponse extends Omit<PageOfMyAnswerRow, "items"> {
+  rows: MyAnswerRow[] | null;
+}
+
+export interface MyRepliesResponse extends Omit<MyThreadsV2, "items" | "total"> {
+  next_cursor?: string;
+  rows: MyReplyRow[] | null;
+  total: number;
+}
 
 export type AnswerAskInput = Omit<AnswerAskStateInput, "state">;
 

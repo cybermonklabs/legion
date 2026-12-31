@@ -9,11 +9,11 @@ import {
   createAsk,
   createIssue,
   createProject,
-  dismissInbox,
   getAsk,
   getIssue,
   mintAgentToken,
   patchIssue,
+  patchMarks,
   requestApproval,
   snoozeAsk,
   withOpenedAsk,
@@ -628,8 +628,11 @@ interface ThreadChange {
 }
 
 async function dismissThreadsOf(issue: string) {
-  const { dismissed } = await dismissInbox({ dismiss_through: new Date().toISOString(), issue });
-  expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
+  const { updated } = await patchMarks({
+    filter: { issue },
+    set: { dismissed_through: new Date().toISOString() },
+  });
+  expect(updated, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
 }
 
 async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange> {
@@ -688,8 +691,9 @@ async function pressThreadChange(page: Page, at: ChangeIn, askId: string): Promi
 
 async function keepChange(page: Page, change: ThreadChange) {
   const { askId, at, box, form, issue, moveToInbox, thread } = change;
-  if (at === "done") await dismissInbox({ restore: true, threads: [thread] });
-  else await dismissThreadsOf(issue);
+  if (at === "done") {
+    await patchMarks({ items: [{ dismissed: false, id: askId, kind: "thread" }] });
+  } else await dismissThreadsOf(issue);
   await expect(
     row(page, askId),
     "Done lists the ask under its own id, and the Inbox lists no answered ask"

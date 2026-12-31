@@ -12,7 +12,7 @@ export interface MarkReads {
   readonly issueKey: string;
   readonly issueOpen: boolean;
   readonly reader: string;
-  readonly replies: MyRepliesResponse;
+  readonly replies: Pick<MyRepliesResponse, "rows">;
   readonly state: UserState;
   readonly events: EventPages;
 }

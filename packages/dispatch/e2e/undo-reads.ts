@@ -44,12 +44,12 @@ import { at } from "./undo-reading";
 import { type ClaimedRun, settled, typeWhileLanding, withinRunPause } from "./undo-timing";
 import { typeThroughList } from "./undo-writing";
 
-const THREAD_READ = /\/api\/v1\/me\/threads\/[^/?]+\/read(?:\?|$)/;
+const THREAD_READ = /\/api\/v2\/me\/marks\/thread\/[^/?]+(?:\?|$)/;
 
 const WIDE = { height: 720, width: COMPACT_VIEWPORT_WIDTH };
 
 async function holdThreadRead(page: Page) {
-  const { held } = await holdFirstRequest(page, THREAD_READ, { method: "PUT" });
+  const { held } = await holdFirstRequest(page, THREAD_READ, { method: "PATCH" });
   return () => held;
 }
 
@@ -73,7 +73,7 @@ async function expectUnread(threads: readonly string[], issue?: string): Promise
         const rows = await unreadRows(issue);
         return threads.every((thread) => rows.some((row) => row.thread_id === thread));
       },
-      { message: `me/replies never listed ${threads.join(", ")} unread` }
+      { message: `me/threads never listed ${threads.join(", ")} unread` }
     )
     .toBe(true);
 }
@@ -228,7 +228,7 @@ export async function dashboardThreadRead(page: Page): Promise<ReadScene> {
   await expectUnread([kept, read], issue);
   const readThrough = (await unreadRows(issue)).find((row) => row.thread_id === read)?.reply
     .created_at;
-  if (readThrough === undefined) throw new Error("me/replies lists no unread row of the thread");
+  if (readThrough === undefined) throw new Error("me/threads lists no unread row of the thread");
   await page.goto(`/issues/${issue}/dashboard`);
   const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
   await expect(countOf(waiting)).toHaveText("2");

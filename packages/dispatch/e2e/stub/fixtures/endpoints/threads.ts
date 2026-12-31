@@ -130,8 +130,8 @@ function replyRows(world: World, issue?: string) {
     .sort((left, right) => Date.parse(right.reply.created_at) - Date.parse(left.reply.created_at));
 }
 
-export const myReplies = getEndpoint(
-  "/api/v1/me/replies",
+export const myThreads = getEndpoint(
+  "/api/v2/me/threads",
   (world, ask) => {
     const kinds = singleQuery(ask, "kind")?.split(",") ?? ["reply"];
     if (kinds.some((kind) => kind !== "reply" && kind !== "agent")) {
@@ -142,23 +142,24 @@ export const myReplies = getEndpoint(
       throw new UnmodelledQuery(`expected state=unread or state=inbox, got ${state}`);
     }
     const rawLimit = singleQuery(ask, "limit");
-    const limit = rawLimit === undefined ? 0 : Number(rawLimit);
+    const limit = rawLimit === undefined ? 50 : Number(rawLimit);
     if (rawLimit !== undefined && (!/^\d+$/u.test(rawLimit) || limit < 1 || limit > 200)) {
       throw new UnmodelledQuery(`invalid reply limit: ${rawLimit}`);
     }
+    const offset = Number(singleQuery(ask, "offset") ?? 0);
     const issue = singleQuery(ask, "issue");
     const rows = kinds.includes("reply")
       ? replyRows(world, issue).filter((row) => state === "inbox" || row.unread)
       : [];
     return {
       as_of: world.at,
+      items: rows.slice(offset, offset + limit),
       limit,
-      offset: 0,
-      rows: limit > 0 ? rows.slice(0, limit) : rows,
+      offset,
       total: rows.length,
     };
   },
-  ["issue", "kind", "limit", "state"]
+  ["issue", "kind", "limit", "offset", "state"]
 );
 
 export const myInbox: Endpoint = {

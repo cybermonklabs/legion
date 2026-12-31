@@ -80,9 +80,9 @@ function openDismissed(
   if (pageScroll) window.scrollTo({ top: 0 });
   const boxId = where === "drawer" ? "inbox-drawer" : "inbox-list";
   const restoreLayout = layDismissedRows(boxId, pageScroll);
-  const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
+  const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, before }) => {
     if (state !== "dismissed") return threadsAnswer([]);
-    const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
+    const index = before === undefined ? 0 : Number(before.replace("page-", ""));
     const held = pages();
     const answer = threadsAnswer(held[index] ?? []);
     return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
@@ -110,7 +110,7 @@ function openDismissed(
     client,
     cursors: () =>
       listReplies.mock.calls.flatMap(([query]) =>
-        query?.state === "dismissed" && query.cursor !== undefined ? [query.cursor] : []
+        query?.state === "dismissed" && query.before !== undefined ? [query.before] : []
       ),
     close: () => {
       view.unmount();
@@ -536,11 +536,11 @@ describe("the Dismissed window", () => {
   test("Move to Inbox with an unticked last mark waits for its undrawn row to leave the motion-held list before drawing and focusing the row after it", async () => {
     let held = dismissedThreads(60);
     const view = openDismissed(() => [held]);
-    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const answer = Promise.withResolvers<{ updated: number }>();
     const moved = answerInboxDismisses().mockImplementation(async (body) => {
       const taken = await answer.promise;
-      const named = new Set(body.threads);
-      held = held.filter((thread) => !named.has(`reply:${thread.thread_id}`));
+      const named = new Set((body.items ?? []).map(({ id }) => id));
+      held = held.filter((thread) => !named.has(thread.thread_id));
       return taken;
     });
     const user = userEvent.setup();
@@ -569,11 +569,13 @@ describe("the Dismissed window", () => {
         act(() => move.focus());
         await user.keyboard("{Enter}");
         await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
-        expect(moved.mock.calls[0]?.[0]).toEqual({ restore: true, threads: [marked] });
+        expect(moved.mock.calls[0]?.[0]).toEqual({
+          items: [{ dismissed: false, id: marked.replace(/^reply:/, ""), kind: "thread" }],
+        });
         const stop = screen.getByTestId("inbox-list");
         await waitFor(() => expect(stop).toHaveFocus());
         await act(async () => {
-          answer.resolve({ dismissed: 1 });
+          answer.resolve({ updated: 1 });
           await answer.promise;
         });
         await afterFrameAndTasks();
@@ -660,7 +662,7 @@ describe("the Dismissed window", () => {
 
   test("Move to Inbox of the last row from the reading column's head puts the focus on the list's own stop", async () => {
     const view = openDismissed(() => [dismissedThreads(1)]);
-    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const answer = Promise.withResolvers<{ updated: number }>();
     answerInboxDismisses().mockReturnValue(answer.promise);
     const user = userEvent.setup();
     try {
@@ -676,7 +678,7 @@ describe("the Dismissed window", () => {
       expect(document.activeElement).toBe(screen.getByTestId("inbox-list"));
     } finally {
       await act(async () => {
-        answer.resolve({ dismissed: 1 });
+        answer.resolve({ updated: 1 });
       });
       view.close();
     }

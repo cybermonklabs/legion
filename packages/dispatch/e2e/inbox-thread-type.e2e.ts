@@ -6,10 +6,10 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
-  dismissInbox,
   getInbox,
   listMyReplies,
   patchIssue,
+  patchMarks,
   requestApproval,
   reviewArtifact,
   withOpenedAsk,
@@ -174,11 +174,11 @@ test("the Type filter groups comment, message and agent rows as Threads without 
       }
     }
 
-    const dismissed = await dismissInbox({
-      dismiss_through: new Date().toISOString(),
-      kind: ["reply", "agent"],
+    const { updated } = await patchMarks({
+      filter: { kind: ["reply", "agent"] },
+      set: { dismissed_through: new Date().toISOString() },
     });
-    expect(dismissed.dismissed).toBe(6);
+    expect(updated).toBe(6);
     await page.goto("/?show=dismissed&group=type");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
     await expectEachType(page, seeded, "the Dismissed view", false);

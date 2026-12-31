@@ -124,7 +124,7 @@ test("Done is a toggle, pressed while Done shows, and one press asks for the oth
 
 test("Agree marks the current answer by its event id, reads the mark back, and a second press takes it off", async () => {
   const user = userEvent.setup();
-  const answered = answeredAsk([answerEntry({ event_id: 101 })]);
+  const answered = answeredAsk([answerEntry({ answer_event_id: 101 })]);
   let stored: MyAgreementRow[] = [];
   const reads = spyOn(api, "listMyAgreements").mockImplementation(async () => ({
     limit: 200,
@@ -188,7 +188,7 @@ test("Agree holds its press while the reads of the marks have not answered", asy
   const user = userEvent.setup();
   const agreements = answerAgreements();
   renderLine(
-    answeredAsk([answerEntry({ event_id: 101 })]),
+    answeredAsk([answerEntry({ answer_event_id: 101 })]),
     view(new Map(), { error: new Error("Dispatch is down"), known: false }).done
   );
   const agree = document.querySelector<HTMLElement>('[data-done-agree="101"]') as HTMLElement;
@@ -211,8 +211,8 @@ test("a mark on a replaced answer draws no mark on the answer that replaced it",
     current: false,
   };
   const answered = answeredAsk([
-    answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 102 }),
-    answerEntry({ current: false, event_id: 101 }),
+    answerEntry({ at: "2026-10-08T05:00:00Z", answer_event_id: 102 }),
+    answerEntry({ current: false, answer_event_id: 101 }),
   ]);
   renderLine(answered, view(new Map([[101, replaced]])).done);
   const agree = document.querySelector('[data-done-agree="102"]');
@@ -223,10 +223,10 @@ test("a mark on a replaced answer draws no mark on the answer that replaced it",
 
 test("an Agree still being saved for one answer draws no mark on the answer that replaced it, and its refusal is still told", async () => {
   const user = userEvent.setup();
-  const first = answeredAsk([answerEntry({ event_id: 101 })]);
+  const first = answeredAsk([answerEntry({ answer_event_id: 101 })]);
   const replaced = answeredAsk([
-    answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 105 }),
-    answerEntry({ current: false, event_id: 101 }),
+    answerEntry({ at: "2026-10-08T05:00:00Z", answer_event_id: 105 }),
+    answerEntry({ current: false, answer_event_id: 101 }),
   ]);
   const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
   const agreements = answerAgreements().mockReturnValue(held.promise);
@@ -290,13 +290,13 @@ test("an Agree refused because the answer was replaced is still told once the pa
 test.each([
   {
     next: answeredAsk([
-      answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 105 }),
-      answerEntry({ current: false, event_id: 101 }),
+      answerEntry({ at: "2026-10-08T05:00:00Z", answer_event_id: 105 }),
+      answerEntry({ current: false, answer_event_id: 101 }),
     ]),
     shows: "the answer that replaced it",
   },
   {
-    next: answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })]),
+    next: answeredAsk([answerEntry({ ask_id: "ask-2", answer_event_id: 201 })]),
     shows: "the next question",
   },
 ])("an Agree refused in the moment the page draws $shows is still told", async ({ next }) => {
@@ -305,7 +305,7 @@ test.each([
   const agreements = answerAgreements().mockReturnValueOnce(held.promise);
   const queryClient = client();
   const line = linesIn(queryClient);
-  const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
+  const rendered = render(line(answeredAsk([answerEntry({ answer_event_id: 101 })])));
   try {
     await user.click(screen.getByRole("button", { name: "Agree" }));
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
@@ -330,7 +330,7 @@ test("a refused Agree that a second press saves is not told again once its answe
   );
   const queryClient = client();
   const line = linesIn(queryClient);
-  const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
+  const rendered = render(line(answeredAsk([answerEntry({ answer_event_id: 101 })])));
   try {
     await user.click(screen.getByRole("button", { name: "Agree" }));
     await screen.findByRole("alert");
@@ -338,7 +338,7 @@ test("a refused Agree that a second press saves is not told again once its answe
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     await act(afterFrameAndTasks);
-    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })])));
+    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", answer_event_id: 201 })])));
     expect(writesOf(queryClient).rows()).toEqual([]);
   } finally {
     rendered.unmount();
@@ -353,7 +353,7 @@ test("an Agree refused twice is told once when its answer leaves", async () => {
   );
   const queryClient = client();
   const line = linesIn(queryClient);
-  const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
+  const rendered = render(line(answeredAsk([answerEntry({ answer_event_id: 101 })])));
   try {
     await user.click(screen.getByRole("button", { name: "Agree" }));
     await screen.findByRole("alert");
@@ -362,7 +362,7 @@ test("an Agree refused twice is told once when its answer leaves", async () => {
     await screen.findByRole("alert");
     await act(afterFrameAndTasks);
     expect(pendingChanges(queryClient)).toEqual([]);
-    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })])));
+    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", answer_event_id: 201 })])));
     expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
   } finally {
     rendered.unmount();
@@ -399,7 +399,7 @@ function savedFromTheRow() {
       };
     });
   const queryClient = client();
-  const answered = answeredAsk([answerEntry({ event_id: 101 })]);
+  const answered = answeredAsk([answerEntry({ answer_event_id: 101 })]);
   const drawn = (pane: boolean) => (
     <QueryClientProvider client={queryClient}>
       <section aria-label="Row">
@@ -503,7 +503,7 @@ test.each([
       new ApiError(403, { code: "FORBIDDEN", error: "not your question" })
     );
     const queryClient = client();
-    const answered = answeredAsk([answerEntry({ event_id: 101 })]);
+    const answered = answeredAsk([answerEntry({ answer_event_id: 101 })]);
     const drawn = (marks: keyof typeof READ_MARKS) => (
       <QueryClientProvider client={queryClient}>
         <DoneViewContext value={view(READ_MARKS[marks].byEvent, READ_MARKS[marks]).done}>
@@ -533,12 +533,12 @@ test("an Agree still being saved for one question leaves the next question's Agr
   const agreements = answerAgreements().mockReturnValueOnce(held.promise);
   const queryClient = client();
   const line = linesIn(queryClient);
-  const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
+  const rendered = render(line(answeredAsk([answerEntry({ answer_event_id: 101 })])));
   try {
     await user.click(screen.getByRole("button", { name: "Agree" }));
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
 
-    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })])));
+    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", answer_event_id: 201 })])));
     const next = screen.getByRole("button", { name: "Agree" });
     expect(next).toHaveAttribute("data-done-agree", "201");
     expect(next).not.toHaveAttribute("aria-disabled");
@@ -559,7 +559,7 @@ test("an Agree still being saved for one question leaves the next question's Agr
 
 test.each<[string, Partial<MyAnswerRow>]>([
   ["is replaced since", { current: false }],
-  ["names no event", { event_id: undefined }],
+  ["names no event", { answer_event_id: undefined }],
 ])("Agree is not offered where the newest answer %s", (_case, overrides) => {
   renderLine(answeredAsk([answerEntry(overrides)]));
   expect(document.querySelector("[data-done-agree]")).toBeNull();

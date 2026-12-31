@@ -2435,7 +2435,7 @@ async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] 
   }));
 }
 
-const INBOX_READS = (url: URL): boolean => inboxRead(url) || url.pathname === "/api/v1/me/replies";
+const INBOX_READS = (url: URL): boolean => inboxRead(url) || url.pathname === "/api/v2/me/threads";
 
 async function sendFromFoot(
   page: Page,

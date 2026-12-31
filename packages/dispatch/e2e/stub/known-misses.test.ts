@@ -20,8 +20,8 @@ describe("requestKey", () => {
     ).toBe(
       `GET //stub/api/v1/issues/CORE-1/asks?document=${document}&include_issue_open=1&state=all`
     );
-    expect(requestKey("GET", `${origin}/api/v1/me/replies?kind=reply%2Cagent&limit=1`)).toBe(
-      "GET //stub/api/v1/me/replies?kind=reply%2Cagent&limit=1"
+    expect(requestKey("GET", `${origin}/api/v2/me/threads?kind=reply%2Cagent&limit=1`)).toBe(
+      "GET //stub/api/v2/me/threads?kind=reply%2Cagent&limit=1"
     );
     expect(requestKey("GET", `${origin}/api/v1/projects`)).toBe("GET //stub/api/v1/projects");
   });

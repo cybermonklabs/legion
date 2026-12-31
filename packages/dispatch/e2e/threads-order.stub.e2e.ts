@@ -7,11 +7,17 @@
  *  order stored in the browser. The document block, margin and anchored comment threads in
  *  `threads-order.e2e.ts` use the live document and its room.
  */
+import type { MarkV2, ThreadMarkV2Input } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Page } from "@playwright/test";
 
-import type { Body } from "../web/src/api/paths";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
-import { holdReadMarks, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
+import {
+  holdReadMarks,
+  MARKS_PATH,
+  replyRowId,
+  sessionActor,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { answers, type Endpoint, UnmodelledRequest } from "./stub/fixtures/endpoint";
 import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
 import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
@@ -21,7 +27,7 @@ import { FOLD_ORDERS, foldParts, REPLIES, setThreadOrder, verticalOrder } from "
 
 const ASK_ID = "019a2c01-0000-7000-8000-000000000001";
 const FIRST_ASK_ID = "019a2c01-0000-7000-8000-000000000002";
-const ASK_READ_PATH = `/api/v1/me/threads/${ASK_ID}/read`;
+const ASK_READ_PATH = `${MARKS_PATH}/thread/${ASK_ID}`;
 const LAST_REPLY_AT = "2026-01-01T00:00:06.000Z";
 const FIRST_ASK_LAST_REPLY_AT = "2026-01-01T00:00:08.000Z";
 const REPLY_ROWS = REPLIES.map((body, index) => ({
@@ -64,18 +70,18 @@ function readThrough(through: number) {
   };
 }
 
-function readMark(path: string, through: string): Endpoint {
-  const body = { read_through: through } satisfies Body<"/api/v1/me/threads/{id}/read", "put">;
+function readMark(id: string, through: string): Endpoint {
+  const body = { read_through: through } satisfies ThreadMarkV2Input;
   const bytes = Buffer.from(JSON.stringify(body));
   return {
     answer: (_world, request) => {
       if (request.body?.equals(bytes) !== true) {
         throw new UnmodelledRequest("expected read_through for the newest reply");
       }
-      return answers(undefined, 204);
+      return answers({ ...body, id, kind: "thread" } satisfies MarkV2);
     },
-    method: "PUT",
-    path,
+    method: "PATCH",
+    path: `${MARKS_PATH}/thread/${id}`,
   };
 }
 
@@ -88,7 +94,7 @@ function observeReadMarks(page: Page) {
   const marks: ReadMarkObservation[] = [];
   page.on("response", (response) => {
     const request = response.request();
-    if (request.method() === "PUT" && new URL(request.url()).pathname === ASK_READ_PATH) {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === ASK_READ_PATH) {
       marks.push({ body: request.postData(), status: response.status() });
     }
   });
@@ -126,11 +132,7 @@ async function openTarget(page: Page) {
 
 const endpoints = [...shellEndpoints, ...threadEndpoints];
 const askTest = fixtured(
-  [
-    ...endpoints,
-    readMark(ASK_READ_PATH, LAST_REPLY_AT),
-    readMark(`/api/v1/me/threads/${FIRST_ASK_ID}/read`, FIRST_ASK_LAST_REPLY_AT),
-  ],
+  [...endpoints, readMark(ASK_ID, LAST_REPLY_AT), readMark(FIRST_ASK_ID, FIRST_ASK_LAST_REPLY_AT)],
   () => readThrough(4)
 );
 const unreadAskTest = fixtured(endpoints, () => readThrough(2));
@@ -157,7 +159,7 @@ askTest("an ask's thread folds and places its box by the chosen order", async ({
       `${order}: its box stands in the foot held at the column's bottom`
     ).toBe(true);
   }
-  await expectReadMark(marks, 204);
+  await expectReadMark(marks, 200);
 });
 
 unreadAskTest(
