@@ -16,8 +16,6 @@ const (
 	RoleLanePendingBytes = 1 << 30
 )
 
-var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscription")
-
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
 	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
 	logger := parseConnectOptions(options).logger
@@ -26,7 +24,7 @@ func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, o
 		client.coreQueues = queues
 		return client, RoleLaneQueue, nil
 	}
-	if !errors.Is(err, errRoleLaneRefused) {
+	if !errors.Is(err, ErrSubscriptionRefused) {
 		return nil, "", err
 	}
 	queue := ListenerQueue(machineID)
@@ -51,28 +49,18 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 		return nil, err
 	}
 	subject := contracts.RoleTopicPrefix + ">"
-	before := client.Conn.LastError()
-	if _, err := client.subscribeCore(recoverableSubscription{
-		transport:    coreSubscription,
-		subject:      subject,
-		queue:        queue,
-		handler:      handler,
-		pendingMsgs:  RoleLanePendingMsgs,
-		pendingBytes: RoleLanePendingBytes,
+	if _, err := client.SubscribeAccepted(context.Background(), client.Connection, subject, func() (*nats.Subscription, error) {
+		return client.subscribeCore(recoverableSubscription{
+			transport:    coreSubscription,
+			subject:      subject,
+			queue:        queue,
+			handler:      handler,
+			pendingMsgs:  RoleLanePendingMsgs,
+			pendingBytes: RoleLanePendingBytes,
+		})
 	}); err != nil {
 		client.Close()
-		return nil, fmt.Errorf("subscribe: %w", err)
-	}
-	if err := client.flushWithinRequestWait(client.Conn, fmt.Sprintf("the role lane's subscription to %s in queue group %q", subject, queue)); err != nil {
-		client.Close()
-		return nil, err
-	}
-	if after := client.Conn.LastError(); !SameError(after, before) {
-		client.Close()
-		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject && refusal.queue == queue {
-			return nil, fmt.Errorf("%w in queue group %q: %w", errRoleLaneRefused, queue, after)
-		}
-		return nil, after
+		return nil, fmt.Errorf("subscribe the role lane in queue group %q: %w", queue, err)
 	}
 	return client, nil
 }
