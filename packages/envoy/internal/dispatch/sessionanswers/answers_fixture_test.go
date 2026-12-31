@@ -152,6 +152,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.issue("AN-3", 3, "The other sessions' work", new("role:reviewer"), nil)
 	f.issue("AN-4", 4, "The reader's earlier work", new("session:"+answersReader), nil)
 	f.issue("AN-5", 5, "The other sessions' earlier work", new("role:reviewer"), nil)
+	f.writeEarlierNoise()
 	f.items = f.writeItems()
 	f.writeNoise()
 	f.placeOtherSessions()
@@ -284,8 +285,6 @@ func (f *answersFixture) writeNoise() {
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Look at old shard %d.", i), at: at}), topics...)
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Thanks (%d).", i), inReplyTo: moved, at: at}), topics...)
 	}
-
-	f.writeEarlierNoise()
 }
 
 const (
