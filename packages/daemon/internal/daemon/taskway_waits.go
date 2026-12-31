@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 type takenWaits interface {
@@ -104,6 +103,9 @@ func (n *taskwayNotices) lookAtWaits(ctx context.Context, token claim.Token, ope
 		return nil
 	}
 	ownJob, err := n.endPassedWaits(ctx, token, open, rest)
+	if errors.Is(err, errNoLongerIdle) {
+		return nil
+	}
 	if err == nil && rest.state.Turn == "" {
 		err = n.restsWith(ctx, token, rest, ownJob, seen)
 	}
@@ -144,14 +146,10 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 			if !saved || !standsFor(wait, row) {
 				continue
 			}
-			cause := "a turn began after it"
 			switch {
-			case mine.OwnJob && mine.Generation != rest.state.Generation:
-				cause = "the process that ran its job is gone"
-				if err := n.tellOfGoneJob(ctx, row, wait); err != nil {
-					return false, err
-				}
-			case rest.state.Turn == "" && mine.Turn == rest.end.Turn:
+			case mine.Turn > rest.end.Number:
+				return false, errNoLongerIdle
+			case rest.state.Turn == "" && mine.Turn == rest.end.Number:
 				ownJob = ownJob || mine.OwnJob
 				continue
 			}
@@ -159,23 +157,9 @@ func (n *taskwayNotices) endPassedWaits(ctx context.Context, token claim.Token, 
 				return false, fmt.Errorf("end the wait %s of %s: %w", wait.ID, token, err)
 			}
 			if n.log != nil {
-				n.log.Info("the wait of an agent ended", "claim", token, "issue", row.Issue, "attempt", row.Attempt, "wait", wait.ID, "cause", cause)
+				n.log.Info("the wait of an agent ended", "claim", token, "issue", row.Issue, "attempt", row.Attempt, "wait", wait.ID)
 			}
 		}
 	}
 	return ownJob, nil
-}
-
-func (n *taskwayNotices) tellOfGoneJob(ctx context.Context, row store.SavedTaskLaunch, wait report.TaskWait) error {
-	hold, err := n.hold(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if hold != taskWorkFree {
-		return fmt.Errorf("the work of %s is held, so its agent does not hear yet that its job is gone", row.Issue)
-	}
-	return n.say(ctx, row, "own-job-gone", "legion-own-job/"+wait.ID,
-		fmt.Sprintf("The job of your own that you waited for is gone: the process that ran it ended when Legion started you again. No result of it comes.\n"+
-			"You waited on this: %s\n"+
-			"Look at what the job left, and start it again if you still need it. Your declared wait has ended.", storetext.FarSideError(wait.WaitingOn)))
 }

@@ -168,8 +168,8 @@ func TestTheWaitsThatDispatchTookReadBackWithTheirTurns(t *testing.T) {
 		}
 	}
 	want := map[string]TakenWait{
-		"own-job": {Turn: "turn-1", Generation: 3, OwnJob: true},
-		"event":   {Turn: "turn-2", Generation: 4},
+		"own-job": {Turn: 1, OwnJob: true},
+		"event":   {Turn: 2},
 	}
 	if got, err := s.TakenWaits(ctx, "ses-1"); err != nil || !maps.Equal(got, want) {
 		t.Errorf("the session reads the waits %+v, %v; want %+v", got, err, want)
