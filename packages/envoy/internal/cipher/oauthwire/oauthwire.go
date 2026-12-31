@@ -101,6 +101,11 @@ const (
 	// does not lapse.
 	FormServes       = "envoy_serves"
 	FormServesLegacy = "legacy"
+
+	// FormMailProjects opts a listener into current project access instead of the issued list.
+	FormMailProjects = "envoy_projects"
+	// FormMailProjectsCurrent is the current-project answer form.
+	FormMailProjectsCurrent = "current"
 )
 
 const (
@@ -487,8 +492,16 @@ type Introspection struct {
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
-	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
-	Projects []string `json:"projects,omitempty"`
+	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
+	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
+	Projects []string `json:"projects,omitzero"`
+	// IssuedProjects is the token's original project list when the listener requests effective
+	// projects. It preserves the issued identity while Projects reflects current authorization.
+	IssuedProjects []string `json:"issued_projects,omitzero"`
+	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
+	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
+	// use this introspection's check time. Zero means no usable check time.
+	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
