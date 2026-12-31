@@ -229,7 +229,7 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 	for _, plant := range []struct{ name, file, old, new, fault string }{
 		{"an issue's key in a run's signal", "workflowstore/write.go", "RunsChannel, strconv.FormatInt(written.newest, 10)", "RunsChannel, write.Issue",
 			"workflowstore/write.go sends {write.Issue} on dispatch_workflow_runs"},
-		{"a project's key in a state's announcement", "legion/store.go", "pg_notify($8, id::text)", "pg_notify($8, $1)",
+		{"a project's key in a state's announcement", "legion/store.go", ", id::text) from recorded", ", $1) from recorded",
 			"legion/store.go sends {project} on dispatch_legion_state"},
 		{"a repository's name in the window's wake", "delivery/window_mergeable.go", "`select pg_notify($1, '')`, mergewindow.MergeWindowChannel", "`select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, target.repo",
 			"delivery/window_mergeable.go sends {target.repo} on dispatch_merge_window"},

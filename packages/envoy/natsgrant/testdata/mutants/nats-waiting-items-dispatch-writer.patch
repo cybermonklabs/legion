@@ -1,0 +1,15 @@
+# nats-waiting-items-dispatch-writer: Dispatch may write an item that waits for its answer, not only the listeners of the cluster.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -128,7 +128,7 @@
+ 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
+ 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
+ 		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
+-		sessionListenerWritten(kvSubjects+bus.WaitingItemsBucket+".>", writerHeldOperator, writerStoreOperator),
++		listenerWritten(kvSubjects+bus.WaitingItemsBucket+".>", writerHeldOperator, writerStoreOperator),
+ 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
+ 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator, operatorBuilder(OperatorPhasePrepare), operatorBuilder(OperatorPhaseReleased)),
+ 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),

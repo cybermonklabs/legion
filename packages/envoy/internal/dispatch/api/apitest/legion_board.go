@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -46,8 +47,7 @@ func SeedLegionIssue(t *testing.T, database *store.Store, project string, number
 
 func SeedLegionObservation(t *testing.T, database *store.Store, project, issue, field, value string, at time.Time) {
 	t.Helper()
-	LegionExec(t, database, `insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)`, project, issue, field, value, at)
+	LegionExec(t, database, legionseed.One, project, issue, field, value, at)
 }
 
 func SeedLegionRead(t *testing.T, database *store.Store, project string, at time.Time, failure string) {

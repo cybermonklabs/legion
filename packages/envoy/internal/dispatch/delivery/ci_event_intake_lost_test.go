@@ -361,7 +361,8 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+	const seesTimersWithin = 2 * time.Second
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: seesTimersWithin})
 	const label = "test"
 	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
