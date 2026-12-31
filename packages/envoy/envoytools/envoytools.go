@@ -24,11 +24,23 @@
 package envoytools
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"strings"
 
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/agentsocket"
+	"github.com/sjawhar/envoy/clikit/problem"
 	"github.com/sjawhar/envoy/envoyops"
+	"github.com/sjawhar/envoy/envoysettings"
+	"github.com/sjawhar/envoy/listenerclient"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/slackpost"
 )
 
@@ -44,7 +56,13 @@ type Tool struct {
 }
 
 // Tools is the catalogue, in a fixed order.
-func Tools() []Tool { return nil }
+func Tools() []Tool {
+	out := make([]Tool, 0, len(catalogue))
+	for _, s := range catalogue {
+		out = append(out, s.tool())
+	}
+	return out
+}
 
 // Options is what a server needs besides MCP: the caller's environment for the operations, the
 // environment slack_post posts with, the version the server gives MCP clients, and the result
@@ -86,5 +104,431 @@ type Choices struct {
 	UnsubscribeKeptEmpty bool
 }
 
-// NewServer makes the server for the caller that options.Config describes.
-func NewServer(options Options) (*mcp.Server, error) { return nil, errors.New("envoytools: not built") }
+// NewServer makes the server for the caller that options.Config describes. Its error is
+// envoyops.New's: the Go harness kind without an agent socket.
+func NewServer(options Options) (*mcp.Server, error) {
+	if options.Config.Lookup == nil {
+		options.Config.Lookup = func(string) (string, bool) { return "", false }
+	}
+	ops, err := envoyops.New(options.Config)
+	if err != nil {
+		return nil, err
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "envoy", Version: options.Version}, &mcp.ServerOptions{HasTools: true})
+	if off := offReason(options.Config); off != "" {
+		refusal := "Envoy is off for this session: " + off
+		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if method == "tools/call" {
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: refusal}
+				}
+				return next(ctx, method, req)
+			}
+		})
+		return server, nil
+	}
+	detection := ops.Detection()
+	c := &caller{ops: ops, options: options, choices: options.Choices, socket: detection.Socket != "", named: detection.Socket != "" || detection.Session != "", reason: detection.Reason}
+	served := map[string]bool{}
+	for _, s := range catalogue {
+		if (s.addition && c.choices.BroadcastOnly) || (s.local && !c.socket && c.choices.LocalToolsNeedASocket) {
+			continue
+		}
+		tool := s.tool()
+		served[tool.Name] = true
+		server.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Input}, c.handler(s))
+	}
+	if c.choices.TodaysErrorTexts {
+		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if call, ok := req.(*mcp.CallToolRequest); ok && method == "tools/call" && call.Params != nil && !served[call.Params.Name] {
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "Unsupported Envoy tool: " + call.Params.Name}
+				}
+				return next(ctx, method, req)
+			}
+		})
+	}
+	return server, nil
+}
+
+func offReason(config envoyops.Config) string {
+	settings, err := envoysettings.Load(config.Lookup, config.SettingsPath)
+	if err != nil {
+		return err.Error()
+	}
+	if !settings.Enabled {
+		return settings.OffReason
+	}
+	return ""
+}
+
+type spec struct {
+	name        string
+	command     []string
+	local       bool
+	today       bool
+	addition    bool
+	description string
+	fields      []field
+	check       func(arguments) []string
+	call        func(context.Context, *caller, arguments) (any, error)
+}
+
+func (s spec) tool() Tool {
+	return Tool{Name: s.name, Command: append([]string(nil), s.command...), Local: s.local, Description: s.description, Input: schema(s.fields)}
+}
+
+type caller struct {
+	ops     *envoyops.Ops
+	options Options
+	choices Choices
+	socket  bool
+	named   bool
+	reason  string
+}
+
+func (c *caller) handler(s spec) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var raw json.RawMessage
+		if req != nil && req.Params != nil {
+			raw = req.Params.Arguments
+		}
+		args, issues := decode(s.fields, raw)
+		if len(issues) == 0 && s.check != nil && !(c.choices.TodaysErrorTexts && s.today) {
+			issues = checked(s.check(args))
+		}
+		if len(issues) > 0 {
+			if c.choices.TodaysErrorTexts {
+				return failure(zodText(issues)), nil
+			}
+			return failure(inputText(s.name, issues)), nil
+		}
+		if s.local && !c.socket {
+			return c.problemResult(s, args, envoyops.Problem(&envoyops.Error{
+				Code:    envoyops.CodeNoSocket,
+				Detail:  s.name + " needs this session's local registration, and " + agentsession.SocketVar + " names no agent socket, so it sent nothing: " + c.reason,
+				Applied: listenerclient.AppliedNo,
+			})), nil
+		}
+		value, err := s.call(ctx, c, args)
+		var refusal problemError
+		switch {
+		case errors.As(err, &refusal):
+			return c.problemResult(s, args, refusal.Problem), nil
+		case err != nil:
+			return c.problemResult(s, args, envoyops.Problem(err)), nil
+		}
+		return success(value), nil
+	}
+}
+
+func (c *caller) problemResult(s spec, a arguments, p problem.Problem) *mcp.CallToolResult {
+	if c.choices.TodaysErrorTexts {
+		return failure(messageText(s.name, a, p))
+	}
+	return problemResult(p)
+}
+
+type problemError struct{ problem.Problem }
+
+func (e problemError) Error() string { return e.Detail }
+
+func success(value any) *mcp.CallToolResult {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return problemResult(problem.Problem{Code: "INVALID_ANSWER", Detail: "The result could not be encoded."})
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSuffix(out.String(), "\n")}}}
+}
+
+func failure(text string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, IsError: true}
+}
+
+func problemResult(p problem.Problem) *mcp.CallToolResult {
+	var out bytes.Buffer
+	_ = problem.Write(&out, false, p)
+	return failure(strings.TrimSuffix(out.String(), "\n"))
+}
+
+func message(a arguments, key string) envoyops.Message {
+	return envoyops.Message{
+		Text: a.text("message"), IdempotencyKey: key, InReplyTo: a.optional("in_reply_to"), Supersedes: a.optional("supersedes"),
+		Urgency: a.optional("urgency"), ExpectsReply: a.raw("expects_reply"), ExpiresAt: a.integer("expires_at"),
+	}
+}
+
+var sendKey = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func checkSend(a arguments) []string {
+	if a.has("idempotency_key") && !sendKey.MatchString(a.text("idempotency_key")) {
+		value, _ := json.Marshal(a.text("idempotency_key"))
+		return []string{"idempotency_key must be the key an unconfirmed send named, a lower-case UUID; got " + string(value)}
+	}
+	return nil
+}
+
+func checkTopics(a arguments) []string {
+	if a.has("topics") && len(a.texts("topics")) == 0 {
+		return []string{"topics must name at least one topic"}
+	}
+	return nil
+}
+
+func checkUnsubscribe(a arguments) []string {
+	if a.has("topics") && len(a.texts("topics")) == 0 {
+		return []string{"topics must name at least one topic; omit topics to remove every topic you can remove"}
+	}
+	return nil
+}
+
+func checkBroadcast(a arguments) []string {
+	var problems []string
+	if a.text("machine") != "" && a.flag("all_machines") {
+		problems = append(problems, "choose machine or all_machines, not both")
+	}
+	if !a.flag("dry_run") && strings.TrimSpace(a.text("message")) == "" {
+		problems = append(problems, "message is required unless dry_run is true")
+	}
+	if a.has("invocation_id") {
+		if _, err := uuid.Parse(a.text("invocation_id")); err != nil {
+			value, _ := json.Marshal(a.text("invocation_id"))
+			problems = append(problems, "invocation_id must be a UUID; got "+string(value))
+		}
+	}
+	return problems
+}
+
+func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
+	if len(a.texts("topics")) == 0 {
+		self, err := c.ops.ViewSelf(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return rowOf(self.Socket), nil
+	}
+	result, err := c.ops.Follow(ctx, a.texts("topics"))
+	if err != nil {
+		return nil, err
+	}
+	answer := result.Answer
+	if answer.RegistrationError != "" {
+		return registrationFailed{Added: list(answer.Added), RegistrationError: answer.RegistrationError}, nil
+	}
+	out := subscribed{interestRow: rowOf(result.Session, answer.Added...), Warnings: answer.Warnings, Refused: answer.Refused}
+	if c.choices.SubscribeWithoutRefusals {
+		out.Refused = nil
+	}
+	return out, nil
+}
+
+func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
+	if a.has("topics") && len(a.texts("topics")) == 0 {
+		return unsubscribed{Removed: []string{}, Kept: []string{}}, nil
+	}
+	result, err := c.ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: a.texts("topics"), All: !a.has("topics")})
+	if err != nil {
+		return nil, err
+	}
+	out := unsubscribed{Removed: list(result.Answer.Removed), Kept: list(result.Answer.Kept), RegistrationError: result.Answer.RegistrationError}
+	if c.choices.UnsubscribeKeptEmpty {
+		out.Kept = []string{}
+	}
+	return out, nil
+}
+
+func callList(ctx context.Context, c *caller, _ arguments) (any, error) {
+	self, err := c.ops.ViewSelf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := listed{interestRow: rowOf(self.Socket), Interests: []agentsocket.Topic{}}
+	if self.Socket != nil {
+		out.Interests = list(self.Socket.Topics)
+		if !c.choices.ListWithoutRefusals {
+			out.Refused = self.Socket.Refused
+			out.RegistrationError = self.Socket.RegistrationError
+		}
+	}
+	return out, nil
+}
+
+func callInbox(ctx context.Context, c *caller, _ arguments) (any, error) {
+	answer, err := c.ops.Inbox(ctx, 50)
+	if err != nil {
+		return nil, err
+	}
+	if c.choices.InboxBareSender {
+		out := make([]todaysDelivery, 0, len(answer.Messages))
+		for _, m := range answer.Messages {
+			out = append(out, todaysDelivery{EventID: m.ID, At: m.At, From: strings.TrimPrefix(m.From, "agent:"), Summary: m.Text})
+		}
+		return out, nil
+	}
+	out := make([]delivery, 0, len(answer.Messages))
+	for _, m := range answer.Messages {
+		out = append(out, delivery{EventID: m.ID, At: m.At, From: m.From, Summary: m.Text, Topic: m.Topic, State: m.State})
+	}
+	return out, nil
+}
+
+func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
+	target := a.text("session_id")
+	result, err := c.ops.Send(ctx, envoyops.SendInput{Session: target, Message: message(a, a.text("idempotency_key"))})
+	var refusal *listenerclient.Error
+	if errors.As(err, &refusal) {
+		switch refusal.Code {
+		case "KEY_TAKEN":
+			return keyTakenOf(result.Raw, "envoy_send"), nil
+		case "KEPT":
+			if c.choices.SendKeptAsSent {
+				var stored listenerwire.SendResponse
+				_ = json.Unmarshal(result.Raw, &stored)
+				return sentOf(stored, target), nil
+			}
+			answer := refusal.Kept
+			if answer == nil {
+				answer = &listenerwire.KeptSendResponse{}
+				_ = json.Unmarshal(result.Raw, answer)
+			}
+			return keptOf(*answer, target), nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sentOf(result.Value, target), nil
+}
+
+func callPublish(ctx context.Context, c *caller, a arguments) (any, error) {
+	result, err := c.ops.Publish(ctx, envoyops.PublishInput{Topic: a.text("topic"), Message: message(a, "")})
+	var refusal *listenerclient.Error
+	if errors.As(err, &refusal) {
+		switch refusal.Code {
+		case "KEY_TAKEN":
+			return keyTakenOf(result.Raw, "envoy_publish"), nil
+		case "KEPT":
+			return publishedOf(result.Value, c.named), nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return publishedOf(result.Value, c.named), nil
+}
+
+func callRoleSet(ctx context.Context, c *caller, a arguments) (any, error) {
+	result, err := c.ops.ClaimRole(ctx, a.text("role"))
+	if err != nil {
+		return nil, err
+	}
+	if c.choices.RoleSetWithoutRole {
+		return subscribed{interestRow: rowOf(result.Session), Warnings: result.Answer.Warnings}, nil
+	}
+	return claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
+}
+
+func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
+	lookup, err := c.ops.ViewRole(ctx, a.text("role"))
+	if err != nil {
+		return nil, err
+	}
+	var holder roleHolder
+	if err := json.Unmarshal(lookup.Raw, &holder); err != nil {
+		return nil, err
+	}
+	if holder.HolderState == "" {
+		holder.HolderState = holder.State
+	}
+	return holder, nil
+}
+
+func callWhoami(ctx context.Context, c *caller, _ arguments) (any, error) {
+	self, err := c.ops.ViewSelf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := whoami{SessionID: self.ReplyAddress}
+	if c.choices.WhoamiSession {
+		out.SessionID = self.Session
+	}
+	if self.Socket != nil {
+		out.MachineID, out.Dir = self.Socket.MachineID, self.Socket.Dir
+	}
+	return out, nil
+}
+
+func callSessions(ctx context.Context, c *caller, a arguments) (any, error) {
+	all, err := c.ops.ListAllSessions(ctx, envoyops.SessionFilter{Dir: a.text("dir"), Title: a.text("title"), Subagents: true, Untitled: true, IncludeUnresponsive: true})
+	if err != nil {
+		return nil, err
+	}
+	machine := a.text("machine")
+	out := []sessionItem{}
+	for _, s := range all.Items {
+		if machine == "" || s.Host == machine || s.MachineID == machine || s.MachineLabel == machine {
+			out = append(out, sessionItemOf(s))
+		}
+	}
+	return out, nil
+}
+
+func callSlackPost(ctx context.Context, c *caller, a arguments) (any, error) {
+	posted, err := slackpost.Post(ctx, c.options.Slack, slackpost.Request{Channel: a.text("channel"), Thread: a.text("thread_ts"), Text: a.text("text")})
+	if err != nil {
+		return nil, err
+	}
+	return slackPosted{Channel: posted.Channel, Thread: posted.Thread, TS: posted.TS}, nil
+}
+
+func broadcastInput(a arguments) envoyops.BroadcastInput {
+	return envoyops.BroadcastInput{
+		Filter: envoyops.SessionFilter{
+			Machine: a.text("machine"), Dir: a.text("dir"), Title: a.text("title"), Subagents: a.flag("subagents"), Untitled: a.flag("untitled"),
+		},
+		AllMachines: a.flag("all_machines"), InvocationID: a.text("invocation_id"), Message: envoyops.Message{Text: a.text("message")},
+	}
+}
+
+func callBroadcast(ctx context.Context, c *caller, a arguments) (any, error) {
+	if a.flag("dry_run") {
+		return c.ops.PreviewBroadcast(ctx, broadcastInput(a))
+	}
+	return c.ops.Broadcast(ctx, broadcastInput(a))
+}
+
+func callSessionGet(ctx context.Context, c *caller, a arguments) (any, error) {
+	found, err := c.ops.ViewSession(ctx, a.text("session_id"))
+	if err != nil {
+		return nil, err
+	}
+	return found.Raw, nil
+}
+
+func (c *caller) config(a arguments) envoyops.Config {
+	config := c.options.Config
+	if a.has("config") {
+		config.SettingsPath = a.text("config")
+	}
+	return config
+}
+
+func callConfigGet(_ context.Context, c *caller, a arguments) (any, error) {
+	return envoyops.ViewConfig(c.config(a))
+}
+
+func callConfigCheck(_ context.Context, c *caller, a arguments) (any, error) {
+	checked, err := envoyops.CheckConfig(c.config(a))
+	if err != nil {
+		return nil, err
+	}
+	if !checked.Passed {
+		return nil, problemError{problem.Problem{
+			Code: "CONFIG_INVALID", Detail: "The settings file " + checked.Path + " did not pass its checks.",
+			Applied: problem.AppliedNo, Problems: checked.Reasons,
+		}}
+	}
+	return checked, nil
+}
