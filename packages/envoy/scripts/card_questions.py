@@ -588,7 +588,9 @@ def read_stream(args, run, started):
 
 def log_lines(path, offset, run, wait_seconds=10):
     """The run's record, the steps line logged before it, and the frozen seed the server logged it
-    served the run, read from offset on."""
+    served the run, read from offset on. Since --binary and --server can name any build, ask reads
+    the log in each form, through scripts/e2e/lib/dispatch_log_line.py: slog's text line, slog's
+    JSON object or the JSON object of logging.NewCloudHandler."""
     deadline = time.monotonic() + wait_seconds
     while True:
         record, steps, seed = None, None, None
