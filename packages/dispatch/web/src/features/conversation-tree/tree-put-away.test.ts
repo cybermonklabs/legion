@@ -655,7 +655,7 @@ for (const kind of KINDS) {
       second.type(key, "First. Then. Half");
       heard();
       server.held[0]?.lose();
-      await tick(RETRIES_MS);
+      await tick(RETRY_MS[0] + 500);
       expect(server.sent.map(({ words }) => words)).toEqual(["First.", "First."]);
       expect(server.sent[1]?.key).toBe(server.sent[0]?.key as string);
     }, kind));
