@@ -3,6 +3,7 @@ package gcp
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/cloudrunv2"
 	"github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp/logging"
@@ -92,12 +93,18 @@ func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *Webhoo
 			return err
 		}
 	}
-	blind := series.ApplyT(func(labels string) string {
+	blind := pulumi.All(series, service.CreateTime).ApplyT(func(values []any) (string, error) {
+		labels := values[0].(string)
+		created, err := time.Parse(time.RFC3339Nano, values[1].(string))
+		if err != nil {
+			return "", fmt.Errorf("read webhook intake backlog service creation time: %w", err)
+		}
 		checks := make([]string, 0, len(lanes))
 		for _, lane := range lanes {
 			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[3m])) > 0)`, labels, lane))
 		}
-		return strings.Join(checks, " or ")
+		// Only the first deployment needs time for the new log metric to reach Monitoring.
+		return fmt.Sprintf("(%s) and on() (vector(time()) >= %d)", strings.Join(checks, " or "), created.Add(6*time.Minute).Unix()), nil
 	}).(pulumi.StringOutput)
 	if err := webhookIntakeAlarm(ctx, name+"-backlog-blind", args, "Webhook intake backlog evaluator stopped reporting a lane", "CRITICAL", channels.page,
 		webhookIntakePrometheusCondition(blind, "60s"), nil, child); err != nil {

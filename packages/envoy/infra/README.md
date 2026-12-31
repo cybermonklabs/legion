@@ -203,6 +203,7 @@ The Amazon backlog alarm adds visible and in-flight messages from CloudWatch. Th
 
 For a listener running on Google Kubernetes Engine (GKE), set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
 Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.
+Set `ENVOY_INTAKE_PUBSUB_REGION` to the Google region the listener uses for both work subscriptions. All listener replicas use that same location endpoint for pull, lease changes and acknowledgment. The work subscriptions enable exactly-once delivery so an expired acknowledgment cannot subtract a second count for one stored copy.
 
 On Google, supply `backlogImage` as the digest-pinned `envoy-intake-backlog` image from the release. Give the resend job the component's `backlogTopic` so it can forward its count records.
 The Google backlog program's identity can read the count-only subscription and native time series, and update its checkpoint. It cannot read stored webhook deliveries or the signing secrets.
@@ -213,6 +214,7 @@ The last measured backlog state survives a program restart. Cloud Monitoring pag
 
 Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.
 Preview an existing stack before updating it.
+For the change to exactly-once delivery, verify that each work subscription with waiting messages updates in place before applying the plan.
 On Google, the work and failed subscriptions and the backlog checkpoint are protected.
 For a planned trial teardown, unprotect only the named trial resources before destroying that trial stack.
 

@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
@@ -104,6 +105,10 @@ func TestWebhookIntakeBacklogAlarmsUseTheEvaluatorAndSeparateMissingState(t *tes
 	require.Contains(t, blind, `lane="other"`)
 	require.Contains(t, blind, `absent(`)
 	require.NotContains(t, blind, `state="open"`)
+	eligible := time.Date(2026, time.January, 1, 0, 6, 0, 0, time.UTC).Unix()
+	require.Contains(t, blind, fmt.Sprintf(`and on() (vector(time()) >= %d)`, eligible))
+	alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-backlog-blind")
+	require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, evaluator))
 
 	warning := promql("example-backlog-unreconciled", "WARNING", "2", "0s")
 	require.Contains(t, warning, `measurement="unreconciled"`)

@@ -30,6 +30,7 @@ const (
 	webhookIntakeTestAccount           = "gcp:serviceaccount/account:Account"
 	webhookIntakeTestService           = "gcp:cloudrunv2/service:Service"
 	webhookIntakeTestAlertPolicy       = "gcp:monitoring/alertPolicy:AlertPolicy"
+	webhookIntakeTestServiceCreated    = "2026-01-01T00:00:00Z"
 )
 
 func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pulumitest.Mocks, p.ConstructResponse, error) {
@@ -53,6 +54,8 @@ func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pu
 				return "", resource.PropertyMap{"name": resource.NewProperty("example-observed-refusal-metric")}
 			}
 			return "", resource.PropertyMap{"name": resource.NewProperty(args.Name + "-physical")}
+		case webhookIntakeTestService:
+			return "", resource.PropertyMap{"createTime": resource.NewProperty(webhookIntakeTestServiceCreated)}
 		case webhookIntakeTestAccount:
 			email := webhookIntakeTestReceiverEmail
 			if args.Name == "example-backlog" {
@@ -111,10 +114,11 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 	lanes := []struct {
 		name, read, write, subscriber string
 		publishers                    []string
+		exactlyOnce                   bool
 	}{
-		{"example-ci", "listenerCi", "resendCi", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}},
-		{"example-other", "listenerOther", "resendOther", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}},
-		{"example-failed", "failedRead", "failedWrite", webhookIntakeTestResend, []string{webhookIntakeTestListener}},
+		{"example-ci", "listenerCi", "resendCi", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}, true},
+		{"example-other", "listenerOther", "resendOther", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}, true},
+		{"example-failed", "failedRead", "failedWrite", webhookIntakeTestResend, []string{webhookIntakeTestListener}, false},
 	}
 	type grant struct {
 		project, target, role, member string
@@ -134,6 +138,7 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 		require.Equal(t, "", subscription.Inputs["expirationPolicy"].ObjectValue()["ttl"].StringValue(), lane.name)
 		require.True(t, subscription.Inputs["retryPolicy"].IsNull(), lane.name)
 		require.True(t, subscription.Inputs["deadLetterPolicy"].IsNull(), lane.name)
+		require.Equal(t, lane.exactlyOnce, subscription.Inputs["enableExactlyOnceDelivery"].BoolValue(), lane.name)
 		require.True(t, subscription.RPC.GetProtect(), lane.name)
 
 		require.Equal(t, "pubsub://example-intake/"+subscriptionName, response.State.Get(lane.read).AsString(), lane.read)

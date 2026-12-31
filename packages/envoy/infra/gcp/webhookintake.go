@@ -179,10 +179,11 @@ func newWebhookIntakeLane(ctx *pulumi.Context, name, project string, access core
 		return lane, nil, err
 	}
 	subscription, err := pubsub.NewSubscription(ctx, name, &pubsub.SubscriptionArgs{
-		Project:                  pulumi.String(project),
-		Topic:                    topic.ID().ToStringOutput(),
-		ExpirationPolicy:         &pubsub.SubscriptionExpirationPolicyArgs{Ttl: pulumi.String("")},
-		MessageRetentionDuration: pulumi.String("2678400s"),
+		Project:                   pulumi.String(project),
+		Topic:                     topic.ID().ToStringOutput(),
+		ExpirationPolicy:          &pubsub.SubscriptionExpirationPolicyArgs{Ttl: pulumi.String("")},
+		MessageRetentionDuration:  pulumi.String("2678400s"),
+		EnableExactlyOnceDelivery: pulumi.Bool(access.Lane != core.IntakeFailedLane),
 	}, child, pulumi.Protect(true))
 	if err != nil {
 		return lane, nil, err
