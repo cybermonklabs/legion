@@ -204,8 +204,8 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if err != nil {
 		return storedEnd{}, err
 	}
-	if !SubjectContains(subject, last.Subject) {
-		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s names subject %q, outside %s", Stream, last.Subject, subject)
+	if err := RefuseCrossed(subject, last.Subject); err != nil {
+		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s: %w", Stream, err)
 	}
 	if last.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
@@ -367,8 +367,11 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 		eventline.APIErrorCode("Client.leaderStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
-	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil || info.Config.Name != Stream {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: the answer has another type or names another stream", what, Stream)
+	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: the answer has another type or no config", what, Stream)
+	}
+	if err := RefuseCrossed(Stream, info.Config.Name); err != nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	if err := AnsweredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)

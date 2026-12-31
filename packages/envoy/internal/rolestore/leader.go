@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -52,22 +54,30 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (
 		return jetstream.StreamInfo{}, err
 	}
 	info, err := atLeader(ctx, func(ctx context.Context) (jetstream.StreamInfo, error) {
-		reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, request)
-		if err != nil {
-			return jetstream.StreamInfo{}, err
-		}
-		var answer struct {
-			jetstream.StreamInfo
-			Error *jetstream.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(reply.Data, &answer); err != nil {
-			return jetstream.StreamInfo{}, err
-		}
-		if answer.Error != nil {
-			eventline.APIError("streamInfo", "STREAM.INFO", answer.Error)
-			return jetstream.StreamInfo{}, answer.Error
-		}
-		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
+		return bus.AskTwice(func() (jetstream.StreamInfo, error) {
+			reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, request)
+			if err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			var answer struct {
+				jetstream.StreamInfo
+				Error *jetstream.APIError `json:"error"`
+			}
+			if err := json.Unmarshal(reply.Data, &answer); err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			if answer.Error != nil {
+				eventline.APIError("streamInfo", "STREAM.INFO", answer.Error)
+				return jetstream.StreamInfo{}, answer.Error
+			}
+			if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			if err := bus.RefuseCrossed(stream, answer.Config.Name); err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			return answer.StreamInfo, bus.RefuseCrossed(subjects, slices.Collect(maps.Keys(answer.State.Subjects))...)
+		})
 	})
 	if err != nil {
 		return jetstream.StreamInfo{}, fmt.Errorf("read stream %s: %w", stream, err)
