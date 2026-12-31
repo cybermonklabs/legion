@@ -236,6 +236,12 @@ const ROW_CLASSES: Readonly<Record<AgentStreamEventKind, string>> = {
   notice: `mt-2 min-w-0 text-xs ${textMutedOnCanvas}`,
 };
 
+export const ReplyFailurePart: DataMessagePartComponent<AgentEventData> = ({ data }) => (
+  <div className={ROW_CLASSES.notice} data-event-kind="notice" data-testid="agent-reply-failure">
+    <NoticeLine body={data.body} source={data.source} />
+  </div>
+);
+
 export function EventMessage({ turn }: { turn: string }): ReactNode {
   const kind = useAuiState((state) => {
     for (const part of state.message.content) {

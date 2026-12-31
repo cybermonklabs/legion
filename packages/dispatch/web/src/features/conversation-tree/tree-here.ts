@@ -9,6 +9,7 @@ import {
   type IssueRoute,
   isTreeModeKind,
   parseIssuePath,
+  routeProjectOf,
   threadsTabOn,
   unknownToShell,
 } from "../refs/page-routes";
@@ -230,6 +231,10 @@ export function useThreadsHere(pathname: string, search: string): ThreadsHere {
   return here === undefined
     ? NO_ISSUE_HERE
     : { threads: here.threads, undecided: here.undecided, unknownToShell: here.unknownToShell };
+}
+
+export function useProjectHere(pathname: string, search: string): string | undefined {
+  return useThreadsHere(pathname, search).unknownToShell ? undefined : routeProjectOf(pathname);
 }
 
 export function useConversationHere(pathname: string, search: string): ConversationHere {
