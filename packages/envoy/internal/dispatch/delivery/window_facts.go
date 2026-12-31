@@ -530,7 +530,7 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	var invalidated bool
 	var invalidationErr error
 	if branch, moved, uncertain := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, windowPushTime(e.p["pushed_at"], receivedAt(ctx)), uncertain)
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, windowPushTime(e.p["pushed_at"], receivedAt(ctx)), uncertain, false)
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
@@ -581,11 +581,11 @@ func lockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
 }
 
-func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string, pushedAt *time.Time, uncertain bool) (bool, error) {
+func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string, pushedAt *time.Time, uncertain, older bool) (bool, error) {
 	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
-	const fresh = `($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at)`
+	const fresh = `(not $6::boolean and ($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at))`
 	var wrote bool
 	err := appliedOnce(ctx, tx, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
@@ -608,7 +608,7 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string
 		) or exists (
 			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
 		) then pg_notify($5, m.repo) end from marked m`,
-			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel, older).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

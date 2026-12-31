@@ -411,7 +411,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 		repo, branch, prior, priorMovedAt).Scan(&still); err != nil || !still {
 		return false, err
 	}
-	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false); err != nil {
+	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false, false); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -446,12 +446,13 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 	refs := make([]string, len(moves))
 	for i, move := range moves {
 		if move.uncertain {
-			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.uncertainAt, true); err != nil {
+			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.uncertainAt, true, false); err != nil {
 				return err
 			}
 		}
 		if move.rewritten {
-			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.rewrittenAt, false); err != nil {
+			older := move.uncertain && move.uncertainAt == nil && move.rewrittenAt != nil
+			if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.rewrittenAt, false, older); err != nil {
 				return err
 			}
 		}

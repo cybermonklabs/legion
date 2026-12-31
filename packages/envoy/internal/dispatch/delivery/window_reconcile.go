@@ -648,11 +648,13 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var unknownBase *string
 	var unknownReads int64
 	var priorMovedAt *time.Time
-	codeOwnersOwed, baseMoved := true, false
+	var storedRequired []string
+	codeOwnersOwed, baseMoved, storedCodeOwners := true, false, false
 	if err := r.pool.QueryRow(ctx, `
 		select base_sha, default_branch, base_moved_at, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
-			mergeable_unknown_base, mergeable_unknown_reads
-		from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			mergeable_unknown_base, mergeable_unknown_reads, require_code_owner_review and reviews_read, required_checks
+		from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads,
+		&storedCodeOwners, &storedRequired); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
 	stage = "queue"
@@ -694,6 +696,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
 		return whole, err
+	}
+	if rules.reviews.CodeOwners && !r.approvalCheck.CheckMode(rules.required) && (!storedCodeOwners || r.approvalCheck.CheckMode(storedRequired)) {
+		codeOwnersOwed = true
 	}
 	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.required, apps: rules.checkApps})
 	stage = "linked heads"

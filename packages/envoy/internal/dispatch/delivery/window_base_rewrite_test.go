@@ -220,7 +220,7 @@ func markWindowMove(t *testing.T, r *WindowReconcile, uncertain bool, pushedAt *
 		t.Fatal(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	wrote, err := markWindowBaseForcePush(ctx, tx, "acme/widgets", "main", pushedAt, uncertain)
+	wrote, err := markWindowBaseForcePush(ctx, tx, "acme/widgets", "main", pushedAt, uncertain, false)
 	if err != nil {
 		t.Fatalf("mark main moved (uncertain %t): %v", uncertain, err)
 	}
@@ -260,7 +260,7 @@ func TestALateForcePushAfterAConfirmedRewriteWritesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rollbackOnItsOwnContext(ctx, tx)
-		wrote, err := markWindowBaseForcePush(ctx, tx, "acme/widgets", "main", &pushedAt, false)
+		wrote, err := markWindowBaseForcePush(ctx, tx, "acme/widgets", "main", &pushedAt, false, false)
 		if err != nil {
 			t.Fatalf("mark main forced at %v: %v", pushedAt, err)
 		}
