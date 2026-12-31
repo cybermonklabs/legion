@@ -319,6 +319,7 @@ func TestTheSpecTriggersFilesKeepTheRightsOfItsFunction(t *testing.T) {
 		t.Fatalf("the function runs with its caller's rights before the migration, so nothing is compared:\n%s", want)
 	}
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
+	execFixture(t, ctx, store, "restore the trigger function with its caller's rights", "alter function public.artifact_versions_issues_search() security invoker")
 	if got := rights(); got != want {
 		t.Errorf("the migration leaves the function as\n%s\nwant its owner, rights, settings and grants unchanged:\n%s", got, want)
 	}
