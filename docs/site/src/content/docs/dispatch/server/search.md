@@ -265,7 +265,7 @@ Where the fill's record cannot be read, a search leaves its meaning half out and
 A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
 The cause says which part, and where several apply, the first in this order is named:
 
-- `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility.
+- `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility, or moved while the search ran and it had lost the connection that holds them in place.
 
 - `graph_cold`: a graph is not recorded as read into shared buffers, as after a restart of the database or a rebuild of the graph, until a pass of the prewarm has read it.
   An issue, ask or message graph in that state is still walked, so for those the cause says that the time for such walks ran out first.

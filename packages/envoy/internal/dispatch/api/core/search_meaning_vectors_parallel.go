@@ -540,7 +540,7 @@ func (q *meaningQueue) markMoved(ctx context.Context, tx pgx.Tx) {
 		return
 	}
 	var moved bool
-	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft()))
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft())+"; "+meaningArmsLockTimeout)
 	if err == nil {
 		batch := meaningQueueLocks(q.readProjects, nil)
 		batch.Queue(store.MeaningVectorsMovedSQL, q.readProjects).QueryRow(func(row pgx.Row) error { return row.Scan(&moved) })
