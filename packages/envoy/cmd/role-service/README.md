@@ -130,7 +130,7 @@ Go back in the other order:
 
 The service connects to NATS with its token as the password: as the CONNECT user `role-service` where the requests come, and as `role-storage` to its stores.
 The hub ends each connection 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, and no connection is made again in place.
-The auth service sets that end by its own clock, so the service also takes a connection that has up to 10 seconds more.
+The auth service gives that end by the time that the hub put on its request, so the clocks of the two need not agree.
 Once half of the time that the hub leaves is over, the service opens two new connections with an engine of their own, reads the waiting mail once, and takes the requests there.
 That first pass gets 3 minutes, and at most half of the time that the old connections have left.
 What it has not read by then, the passes after the change read.
