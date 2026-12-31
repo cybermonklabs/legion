@@ -149,7 +149,7 @@ func TestAKeyThatItsTextCutsEndsWithItsText(t *testing.T) {
 }
 
 var unmaskedTexts = append([]string{
-	"", " ", `"quoted" and \ and /`, "a<b>&c", "line\u2028separator\u2029", "\x00\x01\x1f\x7f", "bad utf-8 \xff\xfe end", "héllo 🙂", "tab\tnewline\nreturn\r",
+	"", " ", `"quoted" and \ and /`, `C:\`, `ends in two \\`, "a<b>&c", "line\u2028separator\u2029", "\x00\x01\x1f\x7f", "bad utf-8 \xff\xfe end", "héllo 🙂", "tab\tnewline\nreturn\r",
 	credentialform.Mark, "aGVsbG8gd29ybGQ=", "aGVsbG8gd29ybGQ", "database", `{"nested":"{\"json\":\"text\"}"}`,
 }, credentialformtest.Ordinary...)
 
