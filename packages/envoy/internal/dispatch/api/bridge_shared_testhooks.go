@@ -759,6 +759,8 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
+func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
+
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
 func ServerDeploysRefusalForTest(v *server) *string { return &v.DeploysRefusal }
