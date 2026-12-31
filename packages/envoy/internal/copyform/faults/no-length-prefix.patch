@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/copyform/id.go b/packages/envoy/internal/copyform/id.go
+--- a/packages/envoy/internal/copyform/id.go
++++ b/packages/envoy/internal/copyform/id.go
+@@ -45,7 +45,6 @@
+ 
+ // Text adds a text.
+ func (w IDWriter) Text(s string) {
+-	w.Number(uint64(len(s)))
+ 	w.hash.Write([]byte(s))
+ }
+ 
