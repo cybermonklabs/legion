@@ -45,9 +45,14 @@ func TestProvisionBoundsEachCommandByItsOwnBudget(t *testing.T) {
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
 	checkouts, stale := 0, 0
-	for _, round := range []string{"a fresh workspace", "a workspace that already exists"} {
+	var working Workspace
+	for _, round := range []string{"a fresh workspace", "a stale workspace"} {
+		if working.Dir != "" {
+			rewriteWorkspaceParent(t, parentWriter(t, working))
+		}
 		before := len(run.Calls())
-		if _, err := Provision(context.Background(), run, req); err != nil {
+		var err error
+		if working, err = Provision(context.Background(), run, req); err != nil {
 			t.Fatalf("provision %s: %v", round, err)
 		}
 		for _, call := range run.Calls()[before:] {
@@ -73,7 +78,7 @@ func TestProvisionBoundsEachCommandByItsOwnBudget(t *testing.T) {
 		t.Errorf("provisioning ran %d checkouts over the two rounds, want the fresh workspace's one", checkouts)
 	}
 	if stale != 1 {
-		t.Errorf("provisioning ran %d `jj workspace update-stale` over the two rounds, want the existing workspace's one", stale)
+		t.Errorf("provisioning ran %d `jj workspace update-stale` over the two rounds, want the stale workspace's one", stale)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -600,6 +601,44 @@ func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
 	}, "")
 	if got != "pod\nrole" {
 		t.Fatalf("role's git reads %q, want pod configuration followed by launch configuration", got)
+	}
+}
+
+func TestTheNextRoleReceivesItsWorkspaceRecoveryCommit(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	dir := newWorkspace(t)
+	const issue, prior = "WIDGETS-42", "Use the issue's working copy."
+	commit := strings.Repeat("a", 40)
+	for _, generation := range []uint64{1, 2} {
+		if generation == 2 {
+			path := filepath.Join(dir, ".jj", "legion-stale-recovery-"+commit)
+			if err := os.WriteFile(path, []byte(commit+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		marker := filepath.Join(t.TempDir(), "child")
+		command := g.childStart(generation, marker, map[string]string{runtime.SystemPromptFile: prior})
+		command.Env = append(shimwire.WithoutEnv(command.Env, "LEGION_WORKSPACE"), "LEGION_WORKSPACE="+dir, "LEGION_ISSUE="+issue)
+		if result := g.start(command); !result.OK {
+			t.Fatalf("start generation %d: %+v", generation, result)
+		}
+		published(t, marker)
+		got, err := os.ReadFile(filepath.Join(g.generationDir(generation), runtime.SystemPromptFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if generation == 1 && string(got) != prior {
+			t.Fatalf("prompt with no recovered edits = %q, want %q", got, prior)
+		}
+		if generation == 2 {
+			for _, want := range []string{prior, issue, dir, "not on disk", "jj diff -r " + commit} {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("the next role's prompt = %q, want %q", got, want)
+				}
+			}
+		}
+		g.stop(generation)
 	}
 }
 

@@ -3,8 +3,10 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,18 +43,20 @@ func loseACommitOfMain(t *testing.T, run *recordingRunner, clone string) (lost s
 
 func TestProvisionRepairsACloneThatLacksACommitOfMain(t *testing.T) {
 	t.Parallel()
-	repaired := []string{"inputs", "update-stale", "jj-configuration", "github-delta", "ref-pruning", "jj-import", "jj-track", "update-stale", "checkout-check", "workspace-registration"}
+	whole := []string{"inputs", "jj-configuration", "github-delta", "ref-pruning", "jj-import", "jj-track", "checkout-check", "workspace-registration"}
+	importRetry := slices.Concat(whole[:5], whole[1:])
+	fetchRetry := slices.Concat(whole[:3], whole[1:])
 	for _, tc := range []struct {
 		name                  string
 		whole, moved, partial bool
-		stale                 int
+		fetches               int
 		refetched             bool
 		steps                 []string
 	}{
-		{name: "main as the clone's ref names it", stale: 2, refetched: true, steps: repaired},
-		{name: "main moved on", moved: true, stale: 2, refetched: true, steps: repaired},
-		{name: "a partial clone", partial: true, stale: 2, refetched: true, steps: repaired},
-		{name: "control: a whole clone", whole: true, moved: true, stale: 1, steps: slices.Delete(slices.Clone(repaired), 7, 8)},
+		{name: "main as the clone's ref names it", fetches: 2, refetched: true, steps: importRetry},
+		{name: "main moved on", moved: true, fetches: 2, refetched: true, steps: fetchRetry},
+		{name: "a partial clone", partial: true, fetches: 2, refetched: true, steps: importRetry},
+		{name: "control: a whole clone", whole: true, moved: true, fetches: 1, steps: whole},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,10 +96,10 @@ func TestProvisionRepairsACloneThatLacksACommitOfMain(t *testing.T) {
 			}
 
 			if !tc.whole {
-				if said := "Ancestor of Git ref main@origin is missing"; !slices.ContainsFunc(logged, func(line string) bool {
-					return strings.HasPrefix(line, "update-stale failed; ") && strings.Contains(line, said) && strings.Contains(line, "Object "+lost+" of type commit not found")
+				if !slices.ContainsFunc(logged, func(line string) bool {
+					return strings.HasPrefix(line, "the shared clone lacks an object; ") && strings.Contains(line, lost)
 				}) {
-					t.Errorf("the provision logged %q, want the first update-stale's failure on %s", logged, lost)
+					t.Errorf("the provision logged %q, want the failed object read on %s", logged, lost)
 				}
 				runSetup(t, second.Clone, "git", "fsck", "--connectivity-only")
 				if held := commitOf(t, second.Clone, lost+" & ::main@origin"); held != lost {
@@ -109,8 +113,11 @@ func TestProvisionRepairsACloneThatLacksACommitOfMain(t *testing.T) {
 			if at := commitOf(t, second.Dir, "@-"); at != unpushed {
 				t.Errorf("the working copy's parent is %s, want the unpushed commit %s", at, unpushed)
 			}
-			if files := strings.Fields(runSetup(t, second.Dir, "jj", "diff", "--name-only", "-r", "@", "--ignore-working-copy")); !slices.Equal(files, []string{"unrecorded.txt"}) {
-				t.Errorf("the working copy's change holds %q, want the unrecorded file alone", files)
+			if files := strings.Fields(runSetup(t, second.Dir, "jj", "diff", "--name-only", "-r", "@", "--ignore-working-copy")); len(files) != 0 {
+				t.Errorf("provision snapshotted unrecorded files into @: %q", files)
+			}
+			if got, err := os.ReadFile(filepath.Join(second.Dir, "unrecorded.txt")); err != nil || string(got) != "no jj command has read this\n" {
+				t.Errorf("the unrecorded file on disk = %q, %v", got, err)
 			}
 
 			var stale, fetches, refetches int
@@ -128,8 +135,8 @@ func TestProvisionRepairsACloneThatLacksACommitOfMain(t *testing.T) {
 					}
 				}
 			}
-			if stale != tc.stale || fetches != 1 || (refetches == 1) != tc.refetched {
-				t.Errorf("the provision ran update-stale %d times and %d fetches, %d of them whole; want %d, one, whole=%t", stale, fetches, refetches, tc.stale, tc.refetched)
+			if stale != 0 || fetches != tc.fetches || (refetches == 1) != tc.refetched {
+				t.Errorf("the provision ran update-stale %d times and %d fetches, %d of them whole; want zero updates, %d fetches, whole=%t", stale, fetches, refetches, tc.fetches, tc.refetched)
 			}
 			for _, ran := range probe.ran {
 				if strings.HasPrefix(ran, "jj workspace update-stale ") && !strings.HasSuffix(ran, "token=false") {
@@ -143,7 +150,7 @@ func TestProvisionRepairsACloneThatLacksACommitOfMain(t *testing.T) {
 	}
 }
 
-func TestProvisionNamesBothFailuresWhenItsSecondUpdateStaleIsNoBetter(t *testing.T) {
+func TestProvisionRetriesOnlyWhenItCannotReadAFullObject(t *testing.T) {
 	t.Parallel()
 	const (
 		lacked       = "Object 78cbc203fcf97a365733b4404838bb8e7a9d976c of type commit not found"
@@ -159,9 +166,10 @@ func TestProvisionNamesBothFailuresWhenItsSecondUpdateStaleIsNoBetter(t *testing
 		outside   bool
 	}{
 		{
-			name:    "the second try fails",
-			answers: []string{"Error: the first cause", "Error: the second cause"},
-			want:    []string{"Error: the first cause", "the second try, with the clone up to date, failed", "Error: the second cause"},
+			name:      "the second try fails",
+			answers:   []string{lacked, "Error: the second cause"},
+			want:      []string{lacked, "the second try, with the clone up to date, failed", "Error: the second cause"},
+			refetched: true,
 		},
 		{
 			name:      "the fetch fails outside the volume",
@@ -182,9 +190,12 @@ func TestProvisionNamesBothFailuresWhenItsSecondUpdateStaleIsNoBetter(t *testing
 		{
 			name:    "control: the id is not whole",
 			answers: []string{lackedPrefix},
-			fetch:   "fatal: Authentication failed for 'https://github.com/acme/widgets/'",
-			want:    []string{lackedPrefix, "bringing the clone up to date for a second try failed", "fatal: Authentication failed"},
-			outside: true,
+			want:    []string{lackedPrefix},
+		},
+		{
+			name:    "control: a different Jujutsu refusal",
+			answers: []string{"Error: sibling operation"},
+			want:    []string{"Error: sibling operation"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,13 +206,14 @@ func TestProvisionNamesBothFailuresWhenItsSecondUpdateStaleIsNoBetter(t *testing
 			if _, err := Provision(t.Context(), run, req); err != nil {
 				t.Fatalf("first provision: %v", err)
 			}
-			tries, refetched := 0, false
+			tries, fetched, refetched := 0, false, false
 			_, err := Provision(t.Context(), answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
 				switch {
-				case commandWith(command.Argv, "jj", "workspace", "update-stale") && tries < len(tc.answers):
+				case slices.Contains(command.Argv, "debug") && slices.Contains(command.Argv, "working-copy") && tries < len(tc.answers):
 					tries++
 					return Result{ExitCode: 1, Stderr: tc.answers[tries-1]}, true
 				case commandWith(command.Argv, "git") && slices.Contains(command.Argv, "fetch"):
+					fetched = true
 					refetched = slices.Contains(command.Argv, "--refetch")
 					return Result{ExitCode: 128, Stderr: tc.fetch}, tc.fetch != ""
 				}
@@ -219,10 +231,10 @@ func TestProvisionNamesBothFailuresWhenItsSecondUpdateStaleIsNoBetter(t *testing
 				from += at + len(want)
 			}
 			if tries != len(tc.answers) {
-				t.Errorf("the provision ran update-stale %d times, want %d", tries, len(tc.answers))
+				t.Errorf("the provision read freshness %d times, want %d", tries, len(tc.answers))
 			}
-			if refetched != tc.refetched {
-				t.Errorf("the provision fetched the whole history again: %t, want %t", refetched, tc.refetched)
+			if fetched != tc.refetched || refetched != tc.refetched {
+				t.Errorf("the provision attempted a fetch=%t, whole history=%t, want both %t", fetched, refetched, tc.refetched)
 			}
 			if outside := errors.Is(err, ErrOutsideVolume); outside != tc.outside {
 				t.Errorf("the failure is outside the volume: %t, want %t", outside, tc.outside)
@@ -246,10 +258,247 @@ func TestProvisionMakesNoNewCloneForACopyWhoseCloneIsGone(t *testing.T) {
 	if _, err := Provision(t.Context(), run, req); err == nil || !strings.Contains(err.Error(), "is not the shared clone's own .jj directory") {
 		t.Fatalf("the second provision = %v, want the refusal of a copy with no clone", err)
 	}
-	if calls := run.Calls()[before:]; len(calls) != 1 || !commandWith(calls[0].Argv, "jj", "workspace", "update-stale") {
-		t.Errorf("the second provision ran %#v, want the one refused update-stale", calls)
+	if calls := run.Calls()[before:]; len(calls) != 1 || !slices.Contains(calls[0].Argv, "working-copy") || !slices.Contains(calls[0].Argv, "--ignore-working-copy") {
+		t.Errorf("the second provision ran %#v, want the one refused read of the working copy", calls)
 	}
 	if _, err := os.Lstat(first.Clone); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the second provision made %s (%v), want no new clone", first.Clone, err)
 	}
+}
+
+func TestExistingProvisionProtectsUnrecordedWorkspaceEdits(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"issue", "task", "native task"} {
+		for _, state := range []string{"fresh", "same tree", "stale", "overlapping stale"} {
+			t.Run(route+"/"+state, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				run, req := newLocalRunner(t), provisionRequest(t)
+				var logs []string
+				req.Log = func(line string) { logs = append(logs, line) }
+				issue, err := Provision(ctx, run, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reprovision := func() (Workspace, error) { return Provision(ctx, run, req) }
+				copy := issue
+				switch route {
+				case "task":
+					const branch = "legion/WIDGETS-42.edit"
+					pushRemoteBranch(t, run.remote, branch, "branch.txt")
+					taskRun := fetchesAtLocalRemote{recordingRunner: run, urls: []string{GitHubURL(req.Repo)}}
+					reprovision = func() (Workspace, error) {
+						return ProvisionTask(ctx, ctx, taskRun, issue.Dir, branch, req.Log)
+					}
+				case "native task":
+					branch := NativeTaskWorktree(req.Issue, "workspace-recovery")
+					head := commitOf(t, issue.Clone, "main@origin")
+					reprovision = func() (Workspace, error) {
+						return ProvisionTaskAt(ctx, run, issue, branch, head, req.Log, nil, ReviewOrigin{})
+					}
+				}
+				if route != "issue" {
+					copy, err = reprovision()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeFiles(t, copy.Dir, map[string]string{"tracked.txt": "original\n"})
+				runSetup(t, copy.Dir, "jj", "commit", "-m", "fixture parent")
+				previous := commitOf(t, copy.Dir, "@")
+				stale := state == "stale" || state == "overlapping stale"
+				if state != "fresh" {
+					writer := filepath.Join(t.TempDir(), "writer")
+					parent := commitOf(t, copy.Dir, "@-")
+					runSetup(t, copy.Dir, "jj", "workspace", "add", "--name", "parent-writer", "-r", parent, writer)
+					runSetup(t, writer, "jj", "edit", parent)
+					if stale {
+						writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
+					}
+					if state == "overlapping stale" {
+						writeFiles(t, writer, map[string]string{"tracked.txt": "changed upstream\n"})
+					}
+					runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
+				}
+				if stale {
+					cmd := exec.CommandContext(ctx, "jj", "--color=never", "status")
+					cmd.Dir, cmd.Env = copy.Dir, setupEnvironment()
+					if output, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(output), "working copy is stale") {
+						t.Fatalf("the fixture must be stale before provision, got %s (%v)", output, err)
+					}
+				}
+				changes := map[string]string{"tracked.txt": "edited on disk\n", "new.txt": "added on disk\n"}
+				writeFiles(t, copy.Dir, changes)
+				before := commitOf(t, copy.Dir, "@")
+				if state == "same tree" && before == previous {
+					t.Fatal("the fixture failed to rewrite the working copy's commit")
+				}
+				logs = nil
+				start := len(run.Calls())
+				got, err := reprovision()
+				if err != nil || got.Dir != copy.Dir {
+					t.Fatalf("reprovision = %s, %v, want %s", got.Dir, err, copy.Dir)
+				}
+				calls := run.Calls()[start:]
+				updated := slices.ContainsFunc(calls, func(call Command) bool {
+					return commandWith(call.Argv, "jj", "workspace", "update-stale")
+				})
+				if updated != stale {
+					t.Errorf("provision ran update-stale = %t, want %t", updated, stale)
+				}
+				if !stale && commitOf(t, copy.Dir, "@") != before {
+					t.Error("provision snapshotted a fresh working copy")
+				}
+				if state == "overlapping stale" {
+					revisions := strings.Fields(runSetup(t, copy.Clone, "git", "for-each-ref", "--format=%(objectname)", "refs/legion/workspace-recovery/"))
+					if len(revisions) != 1 || revisions[0] == commitOf(t, copy.Dir, "@") {
+						t.Fatalf("retained commits = %q, want the one off-disk recovery commit", revisions)
+					}
+					recovered := revisions[0]
+					if !slices.ContainsFunc(logs, func(line string) bool {
+						return strings.Contains(line, req.Issue) && strings.Contains(line, copy.Dir) && strings.Contains(line, recovered)
+					}) {
+						t.Fatalf("logs = %q, want the exact off-disk recovery commit %s", logs, recovered)
+					}
+					ref := "refs/legion/workspace-recovery/" + recovered
+					if got := strings.TrimSpace(runSetup(t, copy.Clone, "git", "rev-parse", "--verify", ref)); got != recovered {
+						t.Errorf("the retained ref points to %s, want %s", got, recovered)
+					}
+					notices, err := RecoveryNotices(copy.Dir, req.Issue)
+					if err != nil || len(notices) != 1 || !strings.Contains(notices[0], recovered) || !slices.Contains(logs, notices[0]) {
+						t.Errorf("next role's notices = %q (%v), want the logged notice for %s", notices, err, recovered)
+					}
+					for path, want := range changes {
+						if got := runSetup(t, copy.Dir, "jj", "--ignore-working-copy", "file", "show", "-r", recovered, path); got != want {
+							t.Errorf("%s at %s = %q, want %q", path, recovered, got, want)
+						}
+					}
+				} else {
+					if notices, err := RecoveryNotices(copy.Dir, req.Issue); err != nil || len(notices) != 0 {
+						t.Errorf("the edits stayed on disk, but the next role would see %q (%v)", notices, err)
+					}
+					for path, want := range changes {
+						if got, err := os.ReadFile(filepath.Join(copy.Dir, path)); err != nil || string(got) != want {
+							t.Errorf("%s on disk = %q (%v), want %q", path, got, err, want)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestProvisionFinishesAnInterruptedStaleUpdate(t *testing.T) {
+	t.Parallel()
+	for _, integrated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("integrated=%t", integrated), func(t *testing.T) {
+			t.Parallel()
+			run, req := newLocalRunner(t), provisionRequest(t)
+			working, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, working.Dir, map[string]string{"tracked.txt": "before\n"})
+			writer := parentWriter(t, working)
+			debug := runSetup(t, working.Dir, "jj", "--ignore-working-copy", "debug", "working-copy")
+			old := recordedWorkspaceOperation.FindStringSubmatch(debug)
+			if len(old) != 2 {
+				t.Fatalf("the fixture's old operation is missing: %s", debug)
+			}
+			previous := strings.TrimSpace(runSetup(t, working.Dir, "jj", "--ignore-working-copy", "--at-op", old[1], "log", "--no-graph", "-r", "@", "-T", "commit_id"))
+			writeFiles(t, writer, map[string]string{"tracked.txt": "new parent\n"})
+			runSetup(t, writer, "jj", "describe", "-m", "overlapping parent")
+			head := strings.TrimSpace(runSetup(t, writer, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "--limit=1", "-T", "id"))
+			heads := filepath.Join(working.Clone, ".jj", "repo", "op_heads", "heads")
+			if head == old[1] || !operationIDPattern.MatchString(head) {
+				t.Fatalf("the fixture needs a different head operation, got %q", head)
+			}
+			if err := os.Rename(filepath.Join(heads, head), filepath.Join(heads, old[1])); err != nil {
+				t.Fatal(err)
+			}
+			const nonce = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+			writeFiles(t, working.Dir, map[string]string{
+				"tracked.txt":              "unrecorded local edit\n",
+				".jj/legion-stale-pending": old[1] + "\n" + previous + "\n" + nonce + "\n",
+			})
+			runSetup(t, working.Dir, "jj", "--config=legion.recovery="+TOMLString(nonce), "status")
+			kept := commitOf(t, working.Dir, "@")
+			if kept == previous {
+				t.Fatal("the fixture must snapshot the interrupted edit")
+			}
+			if err := os.WriteFile(filepath.Join(heads, head), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if integrated {
+				runSetup(t, working.Dir, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "--limit=1", "-T", "id")
+			}
+			var logs []string
+			req.Log = func(line string) { logs = append(logs, line) }
+			if _, err := Provision(t.Context(), run, req); err != nil {
+				t.Fatalf("resume the interrupted stale update: %v", err)
+			}
+			notices, err := RecoveryNotices(working.Dir, req.Issue)
+			if err != nil || len(notices) != 1 || !strings.Contains(notices[0], kept) || !slices.Contains(logs, notices[0]) {
+				t.Fatalf("recovery notices %q, logs %q, error %v, want a notice naming the retained commit %s", notices, logs, err, kept)
+			}
+			if got := runSetup(t, working.Dir, "jj", "--ignore-working-copy", "file", "show", "-r", kept, "tracked.txt"); got != "unrecorded local edit\n" {
+				t.Fatalf("the exact retained commit lost the edit: %q", got)
+			}
+		})
+	}
+}
+
+func TestProvisionRecoversAnExpiredWorkingCopyOperation(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"tracked.txt": "before\n"})
+	writer := parentWriter(t, working)
+	rewriteWorkspaceParent(t, writer)
+	runSetup(t, writer, "jj", "op", "abandon", "..@-")
+	runSetup(t, writer, "jj", "util", "gc", "--expire=now")
+	cmd := exec.CommandContext(t.Context(), "jj", "--color=never", "status")
+	cmd.Dir, cmd.Env = working.Dir, setupEnvironment()
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "Could not read working copy's operation") {
+		t.Fatalf("the fixture must have an expired working-copy operation, got %s (%v)", out, err)
+	}
+	edits := map[string]string{"tracked.txt": "edited after expiry\n", "new.txt": "added after expiry\n"}
+	writeFiles(t, working.Dir, edits)
+	start := len(run.Calls())
+	if _, err := Provision(t.Context(), run, req); err != nil {
+		t.Fatalf("provision the expired copy: %v", err)
+	}
+	if !slices.ContainsFunc(run.Calls()[start:], func(call Command) bool {
+		return commandWith(call.Argv, "jj", "workspace", "update-stale")
+	}) {
+		t.Fatal("provision did not run native recovery for the expired operation")
+	}
+	for path, want := range edits {
+		body, err := os.ReadFile(filepath.Join(working.Dir, path))
+		if err != nil || string(body) != want {
+			t.Errorf("the recovered workspace holds %s as %q (%v), want %q", path, body, err, want)
+		}
+	}
+	if notices, err := RecoveryNotices(working.Dir, req.Issue); err != nil || len(notices) != 0 {
+		t.Errorf("recovery left the edits on disk, so the next role needs no displaced-commit notice, got %q (%v)", notices, err)
+	}
+}
+
+func parentWriter(t *testing.T, working Workspace) string {
+	t.Helper()
+	runSetup(t, working.Dir, "jj", "commit", "-m", "fixture parent")
+	parent := commitOf(t, working.Dir, "@-")
+	writer := filepath.Join(t.TempDir(), "parent-writer")
+	runSetup(t, working.Dir, "jj", "workspace", "add", "--name", "parent-writer", "-r", parent, writer)
+	runSetup(t, writer, "jj", "edit", parent)
+	return writer
+}
+
+func rewriteWorkspaceParent(t *testing.T, writer string) {
+	t.Helper()
+	writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
+	runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
 }

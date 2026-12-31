@@ -74,6 +74,38 @@ func taskVolume(t *testing.T) (v *issueVolume, ws, branch, task, head string) {
 	return v, ws, branch, task, head
 }
 
+func TestManagedWorkingCopyGitDiffTakesTwoFullCommitIDs(t *testing.T) {
+	t.Parallel()
+	v, issue, branch, _, head := taskVolume(t)
+	if code, _, stderr := v.workingCopy("--branch", branch); code != 0 {
+		t.Fatalf("provision the separate copy: exit %d: %s", code, stderr)
+	}
+	base := v.remoteCommit(t, "refs/heads/main")
+	gitDir := filepath.Join(v.clone(), ".git")
+	view := t.TempDir()
+	if err := writeCodexWorkingCopyGit(view, gitDir, v.env["WINIT_REAL_GIT"], os.Args[0], "https://github.com/acme/widgets", workspace.GitOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	diff := func(first, second string) ([]byte, error) {
+		cmd := exec.CommandContext(t.Context(), filepath.Join(view, "git"), "--git-dir="+gitDir, "--work-tree="+issue,
+			"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", first, second, "--")
+		cmd.Dir = issue
+		return cmd.CombinedOutput()
+	}
+	if body, err := diff(base, head); err != nil || !bytes.Contains(body, []byte("+the task\n")) {
+		t.Fatalf("diff of the two exact commits = %q, %v", body, err)
+	}
+	destination := filepath.Join(t.TempDir(), "unexpected")
+	for _, args := range [][2]string{{"--output=" + destination, head}, {base, "--output=" + destination}, {base[:12], head}} {
+		if body, err := diff(args[0], args[1]); err == nil {
+			t.Errorf("diff accepted %q as full commit IDs: %s", args, body)
+		}
+	}
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the unsupported diff argument created %s, stat: %v", destination, err)
+	}
+}
+
 func TestWorkingCopyMakesATaskCopyAndAgainChangesNothing(t *testing.T) {
 	t.Parallel()
 	v, ws, branch, task, head := taskVolume(t)

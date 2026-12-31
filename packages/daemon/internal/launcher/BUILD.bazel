@@ -287,6 +287,7 @@ go_test(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",

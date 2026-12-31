@@ -1312,10 +1312,12 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
+	writer := parentWriter(t, task)
 	h := newHelperRun(t, issue.Dir)
 	first := h.start(t, "hold-working-copy", "first", branch)
 	waitForLog(t, h.log, "the first holding the working copy's lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
 	requireJJWaits(t, h, task.Dir)
+	rewriteWorkspaceParent(t, writer)
 	second := h.start(t, "provision", "second", branch)
 	waitForLog(t, h.log, "the second running jj workspace update-stale or ended", func(lines []string) bool {
 		return slices.ContainsFunc(lines, isUpdateStale) || ended(lines, "second")

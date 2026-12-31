@@ -127,34 +127,31 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 	if !exists {
 		return updateClone(ctx, run, request, workspace, steps, false)
 	}
-	stale := updateStale(ctx, run, workspace, steps)
-	if stale == nil {
-		return updateClone(ctx, run, request, workspace, steps, false)
+	problem := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log)
+	if problem == nil {
+		problem = updateClone(ctx, run, request, workspace, steps, false)
+	}
+	if problem == nil || !lacksObject(problem.Error()) {
+		return problem
 	}
 	if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err != nil || !cloned {
-		return stale
+		return problem
 	}
-	request.Log("update-stale failed; bringing the clone up to date and trying it once more: " + flatLine(stale))
-	if err := updateClone(ctx, run, request, workspace, steps, lacksObject(stale.Error())); err != nil {
-		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", stale, err)
+	request.Log("the shared clone lacks an object; fetching its history and trying once more: " + flatLine(problem))
+	if err := updateClone(ctx, run, request, workspace, steps, true); err != nil {
+		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", problem, err)
 	}
-	if err := updateStale(ctx, run, workspace, steps); err != nil {
-		return fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", stale, err)
+	if err := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log); err != nil {
+		return fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", problem, err)
 	}
 	return nil
 }
 
-func updateStale(ctx context.Context, run Runner, workspace Workspace, steps Steps) error {
-	steps.Begin("update-stale")
-	_, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"})
-	return err
-}
-
-var objectLacked = regexp.MustCompile(`Object ([0-9a-f]+) of type \w+ not found`)
+var objectLacked = regexp.MustCompile(`(?m)Object ([0-9a-f]+) of type \w+ not found|^error: could not parse commit ([0-9a-f]+)$`)
 
 func lacksObject(said string) bool {
 	return slices.ContainsFunc(objectLacked.FindAllStringSubmatch(said, -1), func(match []string) bool {
-		return commitid.Valid(match[1])
+		return commitid.Valid(match[1]) || commitid.Valid(match[2])
 	})
 }
 
@@ -694,13 +691,11 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		if err != nil {
 			return Workspace{}, start.openError(ctx, err)
 		}
+		if err := updateRetainedWorkspace(ctx, run, task, StepsOf(nil), log); err != nil {
+			return Workspace{}, start.openError(ctx, err)
+		}
 		if start.restore && checkedOut {
 			return task, removeCheckoutMarker(task.Dir)
-		}
-		if !checkedOut || start.revision == "" && !start.existingOnly {
-			if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
-				return Workspace{}, start.openError(ctx, err)
-			}
 		}
 	}
 

@@ -567,9 +567,11 @@ func TestProvisionWritesTheTokenFileAfterUpdatingAStaleWorkspace(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
-	if _, err := Provision(context.Background(), run, req); err != nil {
+	working, err := Provision(context.Background(), run, req)
+	if err != nil {
 		t.Fatalf("first provision: %v", err)
 	}
+	rewriteWorkspaceParent(t, parentWriter(t, working))
 	probe := &tokenProbe{Runner: run, dir: req.StateDir}
 	if _, err := Provision(context.Background(), probe, req); err != nil {
 		t.Fatalf("second provision: %v", err)

@@ -982,6 +982,20 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return refuse(err)
 		}
 	}
+	if prompt, present := command.Files[runtime.SystemPromptFile]; present {
+		workdir := shimwire.EnvValue(env, "LEGION_WORKSPACE")
+		if command.Agent != nil {
+			workdir = cmp.Or(command.Agent.Directory, workdir)
+		}
+		notices, noticeErr := workspace.RecoveryNotices(workdir, shimwire.EnvValue(env, "LEGION_ISSUE"))
+		if noticeErr != nil {
+			fmt.Fprintf(m.stderr, "launcher: read workspace recovery of %s: %v\n", workdir, noticeErr)
+		}
+		if len(notices) != 0 {
+			command.Files = maps.Clone(command.Files)
+			command.Files[runtime.SystemPromptFile] = prompt + "\n\n" + strings.Join(notices, "\n\n") + "\n"
+		}
+	}
 	dir, err := m.writeFiles(command)
 	if err != nil {
 		return refuse(err)

@@ -22,6 +22,7 @@ go_library(
         "origin.go",
         "origin_tips.go",
         "provision.go",
+        "recover_stale.go",
         "review_ancestry.go",
         "review_diff.go",
         "review_object.go",

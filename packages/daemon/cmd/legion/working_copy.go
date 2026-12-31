@@ -362,10 +362,38 @@ while [ "$#" -gt 0 ]; do
       *) break ;;
     esac
 done
+full_commit() {
+    case "$1" in *[!0-9a-f]*|"") return 1 ;; esac
+    [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
+}
 case "${1-}" in
     worktree|read-tree)
       [ -n "$gitdir" ] || exit 2
       GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" ${worktree:+"$worktree"} -c core.hooksPath=/dev/null \
+        -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+      ;;
+    diff)
+      [ -n "$gitdir" ] && [ -n "$worktree" ] && [ "$#" -eq 8 ] &&
+        [ "$2 $3 $4 $5 $8" = "--no-ext-diff --no-textconv --no-renames --binary --" ] &&
+        full_commit "$6" && full_commit "$7" || exit 2
+      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" "$worktree" -c core.hooksPath=/dev/null \
+        -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+      ;;
+    apply)
+      [ -n "$gitdir" ] && [ -n "$worktree" ] || exit 2
+      case "$#" in
+        3) [ "$2" = "--whitespace=nowarn" ] && [ "$3" = "-" ] || exit 2 ;;
+        5) [ "$2" = "--reverse" ] && [ "$3" = "--check" ] &&
+             [ "$4" = "--whitespace=nowarn" ] && [ "$5" = "-" ] || exit 2 ;;
+        *) exit 2 ;;
+      esac
+      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" "$worktree" -c core.hooksPath=/dev/null \
+        -c apply.ignoreWhitespace=no -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+      ;;
+    update-ref)
+      [ -n "$gitdir" ] && [ -n "$worktree" ] && [ "$#" -eq 3 ] &&
+        [ "$2" = "refs/legion/workspace-recovery/$3" ] && full_commit "$3" || exit 2
+      GIT_ALLOW_PROTOCOL= exec "$real" --git-dir="$gitdir" "$worktree" -c core.hooksPath=/dev/null \
         -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
       ;;
     ls-remote|remote|rev-parse|for-each-ref|rev-list|cat-file|fetch|push)
@@ -378,10 +406,24 @@ esac
 
 func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProcess, budget time.Duration, tools map[string]string, dir, branch string) (string, error) {
 	run := ws.runner(budget, tools)
-	log := func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
+	printed := make(map[string]bool)
+	log := func(line string) {
+		printed[line] = true
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), line)
+	}
 	task, err := workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, log)
 	if err != nil {
 		return "", fmt.Errorf("make the working copy of %s: %w", branch, err)
+	}
+	issue, _, _ := strings.Cut(strings.TrimPrefix(branch, "legion/"), ".")
+	notices, noticeErr := workspace.RecoveryNotices(task.Dir, issue)
+	if noticeErr != nil {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), noticeErr)
+	}
+	for _, notice := range notices {
+		if !printed[notice] {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), notice)
+		}
 	}
 	return task.Dir, nil
 }

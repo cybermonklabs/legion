@@ -285,7 +285,7 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 		{
 			path:    "e. a kept clone with the issue's workspace checked out",
 			prepare: func(t *testing.T, v *issueVolume) { v.provisioned(t, "LEGION-42") },
-			steps:   slices.Concat([]string{"inputs", "stale-locks", "update-stale"}, keptCloneSteps, []string{"checkout-check", "workspace-registration", "configuration"}),
+			steps:   slices.Concat([]string{"inputs", "stale-locks"}, keptCloneSteps, []string{"checkout-check", "workspace-registration", "configuration"}),
 		},
 		{
 			path: "e1. a kept clone with the issue's workspace not checked out",
@@ -293,7 +293,7 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 				v.provisioned(t, "LEGION-42")
 				v.jj(t, "sparse", "set", "--clear", "-R", v.workspace("LEGION-42"))
 			},
-			steps: slices.Concat([]string{"inputs", "stale-locks", "update-stale"}, keptCloneSteps, []string{"checkout-check", "workspace-registration", "configuration", "checkout"}),
+			steps: slices.Concat([]string{"inputs", "stale-locks"}, keptCloneSteps, []string{"checkout-check", "workspace-registration", "configuration", "checkout"}),
 		},
 		{
 			path: "f. a kept clone with a checkout cut short",
@@ -309,7 +309,7 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 				}
 				v.env["WINIT_CUT_CHECKOUT"] = ""
 			},
-			steps: slices.Concat([]string{"inputs", "stale-locks", "update-stale"}, keptCloneSteps, []string{"checkout-check", "workspace-reset", "workspace-registration", "configuration", "workspace-delete", "checkout"}),
+			steps: slices.Concat([]string{"inputs", "stale-locks"}, keptCloneSteps, []string{"checkout-check", "workspace-reset", "workspace-registration", "configuration", "workspace-delete", "checkout"}),
 		},
 		{
 			path: "g. a fetch from GitHub that fails after its retries",
