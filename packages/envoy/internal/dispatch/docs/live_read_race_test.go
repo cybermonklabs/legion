@@ -126,10 +126,10 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 func TestAnEmptiedLineIsReadBesideAPageThatTypesIntoIt(t *testing.T) {
 	t.Parallel()
 	page := crdt.New()
-	line := crdt.NewYXmlText()
+	fragment, line := page.GetXmlFragment(fragmentName), crdt.NewYXmlText()
 	page.Transact(func(txn *crdt.Transaction) {
 		paragraph := crdt.NewYXmlElement("paragraph")
-		page.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+		fragment.InsertElement(txn, 0, paragraph)
 		paragraph.InsertText(txn, 0, line)
 	})
 	emptied, before := crdt.EncodeStateAsUpdateV1(page, nil), page.StateVector()
