@@ -43,17 +43,9 @@ const projectedEvents = [
 ];
 
 /** What ctx-memory v0.4.32-15 reads of an issue, a comment and a sub-issue change, as CTX listed it
- *  (Envoy e414ad63, 30 Dec 2026), beside the identity Envoy's githubbody.Of reads (repository name
- *  and owner's login). A name followed by [] stands for each item of an array; a path ending in {}
- *  for a field read only for being there. */
-const identityFields = [
-  "action",
-  "repository.id",
-  "repository.full_name",
-  "repository.name",
-  "repository.owner.login",
-  "installation.id",
-];
+ *  (Envoy e414ad63, 30 Dec 2026), and nothing else. A name followed by [] stands for each item of an
+ *  array; a path ending in {} for a field read only for being there. */
+const identityFields = ["action", "repository.id", "repository.full_name", "installation.id"];
 
 function issueFields(at: string): string[] {
   return [

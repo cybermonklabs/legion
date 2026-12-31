@@ -157,6 +157,8 @@ const (
 // the others carry its cut (SlimBody). The other kinds that carry a body (an issue, an issue or
 // review comment, a sub-issue change) carry the whole projection, or its marker (BodyOmitted), on
 // each of their own envelopes, which ctx-memory reads: they have no copy, which would repeat them.
+// Where that marker would name no item a reader can read in its place (githubMarkerNamesItem),
+// they carry neither, as on main.
 //
 // Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
 // own default branch also need the workflow envelope, even when GitHub associates an open
@@ -183,7 +185,7 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	}
 	if input.BodyProjection != "" {
 		item.GithubEvent, item.GithubBody = input.Event, cmp.Or(input.SlimBody, input.BodyProjection)
-	} else if input.BodyOmitted != "" {
+	} else if input.BodyOmitted != "" && githubMarkerNamesItem(input.Event, input.Body) {
 		item = GithubBodyMarker(item, input, input.BodyBytes, input.BodyOmitted)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {

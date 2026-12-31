@@ -15,12 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Project returns the JSON fields of a delivery's body copy: those the decoder for event reads and
-// those ctx-memory reads beside them (shapes.go), or an empty string for an unsupported event. The
-// caller supplies a validated webhook object. Keep JSON values as sent: decoding and re-encoding
-// them could round numbers or change the bytes read as json.RawMessage. For a body that lacks a
-// field ctx-memory needs (githubbody:"required" in shapes.go), or holds one in a form ctx cannot
-// read, Project returns an error that wraps ErrIncomplete and names the field's path.
+// Project returns the JSON fields of a delivery's whole body projection, which a pull request's, a
+// review's or a push's body copy carries, and an issue's, a comment's or a sub-issue change's own
+// envelopes: those the decoder for event reads and those ctx-memory reads beside them (shapes.go),
+// or an empty string for an unsupported event. The caller supplies a validated webhook object.
+// Keep JSON values as sent: decoding and re-encoding them could round numbers or change the bytes
+// read as json.RawMessage. For a body that lacks a field ctx-memory needs (githubbody:"required" in
+// shapes.go), or holds one in a form ctx cannot read, Project returns an error that wraps
+// ErrIncomplete and names the field's path.
 func Project(event string, raw []byte) (string, error) {
 	if event == "sub_issues" && toSubIssue(raw) {
 		event = subIssueSide
@@ -77,15 +79,16 @@ func project(shapes map[string]projection, event string, raw []byte) (string, er
 }
 
 var (
-	bodyProjections = projectionsOf(map[string][]reflect.Type{
-		"pull_request":                {reflect.TypeFor[PullRequestEvent](), reflect.TypeFor[pullRequestCopyFields]()},
-		"pull_request_review":         {reflect.TypeFor[ReviewEvent](), reflect.TypeFor[reviewCopyFields]()},
-		"push":                        {reflect.TypeFor[PushEvent](), reflect.TypeFor[pushCopyFields]()},
-		"issues":                      {reflect.TypeFor[issuesFields]()},
-		"issue_comment":               {reflect.TypeFor[issueCommentFields]()},
-		"pull_request_review_comment": {reflect.TypeFor[reviewCommentFields]()},
-		"sub_issues":                  {reflect.TypeFor[subIssueFields]()},
-		subIssueSide:                  {reflect.TypeFor[parentIssueFields]()},
+	bodyProjections = withShapes(projectionsOf(map[string][]reflect.Type{
+		"pull_request":        {reflect.TypeFor[PullRequestEvent](), reflect.TypeFor[pullRequestCopyFields]()},
+		"pull_request_review": {reflect.TypeFor[ReviewEvent](), reflect.TypeFor[reviewCopyFields]()},
+		"push":                {reflect.TypeFor[PushEvent](), reflect.TypeFor[pushCopyFields]()},
+	}), map[string]reflect.Type{
+		"issues":                      reflect.TypeFor[issuesFields](),
+		"issue_comment":               reflect.TypeFor[issueCommentFields](),
+		"pull_request_review_comment": reflect.TypeFor[reviewCommentFields](),
+		"sub_issues":                  reflect.TypeFor[subIssueFields](),
+		subIssueSide:                  reflect.TypeFor[parentIssueFields](),
 	})
 	slimProjections = projectionsOf(map[string][]reflect.Type{
 		"pull_request":        {reflect.TypeFor[slimPullRequestEvent]()},
@@ -106,6 +109,16 @@ func projectionsOf(types map[string][]reflect.Type) map[string]projection {
 			shape = merged(shape, projectionOf(kind))
 		}
 		shapes[event] = shape
+	}
+	return shapes
+}
+
+// withShapes adds to shapes, for each event, the fields of its type alone: an issue's, a comment's
+// and a sub-issue change's are exactly what ctx-memory reads (shapes.go), whose action and
+// repository full_name are all Of needs of a body that GitHub sent.
+func withShapes(shapes map[string]projection, types map[string]reflect.Type) map[string]projection {
+	for event, t := range types {
+		shapes[event] = projectionOf(t)
 	}
 	return shapes
 }
@@ -254,8 +267,10 @@ func (f projectionField) read(key string, value []byte, seen []string) string {
 		return ""
 	case kind != f.takes:
 		return "a JSON " + kindNames[kind]
-	case kind == '0' && strings.Trim(string(value), "0123456789") != "":
-		return "not a whole number"
+	case kind == '0':
+		if _, err := strconv.ParseUint(string(value), 10, 64); err != nil {
+			return "not a whole number of 64 bits"
+		}
 	}
 	return ""
 }

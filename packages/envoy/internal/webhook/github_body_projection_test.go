@@ -275,10 +275,9 @@ func (s ctxShape) with(more ...ctxShape) ctxShape {
 	return out
 }
 
-// ctxCommon is what ctx reads of every kind. repository.name and repository.owner.login are not
-// ctx's: githubbody.Of reads them where a body names no full_name.
+// ctxCommon is what ctx reads of every kind (Event::parse, src/source/github/bus.rs:556-634).
 var ctxCommon = ctxShape{
-	fields:   []string{"action", "repository.id", "repository.full_name", "installation.id", "repository.name", "repository.owner.login"},
+	fields:   []string{"action", "repository.id", "repository.full_name", "installation.id"},
 	required: []string{"action"},
 }
 
@@ -527,11 +526,14 @@ func ctxServeWithin(t *testing.T, event string, body []byte, own []string, maxPa
 }
 
 // Each envelope of an issue, issue comment, review comment or sub-issue delivery, its own and its
-// mention copies, carries what ctx-memory reads of the body, as GitHub sent it, and nothing else:
-// ctx reads no such object from GitHub then. Of a sub_issues delivery it keeps the issue of the
-// delivery's repository alone, the one ctx reads, and not the other, which can be another
-// repository's.
-func TestTheRouteProjectsWhatCtxReadsOfIssuesAndComments(t *testing.T) {
+// mention copies, carries the fields CTX listed of the body (ctxShape), as GitHub sent them, and
+// nothing else. The list is the spec, not a reading of ctx's code: it was checked against
+// ctx-memory v0.4.32-15 by hand and by the review of this change. Beside the list, literal fields
+// the delivery holds and no reader needs stay out (the sender, the repository's name and owner, an
+// issue's labels and reactions, a comment's reactions and node id), and of a sub_issues delivery
+// the issue of the delivery's repository alone, the one ctx reads, and not the other, which can be
+// another repository's.
+func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 	t.Parallel()
 	rows := ctxKindRows(t)
 	issue := rows[0].body
@@ -550,7 +552,30 @@ func TestTheRouteProjectsWhatCtxReadsOfIssuesAndComments(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			want := ctxExpected(decodeNumbers(t, row.body), row.shape.fields)
+			raw := decodeNumbers(t, row.body)
+			want := ctxExpected(raw, row.shape.fields)
+			side, _, _ := strings.Cut(row.number, ".")
+			absent := []string{"sender", "repository.name", "repository.owner"}
+			if strings.HasSuffix(side, "issue") {
+				absent = append(absent, side+".labels", side+".reactions")
+			}
+			if strings.HasPrefix(row.object, "comment.") {
+				absent = append(absent, "comment.reactions", "comment.node_id")
+			}
+			switch side {
+			case "parent_issue":
+				absent = append(absent, "sub_issue", "sub_issue_id")
+			case "sub_issue":
+				absent = append(absent, "parent_issue", "parent_issue_id")
+			}
+			if _, ok := ctxPick(raw, "sub_issue_repo"); ok {
+				absent = append(absent, "sub_issue_repo")
+			}
+			for _, path := range absent {
+				if _, ok := ctxPick(raw, path); !ok {
+					t.Fatalf("the delivery holds no %s, so the check that no envelope carries it could not fail", path)
+				}
+			}
 			for _, item := range ctxServe(t, row.event, row.body, row.own) {
 				if item.GithubEvent != row.event || item.GithubBodyOmitted != nil || item.GithubBody == "" {
 					t.Fatalf("%s carries event %q, marker %+v and %d bytes of body, want the projection", item.Topic, item.GithubEvent, item.GithubBodyOmitted, len(item.GithubBody))
@@ -562,6 +587,11 @@ func TestTheRouteProjectsWhatCtxReadsOfIssuesAndComments(t *testing.T) {
 				}
 				if strings.Contains(item.GithubBody, "another repository") {
 					t.Errorf("%s carries the other repository's issue: %s", item.Topic, item.GithubBody)
+				}
+				for _, path := range absent {
+					if value, ok := ctxPick(got, path); ok {
+						t.Errorf("%s carries the delivery's %s: %v", item.Topic, path, value)
+					}
 				}
 				// Negative control: the comparison sees an author's type go, and an array of assignees.
 				for _, path := range row.shape.required {
@@ -581,8 +611,11 @@ func TestTheRouteProjectsWhatCtxReadsOfIssuesAndComments(t *testing.T) {
 // A delivery of one of those kinds that lacks a field ctx reads goes as the github_body_omitted
 // marker on each of its envelopes, never as a body that ctx would take for whole. The marker names
 // the delivery's object, as ctx's read of it from GitHub takes it: the item's number, and the
-// comment's or issue's id. A field ctx reads where GitHub sends it, such as the installation's id,
-// leaves the body whole when the delivery lacks it.
+// comment's or issue's id. Where the delivery lacks the number, or a comment its id, a marker would
+// name nothing ctx can read in its place, and ctx fails its read of the repository on such a marker
+// (src/source/github/bus/changes.rs:145-147, 257-262): the envelopes carry neither a body nor a
+// marker then, as on main, and ctx reads the repository from GitHub. A field ctx reads where GitHub
+// sends it, such as the installation's id, leaves the body whole when the delivery lacks it.
 func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 	t.Parallel()
 	for _, row := range ctxKindRows(t) {
@@ -603,11 +636,11 @@ func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 				// one GitHub sends to the parent's repository does. A comment mentions the trigger only
 				// where its action is created and its body names the trigger
 				// (contracts.githubCommentBody): without either, it has no mention copies. A marker
-				// names no number or object the delivery lacks.
-				own, wantNumber, wantObject := row.own, fmt.Sprint(number), fmt.Sprint(object)
+				// names no object the delivery lacks.
+				own, wantNumber, wantObject, unnamed := row.own, fmt.Sprint(number), fmt.Sprint(object), false
 				switch {
 				case path == row.number:
-					own, wantNumber = nil, ""
+					own, unnamed = nil, true
 				case path == "action" && row.event == "sub_issues":
 					parent, _ := ctxPick(raw, "parent_issue.number")
 					parentID, _ := ctxPick(raw, "parent_issue.id")
@@ -615,10 +648,16 @@ func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 				case (path == "action" || path == "comment.body") && len(row.own) > 1:
 					own = row.own[len(row.own)-1:]
 				case path == row.object:
-					wantObject = ""
+					wantObject, unnamed = "", strings.HasPrefix(path, "comment.")
 				}
 				for _, item := range ctxServe(t, row.event, body, own) {
 					marker := item.GithubBodyOmitted
+					if unnamed {
+						if item.GithubBody != "" || item.GithubEvent != "" || marker != nil {
+							t.Errorf("%s carries %d bytes of body, event %q and marker %+v, want neither, as on main", item.Topic, len(item.GithubBody), item.GithubEvent, marker)
+						}
+						continue
+					}
 					if item.GithubBody != "" || item.GithubEvent != row.event || marker == nil {
 						t.Fatalf("%s carries %d bytes of body %s, event %q and marker %+v, want the marker alone", item.Topic, len(item.GithubBody), item.GithubBody, item.GithubEvent, marker)
 					}
@@ -656,32 +695,34 @@ func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 }
 
 // A delivery of one of those kinds that holds a field ctx reads in a form ctx cannot read goes as
-// the marker too: as another JSON type, as a number that is not a whole one, or as null where
-// GitHub sends no null. ctx takes the item as an object and its number as an unsigned integer, and
-// otherwise fails its whole read of the lane (Item::new, src/source/github/bus/changes.rs:286-292),
-// where the marker has it read the one object from GitHub. An author, and an issue's body, that
-// GitHub sends as null stay null: the control is a body with them null, which goes whole.
+// the marker too: as another JSON type, as a number that is not a whole one of 64 bits, or as null
+// where GitHub sends no null. ctx takes the item as an object and its number as an unsigned
+// integer, and otherwise fails its whole read of the lane (Item::new,
+// src/source/github/bus/changes.rs:286-292), where the marker has it read the one object from
+// GitHub. Where the item then has no number ctx can read, or a comment no id, the envelopes carry
+// neither a body nor a marker, as on main. An author, and an issue's body, that GitHub sends as null
+// stay null: the control is a body with them null, which goes whole.
 func TestABodyThatHoldsAFieldCtxReadsInAnotherFormGoesAsTheMarker(t *testing.T) {
 	t.Parallel()
+	type form struct {
+		name, path string
+		value      any
+		unnamed    bool // the item has no number ctx can read, or a comment no id
+	}
 	for _, row := range ctxKindRows(t) {
 		item, _, _ := strings.Cut(row.number, ".")
 		number, _ := ctxPick(decodeNumbers(t, row.body), row.number)
-		changes := []struct {
-			name, path string
-			value      any
-		}{
-			{"its action a number", "action", json.Number("1")},
-			{"its number a string", row.number, fmt.Sprint(number)},
-			{"its number negative", row.number, json.Number("-" + fmt.Sprint(number))},
-			{"its number a fraction", row.number, json.Number(fmt.Sprint(number) + ".5")},
-			{"its " + item + " null", item, nil},
+		changes := []form{
+			{"its action a number", "action", json.Number("1"), false},
+			{"its number a string", row.number, fmt.Sprint(number), false},
+			{"its number negative", row.number, json.Number("-" + fmt.Sprint(number)), true},
+			{"its number a fraction", row.number, json.Number(fmt.Sprint(number) + ".5"), true},
+			{"its number past 64 bits", row.number, json.Number("18446744073709551616"), true},
+			{"its " + item + " null", item, nil, true},
 		}
 		nulls := []string{item + ".user", item + ".body"}
 		if strings.HasPrefix(row.object, "comment.") {
-			changes = append(changes, struct {
-				name, path string
-				value      any
-			}{"its comment null", "comment", nil})
+			changes = append(changes, form{"its comment null", "comment", nil, true})
 			nulls = []string{"comment.user"}
 		}
 		for _, change := range changes {
@@ -690,7 +731,12 @@ func TestABodyThatHoldsAFieldCtxReadsInAnotherFormGoesAsTheMarker(t *testing.T) 
 				body := ctxVariant(t, row.body, func(body map[string]any) { ctxSet(t, body, change.path, change.value) })
 				for _, envelope := range ctxServe(t, row.event, body, nil) {
 					marker := envelope.GithubBodyOmitted
-					if envelope.GithubBody != "" || marker == nil || marker.Event != row.event || !strings.Contains(marker.BodyOmitted, change.path) {
+					switch {
+					case change.unnamed:
+						if envelope.GithubBody != "" || envelope.GithubEvent != "" || marker != nil {
+							t.Errorf("%s carries %d bytes of body %s, event %q and marker %+v, want neither, as on main", envelope.Topic, len(envelope.GithubBody), envelope.GithubBody, envelope.GithubEvent, marker)
+						}
+					case envelope.GithubBody != "" || marker == nil || marker.Event != row.event || !strings.Contains(marker.BodyOmitted, change.path):
 						t.Errorf("%s carries %d bytes of body %s and marker %+v, want the marker, its reason naming %s", envelope.Topic, len(envelope.GithubBody), envelope.GithubBody, marker, change.path)
 					}
 				}

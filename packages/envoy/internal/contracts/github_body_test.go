@@ -101,6 +101,61 @@ func TestTheMarkerNamesTheObject(t *testing.T) {
 	}
 }
 
+// The marker of a body left out goes on the delivery's envelopes where it names the object a reader
+// reads from GitHub in its place. Of a pull request, a review and a push it always goes: a push has
+// no number, and its marker names its ref and head. Of an issue, a comment or a sub-issue change it
+// goes only with the number, and of a comment its id, that ctx-memory reads from GitHub in place of
+// the body; without them the envelopes carry neither, as on main.
+func TestTheMarkerOfABodyLeftOutGoesWhereItNamesTheObject(t *testing.T) {
+	t.Parallel()
+	unset := func(path ...string) func(map[string]any) {
+		return func(body map[string]any) {
+			parent := body
+			for _, key := range path[:len(path)-1] {
+				parent = parent[key].(map[string]any)
+			}
+			delete(parent, path[len(path)-1])
+		}
+	}
+	for _, row := range []struct {
+		delivery bodyDelivery
+		marked   bool
+	}{
+		{bodyDelivery{"a pull request", "pull_request", fixtureRaw(t, "recorded/pull_request-opened.json")}, true},
+		{bodyDelivery{"a review", "pull_request_review", fixtureRaw(t, "recorded/pull_request_review-submitted.json")}, true},
+		{bodyDelivery{"a push, which has no number", "push", threeCommitPush(t)}, true},
+		{bodyDelivery{"an issue", "issues", fixtureRaw(t, "recorded/issues-opened.json")}, true},
+		{bodyDelivery{"an issue with no number", "issues", changedBody(t, "recorded/issues-opened.json", unset("issue", "number"))}, false},
+		{bodyDelivery{"an issue numbered 0", "issues", changedBody(t, "recorded/issues-opened.json", func(body map[string]any) {
+			body["issue"].(map[string]any)["number"] = 0
+		})}, false},
+		{bodyDelivery{"a comment", "issue_comment", fixtureRaw(t, "recorded/issue_comment-created.json")}, true},
+		{bodyDelivery{"a comment with no id", "issue_comment", changedBody(t, "recorded/issue_comment-created.json", unset("comment", "id"))}, false},
+		{bodyDelivery{"a review comment with no id", "pull_request_review_comment",
+			changedBody(t, "recorded/pull_request_review_comment-created.json", unset("comment", "id"))}, false},
+	} {
+		t.Run(row.delivery.name, func(t *testing.T) {
+			t.Parallel()
+			input := bodyInput(t, row.delivery)
+			input.BodyOmitted, input.BodyBytes = "left out for the test", len(row.delivery.raw)
+			items := GithubEnvelopes(input, "@legion")
+			if len(items) == 0 {
+				t.Fatal("no envelopes, want the delivery's")
+			}
+			for _, item := range items {
+				switch marker := item.GithubBodyOmitted; {
+				case item.GithubBody != "":
+					t.Errorf("%s carries %d bytes of body, want none", item.Topic, len(item.GithubBody))
+				case row.marked && (marker == nil || marker.BodyOmitted != input.BodyOmitted || item.GithubEvent != row.delivery.event):
+					t.Errorf("%s carries event %q and marker %+v, want the marker of %s", item.Topic, item.GithubEvent, marker, row.delivery.event)
+				case !row.marked && (marker != nil || item.GithubEvent != ""):
+					t.Errorf("%s carries event %q and marker %+v, want neither", item.Topic, item.GithubEvent, marker)
+				}
+			}
+		})
+	}
+}
+
 func TestStreamIsANamedOnlyKind(t *testing.T) {
 	t.Parallel()
 	if !slices.Contains(GithubTopicKinds, "stream") {

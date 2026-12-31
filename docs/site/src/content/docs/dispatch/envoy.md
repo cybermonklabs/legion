@@ -125,10 +125,10 @@ the line is logged.
 With `ENVOY_GITHUB_BODIES=on`, `issues`, `issue_comment`, `pull_request_review_comment` and
 `sub_issues` envelopes also carry `github_event` and `github_body`. Each of the delivery's own
 envelopes (its `issue`, `comment`, `mention` and `sub_issue` topics) carries the fields ctx-memory
-reads to build the delivery's record, so ctx-memory reads none of these objects from GitHub:
+reads to build the delivery's record, and no others, so ctx-memory reads none of these objects
+from GitHub:
 
-- every kind: the action, the repository's `id` and `full_name` (and its `name` and owner's
-  `login`, which identify the delivery), and the installation's `id`
+- every kind: the action, the repository's `id` and `full_name`, and the installation's `id`
 - an issue: its `number`, `title`, `body`, `html_url`, `state`, `updated_at`, author `login`, `id`
   and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
 - a comment: the issue's or pull request's `number`, and the comment's `id`, `body`, `html_url`,
@@ -138,13 +138,17 @@ Of a `sub_issues` delivery the body keeps only the issue of the delivery's own r
 `parent_issue` for `sub_issue_added` and `sub_issue_removed`, `sub_issue` for `parent_issue_added`
 and `parent_issue_removed`. The other issue can be in a repository whose readers must not see it.
 Values stay as GitHub sent them: an `assignees` list of `[]` stays `[]`, and an author of `null`
-stays `null`. A body that lacks one of these fields, other than the repository's and the
-installation's `id`, goes as `github_body_omitted` on each envelope. So does a body that holds one
-in a form ctx-memory cannot read: under a key that is not exactly its name, twice, as another JSON
-type, as a number that is not a whole one, or as `null` where GitHub sends none. Its
-`body_omitted` names the field, and its `number` and `object_id` name the item (the issue's or
-comment's `id`). These kinds get no `body` copy, because their own envelopes carry the whole
-projection.
+stays `null`.
+
+ctx-memory requires all of these fields but the repository's `full_name` and `id`, the
+installation's `id` and `pull_request`. A body that lacks a required field goes as
+`github_body_omitted` on each envelope. So does a body that holds one in a form ctx-memory cannot
+read: under a key that is not exactly its name, twice, as another JSON type, as a number that is
+not a whole one of 64 bits, or as `null` where GitHub sends none. Its `body_omitted` names the
+field, and its `number` and `object_id` name the item (the issue's or comment's `id`). Where the
+delivery has no such number, or a comment no such `id`, its envelopes carry neither a body nor a
+marker, as before this change, and ctx-memory reads the repository from GitHub. These kinds get no
+`body` copy, because their own envelopes carry the whole projection.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

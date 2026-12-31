@@ -241,9 +241,10 @@ func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIRec
 const GithubReadinessKind = "readiness"
 
 // GithubBodyKind is the kind of the subject notifications.github.<owner>.<repo>.body, on which the
-// listener publishes one copy of each delivery's envelope that carries GitHub's body
-// (GithubEnvelopes), for the readers of the whole body. Like every named-only kind, no wildcard
-// topic takes it.
+// listener publishes one copy of each pull request's, review's and push's envelope that carries
+// GitHub's body (GithubEnvelopes), for the readers of the whole body. An issue, a comment and a
+// sub-issue change carry their whole body on their own envelopes and have no copy. Like every
+// named-only kind, no wildcard topic takes it.
 const GithubBodyKind = "body"
 
 var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}

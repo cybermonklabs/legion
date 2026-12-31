@@ -121,20 +121,22 @@ type pushCopyFields struct {
 }
 
 // The fields every envelope of an issue, an issue comment, a review comment or a sub_issues delivery
-// carries (Project): those ctx-memory v0.4.32-15 reads to build the delivery's record, so that it
-// reads none of these objects from GitHub. ctx reads the action, and the repository's and the
-// installation's id, in Event::parse (src/source/github/bus.rs:556-634); the item's number, a
-// comment's id, and of a sub_issues delivery the issue of the delivery's own repository, in
-// Item::new (src/source/github/bus/changes.rs:270-305); the rest in issue_built and comment_built
-// (src/source/github/records.rs:61-121, 138-166, 226-254, 476-525). A field tagged
-// githubbody:"required" is one without which ctx would build a wrong record or none from a body it
-// takes for whole, so a body without it goes as the github_body_omitted marker (ErrIncomplete), as
-// does one that names it other than exactly, names it twice, or holds it as another JSON kind than
-// its Go type, a number that is not a whole one, or null where its type is no pointer: ctx reads
-// keys exactly, and its read of the lane fails on an item that is not an object or a number that is
-// not an unsigned integer. The repository's and the installation's id are not required: ctx falls
-// back to the payload's, and GitHub sends an installation only to an App. An author or an issue's
-// body that GitHub sends as null stays null.
+// carries (Project), and no others: those ctx-memory v0.4.32-15 reads to build the delivery's
+// record, so that it reads none of these objects from GitHub. ctx reads the action, and the
+// repository's full_name and id and the installation's id, in Event::parse
+// (src/source/github/bus.rs:556-634); the item's number, a comment's id, and of a sub_issues
+// delivery the issue of the delivery's own repository, in Item::new
+// (src/source/github/bus/changes.rs:254-306); the rest in issue_built, comment_built,
+// review_comment_built and their helpers (src/source/github/records.rs:61-108, 140-175, 211-246,
+// 446-456, 476-525). A field tagged githubbody:"required" is one without which ctx would build a
+// wrong record or none from a body it takes for whole, so a body without it goes as the
+// github_body_omitted marker (ErrIncomplete), as does one that names it other than exactly, names
+// it twice, or holds it as another JSON kind than its Go type, a number that is not a whole one
+// that fits 64 bits, or null where its type is no pointer: ctx reads keys exactly, and its read of
+// the lane fails on an item that is not an object or a number that is not an unsigned integer. The
+// repository's full_name and id and the installation's id are not required: ctx falls back to the
+// payload's, and GitHub sends an installation only to an App. An author or an issue's body that
+// GitHub sends as null stays null.
 //
 // Of a sub_issues delivery only the issue of the delivery's repository: its parent where GitHub
 // sends the delivery to the parent's repository (sub_issue_added, sub_issue_removed), its sub-issue
@@ -144,7 +146,7 @@ type pushCopyFields struct {
 type issuesFields struct {
 	Action       string   `githubbody:"required"`
 	Issue        ctxIssue `githubbody:"required"`
-	Repository   struct{ ID int64 }
+	Repository   ctxRepository
 	Installation struct{ ID int64 }
 }
 
@@ -154,7 +156,7 @@ type issueCommentFields struct {
 		Number int64 `githubbody:"required"`
 	} `githubbody:"required"`
 	Comment      ctxComment `githubbody:"required"`
-	Repository   struct{ ID int64 }
+	Repository   ctxRepository
 	Installation struct{ ID int64 }
 }
 
@@ -164,7 +166,7 @@ type reviewCommentFields struct {
 		Number int64 `githubbody:"required"`
 	} `json:"pull_request" githubbody:"required"`
 	Comment      ctxComment `githubbody:"required"`
-	Repository   struct{ ID int64 }
+	Repository   ctxRepository
 	Installation struct{ ID int64 }
 }
 
@@ -172,7 +174,7 @@ type reviewCommentFields struct {
 type subIssueFields struct {
 	Action       string   `githubbody:"required"`
 	ParentIssue  ctxIssue `json:"parent_issue" githubbody:"required"`
-	Repository   struct{ ID int64 }
+	Repository   ctxRepository
 	Installation struct{ ID int64 }
 }
 
@@ -180,8 +182,15 @@ type subIssueFields struct {
 type parentIssueFields struct {
 	Action       string   `githubbody:"required"`
 	SubIssue     ctxIssue `json:"sub_issue" githubbody:"required"`
-	Repository   struct{ ID int64 }
+	Repository   ctxRepository
 	Installation struct{ ID int64 }
+}
+
+// ctxRepository is the repository as Event::parse reads it. Its full_name is also all Of reads of
+// a body that names one.
+type ctxRepository struct {
+	ID       int64
+	FullName string `json:"full_name"`
 }
 
 // ctxIssue is an issue as issue_built reads it, its pull_request only for being there.
