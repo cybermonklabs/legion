@@ -74,7 +74,7 @@ async function cardCode(page: Page, refuse = false): Promise<CardCode> {
 
 async function watchWaits(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const seen = { rows: 0, scrolls: [] as number[], waiting: 0 };
+    const seen = { rows: 0, scrolls: [] as [string, number][], waiting: 0 };
     Object.assign(window, { __cardWait: seen });
     new MutationObserver(() => {
       if (document.querySelector("[data-ask-cards-waiting]") !== null) seen.waiting += 1;
@@ -84,19 +84,33 @@ async function watchWaits(page: Page): Promise<void> {
       "scroll",
       (event) => {
         const box = event.target instanceof Element ? event.target : document.scrollingElement;
-        if (box !== null) seen.scrolls.push(Math.round(box.scrollTop));
+        if (box === null) return;
+        const named = box.closest("[data-testid]")?.getAttribute("data-testid");
+        const label = box === document.scrollingElement ? "page" : (named ?? box.tagName);
+        seen.scrolls.push([label, Math.round(box.scrollTop)]);
       },
       true
     );
   });
 }
 
-function waits(page: Page): Promise<{ rows: number; scrolls: number[]; waiting: number }> {
-  return page.evaluate(
-    () =>
-      (window as unknown as { __cardWait: { rows: number; scrolls: number[]; waiting: number } })
-        .__cardWait
-  );
+interface Waits {
+  rows: number;
+  scrolls: [string, number][];
+  waiting: number;
+}
+
+function waits(page: Page): Promise<Waits> {
+  return page.evaluate(() => (window as unknown as { __cardWait: Waits }).__cardWait);
+}
+
+function documentScrolls(seen: Waits): Map<string, number[]> {
+  const boxes = new Map<string, number[]>();
+  for (const [box, top] of seen.scrolls) {
+    if (box.includes("margin")) continue;
+    boxes.set(box, [...(boxes.get(box) ?? []), top]);
+  }
+  return boxes;
 }
 
 async function seed(spec = WAITING_SPEC): Promise<{ artifactId: string; issueKey: string }> {
@@ -235,8 +249,8 @@ test("a document with no question waits for nothing and never shows the loading 
 
   await expect(paragraph(page, BELOW)).toBeVisible();
   await expect(paragraph(page, ABOVE)).toBeVisible();
-  const seen = await waits(page);
-  expect(seen.rows).toBe(0);
+  await page.waitForTimeout(300);
+  expect(await waits(page)).toMatchObject({ rows: 0, waiting: 0 });
   code.release();
 });
 
@@ -264,15 +278,24 @@ test("an address naming a heading below the question, the question itself or a c
     await page.goto(address);
     await expect(paragraph(page, ABOVE)).toBeVisible();
     await page.waitForTimeout(500);
-    expect(
-      (await waits(page)).scrolls.filter((top) => top > 0),
-      address
-    ).toEqual([]);
+    const before = await waits(page);
+    for (const [box, tops] of documentScrolls(before)) {
+      expect(
+        tops.filter((top) => top > 0),
+        `${address} moved ${box} before the rest was drawn`
+      ).toEqual([]);
+    }
+    const heard = before.scrolls.length;
     code.release();
     await expect(target).toBeInViewport();
-    await page.waitForTimeout(500);
-    const tops = [...new Set((await waits(page)).scrolls.filter((top) => top > 0))];
-    expect(tops.length, `${address} scrolled to ${tops.join(", ")}`).toBeLessThanOrEqual(2);
+    await page.waitForTimeout(800);
+    const after = await waits(page);
+    console.log(`SCROLLS ${address} ${JSON.stringify(after.scrolls)}`);
+    for (const [box, tops] of documentScrolls({ ...after, scrolls: after.scrolls.slice(heard) })) {
+      const last = tops.at(-1) ?? 0;
+      const astray = tops.filter((top) => Math.abs(top - last) > 48);
+      expect(astray, `${address} moved ${box} through ${tops.join(", ")}`).toEqual([]);
+    }
     await expect(target).toBeInViewport();
     await page.unroute(CARD_CODE);
   }
@@ -291,7 +314,7 @@ test("every block that draws the card waits, an answered one too, and an older v
   await expect(paragraph(page, ABOVE)).toBeVisible();
   await expect(paragraph(page, BELOW)).toBeHidden();
 
-  await page.goto(`/issues/${issueKey}/spec?version=1`);
+  await page.goto(`/issues/${issueKey}/spec?v=1`);
   await expect(page.getByTestId("version-view").getByText(BELOW)).toBeVisible();
   await page.getByRole("button", { name: "Diff vs current" }).click();
   await expect(page.getByRole("button", { name: "Show version" })).toBeVisible();
@@ -343,7 +366,7 @@ test("the margin draws whole once the card's script is in, and the comment highl
   await expect(mark).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
 
-test("probe: the direct children of the editor for questions in a list, a quote and a folded section, the caret at the hidden edge, and Back", async ({
+test("questions in a list, a quote and a folded section hide with what follows them, and the caret never goes into hidden text", async ({
   page,
 }) => {
   const spec = [
@@ -352,6 +375,60 @@ test("probe: the direct children of the editor for questions in a list, a quote 
     "- First item",
     `- Second item\n\n${askBlock("in-list", "A question in a list?", "  ")}`,
     `> Quoted text\n>\n${askBlock("in-quote", "A question in a quote?", "> ")}`,
+    "Last paragraph.",
+    "",
+  ].join("\n\n");
+  const { issueKey } = await seed(spec);
+  const code = await cardCode(page);
+  await page.goto(`/issues/${issueKey}/spec`);
+  await expect(paragraph(page, ABOVE)).toBeVisible();
+  await expect(documentEditor(page).getByText("First item")).toBeHidden();
+  await expect(documentEditor(page).getByText("Quoted text")).toBeHidden();
+  await expect(paragraph(page, "Last paragraph.")).toBeHidden();
+  console.log(
+    `PROBE children ${JSON.stringify(
+      await documentEditor(page).evaluate((root) =>
+        [...root.children].map((child) => ({
+          ask: child.querySelectorAll('[data-proof-block-type="ask"]').length,
+          shown: child.getClientRects().length > 0,
+          tag: child.tagName,
+          type: child.getAttribute("data-proof-block-type"),
+        }))
+      )
+    )}`
+  );
+
+  const caretShown = () =>
+    page.evaluate(() => {
+      const node = document.getSelection()?.focusNode ?? null;
+      const element = node instanceof Element ? node : (node?.parentElement ?? null);
+      return element !== null && element.getClientRects().length > 0;
+    });
+  await paragraph(page, ABOVE).click();
+  await page.keyboard.press("End");
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ControlOrMeta+End"]) {
+    await page.keyboard.press(key);
+    expect(await caretShown(), `the caret after ${key}`).toBe(true);
+  }
+  await page.keyboard.type("Z");
+  await page.keyboard.press("Alt+Shift+ArrowDown");
+  await expect.poll(caretShown, { message: "the caret after the block moved down" }).toBe(true);
+  await page.keyboard.type("Y");
+  code.release();
+  await expect(paragraph(page, "Last paragraph.")).toBeVisible();
+  const text = await documentEditor(page).innerText();
+  expect(text).toContain("Z");
+  expect(text).toContain("Y");
+  expect(text).toContain("A question in a list?");
+  expect(text).toContain("A question in a quote?");
+});
+
+test("a question in a section folded during the wait comes back folded with its card", async ({
+  page,
+}) => {
+  const spec = [
+    "# Folding",
+    ABOVE,
     "## Folded heading",
     "Text in the folded section.",
     askBlock("in-fold", "A question in the folded section?"),
@@ -359,58 +436,57 @@ test("probe: the direct children of the editor for questions in a list, a quote 
     "",
   ].join("\n\n");
   const { issueKey } = await seed(spec);
+  await indexedBlockAsk(issueKey, "in-fold");
+  const code = await cardCode(page);
   await page.goto(`/issues/${issueKey}/spec`);
-  await expect(paragraph(page, "Last paragraph.")).toBeVisible();
-  const children = () =>
-    documentEditor(page).evaluate((root) =>
-      [...root.children].map((child) => ({
-        ask: child.querySelectorAll('[data-proof-block-type="ask"]').length,
-        hidden: child.hasAttribute("data-outline-hidden"),
-        tag: child.tagName,
-        text: (child.textContent ?? "").slice(0, 30),
-        type: child.getAttribute("data-proof-block-type"),
-      }))
-    );
-  console.log(`PROBE children ${JSON.stringify(await children())}`);
+  await expect(paragraph(page, "Text in the folded section.")).toBeVisible();
+  await expect(paragraph(page, "Last paragraph.")).toBeHidden();
   await page.getByRole("heading", { name: "Folded heading" }).click();
   await page.keyboard.press("ControlOrMeta+Alt+f");
-  await page.waitForTimeout(300);
-  console.log(`PROBE folded ${JSON.stringify(await children())}`);
-
-  const code = await cardCode(page);
-  await page.reload();
-  await expect(paragraph(page, ABOVE)).toBeVisible();
-  await paragraph(page, ABOVE).click();
-  await page.keyboard.press("End");
-  const where = () =>
-    page.evaluate(() => {
-      const node = document.getSelection()?.focusNode ?? null;
-      const element = node instanceof Element ? node : (node?.parentElement ?? null);
-      return {
-        shown: element === null ? null : element.getClientRects().length > 0,
-        text: (element?.textContent ?? "").slice(0, 40),
-      };
-    });
-  for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ControlOrMeta+End"]) {
-    await page.keyboard.press(key);
-    console.log(`PROBE caret after ${key} ${JSON.stringify(await where())}`);
-  }
-  await page.keyboard.type("Z");
-  console.log(`PROBE typed ${JSON.stringify(await where())}`);
+  await expect(paragraph(page, "Text in the folded section.")).toBeHidden();
+  console.log(
+    `PROBE folded ${JSON.stringify(
+      await documentEditor(page).evaluate((root) =>
+        [...root.children].map((child) => ({
+          folded: child.hasAttribute("data-outline-hidden"),
+          tag: child.tagName,
+          type: child.getAttribute("data-proof-block-type"),
+        }))
+      )
+    )}`
+  );
   code.release();
+  await expect(documentEditor(page).locator('[data-proof-block-type="ask"]')).toHaveAttribute(
+    "data-outline-hidden",
+    ""
+  );
+  await page.getByRole("heading", { name: "Folded heading" }).click();
+  await page.keyboard.press("ControlOrMeta+Alt+f");
+  await expect(questionCard(page)).toBeVisible();
   await expect(paragraph(page, "Last paragraph.")).toBeVisible();
-  console.log(`PROBE after release ${JSON.stringify(await where())}`);
+});
 
+test("probe: Back to a document scrolled far down", async ({ page }) => {
   const { issueKey: longKey } = await seed();
+  const { issueKey: otherKey } = await seed(["# Other", ABOVE, ""].join("\n\n"));
   await page.goto(`/issues/${longKey}/spec`);
   await expect(page.getByRole("heading", { name: FAR_HEADING })).toBeAttached();
   await page.getByRole("heading", { name: FAR_HEADING }).scrollIntoViewIfNeeded();
-  const left = await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
-  await navigateInApp(page, `/issues/${issueKey}/spec`);
+  const where = () =>
+    page.evaluate(() => {
+      const boxes = [
+        document.scrollingElement,
+        ...document.querySelectorAll("main, [data-testid]"),
+      ];
+      return boxes
+        .filter((box): box is Element => box !== null && box.scrollTop > 0)
+        .map((box) => `${box.tagName}:${box.getAttribute("data-testid") ?? ""}=${box.scrollTop}`);
+    });
+  const left = await where();
+  await navigateInApp(page, `/issues/${otherKey}/spec`);
   await expect(paragraph(page, ABOVE)).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("heading", { name: FAR_HEADING })).toBeAttached();
   await page.waitForTimeout(1500);
-  const back = await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
-  console.log(`PROBE back left=${left} back=${back}`);
+  console.log(`PROBE back left=${JSON.stringify(left)} back=${JSON.stringify(await where())}`);
 });
