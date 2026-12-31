@@ -87,7 +87,7 @@ func TestTheFenceIsAskedBeforeEverySend(t *testing.T) {
 				t.Fatalf("the send before the turn = %v, want it stored", err)
 			}
 			turn()
-			if refusals, window := w.BatchRefusals(items[1:4]); refusals != nil || !errors.Is(window, row.want) {
+			if refusals, window := w.BatchRefusals(AsPublished(items[1:4])); refusals != nil || !errors.Is(window, row.want) {
 				t.Fatalf("the batch's refusals after the turn = %v (the window's %v), want the window refused with %v once and no item's refusal", refusals, window, row.want)
 			}
 			for _, send := range []struct {
@@ -102,7 +102,7 @@ func TestTheFenceIsAskedBeforeEverySend(t *testing.T) {
 					t.Fatalf("%s after the turn = %v, want %v", send.kind, err, row.want)
 				}
 			}
-			batch := w.PublishBatchAsync(t.Context(), items[7:10])
+			batch := w.PublishBatchAsync(t.Context(), AsPublished(items[7:10]))
 			for i, answer := range batch.Answers {
 				if err := row.batchAnswer(t, "a batch item after the turn", answer); !errors.Is(err, row.want) {
 					t.Fatalf("item %d of the batch after the turn = %v, want %v", i, err, row.want)
@@ -385,7 +385,7 @@ func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 			w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
 				return publisher, nil
 			}
-			sends := w.PublishBatchAsync(t.Context(), internalBatchItems()[:4])
+			sends := w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:4]))
 			testwait.Receive(t, "the batch to be held "+row.name, held)
 			stopped := make(chan struct{})
 			go func() {
@@ -462,7 +462,7 @@ func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
 					t.Fatalf("%s of a window refused by %s answered %v, want ErrUnsent wrapping %v", send.kind, row.name, err, row.cause)
 				}
 			}
-			if refusals, window := w.BatchRefusals(items[3:6]); refusals != nil || !errors.Is(window, ErrUnsent) || !errors.Is(window, row.cause) {
+			if refusals, window := w.BatchRefusals(AsPublished(items[3:6])); refusals != nil || !errors.Is(window, ErrUnsent) || !errors.Is(window, row.cause) {
 				t.Fatalf("the batch's refusals of a window refused by %s = %v (the window's %v), want the window's ErrUnsent wrapping %v and no item's", row.name, refusals, window, row.cause)
 			}
 		})
@@ -617,7 +617,7 @@ func TestASendWhoseWriteFailedIsNotUnsent(t *testing.T) {
 			return testwait.Receive(t, "the request's answer", w.Request(items[0].Topic, items[0], RequestOptions{MsgID: StoredMsgID(items[0])}))
 		}},
 		{"the first message of a fast batch", func(t *testing.T, w *window, items []contracts.Envelope) error {
-			sends := w.PublishBatchAsync(t.Context(), items[:2])
+			sends := w.PublishBatchAsync(t.Context(), AsPublished(items[:2]))
 			outcome := testwait.Receive(t, "the batch's outcome", sends.Outcome)
 			if outcome.Sent != 1 {
 				t.Fatalf("the batch whose first message's write failed = %+v, want that message counted handed off", outcome)
@@ -641,7 +641,7 @@ func TestASendWhoseWriteFailedIsNotUnsent(t *testing.T) {
 			if err := w.pinToSend(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+			if _, err := w.batchGate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			smallSendBuffer(t, client)
@@ -715,7 +715,7 @@ func TestABatchHandsOffNothingOnceItsWindowsStopIsMarked(t *testing.T) {
 	w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
 		return publisher, nil
 	}
-	outcome := testwait.Receive(t, "the batch whose window's stop was marked", w.PublishBatchAsync(t.Context(), internalBatchItems()[:4]).Outcome)
+	outcome := testwait.Receive(t, "the batch whose window's stop was marked", w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:4])).Outcome)
 	if publisher.added != 1 || publisher.committed {
 		t.Fatalf("the batch added %d messages and committed %t once its window's stop was marked at its first, want only the first added", publisher.added, publisher.committed)
 	}

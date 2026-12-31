@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `dispatch config` and `dispatch api` send an `Idempotency-Key` with each `PUT` and `DELETE` to
+  `/api/v2` whose route reads one. `dispatch artifact-delete`, `dispatch follow` and
+  `dispatch unfollow` with `--ask`, a phase owner's wait for a person's answer, its receipt of that
+  answer, and a session's report of an unsubscribe carry a key too. When the answer to one of these
+  is lost, the client sends the write again under the same key, and Dispatch makes the change once.
+  Before, the command failed at once.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-10470

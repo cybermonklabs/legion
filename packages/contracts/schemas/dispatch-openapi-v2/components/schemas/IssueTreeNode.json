@@ -48,6 +48,12 @@
       "format": "date-time",
       "type": "string"
     },
+    "failed_deliveries": {
+      "items": {
+        "$ref": "#/components/schemas/CommentDelivery"
+      },
+      "type": "array"
+    },
     "id": {
       "type": "string"
     },
