@@ -75,6 +75,7 @@ type liveTaskLaunch struct {
 	result                    string
 	model                     *string
 	endedAt                   *time.Time
+	scopeEnd                  *report.TaskScopeEnd
 	text                      *report.SavedTaskText
 }
 
@@ -221,8 +222,8 @@ func (b *liveDispatch) refreshTaskReadinessLocked(key string) {
 }
 
 // custodyChangedLocked raises the readiness revision of a slot whose custody changed and of each slot that needs it
-// (workflowstore custodyChanged, task_plan.go TaskReadinessChanged), appends the task's workflow.task.changed event,
-// as mutateTeamTask does (envoy api/workflow_tasks.go:289-293), and publishes it as Dispatch's outbox does.
+// (workflowstore custodyChanged, task_plan.go TaskReadinessChanged), and announces the change by the daemon's session,
+// as mutateTeamTask does (envoy api/workflow_tasks.go:289-293).
 func (b *liveDispatch) custodyChangedLocked(key string, work *liveTaskWork, changed *liveTaskSlot) {
 	changed.readiness++
 	for _, slot := range work.slots {
@@ -230,10 +231,16 @@ func (b *liveDispatch) custodyChangedLocked(key string, work *liveTaskWork, chan
 			slot.readiness++
 		}
 	}
-	_, raw, id := b.writeEventLocked(key, b.lastSeq(key)+1, report.TaskChangedEvent,
-		map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, func() map[string]any {
-			return map[string]any{"task": changed.task.ID}
-		})
+	b.announceTaskChangeLocked(key, changed.task.ID, map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)})
+}
+
+// announceTaskChangeLocked appends the workflow.task.changed event of key's task by actor, publishes it as Dispatch's
+// outbox does, and notes the change for key's parent, to which the event sends a task dependency wake
+// (readSinceChildChanges).
+func (b *liveDispatch) announceTaskChangeLocked(key, task string, actor map[string]string) {
+	_, raw, id := b.writeEventLocked(key, b.lastSeq(key)+1, report.TaskChangedEvent, actor, func() map[string]any {
+		return map[string]any{"task": task}
+	})
 	b.publishLocked(b.t, key, report.TaskChangedEvent, raw, id)
 	if parent := b.taskWork[b.issues[key].parent]; parent != nil {
 		if parent.childChanges == nil {
@@ -359,6 +366,9 @@ func (b *liveDispatch) taskSnapshotLocked(key string, snapshot map[string]any) {
 		for _, launch := range attempt.launches {
 			answered := map[string]any{"number": launch.number, "retired": launch.retired, "execution_model": launch.model,
 				"ended_at": launch.endedAt, "placement": launch.placement, "binding_id": launch.bindingID, "readiness_revision": launch.readiness}
+			if launch.scopeEnd != nil {
+				answered["scope_ended_at"] = launch.scopeEnd.At
+			}
 			for field, value := range map[string]string{"session": launch.session, "agent_key": launch.agent, "result": launch.result} {
 				if value != "" {
 					answered[field] = value
@@ -456,7 +466,7 @@ func (b *liveDispatch) serveTaskWork(key string, w http.ResponseWriter, req *htt
 	}
 	switch {
 	case len(parts) == 4 && parts[3] == "execution" && req.Method == http.MethodPut:
-		b.putTaskLaunchExecutionLocked(attempt, number, w, req)
+		b.putTaskLaunchExecutionLocked(key, work, attempt, number, w, req)
 	case len(parts) != 3:
 		return false
 	case req.Method == http.MethodPut:
@@ -958,9 +968,13 @@ func (b *liveDispatch) authorizeTaskLaunchLocked(key string, work *liveTaskWork,
 	b.answerTaskLocked(w, req, report.TaskLaunchEligibility{Eligible: true, TaskText: &text})
 }
 
-// putTaskLaunchExecutionLocked answers PUT .../launches/{number}/execution as Dispatch's execution route does
-// (task_custody.go:711): the launch's own team and binding record its model and its end once.
-func (b *liveDispatch) putTaskLaunchExecutionLocked(attempt *liveTaskAttempt, number uint64, w http.ResponseWriter, req *http.Request) {
+// putTaskLaunchExecutionLocked answers PUT .../launches/{number}/execution as Dispatch's execution route does (envoy
+// api/route_api_v2_issues_{key}_runs_{run}_launches_{number}_execution+put.go:33-91; workflowstore
+// RecordTaskLaunchExecution, task_custody.go:711-762): the launch's own team and binding record its model, its end and
+// the evidence that its scope ended, each once, and a stopped scope is the launch's own session's. A write that records
+// something new appends the task's workflow.task.changed event by the launch-execution system actor (:82-89); a replay
+// records nothing and appends nothing.
+func (b *liveDispatch) putTaskLaunchExecutionLocked(key string, work *liveTaskWork, attempt *liveTaskAttempt, number uint64, w http.ResponseWriter, req *http.Request) {
 	var execution report.LaunchExecution
 	if err := json.NewDecoder(req.Body).Decode(&execution); err != nil {
 		liveTaskInput(w, "the launch execution is no JSON object: "+err.Error())
@@ -970,9 +984,15 @@ func (b *liveDispatch) putTaskLaunchExecutionLocked(attempt *liveTaskAttempt, nu
 	case !liveUUID(execution.BindingID) || !liveUUID(execution.TeamRun):
 		liveTaskInput(w, "binding_id and team_run must be UUIDs")
 		return
-	case execution.ExecutionModel == nil && execution.EndedAt == nil && execution.ScopeEnd == nil:
-		liveTaskInput(w, "a launch execution names a model, an end or a scope end")
+	case execution.ExecutionModel == nil && execution.EndedAt == nil && execution.ScopeEnd == nil,
+		execution.EndedAt != nil && execution.EndedAt.IsZero():
+		liveTaskInput(w, "an execution observation requires a model name, a nonzero end time, or scope evidence")
 		return
+	}
+	if execution.EndedAt != nil {
+		// Dispatch keeps an end at PostgreSQL's precision, so an exact replay compares equal (execution+put.go:51-54).
+		ended := execution.EndedAt.UTC().Truncate(time.Microsecond)
+		execution.EndedAt = &ended
 	}
 	launch := attempt.launch(number)
 	switch {
@@ -982,19 +1002,54 @@ func (b *liveDispatch) putTaskLaunchExecutionLocked(attempt *liveTaskAttempt, nu
 	case attempt.team != execution.TeamRun || launch.bindingID != execution.BindingID:
 		liveTaskConflict(w, "the launch is bound to another team or binding")
 		return
-	case execution.ExecutionModel != nil && launch.model != nil && *launch.model != *execution.ExecutionModel,
-		execution.EndedAt != nil && launch.endedAt != nil && !launch.endedAt.Equal(*execution.EndedAt):
+	}
+	var scope *report.TaskScopeEnd
+	if proof := execution.ScopeEnd; proof != nil {
+		if !proof.Valid() {
+			liveTaskInput(w, "the scope evidence is not valid")
+			return
+		}
+		if proof.Session != launch.session && (proof.Kind != report.TaskScopeStopped || proof.Session != "") {
+			liveTaskConflict(w, "the scope evidence names another session")
+			return
+		}
+		bound := *proof
+		bound.At, bound.Session = bound.At.UTC().Truncate(time.Microsecond), launch.session
+		if prior := launch.scopeEnd; prior != nil && (prior.Kind != bound.Kind || prior.Session != bound.Session ||
+			prior.Generation != bound.Generation || !prior.At.Equal(bound.At)) {
+			liveTaskConflict(w, "the launch recorded other scope evidence")
+			return
+		}
+		scope = &bound
+	}
+	if execution.ExecutionModel != nil && launch.model != nil && *launch.model != *execution.ExecutionModel ||
+		execution.EndedAt != nil && launch.endedAt != nil && !launch.endedAt.Equal(*execution.EndedAt) {
 		liveTaskConflict(w, "the launch recorded another execution")
 		return
 	}
-	if execution.ExecutionModel != nil {
-		launch.model = execution.ExecutionModel
+	if execution.ExecutionModel != nil && launch.model == nil || execution.EndedAt != nil && launch.endedAt == nil ||
+		scope != nil && launch.scopeEnd == nil {
+		if launch.model == nil {
+			launch.model = execution.ExecutionModel
+		}
+		if launch.endedAt == nil && execution.EndedAt != nil {
+			launch.endedAt = execution.EndedAt
+		} else if launch.endedAt == nil && scope != nil {
+			ended := scope.At
+			launch.endedAt = &ended
+		}
+		if launch.scopeEnd == nil {
+			launch.scopeEnd = scope
+		}
+		b.announceTaskChangeLocked(key, work.slot(attempt.task).task.ID, map[string]string{"kind": "system", "id": "legion-launch-execution"})
 	}
-	if execution.EndedAt != nil {
-		ended := execution.EndedAt.UTC()
-		launch.endedAt = &ended
+	receipt := report.LaunchExecutionReceipt{}
+	if proof := execution.ScopeEnd; proof != nil {
+		echo := *proof
+		echo.At = echo.At.UTC().Truncate(time.Microsecond)
+		receipt.ScopeEnd = &echo
 	}
-	b.answerTaskLocked(w, req, report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd})
+	b.answerTaskLocked(w, req, receipt)
 }
 
 // retireTaskLaunchLocked answers DELETE .../launches/{number} of a task attempt as retireReportLaunch does
@@ -1215,9 +1270,44 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 	if err := client.PutTaskLaunchExecution(ctx, key, grant.Attempt, 1, report.LaunchExecution{TeamRun: team, BindingID: binding.BindingID, EndedAt: &ended}); err != nil {
 		t.Fatalf("record the launch's end: %v", err)
 	}
+	// A write that records something new appends the task's change by the launch-execution system actor, and a replay
+	// appends nothing (execution+put.go:79-89).
+	sent = newlyPublished()
+	if len(sent) != 1 {
+		t.Fatalf("the launch's end published %+v, want its workflow.task.changed event alone", sent)
+	}
+	changePublished("the launch's end", key, sent[0])
+	var by struct {
+		Actor map[string]string `json:"actor"`
+	}
+	if err := json.Unmarshal([]byte(sent[0].payload), &by); err != nil || by.Actor["kind"] != "system" || by.Actor["id"] != "legion-launch-execution" {
+		t.Fatalf("the launch's end appended its change by %v (%v), want the launch-execution system actor", by.Actor, err)
+	}
+	if err := client.PutTaskLaunchExecution(ctx, key, grant.Attempt, 1, report.LaunchExecution{TeamRun: team, BindingID: binding.BindingID, EndedAt: &ended}); err != nil {
+		t.Fatalf("replay the launch's end: %v", err)
+	}
 	later := ended.Add(time.Second)
 	err = client.PutTaskLaunchExecution(ctx, key, grant.Attempt, 1, report.LaunchExecution{TeamRun: team, BindingID: binding.BindingID, EndedAt: &later})
 	refused("another end of the ended launch", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	err = client.PutTaskLaunchExecution(ctx, key, grant.Attempt, 1, report.LaunchExecution{TeamRun: team, BindingID: binding.BindingID,
+		ScopeEnd: &report.TaskScopeEnd{Kind: report.TaskScopeStopped, Session: "ses-other", Generation: 1, At: ended}})
+	refused("scope evidence of another session", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if again := newlyPublished(); len(again) != 0 {
+		t.Fatalf("the end's replay and the refused writes published %+v, want nothing", again)
+	}
+	stopped := report.TaskScopeEnd{Kind: report.TaskScopeStopped, Session: binding.Session, Generation: 1, At: ended}
+	if err := client.PutTaskLaunchExecution(ctx, key, grant.Attempt, 1, report.LaunchExecution{TeamRun: team, BindingID: binding.BindingID, ScopeEnd: &stopped}); err != nil {
+		t.Fatalf("record the launch's stopped scope: %v", err)
+	}
+	if sent := newlyPublished(); len(sent) != 1 {
+		t.Fatalf("the launch's stopped scope published %+v, want its workflow.task.changed event alone", sent)
+	} else {
+		changePublished("the launch's stopped scope", key, sent[0])
+	}
+	if scoped, _ := taskAttemptOf(read(key, "the stopped scope"), grant.Attempt); len(scoped.Launches) != 1 || scoped.Launches[0].ScopeEndedAt == nil ||
+		!scoped.Launches[0].ScopeEndedAt.Equal(ended) || scoped.Launches[0].EndedAt == nil || !scoped.Launches[0].EndedAt.Equal(ended) {
+		t.Fatalf("the launch with its stopped scope is %+v, want its end and its scope's end at %s", scoped.Launches, ended)
+	}
 
 	release := uuid.NewString()
 	_, err = client.CloseTaskRelease(ctx, key, "implementer", dispatch.TaskReleaseClose{TeamRun: uuid.NewString(), Attempt: grant.Attempt, ReleaseID: release})
