@@ -278,6 +278,7 @@ go_test(
         "slot_test.go",
         "spendattrs_test.go",
         "start_script_output_test.go",
+        "stranded_guest_test.go",
         "suite_test.go",
         "suspend_unconnected_test.go",
         "task_launch_recovery_test.go",
