@@ -2410,7 +2410,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
     );
     const accept = "**/api/v1/comments/*/accept";
     await page.route(accept, (route) =>
-      route.fulfill({ json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+      route.fulfill({ json: { code: "ROLE_HOLDER_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
     );
     await page.goto(threadsAt(issue.key, first.id));
     const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -118,34 +117,23 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 		return err
 	}
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
-	if !managed {
+	if err != nil || !managed {
 		return err
 	}
 	issue := *artifact.IssueKey
-	if err == nil {
-		held, readErr := ReadTaskPlanHolder(ctx, tx, issue)
-		if readErr != nil {
-			return readErr
-		}
-		if held.TeamIssue != issue {
-			locked, lockErr := lockPlanHolderIssue(ctx, tx, held.TeamIssue)
-			if lockErr != nil {
-				return lockErr
-			}
-			if !locked {
-				return Errorf(apicode.StateStale, "the plan holder's issue is changing")
-			}
-			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
-		}
+	held, err := ReadTaskPlanHolder(ctx, tx, issue)
+	if err != nil {
+		return err
 	}
-	var refusal *apicode.Refused
-	if RequestAPIVersion(r) == ApiV1 && errors.As(err, &refusal) {
-		switch refusal.Code {
-		case apicode.RunReportForbidden:
-			return Errorf(apicode.RoleHolderForbidden, "%s", refusal.Message)
-		case apicode.RunReportConflict:
-			return Errorf(apicode.StateStale, "%s", refusal.Message)
-		}
+	if held.TeamIssue == issue {
+		return nil
 	}
-	return err
+	locked, err := lockPlanHolderIssue(ctx, tx, held.TeamIssue)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return Errorf(apicode.StateStale, "the plan holder's issue is changing")
+	}
+	return requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 }
