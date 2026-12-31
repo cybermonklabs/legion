@@ -35,7 +35,7 @@ module stall_notice_envoy_fast_liveness {
       all {phase>=12,phase'=phase,M::step},
       all {phase'=phase,M::stutter},
   }
-  temporal told = M::told
+  temporal told: int = M::told
   temporal toldCurrent = M::toldCurrent
   temporal toldBeforeTheChange = M::toldBeforeTheChange or M::toldCurrentBeforeTheChange
   temporal toldDespiteALostEvent = M::toldDespiteALostEvent or M::toldCurrentDespiteALostEvent
