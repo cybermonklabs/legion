@@ -25,6 +25,11 @@ Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_securit
 The triggers of a table are made from its entry.
 After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 A file that `main` holds stays as it is: the changed function goes into a new migration.
+When a pull request that changes this package is ready for review, the required `ci` runs these three tests and the other checks of the entries, in two small targets whose lists are in [`BUILD.bazel`](BUILD.bazel).
+`store_generated_sql_test` (`_GENERATED_SQL`) runs the checks of generated SQL: the two tests above that render the triggers, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
+It runs the plain build: under the race detector `TestContentRowSecurityMigrationMatchesRegistry` takes 17.7 s against 1.8 s, about half of it the first parse, which compiles the SQL parser, and the server runs neither the parser nor the renderer.
+`store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableStatesItsClass` and the other tests in its list under the race detector.
+The required `ci` does not run the medium `store_test`, so a new check of the entries goes on one of these lists.
 
 **A row whose source nobody stores is closed, and its save is never refused.**
 An entry says in `Required` when a row names a source. Where no such row is stored, the trigger writes the closed mark `!` (`NobodyTarget`), which no reader has among their projects.
