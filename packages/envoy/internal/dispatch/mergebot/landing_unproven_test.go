@@ -85,7 +85,7 @@ func TestALandingWithoutItsProofPausesItsGroup(t *testing.T) {
 			g.pulls[1].head = "head-1b"
 			for i := range r.readiness.Snapshot.PullRequests {
 				if pr := &r.readiness.Snapshot.PullRequests[i]; pr.Number == 1 {
-					pr.Head, pr.FactsHead, pr.ChecksHead, pr.Approvals[0].Commit = "head-1b", "head-1b", "head-1b", "head-1b"
+					pr.Head, pr.FactsHead, pr.ChecksHead, pr.GitHubReadiness.Head = "head-1b", "head-1b", "head-1b", "head-1b"
 				}
 			}
 			for i := range r.readiness.Evaluation.Admissions {
