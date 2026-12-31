@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -33,9 +32,7 @@ func TestAStopDuringACallsWriteKeepsWhatTheWriteMadeAndItsUndo(t *testing.T) {
 				}
 			})
 			*api.ServerGoingWritesForTest(c.W.Server) = stopping
-			row := c.Run.Rows[0]
-			answer, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
-				Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			answer, err := c.CarryOutInThisProcess(t, c.Step)
 			t.Logf("the call stopped %s answered %d %s, error %v", when, answer.Status, answer.Body, err)
 			if stops.Load() == 0 {
 				t.Fatal("control: the call reached no write route, so the run was never stopped during its write")
