@@ -24,7 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -289,7 +289,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 }
 
 func outOfConnections(output string) bool {
-	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
+	return sqlstatetest.InText(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
 func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {
