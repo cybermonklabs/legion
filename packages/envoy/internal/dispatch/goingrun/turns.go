@@ -12,7 +12,8 @@ import (
 // EarlierTurn is one run that a run continues, directly or through others: the words asked, what
 // the bar replied, whether what it asked for stands, and whether the person dropped its plan, by
 // rejecting it or by undoing all that it changed. A plan that made some of its changes and no new
-// issue, and failed at others, does not count as standing: planning it again finds the rest.
+// issue, and failed at others, does not count as standing: planning it again finds the rest. A change
+// whose Undo kept any of its fields still stands.
 type EarlierTurn struct {
 	ID, Words, Reply string
 	Changed, Dropped bool
@@ -44,6 +45,8 @@ func OriginOf(ctx context.Context, q store.Queryer, id string) (searchorigin.Ori
 	return searchorigin.ForStoredRun(kind, caller, client), err
 }
 
+const landingStands = `l.effect is not null and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true)'))`
+
 // EarlierTurns answers the runs that run id continues, the oldest first, at most limit of them.
 func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit int) ([]EarlierTurn, error) {
 	rows, err := q.Query(ctx, `
@@ -56,12 +59,12 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 		select r.words,
 		  coalesce((select string_agg(e.data->>'text', E'\n\n' order by e.sequence) from going_run_events e
 		    where e.run_id = r.id and e.name = 'reply' and jsonb_typeof(e.data->'text') = 'string' and e.data->>'text' <> ''), ''),
-		  exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null
+		  exists (select from going_plan_landings l where l.run_id = r.id and `+landingStands+`
 		    and (l.effect->>'kind' = 'create' or not exists (select from going_plan_rows p
 		      where p.run_id = r.id and p.plan = l.plan and p.state in ('failed', 'approved')))),
 		  coalesce((select p.state = 'rejected' from going_plans p where p.run_id = r.id order by p.plan desc limit 1), false)
 		    or (exists (select from going_plan_landings l where l.run_id = r.id and l.reversal is not null)
-		      and not exists (select from going_plan_landings l where l.run_id = r.id and l.effect is not null and l.reversal is null)),
+		      and not exists (select from going_plan_landings l where l.run_id = r.id and `+landingStands+`)),
 		  r.id::text
 		from chain join going_runs r on r.id = chain.id and r.author_login = $2
 		order by chain.back desc

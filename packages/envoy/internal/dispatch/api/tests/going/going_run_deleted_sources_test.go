@@ -428,7 +428,8 @@ func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
 				}](t, read)
 				return got.State + " " + got.Reason, slices.Contains([]string{"waiting", "done", "failed", "stopped"}, got.State)
 			})
-			if given := c.Writer.Since(0); strings.Contains(given, apitest.HarbourCode) || ended != "stopped "+core.GoingGrantSourceLostForTest {
+			lost, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest)
+			if given := c.Writer.Since(0); strings.Contains(given, apitest.HarbourCode) || ended != "stopped "+lost {
 				t.Errorf("the run is %q, and its writer was given:\n%s", ended, given)
 			}
 		})

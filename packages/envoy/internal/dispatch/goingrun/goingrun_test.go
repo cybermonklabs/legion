@@ -347,16 +347,22 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {
-		name, kind, second, plan string
-		undone, changed, dropped bool
+		name, kind, second, plan, reversal string
+		changed, dropped                   bool
 	}{
-		{"all made", "field", "done", "done", false, true, false},
-		{"one failed", "field", "failed", "done", false, false, false},
-		{"one never written", "field", "approved", "approved", false, false, false},
-		{"one failed after a new issue was made", "create", "failed", "done", false, true, false},
-		{"the rest left out by its person", "field", "skipped", "done", false, true, false},
-		{"turned down by its person", "", "skipped", "rejected", false, false, true},
-		{"made and undone", "field", "skipped", "done", true, false, true},
+		{"all made", "field", "done", "done", "", true, false},
+		{"one failed", "field", "failed", "done", "", false, false},
+		{"one never written", "field", "approved", "approved", "", false, false},
+		{"one failed after a new issue was made", "create", "failed", "done", "", true, false},
+		{"the rest left out by its person", "field", "skipped", "done", "", true, false},
+		{"turned down by its person", "", "skipped", "rejected", "", false, true},
+		{"made and undone", "field", "skipped", "done", `{}`, false, true},
+		{"made and undone field by field", "field", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": true, "message": "reversed"}]}`, false, true},
+		{"made and its undo refused", "field", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": false, "message": "kept; Dispatch refused to reverse it"}]}`, true, false},
+		{"made and undone in part", "field", "skipped", "done",
+			`{"plan": 1, "row": 0, "fields": [{"field": "title", "ok": true, "message": "reversed"}, {"field": "priority", "ok": false, "message": "kept; the field is no longer the run's change"}]}`, true, false},
 	} {
 		login := strings.ReplaceAll(tc.name, " ", "-")
 		run := createTestRun(t, pool, login)
@@ -367,8 +373,8 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 			execTest(t, pool, `insert into going_plan_landings (run_id, plan, row, step, call, answer, effect)
 			values ($1, 1, 0, 1, 1, '{}', jsonb_build_object('kind', $2::text))`, run.ID, tc.kind)
 		}
-		if tc.undone {
-			execTest(t, pool, `update going_plan_landings set reversal = '{}' where run_id = $1`, run.ID)
+		if tc.reversal != "" {
+			execTest(t, pool, `update going_plan_landings set reversal = $2::jsonb where run_id = $1`, run.ID, tc.reversal)
 		}
 		if err := Stop(t.Context(), pool, run.ID, login, "ended"); err != nil {
 			t.Fatal(err)

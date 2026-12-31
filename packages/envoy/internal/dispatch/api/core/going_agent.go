@@ -520,7 +520,8 @@ var GoingEndWords = map[string]string{
 	goingAgentKilled:               "the work on this run stopped",
 }
 
-var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded}
+var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
+	goingGrantSourceLost}
 
 func GoingEndReason(code string) (string, bool) {
 	switch {
