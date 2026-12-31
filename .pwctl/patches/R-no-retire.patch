@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/daemon/task_launch_checkout.go b/packages/daemon/internal/daemon/task_launch_checkout.go
+index 185e266a186..37fbbd8e3ba 100644
+--- a/packages/daemon/internal/daemon/task_launch_checkout.go
++++ b/packages/daemon/internal/daemon/task_launch_checkout.go
+@@ -26,5 +26,6 @@ func (w *workflowRuntime) retireSelectedTaskLaunch(ctx context.Context, launch s
+ 	if !ok {
+ 		return report.Retirement{}, errors.New("the daemon cannot retire the task's ended launch in Dispatch")
+ 	}
+-	return client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
++	_ = client
++	return report.Retirement{}, nil
+ }

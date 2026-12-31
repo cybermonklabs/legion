@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go b/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
+index 12a2dbb62483cc4f15d93ffa3d00be6302122066..c928c343ed030a1da06e3943c8aeee63c7dd05b3 100644
+--- a/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
++++ b/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
+@@ -160,7 +160,7 @@ type heldFate struct {
+ 
+ func newTaskFront(r *busRig) *taskFront {
+ 	f := &taskFront{r: r, issues: map[string]*treeIssue{}, bindings: map[string][]report.Binding{},
+-		answered: map[string]treeClose{}, reads: map[string]int{}, refusesOpenChildren: true, afterClose: map[string]func(){},
++		answered: map[string]treeClose{}, reads: map[string]int{}, refusesOpenChildren: false, afterClose: map[string]func(){},
+ 		staleRows: map[string]map[string]any{}, holding: map[string]bool{}, relays: map[int64]int64{}}
+ 	cutoverBoard(r, f.serve)
+ 	return f
