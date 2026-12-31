@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,7 +27,7 @@ func Grant(t testing.TB, s *oauthstore.Store, grant oauthstore.MintedGrant) oaut
 	if !stored.ExpiresAt.After(time.Now()) {
 		stored.ExpiresAt = time.Now().Add(time.Hour)
 	}
-	if err := s.CreateResultGrant(testwait.Context(t), stored); err != nil {
+	if err := s.CreateResultGrant(accesscount.Track(testwait.Context(t)), stored); err != nil {
 		t.Fatalf("store the grant: %v", err)
 	}
 	return grant
