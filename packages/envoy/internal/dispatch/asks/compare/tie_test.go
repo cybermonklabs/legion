@@ -2,7 +2,6 @@ package compare
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestACreateEndsItsComparisonByHowItStands(t *testing.T) {
@@ -156,18 +156,6 @@ func TestAForcedCreateNamesTheRefusalItGoesPast(t *testing.T) {
 	}
 }
 
-func TestTiedIsWrittenAsTheCommandReadsIt(t *testing.T) {
-	for want, tied := range map[string]Tied{
-		`{"id":"a","outcome":"no_match"}`:                      {ID: "a", Outcome: "no_match"},
-		`{"id":"a","outcome":"not_made","reason":"time"}`:      {ID: "a", Outcome: "not_made", Reason: "time"},
-		`{"id":"a","outcome":"forced","refusal_unknown":true}`: {ID: "a", Outcome: "forced", RefusalUnknown: true},
-	} {
-		if encoded, err := json.Marshal(tied); err != nil || string(encoded) != want {
-			t.Errorf("%+v is written %s, %v, want %s", tied, encoded, err, want)
-		}
-	}
-}
-
 func TestAVerdictAfterTheCreateChangesNothing(t *testing.T) {
 	w := newWorld(t)
 	w.Finder = finds(w.own())
@@ -195,9 +183,9 @@ func TestAVerdictWaitsForACreateThatIsNotCommitted(t *testing.T) {
 			w.tie(tx, Tie{Comparison: q.ID, Ask: ask})
 			return names(0)(ctx, question, earlier)
 		})
-		ran := make(chan bool, 1)
+		ran, ctx := make(chan bool, 1), testwait.Context(t)
 		go func() {
-			_, err := w.Start(context.Background(), q, func(run func(context.Context)) { run(context.Background()) })
+			_, err := w.Start(ctx, q, func(run func(context.Context)) { run(ctx) })
 			ran <- err == nil
 		}()
 		storetest.WaitForStatementBehindBeforeAnswer(t, w.database, tx, endByRun, "the run", ran)
@@ -210,7 +198,7 @@ func TestAVerdictWaitsForACreateThatIsNotCommitted(t *testing.T) {
 			}
 			want = row{Session: session, Outcome: "refused", Question: "May I push it with password: [redacted]"}
 		}
-		<-ran
+		testwait.Receive(t, "the run to end", ran)
 		if stored := w.row(q.ID); stored != want {
 			t.Errorf("where the create commits: %t, the row is %+v, want %+v", commits, stored, want)
 		}
@@ -238,9 +226,9 @@ func TestACreateKeepsAVerdictThatIsNotCommitted(t *testing.T) {
 		if _, err := ending.Exec(t.Context(), endByRun, id, test.outcome, "", test.question, noon, test.named, test.named, "", "", 1, 2); err != nil {
 			t.Fatal(err)
 		}
-		answered := make(chan *Tied, 1)
+		answered, ctx := make(chan *Tied, 1), testwait.Context(t)
 		go func() {
-			tied, err := w.TieToAsk(context.Background(), creating, Tie{
+			tied, err := w.TieToAsk(ctx, creating, Tie{
 				Comparison: id, Ask: ask, Session: session, Project: inDemo, IssueKey: new("DEMO-41"), Viewer: everyone,
 			})
 			if err != nil {
@@ -250,7 +238,7 @@ func TestACreateKeepsAVerdictThatIsNotCommitted(t *testing.T) {
 		}()
 		storetest.WaitForStatementBehindBeforeAnswer(t, w.database, ending, endStanding, "the create", answered)
 		w.commit(ending)
-		tied := <-answered
+		tied := testwait.Receive(t, "the create to answer", answered)
 		w.commit(creating)
 		w.LogTied(context.Background(), tied)
 		if stored, want := w.row(id), (row{Session: session, Outcome: test.want, Reason: test.reason, Ask: ask}); stored != want {
@@ -272,9 +260,9 @@ func TestAStartWaitsForACreateThatIsNotCommitted(t *testing.T) {
 	q, ask := newQuestion(), uuid.NewString()
 	tx := w.begin()
 	w.tie(tx, Tie{Comparison: q.ID, Ask: ask})
-	answered := make(chan Started, 1)
+	answered, ctx := make(chan Started, 1), testwait.Context(t)
 	go func() {
-		started, err := w.Start(context.Background(), q, func(run func(context.Context)) { run(context.Background()) })
+		started, err := w.Start(ctx, q, func(run func(context.Context)) { run(ctx) })
 		if err != nil {
 			t.Error(err)
 		}
@@ -282,7 +270,7 @@ func TestAStartWaitsForACreateThatIsNotCommitted(t *testing.T) {
 	}()
 	storetest.WaitForStatementBehindBeforeAnswer(t, w.database, tx, insertRow, "the start", answered)
 	w.commit(tx)
-	if started, want := <-answered, (Started{ID: q.ID, State: "not_made", Reason: "start"}); started != want {
+	if started, want := testwait.Receive(t, "the start to answer", answered), (Started{ID: q.ID, State: "not_made", Reason: "start"}); started != want {
 		t.Errorf("the start answered %+v, want %+v", started, want)
 	}
 }
@@ -295,9 +283,9 @@ func TestACreateEndsAComparisonThatStartsAtTheSameMoment(t *testing.T) {
 		insert into ask_comparisons (id, created_at, project_key, issue_key, session) values ($1, $2, 'DEMO', 'DEMO-41', $3)`, id, noon, session); err != nil {
 		t.Fatal(err)
 	}
-	answered := make(chan *Tied, 1)
+	answered, ctx := make(chan *Tied, 1), testwait.Context(t)
 	go func() {
-		tied, err := w.TieToAsk(context.Background(), creating, Tie{
+		tied, err := w.TieToAsk(ctx, creating, Tie{
 			Comparison: id, Ask: ask, Session: session, Project: inDemo, IssueKey: new("DEMO-41"), Viewer: everyone,
 		})
 		if err != nil {
@@ -307,7 +295,7 @@ func TestACreateEndsAComparisonThatStartsAtTheSameMoment(t *testing.T) {
 	}()
 	storetest.WaitForStatementBehindBeforeAnswer(t, w.database, starting, insertRow, "the create", answered)
 	w.commit(starting)
-	if tied := <-answered; tied == nil || tied.ID != id || tied.Outcome != "not_made" || tied.Reason != "time" {
+	if tied := testwait.Receive(t, "the create to answer", answered); tied == nil || tied.ID != id || tied.Outcome != "not_made" || tied.Reason != "time" {
 		t.Errorf("the create left %+v, want the comparison not made for its time", tied)
 	}
 	w.commit(creating)

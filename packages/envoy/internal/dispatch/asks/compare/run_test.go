@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEachRunEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
@@ -287,10 +288,10 @@ func TestTwoStartsWithOneIDRunOnce(t *testing.T) {
 	})
 	w.Judge = names(0)
 	q := newQuestion()
-	answers := make(chan error, 2)
+	answers, ctx := make(chan error, 2), testwait.Context(t)
 	for range 2 {
 		go func() {
-			started, err := w.Start(context.Background(), q, func(run func(context.Context)) { run(context.Background()) })
+			started, err := w.Start(ctx, q, func(run func(context.Context)) { run(ctx) })
 			if err == nil && started != (Started{ID: q.ID, State: "running"}) {
 				err = errors.New("the start answered " + started.State)
 			}
@@ -298,7 +299,7 @@ func TestTwoStartsWithOneIDRunOnce(t *testing.T) {
 		}()
 	}
 	for range 2 {
-		if err := <-answers; err != nil {
+		if err := testwait.Receive(t, "a start to answer", answers); err != nil {
 			t.Error(err)
 		}
 	}
