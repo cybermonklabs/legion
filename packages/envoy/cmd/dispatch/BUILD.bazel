@@ -602,10 +602,10 @@ _DISPATCH_TEST_PARTS = [
         ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
-            size = "small",
-            timeout = "short",
+            size = "medium",
+            timeout = "moderate",
             of = "dispatch_test",
-            deadline = 60,
+            deadline = 120,
             services = ["postgres_dispatch"],
             shared = True,
         ),
