@@ -70,8 +70,7 @@ type CountsDeps struct {
 	Logger                                   *slog.Logger
 	recountBound                             time.Duration
 	foldRandom, recountRandom, backoffRandom func() float64
-	waiting                                  func(until time.Time)
-	measuring                                func()
+	countsHooks
 }
 
 func (d CountsDeps) clock() clock.Clock {
@@ -96,9 +95,6 @@ func orFloat64(random func() float64) func() float64 {
 }
 
 func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
-	if d.waiting != nil {
-		d.waiting(until)
-	}
 	c := d.clock()
 	err := c.Sleep(ctx, max(until.Sub(c.Now()), 0))
 	return err == nil && ctx.Err() == nil
@@ -234,9 +230,7 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 	if _, err := tx.Exec(ctx, upkeepRecountInputsNoWait); err != nil {
 		return measured, err
 	}
-	if d.measuring != nil {
-		d.measuring()
-	}
+	d.runAfterRecountInputsLocked()
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil || !gate.On {
 		return measured, err
