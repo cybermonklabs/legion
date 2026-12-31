@@ -441,6 +441,34 @@ func fetchInClusterRunLabels(ctx context.Context, client *http.Client, baseURL, 
 	}, nil
 }
 
+// deadlockTimeoutWait is how long the server may take to run with a flag whose Cloud SQL operation has ended.
+// The guard reads the setting back after a multiply of many hours too, which one early reading would lose.
+const deadlockTimeoutWait = time.Minute
+
+func requireDeadlockTimeout(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, want, wait time.Duration) error {
+	end := time.Now().Add(wait)
+	for {
+		var ms int64
+		if err := q.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'deadlock_timeout'`).Scan(&ms); err != nil {
+			return fmt.Errorf("read the server's deadlock_timeout: %w", err)
+		}
+		held := time.Duration(ms) * time.Millisecond
+		if held == want {
+			return nil
+		}
+		if !time.Now().Before(end) {
+			return fmt.Errorf("deadlock_timeout is %s on the server after %s, not %s", held, wait, want)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func checkAllowedDatabases(kind string, dbs []string, allowed map[string]bool) error {
 	var foreign []string
 	for _, db := range dbs {
