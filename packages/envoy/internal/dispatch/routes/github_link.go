@@ -138,7 +138,9 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			slog.Error("dispatch: record a GitHub account link's start failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: record a GitHub account link's start failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			}
 			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkStartFailed, "pending link")
 			return
 		}
@@ -298,7 +300,9 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: take a GitHub account link's pending flow failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: take a GitHub account link's pending flow failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		}
 		apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkFailed, "the pending link could not be read")
 		return
 	}
