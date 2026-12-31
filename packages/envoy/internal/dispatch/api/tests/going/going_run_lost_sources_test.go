@@ -124,10 +124,10 @@ func TestARunThatNamesNothingItsReaderLostKeepsItsWords(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
-	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 	c := w.Converse(t, w.Bob)
 	c.Ask(t, "what is "+apitest.CommandWitnessProject+"-1 about", "The winter timetable is on its way.", &apitest.ScriptedDecisions{})
 	run := c.Last
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 	if _, err := w.Db.Pool.Exec(t.Context(), `update going_run_steps set body = body - 'made_from' where run_id = $1::uuid`, run); err != nil {
 		t.Fatal(err)
 	}
