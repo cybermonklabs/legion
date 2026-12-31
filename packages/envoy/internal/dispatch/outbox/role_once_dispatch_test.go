@@ -160,7 +160,7 @@ func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
 	dispatch.outbox = holding(t, Deps{
 		Store: d.store, Publisher: cutPublisher{client, dispatch.losing}, Broker: dispatch.broker,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client,
-		Intents: background.RelayIntent, QueueUndelivered: background.QueueUndelivered, RoleSender: sender,
+		Intents: background.RelayIntent, Undelivered: background.Undelivered, RoleSender: sender,
 		Logger: logger,
 	})
 	return dispatch

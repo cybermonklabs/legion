@@ -39,16 +39,20 @@ else
   echo "deadline-end.test.sh: ok, this test's own action ($(ancestry)) has LEGION_ACTION_DEADLINE_MS $own_stamp, $((own_stamp - now)) ms away, and LEGION_DEADLINE_END $own_end, $((own_end * 1000 - now)) ms away and $((own_stamp - own_end * 1000)) ms before that stamp"
 fi
 
-for start in $(seq 20); do
-  before=$(date +%s)
-  read -r end budget timeout <<<"$(env -u TEST_TIMEOUT bash "$deadline" 1860 "$scratch/env-cmd")"
-  after=$(date +%s)
-  [ "$budget $timeout" = "1855 1855" ] ||
-    fail "start $start of 20: with no LEGION_ACTION_DEADLINE_MS, deadline.sh 1860 exported LEGION_DEADLINE_BUDGET $budget and TEST_TIMEOUT $timeout, not 1855 and 1855"
-  ((before + 1855 <= end && end <= after + 1855)) ||
-    fail "start $start of 20: with no LEGION_ACTION_DEADLINE_MS, deadline.sh 1860 exported LEGION_DEADLINE_END $end, not 1855 s after its start (between $before and $after)"
-done
-echo "deadline-end.test.sh: ok, with no stamp TEST_TIMEOUT is the whole budget, in 20 starts of 20"
+cat > "$scratch/date" <<'EOF'
+#!/usr/bin/env bash
+[[ $# = 1 && $1 = +%s ]] || exit 2
+printf '%s\n' "$DEADLINE_TEST_NOW"
+EOF
+chmod +x "$scratch/date"
+start=$(date +%s)
+start=$((start + 3600))
+read -r end budget timeout <<<"$(env -u TEST_TIMEOUT PATH="$scratch:$PATH" DEADLINE_TEST_NOW="$start" \
+  bash "$deadline" 1860 "$scratch/env-cmd")"
+expected_end=$((start + 1855))
+[ "$end $budget $timeout" = "$expected_end 1855 1855" ] ||
+  fail "with no LEGION_ACTION_DEADLINE_MS and date +%s returning $start, deadline.sh 1860 exported end, budget and timeout '$end $budget $timeout', expected '$expected_end 1855 1855'"
+echo "deadline-end.test.sh: ok, with no stamp TEST_TIMEOUT is the whole budget and the end counts from the clock reading"
 
 before=$(date +%s)
 started=$((before - 6))
