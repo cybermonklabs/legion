@@ -3,9 +3,13 @@ package routes
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const v2IndexLink = `</api/v2>; rel="successor-version"`
@@ -100,6 +105,73 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	v2 := serveAt(handler, http.MethodGet, v2Path)
 	if body := requireCodedRefusal(t, "an unknown /api/v2 path", v2, http.StatusNotFound, "NO_ROUTE"); body.Error != "no route for GET "+v2Path || body.Hint != "GET /api/v2 lists every route" {
 		t.Errorf("GET %s answered %s, want its no-route answer", v2Path, v2.Body.String())
+	}
+}
+
+const bunThatAdds = `#!/bin/sh
+set -eu
+test "$1 $2" = "add --cwd"
+test -f "$3/package.json"
+for package; do :; done
+bin=$3/node_modules/${package%@*}/bin
+mkdir -p "$bin"
+printf '#!/bin/sh\necho "the newest dispatch ran: $*"\n' >"$bin/dispatch"
+chmod 755 "$bin/dispatch"
+echo "installed $package"
+`
+
+const bunThatFails = `#!/bin/sh
+echo "bun add v1.0.0"
+echo "error: ConnectionRefused downloading package manifest" >&2
+exit 1
+`
+
+func lastLineOfTheEndedAnswersCommand(t *testing.T, bun string) string {
+	t.Helper()
+	handler, _ := newTestRouter(t)
+	const path = "/api/v1/reference-rows"
+	body := requireCodedRefusal(t, "a gone route", serveAt(handler, http.MethodGet, path), http.StatusGone, "API_V1_ENDED")
+	quoted := strings.Split(body.Error, "`")
+	if len(quoted) != 3 {
+		t.Fatalf("GET %s answered %q, want one command between backticks", path, body.Error)
+	}
+	temporary, err := os.MkdirTemp("/tmp", "ended-v1-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(temporary) })
+	if err := testexec.WriteFile(filepath.Join(temporary, "bun"), []byte(bun), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	shell := exec.CommandContext(t.Context(), "sh", "-c", quoted[1])
+	shell.Dir = t.TempDir()
+	shell.Env = []string{"PATH=" + temporary + ":" + os.Getenv("PATH"), "TMPDIR=" + temporary}
+	shell.Stdout, shell.Stderr = &stdout, &stderr
+	err = shell.Run()
+	if _, exited := errors.AsType[*exec.ExitError](err); err != nil && !exited {
+		t.Fatal(err)
+	}
+	t.Logf("%s\nstdout:\n%sstderr:\n%s", quoted[1], stdout.String(), stderr.String())
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	return lines[len(lines)-1]
+}
+
+func TestTheEndedAnswersCommandPrintsThePathOfADispatchThatRuns(t *testing.T) {
+	t.Parallel()
+	path := lastLineOfTheEndedAnswersCommand(t, bunThatAdds)
+	second := exec.CommandContext(t.Context(), "sh", "-c", path+" api --path /api/v2/me")
+	second.Dir = t.TempDir()
+	output, err := second.CombinedOutput()
+	if want := "the newest dispatch ran: api --path /api/v2/me\n"; err != nil || string(output) != want {
+		t.Errorf("a second shell that calls %q printed %q (%v), want %q", path, output, err, want)
+	}
+}
+
+func TestTheEndedAnswersCommandPrintsNoPathWhereBunAddFails(t *testing.T) {
+	t.Parallel()
+	if last := lastLineOfTheEndedAnswersCommand(t, bunThatFails); strings.Contains(last, "bin/dispatch") {
+		t.Errorf("the last line is %q, want no path of a dispatch that bun did not install", last)
 	}
 }
 
