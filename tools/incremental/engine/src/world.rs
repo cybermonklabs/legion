@@ -80,7 +80,7 @@ pub struct World {
     /// ([`Stamp::holds`]), and the most links that it saw the file with since then: the one that is left when the last other
     /// link is removed says nothing of the removal. [`World::seen`] has the last stamp, which says nothing of a moment
     /// before it.
-    first: RefCell<HashMap<(u64, u64), (Stamp, u64)>>,
+    first: RefCell<HashMap<(u64, u64), First>>,
     accepted: Vec<String>,
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     given: Option<Vec<String>>,
@@ -580,6 +580,19 @@ impl Known {
     }
 }
 
+/// What this process saw of a file that nobody may write, the first time that it saw it ([`World::held_since`]).
+#[derive(Clone, Debug)]
+struct First {
+    /// Its stamp then.
+    stamp: Stamp,
+    /// The most links that it was seen with since.
+    links: u64,
+    /// The digest of its bytes with that stamp, where they were read.
+    content: Option<String>,
+    /// A later stamp of it with which it was read again and had those bytes still.
+    checked: Option<Stamp>,
+}
+
 /// The bit of [`Known::may`] for a right that a question can be about ([`Question::May`]).
 fn right_bit(what: &str) -> Option<u8> {
     ["read", "write", "run"].iter().position(|one| *one == what).map(|number| 1 << number)
@@ -727,10 +740,11 @@ impl Walk<'_> {
         self.is = self.is.max(is);
     }
 
-    /// Whether what is there changed since the moment. For a file that the process saw before it, a link to it that was made
-    /// or removed is no change ([`Stamp::holds`]).
-    fn changed(&self, there: &Metadata) -> bool {
-        Stamp::of(there).since(self.moment.time) && !(there.is_file() && self.world.held_since(there, self.moment.time))
+    /// Whether what is there, at `at`, changed since the moment. For a file that the process saw before it, a link to it that
+    /// was made or removed is no change, where its content is still the one seen then ([`World::held_since`]).
+    fn changed(&self, at: &Path, there: &Metadata) -> bool {
+        Stamp::of(there).since(self.moment.time)
+            && !(there.is_file() && self.world.held_since(at, there, self.moment.time))
     }
 
     /// Where the path ends, if something is there. A link at the end is followed where `to_the_end` says so.
@@ -750,7 +764,7 @@ impl Walk<'_> {
                 Component::CurDir | Component::Prefix(_) => continue,
             };
             let is_made_up = is_made_up(&at);
-            let entries = is_made_up || self.world.there(&at, false).is_ok_and(|there| self.changed(&there));
+            let entries = is_made_up || self.world.there(&at, false).is_ok_and(|there| self.changed(&at, &there));
             at.push(name);
             let there = match self.world.there(&at, false) {
                 Ok(there) => there,
@@ -763,7 +777,7 @@ impl Walk<'_> {
                 }
             };
             if there.is_symlink() {
-                if self.changed(&there) && !is_made_up {
+                if self.changed(&at, &there) && !is_made_up {
                     self.see(Since::Changed);
                 }
                 if parts.peek().is_none() && !to_the_end {
@@ -783,7 +797,7 @@ impl Walk<'_> {
                 }
             } else if there.is_dir()
                 && !is_made_up
-                && self.changed(&there)
+                && self.changed(&at, &there)
                 && !self.world.stays.borrow_mut().stayed(&at, &there, &self.moment)
             {
                 // A new entry gives a directory two equal times. A new name for the directory gives it only one, until an
@@ -803,7 +817,7 @@ impl Walk<'_> {
     fn all(&mut self, at: &Path) {
         let there = self.world.there(at, false);
         let Ok(there) = there else { return self.see(Since::CannotTell) };
-        if self.changed(&there) {
+        if self.changed(at, &there) {
             return self.see(Since::Changed);
         }
         if there.is_dir() {
@@ -2081,8 +2095,11 @@ impl World {
                 // What is no link now can have been one: another name, and so a new time for the directory above too. A
                 // directory was judged on the way.
                 let is_new = |at: &Path| {
-                    self.there(at, false).is_ok_and(|at| !at.is_symlink() && !at.is_dir() && walk.changed(&at))
-                        && at.parent().is_none_or(|above| !self.there(above, false).is_ok_and(|it| !walk.changed(&it)))
+                    self.there(at, false)
+                        .is_ok_and(|there| !there.is_symlink() && !there.is_dir() && walk.changed(at, &there))
+                        && at
+                            .parent()
+                            .is_none_or(|above| !self.there(above, false).is_ok_and(|it| !walk.changed(above, &it)))
                 };
                 if at.is_some_and(|at| is_new(&at)) {
                     walk.see(Since::CannotTell);
@@ -2122,7 +2139,7 @@ impl World {
             walk.all(at);
             return walk.is == Since::Changed;
         }
-        self.there(at, false).is_ok_and(|there| walk.changed(&there))
+        self.there(at, false).is_ok_and(|there| walk.changed(at, &there))
     }
 
     /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
@@ -2165,7 +2182,7 @@ impl World {
             }
         } else if matches!(question, Question::Tree(_)) {
             walk.all(at);
-        } else if walk.changed(&there) {
+        } else if walk.changed(at, &there) {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
                 Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
@@ -2211,7 +2228,7 @@ impl World {
                 .still_known(&at, &stamp, there.nlink(), |known| known.content.as_deref().map(|seen| seen == content))
             && let Some(is) = seen
         {
-            self.see_first(&stamp, there.nlink());
+            self.see_first(&stamp, there.nlink(), None);
             return Ok(is);
         }
         match self.answer(&self.question(output, content)) {
@@ -2302,7 +2319,7 @@ impl World {
         is_made_up: impl FnOnce() -> bool,
     ) -> io::Result<String> {
         let stamp = Stamp::of(there);
-        self.see_first(&stamp, there.nlink());
+        self.see_first(&stamp, there.nlink(), None);
         let mut may = 0;
         if let Some((seen, known_may)) =
             self.still_known(path, &stamp, there.nlink(), |known| (known.content.clone(), known.may))
@@ -2316,6 +2333,7 @@ impl World {
         let (content, tells) = stamp.read_for(path, read);
         let content = content?;
         if stamp == Stamp::of(&fs::metadata(path)?) && tells && !is_unsure && !is_made_up() {
+            self.see_first(&stamp, there.nlink(), Some(content.strip_suffix(" x").unwrap_or(&content)));
             let known = Known { may, links: there.nlink(), ..Known::content(stamp, content.clone()) };
             self.seen.borrow_mut().files.insert(path.to_owned(), known);
             self.learned.set(true);
@@ -2396,25 +2414,53 @@ impl World {
     }
 
     /// Notes this look at a file in [`World::first`].
-    fn see_first(&self, stamp: &Stamp, links: u64) {
+    pub(crate) fn see_first(&self, stamp: &Stamp, links: u64, content: Option<&str>) {
         if stamp.mode & 0o222 != 0 {
             return;
         }
         let mut first = self.first.borrow_mut();
-        let (then, most) = first.entry(stamp.file).or_insert((*stamp, links));
-        *most = links.max(*most);
-        if !then.holds(stamp, *most) {
-            (*then, *most) = (*stamp, links);
+        let content = content.map(str::to_owned);
+        let one = first.entry(stamp.file).or_insert(First { stamp: *stamp, links, content: None, checked: None });
+        one.links = links.max(one.links);
+        // What was first seen holds where only the time of a change moved, and the bytes are those of then where they are
+        // known both times. Else it is no ground for later.
+        let is_other = content.is_some() && one.content.is_some() && content != one.content;
+        if !one.stamp.holds(stamp, one.links) || is_other {
+            *one = First { stamp: *stamp, links, content, checked: None };
+        } else if one.content.is_none() && one.stamp == *stamp {
+            one.content = content;
         }
     }
 
-    /// Whether this process saw this file before the moment, and it still holds what it held then ([`Stamp::holds`]).
-    fn held_since(&self, there: &Metadata, moment: SystemTime) -> bool {
+    /// Whether this process saw this file at `at` before the moment, and it still holds what it held then: only the time of a
+    /// change moved since ([`Stamp::holds`]), which a name of it that was made or removed elsewhere moves. Who gives the file
+    /// the right to write, edits it, sets its times back and takes the right away moves no more than that, and after the moment
+    /// the run can have read either. So the file is read once more, and holds only with the bytes that it had when it was
+    /// first seen: where those are not known, it does not hold.
+    fn held_since(&self, at: &Path, there: &Metadata, moment: SystemTime) -> bool {
         let now = Stamp::of(there);
-        self.first
-            .borrow()
-            .get(&now.file)
-            .is_some_and(|(then, most)| !then.since(moment) && then.holds(&now, there.nlink().max(*most)))
+        let content = {
+            let first = self.first.borrow();
+            let Some(one) = first.get(&now.file) else { return false };
+            if one.stamp.since(moment) || !one.stamp.holds(&now, there.nlink().max(one.links)) {
+                return false;
+            }
+            if one.stamp == now || one.checked == Some(now) {
+                return true;
+            }
+            let Some(content) = one.content.clone() else { return false };
+            content
+        };
+        let (read, tells) = now.read_for(at, || Object::File(at).digest());
+        let is_same =
+            read.is_ok_and(|read| read == content) && fs::metadata(at).is_ok_and(|after| Stamp::of(&after) == now);
+        if is_same
+            && tells
+            && let Some(one) = self.first.borrow_mut().get_mut(&now.file)
+        {
+            one.checked = Some(now);
+        }
+        is_same
     }
 
     /// The digest of one object of a directory: a file's as for a question about that file alone, from what was seen of it
@@ -2680,6 +2726,8 @@ pub enum Beside {
         at_scratch: bool,
         /// Its stamp and links once it is the object, where only the link moved its time of a change.
         checked: Option<(Stamp, u64)>,
+        /// Its stamp and links as the read found them, before the link moved its time of a change.
+        read: (Stamp, u64),
     },
 }
 
@@ -2729,7 +2777,8 @@ pub fn take_in_beside(
             is_same = is_same && other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size];
         }
         PARTS.set((part, theirs));
-        if !(is_same && matches!(other.read(&mut [0]), Ok(0)) && Stamp::of(&other.metadata()?) == before) {
+        let read = other.metadata()?;
+        if !(is_same && matches!(other.read(&mut [0]), Ok(0)) && Stamp::of(&read) == before) {
             return Ok(Beside::Other);
         }
         let digest = hex(hash);
@@ -2746,7 +2795,7 @@ pub fn take_in_beside(
         }
         let now = other.metadata()?;
         let checked = before.holds(&Stamp::of(&now), now.nlink()).then(|| (Stamp::of(&now), now.nlink()));
-        Ok(Beside::Same { digest, is_written_to, at_scratch, checked })
+        Ok(Beside::Same { digest, is_written_to, at_scratch, checked, read: (before, read.nlink()) })
     })
 }
 
