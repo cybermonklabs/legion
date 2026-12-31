@@ -3,7 +3,7 @@
   "files": [
     {
       "name": "way_a.qnt",
-      "sha256": "9634e6767df5c7d7ea15df76691e6f8812f867add04b36b4ca123080284ccde2",
+      "sha256": "3bfa45681051467453e0b7af13a2287eb4848b0b7a6c3a5a52a0ebc82e45d693",
       "modules": ["wayA"]
     },
     {
@@ -423,12 +423,12 @@
     },
     {
       "name": "way_a_row_loss_4_test.qnt",
-      "sha256": "13e646539a7270a82c0009c80d953e5d2ba8c3d01fda772bbad414671af4f9fc",
+      "sha256": "b22036fe548949012f60d7558cc0bf6fbc07b934047356f65e07df2e4fd42482",
       "modules": ["way_a_row_loss_4_test"]
     },
     {
       "name": "way_a_row_loss_5_test.qnt",
-      "sha256": "2073a77f42950ef69f98f55cba07c8f51304470e27c92f536b23da4f2b640b1e",
+      "sha256": "5a551a9d50a166905ac326519fe66ab3bd90e9d099970d7e1e690b9797b3eec2",
       "modules": ["way_a_row_loss_5_test"]
     },
     {
@@ -443,7 +443,7 @@
     },
     {
       "name": "way_a_row_loss_checks.qnt",
-      "sha256": "21c086a3c7a4671db69de6d1927390bcbc182e51fb26e20c7fc7307af15b5d79",
+      "sha256": "b11412545e153d6334209726432020d2d43e467130344027dc949aeeb35b9333",
       "modules": ["way_a_row_loss_checks"]
     },
     {

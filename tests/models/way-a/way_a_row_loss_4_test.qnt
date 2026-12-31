@@ -17,6 +17,12 @@ module way_a_row_loss_4_test {
   run refusalClearsFaultRowTest = runningZero.expect(RowTakenNamesOwnList)
   run renewedRowCaseRowTest = renewedRow.then(renewedLater)
     .expect(LossTold and bkt.keys.get("s1").e == 5 and copyAt(4).prev == 3)
+  // The row renewed before copies 1 to 3 end at 71 hours: r2's copy of 6 is refused, r2 reads its own copy 3, which has
+  // ended, and writes again naming 3.
+  run renewedRowAt71CaseRowTest = renewedRow.then(tick(MAXAGE - 2 * HOUR)).then(expireCopy).then(expireCopy)
+    .then(expireCopy).then(publish("B")).then(handle("r2", "s1", false)).then(pushAny).then(storeAny)
+    .then(check("r2", "s1")).then(resend("r2", "s1")).then(pushAny).then(storeAny).then(sessRead("s1"))
+    .expect(LossTold and copyAt(4).prev == 3 and log.first == 1)
   // "rowRestoredNew": the log and the bucket both came back new; r2 starts below s1's list written back at 1, and
   // `began` names the log's present identity. The list is not new (first_write, and copies stand), but nothing was
   // passed under this bucket: no gap, and s1's first row takes the mailbox's newest number (2).

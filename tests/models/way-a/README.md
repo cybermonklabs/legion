@@ -165,7 +165,7 @@ For the same reason a model of the core has a target `types` for the typecheck b
 | `way-a-gap-1` to `way-a-gap-4` | `AtLeastOnce`, `Order`, `NoGapForStoredMessage`, `NoRepeat`, `NumberCurrent`, `ChainIntact`, `MailGoesOn`, `WalkBackComplete`, `LostEndSigned`, `SignOnlyAfterLoss`, `GapEntryFirst`, `ServiceGapFirst`, `RecordKeepsGap`, `GapOnce`, `GapNotForLoss`, `LossTold`, `RowTakenNamesOwnList`, `CleanRowStands`, `OnlyNewOwnerTellsRowLost` | 200 runs of 60 steps for each | 8 |
 | `way-a-quiet-log` | `AtLeastOnce`, `GapNotForLoss` | 600 runs of 60 steps | 2 |
 | `way-a-writes-1` to `way-a-writes-5` | `AtLeastOnce`, `Order`, `NoGapForStoredMessage`, `NoRepeat`, `NumberCurrent`, `ChainIntact`, `MailGoesOn`, `WalkBackComplete`, `LostEndSigned`, `SignOnlyAfterLoss`, `GapEntryFirst`, `ServiceGapFirst`, `RecordKeepsGap`, `GapOnce`, `GapNotForLoss`, `LossTold`, `RowTakenNamesOwnList`, `CleanRowStands`, `OnlyNewOwnerTellsRowLost` | 200 runs of 60 steps for each | 5 |
-| `way-a-row-loss-1` to `way-a-row-loss-7` | `AtLeastOnce`, `Order`, `NoGapForStoredMessage`, `NoRepeat`, `MailGoesOn`, `WalkBackComplete`, `LostEndSigned`, `SignOnlyAfterLoss`, `GapEntryFirst`, `ServiceGapFirst`, `RecordKeepsGap`, `GapOnce`, `GapNotForLoss`, `LossTold`, `ChainIntact`, `RowTakenNamesOwnList`, `CleanRowStands`, `OnlyNewOwnerTellsRowLost` | 200 runs of 60 steps for each | 13 |
+| `way-a-row-loss-1` to `way-a-row-loss-7` | `AtLeastOnce`, `Order`, `NoGapForStoredMessage`, `NoRepeat`, `MailGoesOn`, `WalkBackComplete`, `LostEndSigned`, `SignOnlyAfterLoss`, `GapEntryFirst`, `ServiceGapFirst`, `RecordKeepsGap`, `GapOnce`, `GapNotForLoss`, `LossTold`, `ChainIntact`, `RowTakenNamesOwnList`, `CleanRowStands`, `OnlyNewOwnerTellsRowLost` | 200 runs of 60 steps for each | 14 |
 | `way-a-tiny-lost` | `AtLeastOnce`, `Order`, `NoGapForStoredMessage`, `NoRepeat`, `NumberCurrent`, `ChainIntact`, `MailGoesOn`, `WalkBackComplete`, `LostEndSigned`, `SignOnlyAfterLoss`, `GapEntryFirst`, `ServiceGapFirst`, `RecordKeepsGap`, `GapOnce`, `GapNotForLoss`, `LossTold`, `RowTakenNamesOwnList`, `CleanRowStands`, `OnlyNewOwnerTellsRowLost` | 200 runs of 60 steps | 4 |
 | `way-a-lost-answers` | `AtLeastOnce` | 100 runs of 60 steps | 2 |
 | `way-a-lost-records` | `AtLeastOnce`, `RecordKeepsGap` | 100 runs of 60 steps | 1 |
@@ -255,6 +255,8 @@ The manifest names the scripted runs that end with the broken property, or leave
 So each run and search passes on the form, and at least one property breaks on the fault's copy.
 The runs `restoreKeepsMemoryTest`, `lookOnlyAtStartTest` and `listBeforePlaceTest` are not from the source file: a random search meets the traces of their faults too seldom.
 `secondGapWhileCopyStandsTest` is not from it either: it shows that a second gap breaks `GapOnce` while the copy before it still stands.
+Nor are the start `rowLoss71` and its two runs, `olderRowAt71CaseRowTest` and `olderRowAt72FaultRowTest`: without them no run tells a limit of 71 hours from one of 72.
+`lateReadRowAt71CaseRowTest` and `renewedRowAt71CaseRowTest` show a list that is written again in the same hour.
 Where the form refuses a step that the fault takes, the run goes on only on the fault's copy.
 
 `MovedNoUnaskedCopy` allows a copy that the gap entry of a bucket loss covers, since the new owner then takes the start place of a later list again.
@@ -384,6 +386,7 @@ The faults of `way-a-loss` need a server that loses confirmed writes and keeps t
 | `old-other-names` | Z5 | `way-a-way-back-2` | `NoTwoAgents` |
 | `old-topics-always` | MF10 | `way-a-moves-1` | `TopicStaysEnded` |
 | `older-left` | J12 | `way-a-held-7` | `VP1R` |
+| `older-row-at-72` | - | `way-a-row-loss-5` | `LossTold` |
 | `older-row-no-age-check` | C30N | `way-a-row-loss-5` | `LossTold` |
 | `out-over-hand` | (c) | `way-a-list-3` | `NoStrandedL` |
 | `out-unanswered` | P1N | `way-a-held-1` | `VP1R` |
