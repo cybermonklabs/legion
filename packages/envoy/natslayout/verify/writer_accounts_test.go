@@ -14,10 +14,7 @@ import (
 )
 
 func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
-	withoutPlacement := map[string][]string{
-		reviewed.IdentityRoleMove:    {natslayout.RoleAccount},
-		reviewed.IdentitySessionMove: nil,
-	}
+	withoutPlacement := map[string][]string{reviewed.IdentityRoleMove: {natslayout.RoleAccount}}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		judged := newJudge(productionInput(t, step))
 		for _, family := range reviewed.Families() {

@@ -26,9 +26,9 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 		created := apitest.CreateThreadComment(t, handler, issue, input, "alice")
 		return created, func() { apitest.DeleteThreadComment(t, handler, created.ID, "alice") }
 	}
-	act := func(t *testing.T, id, action string) {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+id+"/"+action, map[string]any{}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s comment %s: status=%d body=%s", action, id, response.Code, response.Body.String())
+	put := func(t *testing.T, id, state string) {
+		if response := apitest.PutCommentState(t, handler, id, state, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("make comment %s %s: status=%d body=%s", id, state, response.Code, response.Body.String())
 		}
 	}
 
@@ -49,7 +49,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			}))
 			testserver.SettledCommentDeliveries(t, database, mentioned.ID)
 			session := map[string]any{"kind": "session", "id": "s1"}
-			answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{
+			answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned.ID+"/replies", map[string]any{
 				"actor": session, "attempt": 1, "body": phrase + ", it can ship.",
 			})
 			if answered.Code != http.StatusCreated {
@@ -57,15 +57,15 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 			}
 			reply := apitest.DecodeBody[model.Comment](t, answered)
 			return reply.ID, "s1", func() {
-				if deleted := apitest.BearerRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+reply.ID, map[string]any{"actor": session}); deleted.Code != http.StatusOK {
+				if deleted := apitest.BearerRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+reply.ID, map[string]any{"actor": session}); deleted.Code != http.StatusOK {
 					t.Fatalf("the session deletes its answer: status=%d body=%s", deleted.Code, deleted.Body.String())
 				}
 			}
 		}},
 		{kind: "comment.reopened", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
 			created, withdraw := comment(t, issue, map[string]any{"body": phrase + " to reopen."})
-			act(t, created.ID, "resolve")
-			act(t, created.ID, "reopen")
+			put(t, created.ID, "resolved")
+			put(t, created.ID, "open")
 			return created.ID, "alice", withdraw
 		}},
 		{kind: "comment.anchor_refreshed", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
@@ -76,7 +76,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 				"body": "Rename the animal.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
 				"suggestion": map[string]string{"replace_with": "brown dog"},
 			})
-			act(t, competing.ID, "accept")
+			put(t, competing.ID, "accepted")
 			return created.ID, "alice", withdraw
 		}},
 		{kind: "suggestion.accepted", carried: []string{"suggestion"}, keeps: 1, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
@@ -84,7 +84,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 				"suggestion": map[string]string{"replace_with": "slow"},
 			})
-			act(t, created.ID, "accept")
+			put(t, created.ID, "accepted")
 			return created.ID, "alice", withdraw
 		}},
 		{kind: "suggestion.rejected", carried: []string{"suggestion"}, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
@@ -92,7 +92,7 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
 				"suggestion": map[string]string{"replace_with": "slow"},
 			})
-			act(t, created.ID, "reject")
+			put(t, created.ID, "rejected")
 			return created.ID, "alice", withdraw
 		}},
 		{kind: "message.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {

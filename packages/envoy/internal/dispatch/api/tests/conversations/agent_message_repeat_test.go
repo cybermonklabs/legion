@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,7 +70,7 @@ func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
-	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
+	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Status?", "delivery": "btw",
 	}, "alice")
 	if keyless.Code != http.StatusCreated || apitest.Replayed(keyless) {
@@ -124,21 +125,21 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 		}
 		return res
 	}
-	alice := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "alice"))
+	alice := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "alice"))
 	if len(alice) != 1 || alice[0].Message.ID != id ||
 		alice[0].Message.SendRequestKey == nil || *alice[0].Message.SendRequestKey != "press-1" {
 		t.Fatalf("the author's v1 read before POST answers: %#v, want one correlated message", alice)
 	}
-	bob := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "bob"))
+	bob := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "bob"))
 	if len(bob) != 1 || bob[0].Message.ID != id || bob[0].Message.SendRequestKey != nil {
 		t.Fatalf("another person's v1 read: %#v, want message %s without a key", bob, id)
 	}
-	aliceV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
+	aliceV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
 	if len(aliceV2.Items) != 1 || aliceV2.Items[0].ID != id ||
 		aliceV2.Items[0].SendRequestKey == nil || *aliceV2.Items[0].SendRequestKey != "press-1" {
 		t.Fatalf("the author's v2 read before POST answers: %#v, want one correlated message", aliceV2)
 	}
-	bobV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
+	bobV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
 	if len(bobV2.Items) != 1 || bobV2.Items[0].ID != id || bobV2.Items[0].SendRequestKey != nil {
 		t.Fatalf("another person's v2 read: %#v, want message %s without a key", bobV2, id)
 	}
@@ -158,7 +159,7 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 		t.Fatalf("the second send reused the first message's id %s", id)
 	}
 	want := map[string]string{id: "press-1", id2: "press-2"}
-	alice = apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "alice"))
+	alice = apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "alice"))
 	if len(alice) != len(want) {
 		t.Fatalf("the author's read after both sends: %#v, want two messages", alice)
 	}
@@ -383,7 +384,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/agents/s1/messages", bytes.NewReader(data))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/agents/s1/messages", bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, "abort-1")
@@ -406,7 +407,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 		t.Fatalf("the cut-off send's attempts = %#v, want one attempt settled sent", attempts)
 	}
 
-	retry := apitest.PostAgentMessageKeyed(t, handler, "s1", input, "alice", "abort-1")
+	retry := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", input, "alice", "abort-1")
 	if retry.Code != http.StatusCreated || !apitest.Replayed(retry) {
 		t.Fatalf("the page's retry: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}

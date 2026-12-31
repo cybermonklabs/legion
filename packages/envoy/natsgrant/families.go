@@ -25,6 +25,7 @@ const (
 	writerFanout        = "kind:" + KindFanout
 	writerRoleStorage   = "kind:" + KindRoleStorage
 	writerRoleMove      = "kind:role-move"
+	writerSessionMove   = "kind:" + KindSessionMove
 	writerStoreOperator = "OperatorHeldIn"
 )
 
@@ -140,7 +141,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleGroupsBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.RoleGroupsBucket+"_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+native.TransfersBucket+".>", "kind:"+KindSessionMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
 	}
@@ -200,6 +201,7 @@ const (
 	FamilyGrantEdge
 	FamilyGrantRoleStorage
 	FamilyGrantCatchupStore
+	FamilyGrantSessionMove
 )
 
 // The listener beside Dispatch, which signs in with Dispatch's grant, serves no session.
@@ -224,6 +226,8 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 		name = writerRoleStorage
 	case FamilyGrantCatchupStore:
 		name = writerCatchupStore
+	case FamilyGrantSessionMove:
+		name = writerSessionMove
 	}
 	if name == "" {
 		return p
@@ -250,19 +254,18 @@ func subscribes(p Permissions, subject string) bool {
 }
 
 // Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
-// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, RoleStorage and
-// CatchupStore, so that a family's writer keeps its name when its kind gets a grant. It lacks the
-// protected-consumer denies (ProtectedConsumers.Deny), which come from a deployment's own lists. Each
-// phase of Operator is an entry of its own, and so are each consumer of DaemonGenerationGrant and each
-// grant that a builder makes of another builder's grant, such as HeldAPI(Measure).
+// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, RoleStorage,
+// CatchupStore and SessionMove, so that a family's writer keeps its name when its kind gets a grant. It
+// lacks the protected-consumer denies (ProtectedConsumers.Deny), which come from a deployment's own
+// lists. Each phase of Operator is an entry of its own, and so is each grant that a builder makes of
+// another builder's grant, such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
 }
 
 func Builders() []Builder {
-	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"},
-		"system:serviceaccount:fixture:daemon", strings.Repeat("0", consumernames.FreshSuffixLength))
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"}, "system:serviceaccount:fixture:daemon")
 	if err != nil {
 		panic("natsgrant: Builders' own input is refused: " + err.Error())
 	}
@@ -273,15 +276,14 @@ func Builders() []Builder {
 			name += "(" + built + ")"
 		} else if name == "Operator" {
 			name += "(" + arguments
-		} else if name == "DaemonGenerationGrant" {
-			consumer, _, _ := strings.Cut(arguments[strings.LastIndex(arguments, " ")+1:], "/")
-			name += "(" + consumer + ")"
 		} else if name == "BrokerWake" {
 			name = writerBrokerWake
 		} else if name == "RoleStorage" {
 			name = writerRoleStorage
 		} else if name == "CatchupStore" {
 			name = writerCatchupStore
+		} else if name == "SessionMove" {
+			name = writerSessionMove
 		}
 		family := FamilyGrantNone
 		switch {
@@ -295,6 +297,8 @@ func Builders() []Builder {
 			family = FamilyGrantRoleStorage
 		case name == writerCatchupStore:
 			family = FamilyGrantCatchupStore
+		case name == writerSessionMove:
+			family = FamilyGrantSessionMove
 		case slices.Contains(sessionListenerBuilders(), name):
 			family = FamilyGrantListener
 		}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -23,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -534,7 +538,11 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		intake.firstRetry, intake.lastRetry = r.firstRetry, r.lastRetry
 	}
 	if r.stopBudget != 0 {
-		intake.durable.SetStopBudget(r.stopBudget)
+		durable, tagged := any(intake.durable).(interface{ SetStopBudget(time.Duration) })
+		if !tagged {
+			r.t.Fatal("this test sets the intake's stop budget: run it with -tags testhooks")
+		}
+		durable.SetStopBudget(r.stopBudget)
 	}
 	if set != nil {
 		set(intake)
@@ -1157,7 +1165,6 @@ func (r *intakeRig) awaitWholeReads(want int) {
 // test names another store for (publishIn). rigRun is the rig's own run (intakeRig.run), the
 // daemon.stateRun every state daemonState builds serves.
 const (
-	rigStateID   = "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"
 	otherStateID = "c2a94f17-5e3b-4d08-9b6a-7e1f0d8c5b32"
 	rigRun       = "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
 )
@@ -2720,14 +2727,6 @@ func currentDifference(events, reads map[string]string) []string {
 	return differing
 }
 
-// orNone is *value's text, or "none" for nil.
-func orNone[T any](value *T) string {
-	if value == nil {
-		return "none"
-	}
-	return fmt.Sprint(*value)
-}
-
 // TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites: the rows the daemon's state events write
 // are the rows a whole read of the same states writes. The daemon's own golden of its state lane
 // (readStateEventsGolden) is applied twice over. Project LEGION, the golden's own, takes each
@@ -3222,10 +3221,12 @@ func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 // the bytes the message carried, and Postgres's jsonb refuses it as no JSON (SQLSTATE 22P02, class
 // 22, a data exception). The refusal is logged with the project, the sequences and the SQLSTATE,
 // the message is finished, and one whole read of the project (ReadReasonRefused) puts its rows at
-// the daemon's state. INFRA's next message is applied after it, and LINUX's message, published
-// behind the refused one, is applied meanwhile.
+// the daemon's state, so the message's acknowledgement writes an ack line. INFRA's next message is
+// applied after it, and LINUX's message, published behind the refused one, is applied meanwhile.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	rig := newIntakeRig(t)
 	infra := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	linux := newFakeDaemon(t, daemonState("LINUX", 20, planning("LINUX")))
@@ -3241,10 +3242,12 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 		"waitingOn":{"kind":"ask","detail":"which name"}}`))
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "awaiting_person"),
 		moved("waitingOn", json.RawMessage(`{"kind":"ask","detail":"\ud800"}`))))
+	refused := rig.lastStreamSeq()
 	rig.publish("LINUX", change(21, "LINUX-1", moved("phase", "implementing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	rig.settled()
 
+	awaitStateAckLines(t, lines, refused, []string{"legion ack 1"})
 	refusal := rig.awaitLogRecords(refusedLine, 1)
 	var sqlstate string
 	if len(refusal) == 1 {
