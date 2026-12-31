@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -479,7 +480,7 @@ func (w *releaseWorld) removeTask(c *releaseCase) {
 	selected, err := w.tasks.PutTaskPlan(t.Context(), c.issue, workflow.PlanID(c.issue, 1), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "owner", Group: "owner", Tasks: []dispatch.WorkflowTask{},
 		PlanDocument:  &dispatch.PlanDocument{ArtifactID: c.document, Version: edited.Version.Number},
-		Cancellations: []dispatch.PlanTaskCancellation{{Task: "implementer", Reason: "Project release proof: the plan drops the task."}},
+		Cancellations: []report.PlanTaskCancellation{{Task: "implementer", Reason: "Project release proof: the plan drops the task."}},
 	})
 	if err != nil {
 		t.Fatalf("case %s: remove the task from the plan: %+v, error %v", c.name, selected, err)
