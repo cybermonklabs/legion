@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Dispatch can keep a repository that belongs to everybody in the event store's public views while a private project's issue names it. Set `DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES` to `owner/name` entries with commas between them. The worker leaves these names out of the list that it stores of each private project, and a public project's list keeps them. Empty, which is the default, changes nothing. An entry without exactly one slash refuses startup.
+  Dispatch can keep a repository that belongs to everybody in the event store's public views while a private project's issue names it. Set `DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES` to `owner/name` entries with commas between them. The worker leaves these names out of the list that it stores of each private project, and a public project's list keeps them. Empty, which is the default, changes nothing. An entry that is not the name of a GitHub repository refuses startup.
 time: 2026-12-31T08:15:00Z
 custom:
   Issue: INFRA-8862

@@ -23,8 +23,7 @@ const RetryInterval = 5 * time.Minute
 // Config is ClickHouse as Dispatch's server reaches it (DISPATCH_CLICKHOUSE_*): for the schema, and
 // for the reads of the numbers it shows. A Config with no URL is a deployment without ClickHouse.
 // Schema is the login that writes the store: the migrations and the list of projects. ProjectsOnly
-// says that the worker keeps that list and applies no migration: Run does not read it, and a caller
-// with this flag does not call Run.
+// says that the worker keeps that list and applies no migration, so Run sends the store nothing.
 type Config struct {
 	// URL is the base URL of ClickHouse's HTTP interface.
 	URL          string
@@ -59,7 +58,7 @@ const (
 // snapshot in events.project_visibility. Repositories are the project's GitHub repositories as
 // Dispatch counts them, its default repository and each repository one of its issues names,
 // `owner/name` in lower case, by which the store keeps a private project's GitHub and CI rows from
-// legion_reader.
+// legion_reader. A private project's list leaves out the repositories that the deployment names public.
 type Visibility struct {
 	Project, Visibility string
 	EventID             uint64
@@ -68,12 +67,16 @@ type Visibility struct {
 
 // Run applies the migrations through lock until a run applies every one (Migrate): a run that fails
 // pauses retry on clk and runs again. It reports whether the store is at its newest migration,
-// which is false only where ctx ended first.
+// which is false only where ctx ended first, or where cfg applies no migration (ProjectsOnly): then
+// Run answers at once and sends the store nothing.
 // Dispatch's server starts it in the background, a step-off server once its Postgres migrations
 // have run and a step-on server once its readiness gate has opened, so a ClickHouse that is down,
 // slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
 // line, FailedLine, and everything else serves.
 func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time.Duration) bool {
+	if cfg.ProjectsOnly {
+		return false
+	}
 	client := NewClient(cfg.URL, cfg.Schema)
 	for {
 		applied, err := Migrate(ctx, client, lock)
@@ -92,7 +95,7 @@ func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time
 }
 
 // ErrNoSnapshot is Update's answer where open is false and the store holds no snapshot row.
-var ErrNoSnapshot = errors.New("the event store holds no snapshot row, and its migrations have not all applied")
+var ErrNoSnapshot = errors.New("the event store holds no snapshot row")
 
 // Snapshot keeps the snapshot rows of events.project_visibility at what Dispatch's database holds.
 type Snapshot struct{ client *Client }

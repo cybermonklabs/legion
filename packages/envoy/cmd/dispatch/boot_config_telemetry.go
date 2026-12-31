@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -30,12 +31,11 @@ func clickHousePublicRepositories(env settingValues) ([]string, error) {
 	}
 	var repositories []string
 	for entry := range strings.SplitSeq(raw, ",") {
-		repository := strings.ToLower(strings.TrimSpace(entry))
-		owner, name, _ := strings.Cut(repository, "/")
-		if owner == "" || name == "" || strings.Contains(name, "/") {
-			return nil, fmt.Errorf("DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES: entry %q: must be owner/name, such as acme/widgets", entry)
+		owner, name, err := reponame.ParseGitHubRepo(strings.TrimSpace(entry))
+		if err != nil {
+			return nil, fmt.Errorf("DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES: %w", err)
 		}
-		if !slices.Contains(repositories, repository) {
+		if repository := owner + "/" + name; !slices.Contains(repositories, repository) {
 			repositories = append(repositories, repository)
 		}
 	}

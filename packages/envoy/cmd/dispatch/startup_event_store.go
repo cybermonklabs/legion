@@ -87,9 +87,6 @@ func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.St
 		timeout: eventStoreProjectsPassTimeout, current: time.Now(),
 	}
 	keepProjects(ctx, refresh, wake, func(ctx context.Context) bool {
-		if cfg.ProjectsOnly {
-			return false
-		}
 		return telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), telemetry.RetryInterval)
 	})
 }
@@ -142,15 +139,16 @@ func (r *projectsRefresh) pass(ctx context.Context) (int, error) {
 	passCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	migrated := r.migrated.Load()
+	waits := !migrated && !r.projectsOnly
 	stored, err := r.store.Update(passCtx, r.read, migrated)
 	if ctx.Err() != nil {
 		return stored, err
 	}
-	if !r.projectsOnly {
+	if waits {
 		if errors.Is(err, telemetry.ErrNoSnapshot) {
 			err = nil
 		}
-		if !migrated && !r.answered && telemetry.IsUnmigrated(err) {
+		if !r.answered && telemetry.IsUnmigrated(err) {
 			r.current = time.Now()
 			return stored, err
 		}
@@ -173,7 +171,7 @@ func (r *projectsRefresh) pass(ctx context.Context) (int, error) {
 	}
 	r.current, r.failed, r.late, r.answered = time.Now(), nil, false, true
 	switch {
-	case (migrated || r.projectsOnly) && !r.booted:
+	case !waits && !r.booted:
 		slog.Info(eventStoreProjectsBootLine, "stored", stored)
 		r.booted = true
 	case stored > 0:

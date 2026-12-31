@@ -91,12 +91,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if boot := resolveWith(t, login); len(boot.ClickHousePublicRepositories) != 0 {
 				t.Errorf("no DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES: the public repositories are %q, want none", boot.ClickHousePublicRepositories)
 			}
-			boot := resolveWith(t, withOverrides(login, map[string]string{"DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES": " Acme/Shared, acme/.github,acme/shared "}))
+			boot := resolveWith(t, withOverrides(login, map[string]string{"DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES": " Acme/Shared.git, acme/.github,acme/shared "}))
 			if want := []string{"acme/shared", "acme/.github"}; !slices.Equal(boot.ClickHousePublicRepositories, want) {
 				t.Errorf("DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES: the public repositories are %q, want %q", boot.ClickHousePublicRepositories, want)
 			}
 		}
-		for _, value := range []string{"shared", "acme/", "/shared", "acme/shared/more", "acme/shared,", "acme/shared,,acme/other"} {
+		for _, value := range []string{"shared", "acme/", "/shared", "acme/shared/more", "acme/shared,", "acme/shared,,acme/other", "acme/shared repo", "acme/shared#12"} {
 			refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES": value}), "DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES")
 		}
 	},
