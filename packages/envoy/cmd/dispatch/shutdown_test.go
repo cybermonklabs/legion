@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -47,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -529,7 +531,7 @@ func (p *stallingPublisher) Request(string, contracts.Envelope, envoybustest.Req
 	return p.PublishAsync(contracts.Envelope{})
 }
 
-func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
@@ -1442,6 +1444,7 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
+	host         string
 	port         int
 	database     string
 	databaseURL  string
@@ -1482,6 +1485,18 @@ func (r withOutput[T]) String() string { return fmt.Sprintf("%+v\n%s", r.read, r
 type lazyText func() string
 
 func (text lazyText) String() string { return text() }
+
+func untilWithin[T any](t *testing.T, within, poll time.Duration, what string, read func() (T, bool)) {
+	t.Helper()
+	began := time.Now()
+	testwait.UntilPolling(t, poll, what, func() (T, bool) {
+		value, reached := read()
+		if took := time.Since(began); took > within {
+			t.Fatalf("waited %v for %s, want at most %v; the last read, which reached it %t: %v", took, what, within, reached, value)
+		}
+		return value, reached
+	})
+}
 
 type answerError struct{ error }
 
@@ -1643,7 +1658,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
-		if process != nil {
+		if process != nil && !options.EarlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
 	})
@@ -1651,6 +1666,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		releaseConnections()
 		releaseSlot()
 	})
+	process.host = environment["DISPATCH_LISTEN_HOST"]
 	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	return process
 }
@@ -1775,13 +1791,13 @@ func TestAStartFailsOnceWhenItsUnmarkedProcessWroteASlogLine(t *testing.T) {
 }
 
 func (p *dispatchProcess) url(path string) string {
-	return "http://127.0.0.1:" + strconv.Itoa(p.port) + path
+	return "http://" + p.address() + path
 }
 
 const listeningMessage = "dispatch: listening"
 
 func (p *dispatchProcess) address() string {
-	return "127.0.0.1:" + strconv.Itoa(p.port)
+	return net.JoinHostPort(cmp.Or(p.host, "127.0.0.1"), strconv.Itoa(p.port))
 }
 
 func (p *dispatchProcess) listening() bool {
@@ -2068,16 +2084,7 @@ type streamEnd struct {
 
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := socketDialer(t).Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
-		"X-Dispatch-User": {dispatchTestLogin},
-	})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the live socket: %v (%s)", err, status)
-	}
+	conn := p.dialLive(t)
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "events", "view": map[string]string{"kind": "events"}}); err != nil {
 		t.Fatalf("subscribe the live socket to the event feed: %v", err)
@@ -2195,6 +2202,32 @@ func replaceText(t *testing.T, editor *docstest.Peer, old, replacement string) {
 		changeErr = pmdoc.Update(txn, fragment, tree)
 	}); err != nil || changeErr != nil {
 		t.Fatalf("the editor's edit: %v %v", err, changeErr)
+	}
+}
+
+func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
+	t.Helper()
+	for drained := false; !drained; {
+		select {
+		case <-editor.Answers:
+		default:
+			drained = true
+		}
+	}
+	if err := editor.AskForDocument(); err != nil {
+		return "", fmt.Errorf("ask the room for its document: %w", err)
+	}
+	select {
+	case answer := <-editor.Answers:
+		doc, err := docspeer.AnswerDoc(answer)
+		if err != nil {
+			return "", fmt.Errorf("apply the room's document: %w", err)
+		}
+		return renderDocument(doc), nil
+	case <-editor.Ended:
+		return "", fmt.Errorf("the connection closed (code %d) before the room sent its document", editor.CloseCode())
+	case <-testwait.Context(t).Done():
+		return "", fmt.Errorf("the room sent no document before the test binary's deadline")
 	}
 }
 

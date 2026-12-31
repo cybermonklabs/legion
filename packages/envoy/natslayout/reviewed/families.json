@@ -464,7 +464,7 @@
     "writers": ["session-move", "held-operator"],
     "except": [],
     "class": "never-joins",
-    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["STORE"] },
+    "writer_accounts": { "first-hold": ["MOVETOOL", "JETSTREAM"], "containment": ["MOVETOOL", "STORE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {

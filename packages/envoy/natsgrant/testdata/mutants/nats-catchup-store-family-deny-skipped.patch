@@ -4,12 +4,12 @@
 # must fail: TestEarlyFamilyServer
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -210,8 +210,6 @@
+@@ -224,8 +224,6 @@
  		name = "Edge"
  	case FamilyGrantRoleStorage:
  		name = writerRoleStorage
 -	case FamilyGrantCatchupStore:
 -		name = writerCatchupStore
+ 	case FamilyGrantSessionMove:
+ 		name = writerSessionMove
  	}
- 	if name == "" {
- 		return p
