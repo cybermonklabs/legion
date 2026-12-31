@@ -26,8 +26,6 @@ import {
   dashboardOrigin,
   e2eAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
-  publishAgentStreamImagePiece,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
@@ -56,6 +54,7 @@ import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
+import { answerAgentStream } from "./stack-bus";
 import {
   type Browser,
   type BrowserContext,
@@ -113,6 +112,13 @@ test.beforeAll(() => {
 
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
+});
+
+let stopAgentStream: (() => Promise<void>) | undefined;
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 const machine = "two-builds-host";
@@ -300,10 +306,17 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
-  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
-  await publishAgentStreamFrame(
-    session.session_id,
-    {
+  stopAgentStream = await answerAgentStream(session.session_id, {
+    history: {
+      "picture-1": {
+        frames: [],
+        image: { data: PNG_RED },
+        kind: "history",
+        session_id: session.session_id,
+        v: 1,
+      },
+    },
+    replay: {
       frames: [
         {
           kind: "message",
@@ -355,8 +368,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
       session_id: session.session_id,
       v: 1,
     },
-    "replay"
-  );
+  });
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
   if (hasChunk(dist, "DeliveryPage")) {
