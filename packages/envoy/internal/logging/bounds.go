@@ -74,7 +74,7 @@ func boundJSON(held any) (bounded any) {
 	}
 	bounded = boundDecoded(bounded)
 	if kept, err := json.Marshal(bounded); err != nil || len(kept) > valueBytes {
-		return BoundText(string(encoded))
+		return fmt.Sprintf("%T… (%d bytes)", held, len(encoded))
 	}
 	return bounded
 }

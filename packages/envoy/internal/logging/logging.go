@@ -35,7 +35,8 @@ func New(machineID string, opts ...Option) *Logger {
 
 // NewWithWriter is New for lines that go to w. A line holds at most the first 4 KiB of each text and
 // the first 16 KiB of each list, so that whoever sent them does not choose how long the mask of the
-// line holds the log's lock. A text is masked before it is cut, and what is left out is counted.
+// line holds the log's lock. A text is masked before it is cut, and what is left out is counted. A
+// value whose JSON is over 32 KiB after that leaves its type and the length of its JSON alone.
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	o := options{level: slog.LevelInfo}
 	for _, opt := range opts {

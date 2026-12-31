@@ -1607,6 +1607,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No mask finds a token that a cut left shorter than its form, and a mask reads the whole of a line under the lock of its log.
   So `logging.NewWithWriter` writes at most the first 4 KiB of each text and 16 KiB of each list, whoever sent them, and `logging.MaskText` at most 16 KiB of a line, each masked before it is cut.
   A value of a type keeps its shape, with each text and list inside it bounded so.
+  One that is still over 32 KiB of JSON then leaves its type and length alone, since a cut through its JSON would hide the base64 of a credential from the mask.
   `eventline` bounds each text of a line and of a handed record in the same way before it queues them, because the queue holds 4 MiB, and a text whose length a caller chooses would push the lines of others out of it.
   A text that is cut and is the base64 of a credential keeps its length alone, since no mask finds a form in base64 that has lost its end.
   The listener keeps less of a text of a request, and masks and cuts it with `credentialform.MaskCut`, which reads the first 16 KiB of it and no more: the path, host, method and `User-Agent` of a request, what a registration supplies (`callerText`), a value or a header from GitHub (`githubLogBodyField`), the broker's answer (`excerpt`) and a name (`store.DiagnosticName`).

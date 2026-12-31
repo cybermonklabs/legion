@@ -36,9 +36,16 @@ func TestALineHoldsABoundedMaskedPartOfALongValue(t *testing.T) {
 	for i := range 10_000 {
 		numbered[fmt.Sprintf("key-%05d", i)] = i
 	}
-	numberedJSON, err := json.Marshal(numbered)
-	if err != nil {
-		t.Fatal(err)
+	manyBytes := map[string][]byte{}
+	for i := range 48 {
+		manyBytes[fmt.Sprintf("part-%02d", i)] = []byte(planted + tail[:1000])
+	}
+	typeAndLength := func(value any) string {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%T… (%d bytes)", value, len(encoded))
 	}
 	for name, value := range map[string]struct{ logged, want any }{
 		"a text":                {text, kept},
@@ -49,7 +56,8 @@ func TestALineHoldsABoundedMaskedPartOfALongValue(t *testing.T) {
 		"bytes of a token":      {hidden, encoded},
 		"a type's bytes":        {struct{ Body []byte }{hidden}, map[string]any{"Body": encoded}},
 		"a long private key":    {longKey, credentialform.Mark},
-		"a value of many keys":  {numbered, string(numberedJSON[:textBytes]) + fmt.Sprintf("… (%d bytes)", len(numberedJSON))},
+		"a value of many keys":  {numbered, typeAndLength(numbered)},
+		"many bytes of a token": {manyBytes, typeAndLength(manyBytes)},
 		"an error of JSON":      {jsonError{text}, map[string]any{"text": kept}},
 		"JSON that panics":      {panickingJSON{}, "!PANIC: no JSON"},
 		"a list of one text":    {[]string{text}, []any{kept}},
