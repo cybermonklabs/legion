@@ -69,6 +69,7 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 				check["needs"] = []string{"join"}
 			}
 			if tc.childBridge {
+				tasks[0]["merges"], b["merges"] = false, false
 				child := apitest.CreateAtCutIssue(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key),
 					"Wait for both inputs in a delegated child", map[string]any{"parent": rig.Issue.Key})
 				tasks = append(tasks,
