@@ -17,8 +17,8 @@ Two more messages come behind it, one from a session and one from a person, and 
 
 - **After the note,** the lock holds the message's line.
   The agent has the message and has made the call.
-  After the restart the message shows once, and says that it may be a repeat.
-  The scripted agent makes no call for a message with that line, so the count stays one.
+  After the restart the message shows once, and says that it may be a repeat and what to check first.
+  The scripted agent does as that line says, so the count stays one.
 
 - **Before the note,** the lock holds the note itself.
   The agent has nothing.
