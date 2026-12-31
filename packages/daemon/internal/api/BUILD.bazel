@@ -175,6 +175,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/lockwaittest",

@@ -61,7 +61,7 @@ func (c *HTTPClient) BindReportLaunch(ctx context.Context, issue, run string, la
 	}
 	path := workflowLaunchPath(issue, run, launch) + durableReportLaunchQuery
 	err := c.request(ctx, http.MethodPut, path, write, nil)
-	if NoRoute(err) || NoRouteAtV2(err) {
+	if NoRoute(err) {
 		return fmt.Errorf("Dispatch could not confirm the durable report binding: %v", err)
 	}
 	return err

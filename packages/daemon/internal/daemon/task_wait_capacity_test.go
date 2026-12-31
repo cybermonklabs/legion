@@ -811,7 +811,7 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		return nil
 	}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPatch && request.URL.Path == path && intercepted.CompareAndSwap(false, true) {
+		if request.Method == http.MethodPatch && request.URL.Path == path && !publishesDesignGates(t, request) && intercepted.CompareAndSwap(false, true) {
 			if !afterCheck {
 				if err := changeIssue(request.Context()); err != nil {
 					t.Errorf("write the intervening issue change: %v", err)

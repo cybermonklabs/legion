@@ -372,15 +372,18 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, p
 	return stored, nil
 }
 
-func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error {
+func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []issues.DesignGate, open *bool) error {
 	if gates == nil {
-		gates = []DesignGateDocument{}
+		gates = []issues.DesignGate{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/design-gates", designGatesWrite{
-		Gates: gates,
-		Open:  open,
-		Actor: c.actor(key),
-	}, nil)
+	stated, err := json.Marshal(open)
+	if err != nil {
+		return err
+	}
+	return c.request(ctx, http.MethodPatch, "/api/v2/issues/"+url.PathEscape(key), struct {
+		issues.DesignGatesPatch
+		Actor actor `json:"actor"`
+	}{issues.DesignGatesPatch{DesignGates: &gates, DesignGatesOpen: stated}, c.actor(key)}, nil)
 }
 
 func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {

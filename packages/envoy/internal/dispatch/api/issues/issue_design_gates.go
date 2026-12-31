@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -22,17 +23,10 @@ type issueDesignGates struct {
 	PublishedAt *time.Time             `json:"published_at"`
 }
 
-type issueDesignGateInput struct {
-	// kept for one release: steps-write-admits
-	Step       string `json:"step" enum:"decisions,criteria,spec" required:"true"`
-	ArtifactID string `json:"artifact_id" required:"true"`
-	Holds      *bool  `json:"holds"`
-}
-
 type issueDesignGatesInput struct {
-	Gates *[]issueDesignGateInput `json:"gates" required:"true"`
-	Open  *bool                   `json:"open"`
-	Actor *model.Actor            `json:"actor"`
+	Gates *[]issues.DesignGate `json:"gates" required:"true"`
+	Open  *bool                `json:"open"`
+	Actor *model.Actor         `json:"actor"`
 }
 
 func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +89,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, stored)
 }
 
-func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {
+func DesignGatesOf(published []issues.DesignGate, warn func(string, ...string)) ([]core.IssueDesignGate, error) {
 	gates := make([]core.IssueDesignGate, 0, len(published))
 	for _, entry := range published {
 		gates = append(gates, core.IssueDesignGate(entry))

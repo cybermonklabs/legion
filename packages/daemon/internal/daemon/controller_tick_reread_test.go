@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -331,7 +332,7 @@ func (d *tickDispatch) ApprovedVersionBefore(context.Context, string, int) (int,
 	return 0, nil, nil
 }
 func (d *tickDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
-func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
+func (d *tickDispatch) PutDesignGates(context.Context, string, []issues.DesignGate, *bool) error {
 	return nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -193,7 +194,7 @@ func (d *postingDispatch) ApprovedVersionBefore(context.Context, string, int) (i
 func (d *postingDispatch) PutGatedSteps(context.Context, string, []string) error {
 	return nil
 }
-func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
+func (d *postingDispatch) PutDesignGates(context.Context, string, []issues.DesignGate, *bool) error {
 	return nil
 }
 
@@ -267,7 +268,7 @@ func (d *laneBoard) ApprovedVersionBefore(context.Context, string, int) (int, []
 	return 0, nil, nil
 }
 func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error { return nil }
-func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
+func (d *laneBoard) PutDesignGates(context.Context, string, []issues.DesignGate, *bool) error {
 	return nil
 }
 
