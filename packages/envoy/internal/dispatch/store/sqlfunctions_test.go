@@ -193,7 +193,7 @@ func definitionClass(definition string, list map[string]Class, nested *sync.Map)
 				class = Read
 				err := walk()
 				read, class = nestedClass{class, err}, outer
-				nested.Store(sql, read)
+				nested.Store(sql, nestedClass{})
 			}
 			text := read.(nestedClass)
 			class = max(class, text.class)
