@@ -1,8 +1,8 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The live test drives the guard on the memory of the machine that runs it (live_test.go), so it
-# runs on demand alone: memoryguard_test leaves it out, and memoryguard_live runs it.
+# The live test drives the guard on the memory of its own container (live_test.go).
+# memoryguard_test leaves it out.
 # keep
 LIVE_TESTS = ["TestMemoryGuardLiveSandbox"]
 
@@ -10,7 +10,7 @@ LIVE_TESTS = ["TestMemoryGuardLiveSandbox"]
 # keep
 LIVE_SCENARIO_TESTS = [
     "TestMemoryGuardEndsTheGrowerAtTheMarkAndNamesItsProcesses",
-    "TestMemoryGuardStopsThenEndsTheGrowerAtTheSinceStopMark",
+    "TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent",
 ]
 
 go_library(
@@ -94,11 +94,9 @@ go_test_part(
     tags = ["x86_64"],
 )
 
-# On demand: TestMemoryGuardLiveSandbox reads the cgroup v1 memory limit and the AnonPages of the
-# container it runs in, so it needs a gVisor pod with a memory limit and python3, and its scenario's
-# settings in LEGION_MEMORY_GUARD_LIVE_* (live_test.go); no test target can give it those. Run it
-# in such a pod with `bazel run //packages/daemon/internal/memoryguard:memoryguard_live`, or run
-# memoryguard_live_binary there. CI exercises related scenarios on fixture files.
+# On demand: build memoryguard_live_binary and run it with -test.run=^TestMemoryGuardLiveSandbox$
+# in a dedicated gVisor container with a cgroup v1 memory limit, python3,
+# LEGION_MEMORY_GUARD_LIVE=1, and the scenario settings from live_test.go.
 # keep
 go_test_by_hand(
     name = "memoryguard_live",

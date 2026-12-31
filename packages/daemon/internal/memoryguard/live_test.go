@@ -30,6 +30,7 @@ import (
 )
 
 const (
+	liveEnv            = "LEGION_MEMORY_GUARD_LIVE"
 	liveGuardEnv       = "LEGION_MEMORY_GUARD_LIVE_GUARD"
 	liveSettingsEnv    = "LEGION_MEMORY_GUARD_LIVE_SETTINGS"
 	liveRunEnv         = "LEGION_MEMORY_GUARD_LIVE_RUN"
@@ -98,11 +99,14 @@ while True:
     time.sleep(3600)
 `
 
-// TestMemoryGuardLiveSandbox runs on demand alone, by memoryguard_live (BUILD.bazel): it drives the
-// guard on this machine's own memory. memoryguard_test leaves it out.
+// TestMemoryGuardLiveSandbox drives the guard on the memory of its dedicated container.
+// memoryguard_test leaves it out.
 func TestMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(liveHolderEnv) == "1" {
 		holdMemory()
+	}
+	if os.Getenv(liveEnv) != "1" {
+		t.Skip("set " + liveEnv + "=1 to run the live memory guard test in its dedicated container")
 	}
 	out := &liveLog{}
 	r := &liveRun{t: t, out: out}

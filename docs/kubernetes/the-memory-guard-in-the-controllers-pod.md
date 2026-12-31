@@ -22,8 +22,8 @@ A file of 1.5 times the act share of the limit, mapped and read for 60 seconds, 
 With the reading held in the band for a minute and nothing growing, the guard's reads cost 1.5 ms and 1.4 ms of CPU a reading.
 With no guard, the last `AnonPages` reading before the sandbox was stopped `OOMKilled` was 97.02% of the 4 GiB limit and 98.61% of the 8 GiB limit, so the default act share plus one interval of the fastest single rise measured (43 MiB) stays 449 MiB and 1,072 MiB below the point where the pod ends.
 Across the ten waves of 2026-11-17 and 2026-11-18 at `b895ae8a` to `1c9d541d`, that last reading moved by 34.8 MiB at 4 GiB (96.75% to 97.60%) and 15.5 MiB at 8 GiB (98.42% to 98.61%).
-The live test needs a gVisor container with a memory limit.
-Build it with `bazel build //packages/daemon/internal/launcher:launcher_live_binary` and run that binary as the container's PID 1 with `-test.run` naming the test.
+The live test needs a dedicated gVisor container with a memory limit.
+Build it with `bazel build //packages/daemon/internal/launcher:launcher_live_binary` and run that binary as the container's PID 1 with `LEGION_MEMORY_GUARD_LIVE=1` and `-test.run` naming the test.
 `//packages/daemon/internal/launcher:launcher_controller_memoryguard_test` checks the controller’s kill reports and log lines on fixture cgroup files in CI.
 
 **Where it runs.**

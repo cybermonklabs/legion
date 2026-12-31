@@ -32,6 +32,7 @@ import (
 )
 
 const (
+	memoryGuardLiveEnv        = "LEGION_MEMORY_GUARD_LIVE"
 	controllerLiveScenarioEnv = "LEGION_CONTROLLER_LIVE_SCENARIO"
 	controllerLiveEnv         = "LEGION_CONTROLLER_LIVE_TEST"
 	controllerLiveDirEnv      = "LEGION_CONTROLLER_LIVE_DIR"
@@ -44,7 +45,7 @@ const (
 func init() {
 	mainHelpers[controllerLiveEnv] = controllerLiveHelper
 	mainHelpers[issueLiveEnv] = issueLiveHelper
-	guardKeep = append(guardKeep, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv, issueLiveScenarioEnv)
+	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv, issueLiveScenarioEnv)
 }
 
 const (
@@ -272,6 +273,9 @@ print("probe: done", flush=True)
 //
 //nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
+	if os.Getenv(memoryGuardLiveEnv) != "1" {
+		t.Skip("set " + memoryGuardLiveEnv + "=1 to run the controller pod's live guard test as the container's first process")
+	}
 	out := &controllerLiveLog{}
 	judged := false
 	defer func() {
@@ -2182,6 +2186,9 @@ const (
 //
 //nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
+	if os.Getenv(memoryGuardLiveEnv) != "1" {
+		t.Skip("set " + memoryGuardLiveEnv + "=1 to run the issue pod's live guard test as the container's first process")
+	}
 	out := &controllerLiveLog{}
 	judged := false
 	defer func() {

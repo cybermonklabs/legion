@@ -1762,6 +1762,38 @@ func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *
 	step("below the mark", 3400*guardMiB, 0)
 	step("at the mark", guardHigh, 0, ctlEval)
 	step("after a fall that stays at the mark", 3550*guardMiB, 0, ctlEval, ctlKernel)
+	reports, ended := waitingReports(m), guardLines(log, "ended ")
+	if len(reports) != 2 || len(ended) != 2 {
+		t.Fatalf("the controller queued %d reports and wrote %d ended lines, want two of each: %s", len(reports), len(ended), log.String())
+	}
+	for i, want := range []struct {
+		pid     int
+		reading uint64
+		rule    string
+		sizes   string
+	}{
+		{ctlEval, guardHigh, "new", "reread"},
+		{ctlKernel, 3550 * guardMiB, "largest", "reading"},
+	} {
+		report := reports[i]
+		if report.PID != want.pid || report.ReadingBytes != want.reading {
+			t.Errorf("report %d has pid=%d reading=%d, want pid=%d reading=%d", i+1, report.PID, report.ReadingBytes, want.pid, want.reading)
+		}
+		fields, _, hasExecutable := strings.Cut(ended[i], ` executable="`)
+		if !hasExecutable {
+			t.Errorf("the guard's ended line %q is missing the quoted executable field", ended[i])
+		}
+		logFields := strings.Fields(fields)
+		for _, field := range []string{fmt.Sprintf("pid=%d", report.PID), fmt.Sprintf("reading=%d", report.ReadingBytes),
+			"rule=" + want.rule, "sizes=" + want.sizes, "warm_up=none", "first=yes"} {
+			if !slices.Contains(logFields, field) {
+				t.Errorf("the guard's ended line %q is missing %q", ended[i], field)
+			}
+		}
+	}
+	if started, off := guardLines(log, "started "), guardLines(log, "off "); len(started) != 1 || len(off) != 0 {
+		t.Errorf("the controller logged %q and %q, want one started line and no off line", started, off)
+	}
 	step("while the wait lasts with no fall", 3550*guardMiB, 0, ctlEval, ctlKernel)
 	step("once the wait has passed with no fall", 3550*guardMiB, memoryguard.ControllerDefaults().Wait, ctlEval, ctlKernel)
 	if stopped := guardLines(log, "stopped for this rise reason=not fallen "); len(stopped) != 1 {
@@ -1771,6 +1803,26 @@ func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *
 	step("at the mark before the reading has been below it", guardHigh, 0, ctlEval, ctlKernel)
 	step("below the mark", guardLow, 0, ctlEval, ctlKernel)
 	step("at the mark after the reading has been below it", guardHigh, 0, ctlEval, ctlKernel, ctlCommand)
+}
+
+func TestControllerPodMemoryGuardEndsTheLargestWhenTheReadingJumpsAboveTheMark(t *testing.T) {
+	t.Parallel()
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 700 * guardMiB, ctlCommand: 500 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	const reading = 3700 * guardMiB
+	pod.setAnon(reading)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlEval}) {
+		t.Fatalf("the guard killed %v, want [%d]; its log:\n%s", kills, ctlEval, rig.log())
+	}
+	ended := guardLines(log, "ended ")
+	if len(ended) != 1 || !strings.Contains(ended[0], fmt.Sprintf("ended pid=%d ", ctlEval)) ||
+		!strings.Contains(ended[0], fmt.Sprintf(" reading=%d ", reading)) {
+		t.Errorf("the guard wrote %q, want one ended line for pid %d at %d bytes", ended, ctlEval, reading)
+	}
 }
 
 func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {

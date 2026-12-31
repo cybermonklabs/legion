@@ -11,7 +11,11 @@ LIVE_TESTS = [
 ]
 
 # keep
-CONTROLLER_MEMORYGUARD_TESTS = ["TestControllerPodMemoryGuardReportsTheReadingAndFieldsOfEachKill"]
+CONTROLLER_MEMORYGUARD_TESTS = [
+    "TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall",
+    "TestControllerPodMemoryGuardEndsTheLargestWhenTheReadingJumpsAboveTheMark",
+    "TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess",
+]
 
 # keep
 POOL_WSS_TESTS = [
@@ -188,7 +192,6 @@ go_test(
         "main_test.go",
         "memoryguard_agent_test.go",
         "memoryguard_census_test.go",
-        "memoryguard_controller_reports_test.go",
         "memoryguard_linux_test.go",
         "memoryguard_live_test.go",
         "memoryguard_reaping_test.go",
@@ -385,11 +388,10 @@ go_test_part(
     ],
 )
 
-# On demand: each live test must be PID 1 of a gVisor container with a cgroup v1 memory limit and
-# python3, and reads its scenario in LEGION_CONTROLLER_LIVE_SCENARIO or LEGION_ISSUE_LIVE_*
-# (memoryguard_live_test.go); no test target can give it those. Build launcher_live_binary, and in
-# such a container exec it as PID 1 with -test.run naming one of them. The controller's guard
-# also runs on fixture cgroup files in launcher_controller_memoryguard_test.
+# On demand: build launcher_live_binary, set LEGION_MEMORY_GUARD_LIVE=1, and run it
+# as PID 1 in its own gVisor container with a cgroup v1 memory limit and python3.
+# Use -test.run to name the test and set its scenario from memoryguard_live_test.go.
+# launcher_controller_memoryguard_test uses fixture cgroup files in CI.
 # keep
 go_test_by_hand(
     name = "launcher_live",

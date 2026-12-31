@@ -110,15 +110,3 @@ func TestMemoryGuardEndsTheGrowerAtTheMarkAndNamesItsProcesses(t *testing.T) {
 		}
 	}
 }
-
-func TestMemoryGuardStopsThenEndsTheGrowerAtTheSinceStopMark(t *testing.T) {
-	pod := newFakePod(t)
-	grower := stepCommand(300, 100*mib)
-	pod.add(agent(3*gib), grower)
-	h := afterGiveUp(t, pod, protect("tester", 100), nil)
-	h.requireKilled()
-	pod.resize(&grower, 100*mib+oneStep)
-	readAndTick(h, 3500*mib+oneStep)
-	h.requireKilled(grower.pid)
-	requireSinceStopKill(h, 0, grower.pid, 100*mib+oneStep, 3500*mib+oneStep)
-}
