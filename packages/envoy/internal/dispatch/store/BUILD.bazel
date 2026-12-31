@@ -13,7 +13,7 @@ ISOLATED = {
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 4
+_DOWN_FILE_PARTS = 6
 
 # keep
 RANKERS = {
@@ -57,6 +57,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/githubauthority",
@@ -127,6 +128,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/eventidtest",

@@ -144,9 +144,10 @@ A plugin pair from before the change keeps every live delivery, because its card
 
 ### Stored privacy answer
 
-`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry whose one key, `answer`, says `open` while nothing in Dispatch is private and `restricted` otherwise.
-No server of this release reads or writes it.
-A listener that reads it must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
+`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry.
+It holds `answer` (`open` while nothing in Dispatch is private and `restricted` otherwise) and reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which the grants let Dispatch's user alone write.
+No server of this release reads or writes either key.
+A listener that reads `answer` must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
 
 1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../ARCHITECTURE.md#session-access).
    A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
@@ -158,6 +159,39 @@ A listener that reads it must hold Dispatch's messages while the hub refuses tha
 Rely on the answer for a private project only once the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
+
+### Waiting-items store
+
+`envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing ([its invariants](../ARCHITECTURE.md#invariants)).
+No listener of this release uses it, so deploying the store changes no delivery.
+
+At its limit of 4 GiB the store refuses new items and drops none.
+A full store is a delivery incident, since a listener cannot acknowledge the source of an item that the store refused.
+Restore the session-access answers and let the listener drain the store, and never purge or delete it to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
+
+The logins of hosts, sessions and daemons must stand in another account than the store before the first project of the hub turns private.
+In the store's account such a login can fill the store, or store text of its choice under the key of an item that the listener has not stored yet, and the listener then loses that item.
+
+Before you deploy a listener that uses the store, take these steps in this order:
+
+1. Update every hub configuration and the NATS auth service to a build with the waiting-items grants, since the hub refuses step 2 without them.
+   Give each cluster listener a user of its own: a listener that connects as its host's or Dispatch's user gets none of the grants.
+   On a hub without the auth service, copy `natsgrant.Topology()` into the topology user's `permissions` again, and check that no other static user with `permissions` of its own reaches the store.
+   Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
+   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub reloads them without a restart.
+
+2. Make room on three servers, then create the store.
+   `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
+   The `maxFileStoreGb` that a clustered hub derives does not cover them all, so set it, and expect the pods to roll one at a time.
+   To grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last: a changed `diskSizeGb` alone makes Pulumi plan to replace the protected StatefulSet and fail.
+   Run `envoy-infra topology apply` while the topology user stands in the store's account, and again after each error, since it stops at the first stream that the server refuses.
+   Then `envoy-infra topology check` must report no difference.
+
+3. Set the clustered hub's `waitingItemsMetricsImage` to a digest-pinned Envoy image that contains the metadata collector, which also rolls the pods, and install the three waiting-items rules of `packages/envoy/alerts/delivery.rules.yaml` with alert policies and destinations of your own.
+   Check that the metrics are scraped, that `envoy_waiting_items_metadata_present` is `1` on exactly one server, and that this server reports an empty store.
+
+4. Deploy the listener only once the grants, the stream and the alerts are live.
+   Where the hub sets `accountLayout`, first run `envoy-infra step-read` with the hub's `auth.conf` as its `--expected-render`: it must pass.
 
 ### Listener settings
 
@@ -183,6 +217,18 @@ Keep no project private while a listener of the hub runs under a host's user: gi
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | conditional | Required when GitHub webhooks are enabled. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 
+### Rolling out the exact-copy absence proof
+
+Before a session-serving listener uses the exact-copy absence proof, install `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside its existing copy GET.
+For static users, apply a hub render from the updated infrastructure plugin; add the same exact allow to an explicit `permissions` user whose configuration copies an edge grant.
+For callout users, deploy the updated auth service to every answering replica and reconnect the listeners afterward so their issued grants include it.
+A reload does not rewrite issued claims; a reconnecting client receives the grant its answering auth replica issues.
+At `first-hold`, `CLIENTS` reaches the copy stream through the whole JetStream API import from `JETSTREAM`; at `containment`, the exact INFO and GET are already imported from `STORE`.
+No new bridge, advisory, body-read or write permission is required.
+Check the INFO response through the listener's real credential and account, including its copy-stream name, epoch and detailed deletion metadata.
+Then observe one retained copy delivered, one genuinely expired reference settled, and an unknown or denied proof left pending with its stored copy intact.
+Grant arrays and local rendered fixtures do not establish that these rights reached a deployed connection.
+
 ### Recreating `ENVOY_CI_COPIES`
 
 A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, the stream's creation time. After the stream is deleted and created again, a server that still holds the deleted stream and counts itself its leader can answer the webhook listener's epoch read with the old epoch, and a receipt can then name the old epoch with the new stream's sequence ([envoy.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/envoy.md) describes the check and its limit). Dispatch still applies the copy when it reads it from the new stream. If the copy is lost first, the receipt's debt stays open, since Dispatch repairs a receipt only of the epoch its copy reader holds. While a head has an open debt, its window evidence is not current, so the merge window reads that head's checks as unread and does not merge it; it does not fall back to GitHub reads. The head stays unmerged until a new push or until you clear the debt.
@@ -194,30 +240,80 @@ To recreate the stream without this race:
 3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
 4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
 
-A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read answered the epoch of a stream that a newer one had replaced before the read was sent. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, wait until the `ENVOY_CI_COPIES.dispatch-ci` consumer has no pending messages, then list the open debts that name an earlier epoch than the one Dispatch's copy reader holds:
+A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read sent more than 200 ms after a newer stream was created answered the epoch of the stream that the newer one replaced. It sees such an answer only when a read also answers the newer epoch. The line names the smaller of the two epochs `stale_epoch`, and a replacement's `created` can be earlier than that of the stream it replaced, so take stream identities from the servers, as below. After a recreation that skipped the steps above, or after that line, clear the open debts of each retired stream with these steps. They keep the copies on: [ci-lane.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/server/ci-lane.md#a-planned-shutdown-of-the-copies) says what turning them off needs. Do not delete or create `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS` from step 1 until step 7 ends.
 
-```sql
-select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
-       u.stream_epoch, u.raw_seq, u.received_at
-from ci_receipt_uncovered u
-where u.raw_stream = 'ENVOY_CI_COPIES'
-  and u.stream_epoch <> (select stream_epoch from ci_event_positions
-                         where durable = 'dispatch-ci-copies' and worker = 0);
-```
+1. From the system account, send `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}`, as in the recreation steps above. Step 1 passes when every server of the cluster has replied, at least one server lists `ENVOY_CI_COPIES` and all that list it show the same `created`, and at least one server lists `ENVOY_CI_RECEIPTS` and all that list it show the same `created`. These are the live streams. Until step 1 passes, wait and read again: a server that does not reply can come back still holding a retired stream. A receipt names a retired epoch only when a server that still holds the retired stream answers the listener's epoch read after the copy is stored (`internal/webhook/ci_copy.go`). So once no server holds it, only a request that read the epoch before this step can still publish such a receipt.
+2. List the epochs of the open copy debts. An epoch is a stream's `created` in Unix microseconds.
 
-No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first, then clear the debts:
+   ```sql
+   select stream_epoch, count(*) as debts, min(received_at) as first_received
+   from ci_receipt_uncovered
+   where raw_stream = 'ENVOY_CI_COPIES'
+   group by stream_epoch
+   order by stream_epoch;
+   ```
 
-```sql
-update ci_receipt_debts d set answered_through = d.raw_seq
-from ci_receipt_uncovered u
-where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
-    = (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
-  and u.raw_stream = 'ENVOY_CI_COPIES'
-  and u.stream_epoch <> (select stream_epoch from ci_event_positions
-                         where durable = 'dispatch-ci-copies' and worker = 0);
-```
+   Each epoch other than that of the live `ENVOY_CI_COPIES` is retired: after step 1, no server holds its stream, so its copies are gone. Do not pick retired epochs by their order. Clear one retired epoch at a time with steps 3 to 7, each time in a new `psql` session. Stop when this list holds no retired epoch, or when, for each retired epoch that it still holds, step 5 lists no debt except those that you keep open in step 6. Step 5 leaves out a debt whose delivery Dispatch holds or will try again, until Dispatch applies that delivery, which settles the debt, or marks it poison, after which step 5 lists it. So when only such debts are left, check again later with steps 1 to 5. Dispatch tries such a delivery again, waiting at most an hour between tries, once its release handles that kind, and marks it poison after 24 tries that end in a retry (`internal/dispatch/cievents/handlers.go`).
+3. Start step 3 at least one minute after step 1 passes. A webhook request reads the epoch and publishes its receipt within one 15-second deadline (`githubHandleDeadline` in `internal/webhook/github.go`), so after that minute every receipt that names a retired epoch is stored, and the sequence that you read next includes it. Read `state.last_seq` from the stream info of `ENVOY_CI_RECEIPTS`, and then from that of `ENVOY_CI_COPIES`, in that order. A listener stores a copy before its receipt. Wait until the consumer `dispatch-ci` of `ENVOY_CI_COPIES` shows an `ack_floor.stream_seq` at or past the copy sequence. Dispatch keeps a copy that it holds in progress and hands back a copy that it must try again, so neither is acknowledged yet (`internal/dispatch/delivery/ci_event_intake.go`).
+4. Start a new `psql` session for this epoch. Until step 7's update commits, if a statement fails, start again at step 4 in a new session. Set the retired epoch from step 2, the two live `created` values from step 1, and the two sequences from step 3, then make the fence. The fence prints the retired epoch only while Dispatch's copy reader reads the live `ENVOY_CI_COPIES`, its receipt reader reads the live `ENVOY_CI_RECEIPTS`, both have passed the sequences of step 3, and the retired epoch is not the live one. It drops the digits of `created` past the microsecond, as the epoch does. Continue only when it prints the retired epoch. While it prints no row, wait, and run its last line again. To see which condition fails, compare the values you set with `select durable, stream_epoch, last_applied_seq from ci_event_positions where worker = 0 and durable in ('dispatch-ci-copies', 'dispatch-ci-receipts');`.
 
-When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` is null, both statements match no row: check that row first. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+   ```sql
+   \set retired_epoch 1798495804517302
+   \set copies_created '2026-12-29T05:33:19.123456789Z'
+   \set receipts_created '2026-12-20T09:14:52.004211Z'
+   \set receipts_last 81
+   \set copies_last 640
+   create temp view receipt_clear_fence as
+   with expected as (
+     select :'retired_epoch'::bigint as retired_epoch,
+            extract(epoch from regexp_replace(:'copies_created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as live_epoch,
+            extract(epoch from regexp_replace(:'receipts_created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as receipt_epoch
+   )
+   select e.retired_epoch
+   from expected e
+   join ci_event_positions c on c.durable = 'dispatch-ci-copies' and c.worker = 0 and c.stream_epoch = e.live_epoch
+   join ci_event_positions r on r.durable = 'dispatch-ci-receipts' and r.worker = 0 and r.stream_epoch = e.receipt_epoch
+   where e.retired_epoch <> e.live_epoch
+     and c.last_applied_seq >= :'copies_last'::bigint
+     and r.last_applied_seq >= :'receipts_last'::bigint;
+   select retired_epoch from receipt_clear_fence;
+   ```
+
+5. In the same session, keep the open debts of the retired epoch in the table `listed`, and list them. The list leaves out a debt whose delivery Dispatch has set aside to try again (`ci_event_parked` with the reason `no_handler` or `lock_conflict`), as its own repair does, and a debt whose delivery Dispatch holds (`ci_event_held`): that copy can still apply.
+
+   ```sql
+   create temp table listed as
+   select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
+          u.stream_epoch, u.raw_seq, u.received_at
+   from ci_receipt_uncovered u
+   join receipt_clear_fence f on f.retired_epoch = u.stream_epoch
+   where u.raw_stream = 'ENVOY_CI_COPIES'
+     and not exists (select 1 from ci_event_held h where h.delivery_id = u.delivery_guid and h.effect = 'ci_' || u.kind)
+     and not exists (select 1 from ci_event_parked k where k.delivery = u.delivery_guid and k.kind = u.kind
+                       and k.reason in ('no_handler', 'lock_conflict'));
+   select * from listed order by received_at;
+   ```
+
+6. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not apply the delivery, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first. To keep a debt open, delete its row from `listed`. If `listed` is then empty, end this pass here. The clear does not touch a debt of the live stream: Dispatch settles such a debt from an applied copy of the same delivery when it has one, and otherwise repairs it as usual.
+7. Do step 1 again. If it does not pass with the same two live `created` values, start again at step 1 in a new session. Otherwise clear the debts that are still in `listed`. The update clears the listed debts that are still open and not held or set aside, only while the fence still prints the retired epoch, and prints each debt that it cleared. If you do not see its result, for example because the connection dropped, start again at step 4 in a new session: step 5 does not list a debt that the update cleared.
+
+   ```sql
+   update ci_receipt_debts d set answered_through = d.raw_seq
+   from listed l
+   join receipt_clear_fence f on f.retired_epoch = l.stream_epoch
+   join ci_receipt_uncovered u
+     on (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
+      = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
+   where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+       = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
+     and d.raw_stream = 'ENVOY_CI_COPIES' and d.answered_through < d.raw_seq
+     and not exists (select 1 from ci_event_held h where h.delivery_id = d.delivery_guid and h.effect = 'ci_' || d.kind)
+     and not exists (select 1 from ci_event_parked k where k.delivery = d.delivery_guid and k.kind = d.kind
+                       and k.reason in ('no_handler', 'lock_conflict'))
+   returning d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid, d.stream_epoch, d.raw_seq;
+   ```
+
+The fence, the list and the clear match no row when Dispatch holds no position for `dispatch-ci-copies` or `dispatch-ci-receipts`, or when a position's `stream_epoch` is not the live epoch that you set. The clear changes only debts that step 5 listed, that are still open and that name the retired epoch, never a debt of the live stream. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
 
 ## Recreating a listener's durable
 
@@ -528,7 +624,8 @@ A user name or password in any `NATS_URLS` entry overrides the file credential, 
 - The directory sits on a file system that keeps it across reboots and logouts, not a tmpfs such as `/run`, and not `/run/user/<uid>`, which goes at the user's last logout unless lingering is on; or the writer makes it before Docker starts at boot, since Docker's restart policy (`restart: unless-stopped`) also starts Dispatch at boot.
   `DISPATCH_NATS_TOKEN_DIR` names the directory itself, not a symlink that is repointed later: Docker resolves a symlink once, at start.
 
-- Dispatch reads the file at each connect and reconnects with a later token 10 minutes before the one it holds expires, so the writer replaces the token more than 10 minutes before it expires.
+- Dispatch reads the file at each connect and at each login that it renews.
+  It uses a token for another login only while that has more than 10 minutes left, so the writer replaces the token more than 10 minutes before it expires.
 
 - The image's user `envoy` has no fixed uid, and its uid can change with the image's base, so the token's directory and the file are readable by every user: the file at mode 0644, as Kubernetes projects a token, and the directory, with every directory under it, at mode 0755, since the bind's target takes its permissions.
   A directory above the token's directory is closed to other users of the host, since that directory is what keeps them from the token; the container sees only the directory it binds.

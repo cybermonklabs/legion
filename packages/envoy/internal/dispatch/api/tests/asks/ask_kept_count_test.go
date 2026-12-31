@@ -211,7 +211,7 @@ func (k *keptServers) requireListStored(stored string, asks, lists []string, whe
 		want[stored] += 100
 		for server, handler := range k.handlers {
 			for _, target := range lists {
-				listed := listedCounts(k.t, k.Read(handler, target, login), asks)
+				listed := apitest.ListedCounts(k.t, k.Read(handler, target, login), asks)
 				for _, ask := range asks {
 					counts := listed[ask]
 					if len(counts) == 0 || slices.ContainsFunc(counts, func(count int) bool { return count != want[ask] }) {
@@ -224,34 +224,6 @@ func (k *keptServers) requireListStored(stored string, asks, lists []string, whe
 	if len(differs) > 0 {
 		k.t.Fatalf("%s, with ask %s's stored count set 100 too high:\n\t%s", when, stored, strings.Join(differs, "\n\t"))
 	}
-}
-
-func listedCounts(t *testing.T, body []byte, asks []string) map[string][]int {
-	t.Helper()
-	var decoded any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode %s: %v", body, err)
-	}
-	counts := map[string][]int{}
-	var walk func(any)
-	walk = func(value any) {
-		switch value := value.(type) {
-		case map[string]any:
-			id, _ := value["id"].(string)
-			if count, ok := value[model.ReferencedByCountKey].(float64); ok && slices.Contains(asks, id) {
-				counts[id] = append(counts[id], int(count))
-			}
-			for _, member := range value {
-				walk(member)
-			}
-		case []any:
-			for _, member := range value {
-				walk(member)
-			}
-		}
-	}
-	walk(decoded)
-	return counts
 }
 
 func (k *keptServers) requireStored(ask, when string) {

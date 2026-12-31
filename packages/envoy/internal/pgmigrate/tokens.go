@@ -53,6 +53,20 @@ func (t Token) Name(sql string) (name string, ok bool) {
 	return "", false
 }
 
+// IsWord reports whether t, a token of sql, is one of keywords, in any case. A quoted identifier is
+// none.
+func (t Token) IsWord(sql string, keywords ...string) bool {
+	if t.Kind != TokenWord {
+		return false
+	}
+	for _, keyword := range keywords {
+		if strings.EqualFold(sql[t.Start:t.End], keyword) {
+			return true
+		}
+	}
+	return false
+}
+
 // TokenReader reads a SQL text token by token as PostgreSQL 18's lexer reads it with
 // standard_conforming_strings on, the setting a statement pgx sends is read under: it is
 // scanl.go's transcription of scan.l, the lexer lexSQL reads every text of this package with,
@@ -196,8 +210,7 @@ func (r *TokenReader) FailAt() int { return r.lexer.failAt }
 //   - A rollback that does not roll back to a savepoint: it ends the transaction, and the
 //     statements after it run outside it. Only rollback [work | transaction] to ... passes.
 //
-// Keywords are matched in any case. These are the reasons asof.Bind gives for a statement it
-// would otherwise pass unchanged, in its words.
+// Keywords are matched in any case.
 func LeavesReadOnly(sql string) string {
 	r := Tokens(sql)
 	t := r.Next()
@@ -218,35 +231,31 @@ func LeavesReadOnly(sql string) string {
 
 func (r *TokenReader) leavesReadOnly(sql string, first Token) (string, Token) {
 	switch {
-	case isWord(sql, first, "set"):
+	case first.IsWord(sql, "set"):
 		t := r.Next()
-		for isWord(sql, t, "session") || isWord(sql, t, "local") {
+		for t.IsWord(sql, "session", "local") {
 			t = r.Next()
 		}
-		if isWord(sql, t, "transaction") || isWord(sql, t, "characteristics") {
-			return "it sets the modes of a transaction, and read write can make a read at a cut read-write", t
+		if t.IsWord(sql, "transaction", "characteristics") {
+			return "it sets the modes of a transaction, and read write can make a transaction read-write", t
 		}
 		for _, parameter := range [...]string{"transaction_read_only", "default_transaction_read_only"} {
-			if isWord(sql, t, parameter) || isQuoted(sql, t, parameter) {
-				return "it sets " + parameter + ", and off can make a read at a cut read-write", t
+			if t.IsWord(sql, parameter) || isQuoted(sql, t, parameter) {
+				return "it sets " + parameter + ", and off can make a transaction read-write", t
 			}
 		}
 		return "", t
-	case isWord(sql, first, "rollback"):
+	case first.IsWord(sql, "rollback"):
 		t := r.Next()
-		if isWord(sql, t, "work") || isWord(sql, t, "transaction") {
+		if t.IsWord(sql, "work", "transaction") {
 			t = r.Next()
 		}
-		if !isWord(sql, t, "to") {
-			return "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction of the cut", t
+		if !t.IsWord(sql, "to") {
+			return "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction", t
 		}
 		return "", t
 	}
 	return "", first
-}
-
-func isWord(sql string, t Token, keyword string) bool {
-	return t.Kind == TokenWord && strings.EqualFold(sql[t.Start:t.End], keyword)
 }
 
 func isQuoted(sql string, t Token, name string) bool {
