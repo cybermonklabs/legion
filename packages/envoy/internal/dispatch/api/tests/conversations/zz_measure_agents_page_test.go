@@ -88,6 +88,11 @@ func TestMeasureTheAgentsPage(t *testing.T) {
 						}
 						time.Sleep(20 * time.Millisecond)
 					}
+					var firsts []string
+					for _, each := range took[:min(len(took), 12)] {
+						firsts = append(firsts, each.Round(time.Millisecond).String())
+					}
+					t.Logf("MEASURE %d agents, limit %d, %s: in order after the first: %v", agents, limit, reader.name, firsts)
 					slices.Sort(took)
 					t.Logf("MEASURE %d agents, limit %d, %s: first %s, then %d requests: p50 %s p95 %s max %s", agents, limit, reader.name,
 						first.Round(time.Millisecond), len(took), took[len(took)/2].Round(time.Millisecond), took[len(took)*95/100].Round(time.Millisecond), took[len(took)-1].Round(time.Millisecond))
