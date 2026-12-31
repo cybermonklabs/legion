@@ -100,6 +100,9 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
 			"issue", root.Key, "kind", kind, "detail", detail)
 		return true, nil
 	}
+	if fact.Kind == intake.ListenerWakeRole {
+		return true, nil
+	}
 	e.logOnCommit(ctx, "wake: a message to the root architect whose session ended starts it again",
 		"issue", root.Key, "architect", held.Token, "kind", kind, "detail", detail)
 	return true, e.enqueue(ctx, tx, root.Key, SessionWakeRow(*root, kind, detail))
