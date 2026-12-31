@@ -194,6 +194,26 @@ func Start(t testing.TB, options Options) *Store {
 		if err := emptyStore(ctx, admin, servers); err != nil {
 			t.Fatal(err)
 		}
+		if replicated {
+			if err := telemetry.NewClient(servers[0].URL, Admin).Exec(ctx, "ALTER TABLE events.tree_fact_rows MODIFY SETTING lightweight_mutation_projection_mode = 'drop'"); err != nil {
+				t.Fatalf("plant: %s: %v", servers[0].Name, err)
+			}
+			if err := telemetry.NewClient(servers[0].URL, Admin).Exec(ctx, "INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows) VALUES (now64(3, 'UTC'), 'plant-deleted-header', 1)"); err != nil {
+				t.Fatalf("plant: %s: %v", servers[0].Name, err)
+			}
+			if err := telemetry.NewClient(servers[0].URL, Admin).Exec(ctx, "DELETE FROM events.tree_fact_rows WHERE snapshot_id = 'plant-deleted-header' SETTINGS lightweight_deletes_sync = 2"); err != nil {
+				t.Fatalf("plant: %s: %v", servers[0].Name, err)
+			}
+			if err := telemetry.NewClient(servers[0].URL, Admin).Exec(ctx, "SYSTEM STOP MERGES events.tree_fact_rows"); err != nil {
+				t.Fatalf("plant: %s: %v", servers[0].Name, err)
+			}
+			if err := telemetry.NewClient(servers[1].URL, Admin).Exec(ctx, "SYSTEM STOP MERGES events.tree_fact_rows"); err != nil {
+				t.Fatalf("plant: %s: %v", servers[1].Name, err)
+			}
+			if err := telemetry.NewClient(servers[0].URL, Admin).Exec(ctx, "SELECT throwIf(countIf(_row_exists) != 0 OR count() != 1, 'plant: the deleted header is not there, deleted, on this replica') FROM events.tree_fact_rows WHERE snapshot_id = 'plant-deleted-header' SETTINGS apply_deleted_mask = 0"); err != nil {
+				t.Fatalf("plant: %s: %v", servers[0].Name, err)
+			}
+		}
 	} else if options.prebuilt && options.backup != "" && !replicated {
 		// The server restored this backup when it started; a later case gets the same store
 		// back, not a migration of an empty one.
