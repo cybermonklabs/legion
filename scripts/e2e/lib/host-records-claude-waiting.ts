@@ -14,6 +14,7 @@ import {
 import type { Scenarios } from "./host-records-scenarios";
 import { startBusyTurn } from "./host-records-terminal";
 
+/** A person's message waits for the running turn when the base release is killed. After the upgrade it shows once. */
 export async function waitingAtTheUpgrade(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay, rig } = scenarios;
   const words = tag("waits-at-the-upgrade");
