@@ -194,7 +194,7 @@ func windowRulesetSource(repos []string, topic string, payload map[string]string
 			}
 		}
 	}
-	if len(wakes) == 0 {
+	if len(wakes) >= 0 {
 		return windowSource{}
 	}
 	// Each delivery records the positions of its repositories in one order, so two wake-ups of
