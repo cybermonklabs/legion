@@ -392,11 +392,21 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     }
   }
 
+  const notCleared = new Set<string>()
   const clearShown = async (sessionId: string, { isOwned }: SettleHelp): Promise<void> => {
     for (const held of await whereabouts.entriesWithHooks(sessionId)) {
-      if (await isOwned(held)) continue
-      if ((await whereabouts.whereIsEntry(held)).kind !== "shown") continue
-      forgetHookTakes(held.inbox, held.entry)
+      try {
+        if (await isOwned(held)) continue
+        if ((await whereabouts.whereIsEntry(held)).kind !== "shown") continue
+        forgetHookTakes(held.inbox, held.entry)
+      } catch (error) {
+        ends.throwIfAborted()
+        const reason = messageFor(error)
+        if (!notCleared.has(reason)) {
+          warn(`a message that a hook took is looked up again later — ${reason}`)
+        }
+        notCleared.add(reason)
+      }
     }
   }
 
