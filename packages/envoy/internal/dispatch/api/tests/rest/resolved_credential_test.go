@@ -79,8 +79,8 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
 // broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
-// (withDocumentWriter) or reads the visibility of a session's conversations
-// (conversationVisibility), to the caller the gate admitted (admittedCredential,
+// (withDocumentWriter) or reads who asks for a session's conversations
+// (conversationViewer), to the caller the gate admitted (admittedCredential,
 // brokerCredentialActor, delegatedCaller, admittedCaller):
 // sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
 // carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
@@ -121,14 +121,14 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	}{
 		{"the approve-only state gate, for an approve-only token sending a state the list does not name",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state"}, ApproveStates: []string{"answered"}}), next)
+				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state", ApproveStates: []string{"answered"}}}), next)
 			},
 			func() *http.Request {
 				return decodedState(decided(approveOnly, http.MethodPut, "/api/v2/widgets/w1/state"), "declined")
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
+				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state", ApproveApprovalAsks: true}, Version: core.ApiV2ForTest}), next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")
@@ -236,7 +236,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the delegated write's gate, for a delegation-only token",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return api.ServerGateDelegatedWriteForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
-					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}, Delegation: core.DelegationResolveForTest}), nil, next)
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Delegation: core.DelegationResolveForTest}}), nil, next)
 			},
 			func() *http.Request {
 				return decided(&model.Credential{Delegated: true}, http.MethodPost, "/api/v1/comments/c1/resolve")
@@ -274,7 +274,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the visibility of a session's conversations, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := conversations.ConversationVisibilityForTest(r.Context(), nil); err != nil {
+					if _, err := conversations.ConversationViewerForTest(r.Context(), nil); err != nil {
 						api.ServerWriteHandlerErrorForTest(served, w, r, err)
 						return
 					}

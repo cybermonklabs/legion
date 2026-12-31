@@ -259,6 +259,50 @@ func taskAgentIdentity(key string) string {
 	return key
 }
 
+// taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
+// names a slot of the pod's own.
+func taskSlotName(agent string) string {
+	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
+		sum := sha256.Sum256([]byte(agent))
+		return fmt.Sprintf("task-%x", sum[:12])
+	}
+	return agent
+}
+
+// expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, taken or not,
+// as runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
+// planned task its slot, rather than one replacement for each new task agent.
+func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
+	if w.bootStore == nil {
+		return
+	}
+	planned := map[string]dispatch.WorkflowTask{}
+	if snapshot.Plan != nil {
+		for _, task := range snapshot.Plan.Tasks {
+			planned[task.ID] = task
+		}
+	}
+	agents := map[claim.Agent]claim.Role{}
+	for _, slot := range snapshot.Tasks {
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if definition, ok := planned[slot.ID]; !found && ok {
+			// A task no team took yet: its first attempt runs the plan's definition under the slot's key.
+			attempt, found = dispatch.WorkflowAttempt{TaskKey: slot.Key, Definition: definition}, true
+		}
+		if slot.Cancelled || slot.ClosedAt != nil || !found || attempt.Report != nil ||
+			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+			continue
+		}
+		// A task of the architect runs in the architect's own slot, which every issue pod has.
+		agent := taskAgentKey(snapshot, attempt)
+		if agent == string(claim.RoleArchitect) {
+			continue
+		}
+		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	}
+	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+}
+
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
 	if attempt.Definition.Role == string(claim.RoleArchitect) {
 		return string(claim.RoleArchitect)
@@ -312,10 +356,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		role = claim.RoleArchitect
 	}
 	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
-	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
-		sum := sha256.Sum256([]byte(agent))
-		name = fmt.Sprintf("task-%x", sum[:12])
-	}
+	name = taskSlotName(agent)
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
@@ -353,6 +394,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
 	}
+	newAttempt := !found && queued.ID == ""
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
 		return err
@@ -391,13 +433,21 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if c.UnfinishedLaunch() || found && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-			if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
+			if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
+				if held := (unprovedEnd{}); errors.As(err, &held) {
+					return errors.Join(err, w.noticeUnprovedTaskEnd(ctx, held.launch, err))
+				}
 				return err
 			}
+			w.unprovedEnds.Delete(launch.TaskLaunch)
 			c = m.View().Claim
 			if found && !isOutsideTaskLaunch(launch) && c.Locator == nil && launch.ProcessLocator == nil && launch.Session == "" {
 				launch.ProcessGeneration = 0
 			}
+		}
+		if launch.ProcessGeneration == c.Generation && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+			// The claim runs the start, so an earlier look that had no answer says nothing more.
+			w.unprovedEnds.Delete(launch.TaskLaunch)
 		}
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
 			outside := isOutsideTaskLaunch(launch)
@@ -578,6 +628,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return nil
 			}
 			number = last.Number + 1
+		}
+		// Before the reservation: once launch 1 is saved, a later pass reads the attempt as launched and only
+		// repeats the old failure.
+		if exists && newAttempt {
+			if err := m.TakeNewTaskAttempt(ctx); err != nil {
+				return err
+			}
 		}
 		launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
 			Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: number,
@@ -782,6 +839,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
+	resumeHeldSession := !outside && c.State == supervise.StateQueued && c.Locator == nil &&
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session != "" &&
+		launch.Session == heldSession && c.HoldsSession(heldSession)
+	if resumeHeldSession {
+		binding.Session = heldSession
+	}
 	if heldSession != "" && binding.Session != heldSession {
 		return nil
 	}
@@ -829,12 +892,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
-	if binding.Session != "" || awaitingProcessSession {
+	attachToProcess := binding.Session != "" && !resumeHeldSession
+	if attachToProcess || awaitingProcessSession {
 		byCommand = processByCommand
 	}
 	noDelivery = byCommand
+	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
+	if err != nil {
+		return err
+	}
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
-		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch})
 	if err != nil {
 		return err
 	}
@@ -866,7 +934,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		adopted = ""
 		c = m.View().Claim
 	}
-	if binding.Session != "" {
+	if attachToProcess {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
 				if err := tracker.TrackTaskScope(ctx, *c.Locator, c.Generation); err != nil {
@@ -1196,6 +1264,11 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
+		role := taskRuntimeRole(launch.Definition.Role)
+		if launch.usesRepositoryRole(role) {
+			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, placement.RepositoryID, role)
+			return launch, err
+		}
 		read, err := w.defaultBranches.Named(ctx, repo)
 		if err != nil {
 			return taskLaunchSpec{}, err
@@ -1476,7 +1549,8 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 			strings.EqualFold(live.Repository, repository)
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
-		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&
+		want.Workspace == "issue" && (want.PlaceKey == snapshot.Issue || want.PlaceKey == claim.IssueBranch(snapshot.Issue) ||
+		attempt.TaskKey != "" && want.PlaceKey == attempt.TaskKey) &&
 		(c.WorkingRepository != nil || repository == "")
 }
 
@@ -2119,7 +2193,7 @@ func (w *workflowRuntime) endOutsideTaskScope(ctx context.Context, launch store.
 		if readErr == nil && saved.BindingID == launch.BindingID && saved.ScopeEnd != nil {
 			return nil
 		}
-		return errors.Join(err, readErr)
+		return errors.Join(err, readErr, w.noticeUnprovedTaskEnd(ctx, launch, err))
 	}
 	end := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow()}
 	if observed != nil {
@@ -2212,7 +2286,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	}
 	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-		if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
+		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
 			return err
 		}
 		if m.View().Claim.Locator == nil {
