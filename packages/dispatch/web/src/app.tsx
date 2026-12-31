@@ -1166,7 +1166,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <PageDrawings page={mainRef}>
+                <PageDrawings navigationTrigger={pageMenuButton} page={mainRef}>
                   <ShellRoutes />
                 </PageDrawings>
               </Suspense>

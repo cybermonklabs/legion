@@ -4,9 +4,11 @@ import { nodeRowSelectorOf } from "./tree-focus";
 
 export function PageDrawings({
   children,
+  navigationTrigger,
   page,
 }: {
   children: ReactNode;
+  navigationTrigger?: RefObject<HTMLButtonElement | null>;
   page: RefObject<HTMLElement | null>;
 }): ReactNode {
   const held = useRef<HTMLElement | null>(null);
@@ -16,11 +18,14 @@ export function PageDrawings({
     if (main === null) return;
     const note = (event: FocusEvent): void => {
       const taken = event.target;
-      if (taken instanceof HTMLElement && taken !== main) held.current = taken;
+      // The navigation drawer gives focus back to its own button.
+      if (taken instanceof HTMLElement && taken !== main && taken !== navigationTrigger?.current) {
+        held.current = taken;
+      }
     };
     main.addEventListener("focusin", note);
     return () => main.removeEventListener("focusin", note);
-  }, [page]);
+  }, [navigationTrigger, page]);
   useLayoutEffect(() => {
     if (!drawnBefore.current) {
       drawnBefore.current = true;
