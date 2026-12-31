@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "project": "LINUX",
+  "window": {
+    "from": "2026-10-26T22:55:00Z",
+    "to": "2026-10-26T23:34:00Z"
+  },
+  "seed": {
+    "dump_sha256": "7c2b0b158ebfe01ada4ece3de582360e55bfced69bdb34c775f06ca7d16538a5",
+    "bytes": 45,
+    "compression": "gzip:9",
+    "migration": 20261230183000,
+    "dispatch_commit": "0000000000000000000000000000000000000000",
+    "dispatch_tree": "0000000000000000000000000000000000000000",
+    "postgres_version": "postgres (PostgreSQL) 18.1",
+    "creator_event_prepared": true,
+    "unindexed_documents": 7,
+    "counts": {
+      "projects": 2
+    },
+    "check": {
+      "passed": true,
+      "version_size_mismatches": 0,
+      "anchors_outside_logged_block": 0
+    },
+    "parts": [
+      {
+        "file": "example-seed.dump.part00",
+        "slug": "example-seed-dump-part00",
+        "version": 1,
+        "bytes": 30,
+        "sha256": "467ff37a9d1eecc46c5267190a75a39d0fd0020a17eb653be9cfaa4f17cdf865"
+      },
+      {
+        "file": "example-seed.dump.part01",
+        "slug": "example-seed-dump-part01",
+        "version": 1,
+        "bytes": 15,
+        "sha256": "06d122b55eeac2e8f02ca89ca10d62340d8ba41b5397eafb553701217c6bfe05"
+      }
+    ]
+  }
+}

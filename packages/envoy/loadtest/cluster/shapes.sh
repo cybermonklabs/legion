@@ -191,10 +191,11 @@ shape_requests() {
 }
 
 shape_start_opts() {
-  local reuse=$1 by=${OPT[start-by]-} by_s ready_s
+  local reuse=$1 by=${OPT[start-by]-} by_s ready_s unindexed
   SHAPE_COPY_BUILD_START=$(jq -r '.source.build_started_at // empty' "$reuse") && SHAPE_COPY_READY_AT=$(jq -r '.ready_at // empty' "$reuse") &&
-    SHAPE_COPY_SOURCE_KIND=$(jq -r '.source.kind // empty' "$reuse") ||
+    SHAPE_COPY_SOURCE_KIND=$(jq -r '.source.kind // empty' "$reuse") && unindexed=$(jq -r '.source.unindexed_documents // empty' "$reuse") ||
     die "shape: --reuse-copy '$reuse' is not a copy.json"
+  SEED_UNINDEXED_DOCUMENTS=${unindexed:-$SEED_UNINDEXED_DOCUMENTS}
   [ -n "${OPT[start-by]+set}" ] || return 0
   [[ $by =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && by_s=$(date -u -d "$by" +%s 2>/dev/null) && [ "$(hold_at "$by_s")" = "$by" ] ||
     die "shape: --start-by '$by' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
