@@ -680,6 +680,9 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	if strings.HasPrefix(template, "dispatch_shared_v1_") {
+		templateFootprintOnce.Do(func() { profileSharedTemplate(t, database, template, name) })
+	}
 	if withoutOwableIndexes {
 		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
 			database.Pool.Close()
@@ -694,6 +697,47 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
 	return withTestDeadline(t, database)
+}
+
+var templateFootprintOnce sync.Once
+
+func profileSharedTemplate(t testing.TB, pristine *store.Store, template, clone string) {
+	t.Helper()
+	ctx := t.Context()
+	var templateBytes, cloneBytes int64
+	var sealed bool
+	var connected string
+	if err := pristine.Pool.QueryRow(ctx, `
+		select pg_database_size(oid), not datallowconn, pg_database_size(current_database()), current_database()
+		from pg_catalog.pg_database where datname = $1
+	`, template).Scan(&templateBytes, &sealed, &cloneBytes, &connected); err != nil {
+		t.Fatalf("read the source template and newly copied database: %v", err)
+	}
+	if !sealed || connected != clone || connected == template || templateBytes <= 0 || cloneBytes <= 0 {
+		t.Fatalf("expected a live, freshly copied database and its sealed template: %s, %s, %s, %t, %d, %d", template, clone, connected, sealed, templateBytes, cloneBytes)
+	}
+	rows, err := pristine.Pool.Query(ctx, `select tablename from pg_catalog.pg_tables where schemaname = 'public' order by tablename`)
+	if err != nil {
+		t.Fatalf("list public tables in the pristine copy: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(tables) == 0 {
+		t.Fatalf("read all public tables in the pristine copy: %d tables, %v", len(tables), err)
+	}
+	var total int64
+	for _, table := range tables {
+		var count int64
+		if err := pristine.Pool.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count); err != nil {
+			t.Fatalf("count rows in the pristine copy of %s: %v", table, err)
+		}
+		total += count
+		t.Logf("TOUR_TEMPLATE_TABLE name=%q rows=%d", table, count)
+	}
+	if total <= 0 {
+		t.Fatal("the pristine copy held no rows in any public table")
+	}
+	t.Logf("TOUR_TEMPLATE name=%q clone=%q sealed=%t bytes=%d clone_bytes=%d public_tables=%d row_count_sum=%d",
+		template, clone, sealed, templateBytes, cloneBytes, len(tables), total)
 }
 
 // createFrom runs create, a create database that copies from, and answers what it copied and its
