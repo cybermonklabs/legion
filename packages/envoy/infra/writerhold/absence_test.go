@@ -192,16 +192,20 @@ func TestThePostcheckReadsAListedStreamAgainWhileItAnswersNotFound(t *testing.T)
 	for _, row := range []struct {
 		name     string
 		unlisted int
+		silent   bool
 		missed   int
 		took     time.Duration
 		check    func(t *testing.T, err error)
 	}{
-		{"the names list it from the second read on", 1, 0, restartPoll, func(t *testing.T, err error) { require.NoError(t, err) }},
-		{"its info comes at the third read", 0, 2, 2 * restartPoll, func(t *testing.T, err error) { require.NoError(t, err) }},
-		{"its info never comes", 0, 1 << 30, streamInfoWithin, func(t *testing.T, err error) {
+		{"the names list it from the second read on", 1, false, 0, restartPoll, func(t *testing.T, err error) { require.NoError(t, err) }},
+		{"its info comes at the third read", 0, false, 2, 2 * restartPoll, func(t *testing.T, err error) { require.NoError(t, err) }},
+		{"its info never comes", 0, false, 1 << 30, streamInfoWithin, func(t *testing.T, err error) {
 			requireUnknown(t, err, StepPostcheck, sessions, "stream not found")
 		}},
-		{"control: the names never list it", 1 << 30, 1 << 30, streamInfoWithin, func(t *testing.T, err error) {
+		{"the names leave it out once, then never answer", 1, true, 0, streamInfoWithin, func(t *testing.T, err error) {
+			requireUnknown(t, err, StepPostcheck, sessions, "the hub does not have")
+		}},
+		{"control: the names never list it", 1 << 30, false, 1 << 30, streamInfoWithin, func(t *testing.T, err error) {
 			requireRefusal(t, err, StepPostcheck, sessions, "is absent after the command")
 		}},
 	} {
@@ -213,6 +217,9 @@ func TestThePostcheckReadsAListedStreamAgainWhileItAnswersNotFound(t *testing.T)
 				case subject == natsserver.JSApiStreams:
 					if listings++; listings <= row.unlisted {
 						return namesPage(t)
+					}
+					if row.silent {
+						return ""
 					}
 					return namesPage(t, sessions)
 				case subject == natsserver.JSApiStreamList:

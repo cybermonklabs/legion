@@ -157,23 +157,25 @@ func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, change
 
 // absentAfter are those of names that the hub does not have after a command. A listing right after a
 // command made a stream can still lack it, so while the names leave out a stream that mayBeAbsent does
-// not allow, they are read again until streamInfoWithin.
+// not allow, they are read again until streamInfoWithin. A read that ends without an answer is its
+// error, never the listing before it.
 func absentAfter(ctx context.Context, nc *nats.Conn, names []string, mayBeAbsent func(string) bool) ([]string, error) {
-	within, cancel := context.WithTimeout(ctx, streamInfoWithin)
+	end := time.Now().Add(streamInfoWithin)
+	within, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
-	absent, err := AbsentStreams(within, nc, StepPostcheck, names, nil)
-	for err == nil && slices.ContainsFunc(absent, func(name string) bool { return !mayBeAbsent(name) }) {
+	for {
+		absent, err := AbsentStreams(within, nc, StepPostcheck, names, nil)
+		if err != nil || !slices.ContainsFunc(absent, func(name string) bool { return !mayBeAbsent(name) }) {
+			return absent, err
+		}
 		select {
 		case <-within.Done():
 		case <-time.After(restartPoll):
 		}
-		again, readErr := AbsentStreams(within, nc, StepPostcheck, names, nil)
-		if readErr != nil && within.Err() != nil && ctx.Err() == nil {
+		if ctx.Err() == nil && !time.Now().Before(end) {
 			return absent, nil
 		}
-		absent, err = again, readErr
 	}
-	return absent, err
 }
 
 // compare refuses a stream whose reading after the command, now, is not what step 1's reading,

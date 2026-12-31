@@ -121,6 +121,9 @@ The hold stays set until then: `envoy-infra hold release --hold ID --reason R --
 It snapshots each bucket's stream through jsm.go into `DIR/<bucket>`, writes `DIR/manifest.json`, each archive's sha256, last sequence and number of messages, and names each archive's sha256, the manifest's path and the manifest's sha256 in its done entry.
 A directory that already holds a manifest is refused.
 A backup writes no manifest when the hub sends nothing more for 30 s, when an archive does not read to its end, or when an archive holds fewer messages than its stream, unless the stream's oldest message has passed the bucket's age.
+An archive that holds fewer means that the server that leads the stream may not be able to read a message that another server still has.
+Once every copy of the stream is current, delete the pod of the server that leads it, so that another server leads, then run the backup again into a new directory with `--hold <id>`.
+The hold stays valid over that restart: the server asks the auth service for each new login.
 A backup that fails leaves the hub unchanged.
 `restore --from DIR` validates that manifest first, before any hold is set, and reads each archive to its end; `recreate` reads them the same way, before its first delete.
 Then, for each bucket, `restore` deletes its stream and restores it; a restore cut part way runs once more from its first chunk after the cut's leftover stream is deleted, and a second cut stops the command, naming the bucket and both errors, with no partial stream left.

@@ -94,7 +94,7 @@ func holdsItsStream(read, proved Archive, now time.Time) error {
 	if proved.Messages == read.Messages || expiring && proved.Messages < read.Messages {
 		return nil
 	}
-	return fmt.Errorf("holds %d messages, and the stream's state counts %d: the server that leads the stream may not be able to read one. The bucket is unchanged. Have another server lead the stream, then run the backup again into a new directory", proved.Messages, read.Messages)
+	return fmt.Errorf("holds %d messages, and the stream's state counts %d: the server that leads the stream may not be able to read one. The bucket is unchanged. Once every copy of the stream is current, delete the pod of the server that leads it, so that another server leads, then run the backup again into a new directory", proved.Messages, read.Messages)
 }
 
 // unexpired is how many of a's messages have not passed the bucket's age at the time at: a restored
