@@ -16,6 +16,7 @@ import {
   started,
   stopped,
   takeFrame,
+  takeHandoffPoll,
   useScheduledClaude,
 } from "./scheduled-claude"
 
@@ -23,7 +24,9 @@ mockScheduledFileSystem(() => undefined)
 mockScheduledFileWatch()
 mockScheduledTimers()
 const { startChannelSession } = await import("../src/envoy-channel-server")
-const { SessionIdentity } = await import("../src/session-identity")
+const { SessionIdentity, sessionHandoffFile, writeSessionHandoff } = await import(
+  "../src/session-identity"
+)
 const product: ClaudeProduct = {
   startChannelSession,
   identity: (sessionID) => new SessionIdentity(sessionID, "/tmp"),
@@ -78,6 +81,73 @@ describe("a Claude session's own order", () => {
         followed: held(restarted.topics()),
         row: held(listener.row(sessionID)?.topics),
       }).toEqual({ followed: stays, row: stays })
+    } finally {
+      await stopped(scheduler, second, restarted)
+    }
+  })
+
+  test("an unfollow made while a fork opens under its new session id is not undone by a crash before its call is answered", async () => {
+    const [sessionID, cleared] = ["ses_tester_clear", "ses_tester_clear_b"]
+    const topic = "notifications.team.tester-clear"
+    const other = "notifications.team.tester-clear-other"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill, saved } = scheduledClaude(listener, { seed: 403, product })
+    const first = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID, {
+      handoffPid: first.pid,
+    })
+    await acted(scheduler, first, "follow", () => session.follow([topic, other]))
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, first.pid), sessionID)
+    const opening = listener.holdNext(
+      ({ session: named, op }) => named === cleared && op !== "unsubscribe",
+      "before-apply",
+    )
+    scheduler.hold(
+      ({ process, op, topics }: Arrival) =>
+        process === "p1" && op === "unsubscribe" && topics.includes(topic),
+      "before-apply",
+    )
+    let heldOp: string | undefined
+    void opening.reached.then(({ op }) => {
+      heldOp = op
+    })
+    await act(scheduler, first, "clear", () => writeSessionHandoff(sessionHandoffFile(stateDirectory, first.pid), cleared, true))
+    await scheduler.advance(250)
+    await takeHandoffPoll(scheduler, first)
+    await scheduler.settle()
+    const heldWhileOpening = heldOp
+    const carried = { topic: session.topics().includes(topic), other: session.topics().includes(other) }
+    const { pending: removing } = await act(scheduler, first, "unfollow", () =>
+      session.unfollow([topic]),
+    )
+    void removing.catch(() => undefined)
+    for (let nth = 0; nth < 40; nth += 1) {
+      await scheduler.settle()
+      const write = scheduler.choices().find(choicesOf("p1", "write"))
+      if (write === undefined) break
+      await scheduler.take(write.id)
+    }
+    const saves = saved(cleared).state
+    kill(first)
+    const second = start("p2", { offset: 3_000 })
+    const restarted = await started(scheduler, second, stateDirectory, cleared)
+    try {
+      expect({
+        heldWhileOpening,
+        carried,
+        saves: { topic: saves?.topics.includes(topic), other: saves?.topics.includes(other) },
+        followed: restarted.topics().includes(topic),
+        other: restarted.topics().includes(other),
+        row: listener.row(cleared)?.topics.includes(topic),
+      }).toEqual({
+        heldWhileOpening: expect.any(String),
+        carried: { topic: true, other: true },
+        saves: { topic: false, other: true },
+        followed: false,
+        other: true,
+        row: false,
+      })
     } finally {
       await stopped(scheduler, second, restarted)
     }
