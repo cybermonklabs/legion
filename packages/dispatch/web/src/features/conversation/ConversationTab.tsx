@@ -17,13 +17,11 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn, focusLost, ownStopOf } from "../../components/focus-place";
-import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -51,7 +49,6 @@ import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
-import { standsFailed } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -78,6 +75,7 @@ import {
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
+import { useListRead } from "./failed-read-line";
 import {
   redirectedReplyTarget,
   useHeldReplyTo,
@@ -122,28 +120,38 @@ export const ConversationTab = memo(function ConversationTab({
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  const asksKey = ["asks", issueKey, "thread"];
   const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
+    queryKey: asksKey,
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
+  const asksRead = useListRead("questions", asksKey, asks);
+  const drawnAsks = asksRead.refused ? undefined : asks.data;
   const commentsQuery = conversationCommentsQuery(issueKey);
   const comments = useInfiniteQuery(commentsQuery);
-  const commentsRead = usePageRead(commentsQuery.queryKey, comments);
+  const commentsRead = useListRead("comments", commentsQuery.queryKey, comments);
+  const drawnComments = commentsRead.refused ? undefined : comments.data;
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
       void fetchNextPage({ cancelRefetch: false });
   });
-  const frontier = activityFrontier(comments.data, isFetchNextPageError);
-  const commentRows = useCommentRows(comments.data);
+  const frontier = activityFrontier(drawnComments, isFetchNextPageError);
+  const commentRows = useCommentRows(drawnComments);
+  const messagesKey = ["issue-messages", issueKey];
   const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
+    queryKey: messagesKey,
     queryFn: () => api.listIssueMessages(issueKey),
   });
+  const messagesRead = useListRead("messages", messagesKey, messages);
+  const drawnMessages = messagesRead.refused ? undefined : messages.data;
+  const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
-    queryKey: ["handoffs", issueKey],
+    queryKey: handoffsKey,
     queryFn: () => api.listHandoffs(issueKey),
   });
+  const handoffsRead = useListRead("handoffs", handoffsKey, handoffs);
+  const drawnHandoffs = handoffsRead.refused ? undefined : handoffs.data;
   const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
@@ -160,19 +168,19 @@ export const ConversationTab = memo(function ConversationTab({
   const conversations = useMemo(
     () =>
       buildConversations({
-        asks: asks.data ?? [],
+        asks: drawnAsks ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
-        handoffs: handoffs.data ?? [],
+        messages: drawnMessages ?? [],
+        handoffs: drawnHandoffs ?? [],
       }),
-    [asks.data, commentRows, handoffs.data, messages.data]
+    [drawnAsks, commentRows, drawnHandoffs, drawnMessages]
   );
   const listed = useMemo(
     () =>
-      messages.data === undefined || comments.data === undefined || hasNextPage
+      drawnMessages === undefined || drawnComments === undefined || hasNextPage
         ? undefined
-        : listedReplies(messages.data, commentRows),
-    [commentRows, comments.data, hasNextPage, messages.data]
+        : listedReplies(drawnMessages, commentRows),
+    [commentRows, drawnComments, hasNextPage, drawnMessages]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -205,12 +213,12 @@ export const ConversationTab = memo(function ConversationTab({
   const focus = useMemo(
     () =>
       focusConversation(focusItemId, {
-        asks: asks.data ?? [],
+        asks: drawnAsks ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
-        handoffs: handoffs.data ?? [],
+        messages: drawnMessages ?? [],
+        handoffs: drawnHandoffs ?? [],
       }),
-    [asks.data, commentRows, focusItemId, handoffs.data, messages.data]
+    [drawnAsks, commentRows, focusItemId, drawnHandoffs, drawnMessages]
   );
   const revealed = useRef<{ issueKey: string; ids: ReadonlySet<string> } | undefined>(undefined);
   const reached = useMemo(
@@ -334,20 +342,9 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  const commentsFailed = (comments.isError || standsFailed(comments)) && !isFetchNextPageError;
-  const commentsFailure = commentsFailed ? (
-    <QueryError
-      message="Could not load the comments."
-      onRetry={() => void comments.refetch({ cancelRefetch: false })}
-      reads={[commentsRead]}
-    />
-  ) : null;
-  const failures = [
-    asks.isError ? "Could not load the questions." : undefined,
-    messages.isError ? "Could not load the messages." : undefined,
-    handoffs.isError ? "Could not load the handoffs." : undefined,
-  ].filter((failure) => failure !== undefined);
-  const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
+  const commentsFailure = commentsRead.line;
+  const failures = [asksRead, messagesRead, handoffsRead].flatMap(({ line }) => line ?? []);
+  const olderLeft = drawnComments?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);
   const turnScroller = useMemo<RefObject<HTMLElement | null>>(
     () => ({
@@ -368,12 +365,12 @@ export const ConversationTab = memo(function ConversationTab({
   const deliveryTargets = useMemo(
     () =>
       addressNames([
-        ...(messages.data ?? []).map((read) => read.message.target),
+        ...(drawnMessages ?? []).map((read) => read.message.target),
         ...commentRows.flatMap((comment) =>
           (comment.deliveries ?? []).map((delivery) => delivery.target)
         ),
       ]),
-    [commentRows, messages.data]
+    [commentRows, drawnMessages]
   );
   const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
@@ -573,7 +570,7 @@ export const ConversationTab = memo(function ConversationTab({
               }}
               owner={{ issueKey, kind: "issue" }}
               replyKept={replyKept}
-              replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
+              replyParent={replyParentOf(replyTo, commentRows, drawnMessages ?? [])}
               replyTo={replyTo}
             />
           </div>
@@ -614,11 +611,7 @@ export const ConversationTab = memo(function ConversationTab({
           ) : null}
           {}
           {phoneThread === undefined ? commentsFailure : null}
-          {failures.map((failure) => (
-            <p className={`text-sm ${dangerText}`} key={failure} role="alert">
-              {failure}
-            </p>
-          ))}
+          {failures}
           <ol
             ref={setTurnList}
             aria-hidden={phoneThread === undefined ? undefined : true}
@@ -733,7 +726,7 @@ export const ConversationTab = memo(function ConversationTab({
                     }}
                     owner={{ issueKey, kind: "issue" }}
                     replyKept={phone.replyKept}
-                    replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
+                    replyParent={replyParentOf(phone.replyTo, commentRows, drawnMessages ?? [])}
                     replyTo={phone.replyTo}
                   />
                 </div>
@@ -741,7 +734,10 @@ export const ConversationTab = memo(function ConversationTab({
             </section>
           )}
           {}
-          {shown.length === 0 && !commentsFailed && failures.length === 0 && !hasNextPage ? (
+          {shown.length === 0 &&
+          commentsFailure === null &&
+          failures.length === 0 &&
+          !hasNextPage ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
             </p>

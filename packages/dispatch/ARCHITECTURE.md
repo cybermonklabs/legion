@@ -29,34 +29,14 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, the priorities and a project's documents.
-  A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
-  The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
-  After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
-  A walk that fails a check starts again, and after three walks the read of a priority list fails, since a partial list would look complete.
-  Those checks miss three combinations of changes within one walk.
-  When a row moves from a later page to an earlier one while another leaves and a third joins, the walk lacks the row that moved and holds the one that left.
-  When a row joins among the rows already read while another of them leaves, the walk lacks the one that joined and holds the one that left.
-  When the row that two pages share moves down while another leaves and a third joins, the walk lacks a row that did not change.
-  A project's documents come oldest first, so none of them moves and a new one comes last.
-  Their walk therefore counts when it holds as many rows as its first page's total, so that documents an agent adds during it never make it start again.
-  After three walks that deletions disturbed, the read of the documents gives its last walk instead of failing, since the read that the last deletion's event brings corrects the page.
-  A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
-  When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
-  All paged reads of a priority's issues in a tab share four page slots, which bounds what one tab asks of the server.
-  Each read of another list has four of its own, so that reads which get no answer hold up no later one.
-
-- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
-  It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
-  An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
+- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages and assembles one complete array for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
+  Every other list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
+  Walks share their request capacity within a tab, and check the rows where pages meet and each page's total before accepting the array, because a concurrent change can shift offset pages.
+  That check is no full guarantee: an issue that itself moves or joins while another leaves, within one walk, can be missing from that walk, and the one that left can still be in it.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
-  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
-- A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
-  An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
-
-- Whole lists: `everyRow` in `api/every-row-by-key.ts` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
+- Whole lists: `everyRow` in `api/whole-list.ts` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
   Each page begins with the last row of the page before it, and a reading counts only if those two rows are the same, the total never changed and no row came twice; after three readings that do not count, the list fails to load rather than show too few rows.
   That check is no full guarantee: when a row joins among the rows already read as another of them leaves, the reading misses the first and still holds the second, until the next read.
 
@@ -311,7 +291,7 @@ Each concern goes through one module (paths under `web/src/`):
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   When a selection bar parks the focus on a leaving row's checkbox, the press keeps that ownership for a refused read but yields to the bar's owed landing while the checkbox remains in sight; a reader who scrolls it away keeps the surviving-part hand-off.
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
-  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the three places that the next item names.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the five places that the next item names.
 
 - A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
@@ -325,7 +305,9 @@ Each concern goes through one module (paths under `web/src/`):
   The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
-  In the issue page's facts, the focus on a failed action's line goes to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`).
+  The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
+  An action in the Threads tab is offered no more once an act that this page sent on the comment was saved, was already decided or got no answer, until a read of the thread succeeds; after any other failed read the actions stay (`actNotReadBack` in `api/query-client.ts`).
+  The focus on the Retry of a thread's failed read goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
 
 - A press or a key that takes its own control off the page and writes nothing hands the focus on too, through `useFocusAfterPress` (`components/press-focus.ts`), which the shell installs once; the sign-in page has no shell, and its kept changes hand the focus on themselves (`features/writes/KeptWrites.tsx`).
@@ -340,6 +322,8 @@ Each concern goes through one module (paths under `web/src/`):
   The keys of the page act from the main part as from the page body once this hand-on, a dialog that closed or Pending changes has given it the focus, also when the focus went elsewhere and a part gave it back: a condition on whether a page key may act asks `readsThePage` (`features/shell/roving.ts`), and one on whether the focus was lost asks `focusOnDocument`.
   The skip link, a move to another page and a click beside the controls of the main part end that, since the next Tab then goes into the main part.
   A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
+
+- When the margin's list draws a thread card in another place, a focus in the card goes along (`features/margin/ThreadList.tsx`).
 
 ## Layout
 

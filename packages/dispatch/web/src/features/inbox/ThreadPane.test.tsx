@@ -623,26 +623,24 @@ for (const kind of ["comment", "message", "agent"] as const) {
     });
   }
 
-  test(`an opened ${kind} on screen stays when a later read of it fails`, async () => {
+  const failedLater = `Could not refresh this ${kind === "agent" ? "conversation" : "thread"}. Showing what was last loaded.Retry`;
+  test(`an opened ${kind} on screen stays when a later read of it fails, with the line and Retry that say so`, async () => {
     const read = holdRead(kind);
     const { client, view } = drawSubject(subjectRow(kind));
     try {
       const pane = await screen.findByTestId("inbox-pane");
       await read.answer(LONGER);
       expect(await within(pane).findByText(REPLY)).toBeVisible();
-      const first = within(pane).getByText(REPLY);
+      const before = shownWords(pane);
       const again = act(async () => {
         void client.refetchQueries({ predicate: ({ state }) => state.data !== undefined });
       });
       await again;
       await waitFor(() => expect(read.calls()).toBe(2));
       await read.refuse();
-      expect(first).toBeInTheDocument();
-      expect(timesShown(pane, SUBJECT)).toBe(1);
-      const what = kind === "agent" ? "this conversation" : "this thread";
-      expect(within(pane).getByRole("alert")).toHaveTextContent(
-        `Could not refresh ${what}. Showing what was last loaded.`
-      );
+      expect(shownWords(pane).replace(failedLater, "")).toBe(before);
+      const alerts = within(pane).queryAllByRole("alert");
+      expect(alerts.map((alert) => alert.textContent)).toEqual([failedLater]);
       expect(headings(pane)).toEqual([SUBJECT]);
     } finally {
       view.unmount();

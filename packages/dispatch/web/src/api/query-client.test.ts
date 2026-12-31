@@ -1248,6 +1248,29 @@ test("a read that succeeds ends a failed read, and a read that never failed is n
   expect(failedRead(fresh, commentsRead)).toBeUndefined();
 });
 
+test.each([403, 404])(
+  "a read answered with %i stays refused through a later failure, until a read succeeds",
+  async (status) => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(commentsRead, ["kept"]);
+    const read = (queryFn: () => Promise<string[]>) =>
+      client.fetchQuery({ queryFn, queryKey: commentsRead }).catch(() => undefined);
+    await read(() => Promise.reject(serverDown.error));
+    expect(failedRead(client, commentsRead)?.refused).toBe(false);
+    const refusal = new ApiError(status, { error: "no" });
+    await read(() => Promise.reject(refusal));
+    await read(() => Promise.reject(serverDown.error));
+    expect(failedRead(client, commentsRead)).toEqual({
+      error: refusal,
+      nextPage: false,
+      refused: true,
+    });
+    await read(() => Promise.resolve(["read"]));
+    await read(() => Promise.reject(serverDown.error));
+    expect(failedRead(client, commentsRead)).toEqual(serverDown);
+  }
+);
+
 function pagedRead(client: DispatchQueryClient) {
   let failure: Error | undefined;
   const queryKey = ["activity", "CORE-1"];

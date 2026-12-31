@@ -8,6 +8,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
+import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree, IssueAskRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -71,13 +72,14 @@ const REJECTED_AT = "2026-12-22T09:00:00Z";
 interface Server {
   page: ConversationPage;
   reads: number;
-  fails?: ApiError | undefined;
+  fails?: Error | undefined;
   sent: NodeOperation[][];
   refuse?: (ops: readonly NodeOperation[]) => Error | undefined;
   answerAfter?: Promise<void>;
   readAfter?: Promise<void>;
   asks?: IssueAskRow[];
   held?: Promise<void>;
+  refuseAsks?: boolean;
   asksHeld?: Promise<void>;
 }
 
@@ -130,7 +132,10 @@ async function withTree(
     readonly leave: () => void;
     readonly leavePage: () => void;
   }) => Promise<void>,
-  { isClosed = false }: { readonly isClosed?: boolean } = {}
+  {
+    isClosed = false,
+    waitForTree = true,
+  }: { readonly isClosed?: boolean; readonly waitForTree?: boolean } = {}
 ): Promise<void> {
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 1 } },
@@ -139,7 +144,12 @@ async function withTree(
   answerRequests(
     http.get("/api/v1/issues/:key/asks", async () => {
       await given.asksHeld;
-      return Response.json(asks());
+      return given.refuseAsks === true
+        ? Response.json(
+            { code: "INTERNAL", error: "the questions could not be read" },
+            { status: 500 }
+          )
+        : Response.json(asks());
     }),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
@@ -169,7 +179,9 @@ async function withTree(
   const drawn = (target: string | null) => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
+        <main>
+          <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
+        </main>
         <SelectedWordsBar />
       </KeymapProvider>
     </QueryClientProvider>
@@ -182,7 +194,9 @@ async function withTree(
     return found;
   };
   try {
-    await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
+    if (waitForTree) {
+      await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
+    }
     await body({ client, leave: view.unmount, leavePage: view.unmount, retarget, row, user });
   } finally {
     view.unmount();
@@ -1222,6 +1236,113 @@ test("an issue with no question or post opens one empty row at the root, with th
     expect(rows[0]?.getAttribute("aria-level")).toBe("1");
     expect(within(tree).queryAllByRole("button")).toHaveLength(0);
     expect(given.reads).toBe(1);
+  });
+});
+
+test("a first read of the tree that fails shows the error in the tree's place with Retry, and Retry reads the tree", async () => {
+  const given = server();
+  given.fails = new Error("the tree read failed");
+  await withTree(
+    given,
+    async ({ user }) => {
+      const failed = await screen.findByText(TREE_WORDS.failed);
+      expect(document.querySelector("[role=tree]")).toBeNull();
+      const reads = given.reads;
+      given.fails = undefined;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(document.querySelector("[role=tree]")).not.toBeNull());
+      expect(failed.isConnected, "the error stayed after the tree was read").toBe(false);
+      expect(given.reads).toBe(reads + 1);
+    },
+    { waitForTree: false }
+  );
+});
+
+test("an open question whose answer box could not be read says so where the box stands, with Retry, and Retry draws the box and keeps the focus in the question", async () => {
+  const given = server();
+  given.refuseAsks = true;
+  await withTree(given, async ({ row, user }) => {
+    const question = row(`ask/${IDS.q2}`);
+    const line = await waitFor(() => {
+      const found = within(question)
+        .queryByText(TREE_WORDS.answerFailed)
+        ?.closest<HTMLElement>("[role=alert]");
+      if (found == null) throw new Error("no line says that the answer box could not be read");
+      return found;
+    });
+    expect(question.querySelector("[data-tree-answering]")).toBeNull();
+    const retry = within(line).getByRole("button", { name: "Retry" });
+    const answer = Promise.withResolvers<void>();
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      given.refuseAsks = false;
+      given.asksHeld = answer.promise;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      expect(retry).toHaveFocus();
+      answer.resolve();
+      await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
+      expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
+      await afterFrameAndTasks();
+      expect(question).toContainElement(document.activeElement as HTMLElement);
+    } finally {
+      answer.resolve();
+      stopFixup();
+    }
+  });
+});
+
+test("an open question that came after the questions were read says so where its answer box stands when the next read of them fails, with Retry, and Retry draws the box", async () => {
+  const given = server();
+  const every = given.page;
+  const without = (id: string) => every.nodes.filter((node) => node.id !== id);
+  given.page = { ...every, nodes: without(IDS.q2) };
+  await withTree(given, async ({ client, row, user }) => {
+    const asked = issueAsksQuery(KEY).queryKey;
+    await waitFor(() => expect(client.getQueryState(asked)?.status).toBe("success"));
+    given.refuseAsks = true;
+    given.page = every;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+      await client.refetchQueries({ queryKey: asked });
+    });
+    expect(client.getQueryState(asked)?.status, "the read did not fail").toBe("error");
+    const question = row(`ask/${IDS.q2}`);
+    const line = await waitFor(() => {
+      const found = within(question)
+        .queryByText(TREE_WORDS.answerFailed)
+        ?.closest<HTMLElement>("[role=alert]");
+      if (found == null) throw new Error("no line says that the answer box could not be read");
+      return found;
+    });
+    given.refuseAsks = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
+    expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
+  });
+});
+
+test("an answer box read before stays as it is when a later read of the questions fails", async () => {
+  const given = server();
+  await withTree(given, async ({ client, row }) => {
+    const question = row(`ask/${IDS.q2}`);
+    const form = await waitFor(() => {
+      const found = question.querySelector("[data-tree-answering]");
+      if (found === null) throw new Error("the open question drew no answer box");
+      return found;
+    });
+    const field = form.querySelector("[data-ask-answer]");
+    expect(field, "the answer box holds no field").not.toBeNull();
+    given.refuseAsks = true;
+    const asked = issueAsksQuery(KEY).queryKey;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: asked });
+    });
+    expect(client.getQueryState(asked)?.status, "the read did not fail").toBe("error");
+    expect(question.querySelector("[data-tree-answering]")).toBe(form);
+    expect(form.querySelector("[data-ask-answer]"), "the field left the answer box").toBe(field);
+    expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });
 });
 
