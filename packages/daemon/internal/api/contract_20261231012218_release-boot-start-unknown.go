@@ -12,10 +12,10 @@ import "slices"
 // "the next boot does not start it". The `legion` command, built from the daemon's own commit, prints
 // such a line "(whether the next boot starts it is not known)".
 //
-// A caller whose contract is below this entry is served the line without the key
-// (withoutBootStartUnknown, this entry's band), the body its own contract's record describes.
-// `packages/contracts/src/legion-api.ts` reads the key as optional. No route, request field or
-// enumerated field moves.
+// `GET /legion/v1/state` serves a caller whose contract is below this entry the line without the
+// key (withoutBootStartUnknown, this entry's band), the body its own contract's record describes.
+// The operator release routes serve the key to every caller. `packages/contracts/src/legion-api.ts`
+// reads the key as optional. No route, request field or enumerated field moves.
 const releaseBootStartUnknownContract = 20261231012218
 
 func init() {
