@@ -10,7 +10,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/logging",
         "@com_github_google_uuid//:uuid",
     ],
 )

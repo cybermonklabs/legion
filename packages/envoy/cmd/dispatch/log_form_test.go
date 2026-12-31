@@ -95,7 +95,8 @@ func TestTheDefaultLoggerAndTheCIReconcilersWriteNoSlugOfADocument(t *testing.T)
 	setDefaultLogger(&logged)
 	slog.Warn("read ACME-1/quillwort", "error", "read dispatch://ACME-1/artifact/quillwort: timeout")
 	ciReconcileLogger().Warn("read ACME-1/quillwort", slog.String("error", "read dispatch://ACME-1/artifact/quillwort: timeout"))
-	if got := strings.Count(logged.String(), "/{slug}"); got != 4 || strings.Contains(logged.String(), "quillwort") {
-		t.Errorf("the lines hold the slug's placeholder %d times, want 4 and no slug:\n%s", got, logged.String())
+	const start = `"severity":"WARNING","message":"read ACME-1/{slug}"`
+	if got := strings.Count(logged.String(), start); got != 2 || strings.Contains(logged.String(), "quillwort") {
+		t.Errorf("%d lines hold %s, want 2 and no slug:\n%s", got, start, logged.String())
 	}
 }

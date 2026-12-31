@@ -1319,7 +1319,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - No log line of Dispatch's server holds a name that a person or an agent gave to a document.
   The access log forms the path of its own lines after their route.
-  The handler of every other logger (`logform.NewHandler`) puts a placeholder for the slug in each topic, address and error of a line.
+  The handler of every other logger (`serverlog.NewHandler`) puts a placeholder for the slug in each topic, address and error of a line.
   A slug without its address reaches no handler's rule, so a line names a document by its id.
   A component's id is its note's file name: an error of an import names one only for the source's page, and the log gives such a failure by its cause.
 

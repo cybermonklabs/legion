@@ -18,14 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func setDefaultLogger(w io.Writer) {
-	slog.SetDefault(slog.New(logform.NewHandler(w)))
+	slog.SetDefault(slog.New(serverlog.NewHandler(w)))
 }
 
 func prepareStartup(build buildOptions) *startupState {
