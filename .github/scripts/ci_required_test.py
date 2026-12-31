@@ -1961,11 +1961,16 @@ sh_test rule //pkg/new:moved
         # The package workers and ci each select the required tests, and ci refuses a worker's
         # record unless the lists match. The build service's switch changes the list, and a job reads
         # its secret when it starts, so a secret set or deleted between two jobs of one run used to
-        # fail the run (run 52990317107: the worker started with the secret, ci without it).
-        jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
+        # fail the run (run 52990317107: the worker started with the secret, ci without it). The selector,
+        # ci-required.py's build_service(), also needs an OIDC token request URL, which a job has only
+        # when it may write id-token, so that must be the same in both jobs too.
+        workflow = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
+        jobs = workflow['jobs']
         prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
         select, = [step for step in ci['steps'] if step.get('id') == 'affected']
         switch = select['env']['LEGION_BUILD_SERVICE']
+        for job in (worker, ci):
+            self.assertEqual('write', job.get('permissions', workflow['permissions']).get('id-token'))
         secrets = ('secret', '')
         for planned, at_worker, at_ci in [(p, w, c) for p in secrets for w in secrets for c in secrets]:
             with self.subTest(planned=planned, worker=at_worker, ci=at_ci):
@@ -1976,7 +1981,8 @@ sh_test rule //pkg/new:moved
                 for job, secret in ((worker, at_worker), (ci, at_ci)):
                     env = {name: github_value(value, needs) for name, value in job['env'].items()
                            if name == 'LEGION_RUN_BUILD_SERVICE'}
-                    selected.append(github_value(switch, {'env': env, 'secrets': {'BUILD_SERVICE': secret}}))
+                    token = job.get('permissions', workflow['permissions']).get('id-token') == 'write'
+                    selected.append(github_value(switch, {'env': env, 'secrets': {'BUILD_SERVICE': secret}}) and token)
                 self.assertEqual([bool(planned)] * 2, selected, switch)
         for secret in ('secret', ''):
             # Without a plan (a merge bot push, or Main cache), the job's own secret decides.
@@ -1987,13 +1993,14 @@ sh_test rule //pkg/new:moved
         self.assertEqual({'contents': 'read'}, prepare['permissions'])
         for job in (worker, ci):
             self.assertEqual('${{ needs.prepare-packages.outputs.build-service }}', job['env']['LEGION_RUN_BUILD_SERVICE'])
-        # The plan's decision only selects tests. Signing in to the build service still needs the job's own
-        # secret and OIDC token, so a decision made before the secret was deleted grants nothing.
+        # The plan's decision only selects tests, after the package check makes sure the plan gave one.
+        # Signing in to the build service still needs the job's own secret and OIDC token, so a decision
+        # made before the secret was deleted grants nothing.
         signs_in = []
         for job in (worker, ci):
             for step in job['steps']:
                 if 'LEGION_RUN_BUILD_SERVICE' in repr(step):
-                    self.assertEqual('affected', step.get('id'), step.get('name'))
+                    self.assertIn(step.get('id'), ('package-check', 'affected'), step.get('name'))
                 if 'BUILD_SERVICE' in step.get('env', {}):
                     self.assertIn('secrets.BUILD_SERVICE', step['env']['BUILD_SERVICE'])
                     signs_in.append(step.get('id'))

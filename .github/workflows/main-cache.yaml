@@ -584,12 +584,18 @@ jobs:
               echo '::error::This attempt has no matching package plan. To retry, re-run all jobs.'
               exit 1
             fi
-            exit 0
+          else
+            expected=skipped
+            if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
+            if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
+              echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
+              exit 1
+            fi
           fi
-          expected=skipped
-          if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
-          if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
-            echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
+          # The jobs of this run select their tests with the plan's build-service switch. GitHub drops a job
+          # output that a mask would change, and without the switch a job would read its own secret.
+          if [[ ${LEGION_RUN_BUILD_SERVICE:-} != true && ${LEGION_RUN_BUILD_SERVICE:-} != false ]]; then
+            echo '::error::The plan gave no build-service switch. To retry, re-run all jobs.'
             exit 1
           fi
 
