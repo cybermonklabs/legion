@@ -35,6 +35,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The file keeps each attempt the session handled for 72 hours from when the session handled it, and each command it started for 72 hours from the command's latest step, started or answered (`src/user-turn-state.ts`).
   No copy of a message can reach the session after that: Envoy's stream keeps a message no longer than that window, and Dispatch sends an attempt only within that window after the attempt opened.
   A count of 250,000 is only a backstop, and a queued command stays until it leaves the queue.
+  A take mark names only its message, so when records take this file over, the mark goes to the first attempt the file holds only if that is attempt 1 or the file shows it handled before the mark: the file may have let go of the earlier attempt that the mark belongs to (`firstAttempts`).
   A message that comes again is written only where the conversation in the transcript does not hold it: Claude Code can save a waiting row as it exits, and a row of a turn that it took back can stand in the file outside the conversation.
 
 - In Codex, the shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.

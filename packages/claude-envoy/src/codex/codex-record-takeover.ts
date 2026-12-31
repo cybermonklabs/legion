@@ -21,8 +21,8 @@ async function earlierRuns(
   { read }: CodexSourceReads,
 ): Promise<readonly CodexQueueRun[]> {
   const { sessionId } = binding
-  const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, sessionId))
-  const firstAttempt = firstAttempts(handled)
+  const turns = await readUserTurnState(userTurnStateFile(stateDirectory, sessionId))
+  const firstAttempt = firstAttempts(turns)
   const runsOf = async (thread: string, session: string): Promise<readonly CodexQueueRun[]> =>
     (await sentRuns(codexInboxDirectory(stateDirectory, thread))).map(
       ({ runId, at, digest, clientId, ...sent }) => {

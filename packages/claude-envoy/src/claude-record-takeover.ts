@@ -224,7 +224,7 @@ export async function takeOverClaudeRecords(options: {
     const olderPosts = new Map(turns.rows.map(({ row, message_id }) => [row, message_id]))
     const commandStates = new Map(turns.commands)
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
-    const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
+    const firstAttempt = firstAttempts(turns, commandStates.keys(), takenAt)
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
       const end = key.lastIndexOf("#")
       attempts.set(key, { id: key.slice(0, end), attempt: Number(key.slice(end + 1)) })

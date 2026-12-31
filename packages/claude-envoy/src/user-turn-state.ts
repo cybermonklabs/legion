@@ -68,17 +68,32 @@ export function userTurnStateFile(stateDirectory: string, sessionId: string): st
 }
 
 export function firstAttempts(
-  handled: readonly string[],
+  state: Pick<UserTurnStateFile, "handled" | "handled_at" | "commands_at">,
   others: Iterable<string> = [],
+  takenAt: ReadonlyMap<string, number> = new Map(),
 ): ReadonlyMap<string, number> {
-  const first = new Map<string, number>()
-  for (const key of [...handled, ...others]) {
+  const first = new Map<string, { readonly attempt: number; readonly key: string }>()
+  for (const key of [...state.handled, ...others]) {
     const end = key.lastIndexOf("#")
     const id = key.slice(0, end)
-    if (!first.has(id)) first.set(id, Number(key.slice(end + 1)))
+    if (!first.has(id)) first.set(id, { attempt: Number(key.slice(end + 1)), key })
   }
-  if (handled.length < HANDLED_ATTEMPTS_MAX) return first
-  return new Map([...first].filter(([, attempt]) => attempt === 1))
+  const forgetsByAge = state.handled_at !== undefined || state.commands_at !== undefined
+  const handledAt = (key: string): number | undefined => {
+    for (const stamps of [state.handled_at, state.commands_at])
+      if (stamps !== undefined && Object.hasOwn(stamps, key)) return stamps[key]
+    return undefined
+  }
+  const isFirst = (id: string, { attempt, key }: { attempt: number; key: string }): boolean => {
+    if (attempt === 1) return true
+    if (!forgetsByAge) return state.handled.length < HANDLED_ATTEMPTS_MAX
+    const at = handledAt(key)
+    const taken = takenAt.get(id)
+    return at !== undefined && taken !== undefined && at <= taken
+  }
+  return new Map(
+    [...first].flatMap(([id, found]) => (isFirst(id, found) ? [[id, found.attempt] as const] : [])),
+  )
 }
 
 const readKeptTurns = (file: string): Promise<UserTurnStateFile | undefined> =>

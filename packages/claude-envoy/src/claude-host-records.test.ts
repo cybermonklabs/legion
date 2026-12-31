@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, setSystemTime, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
 import {
   appendFile,
@@ -8,6 +8,7 @@ import {
   rename,
   rm,
   unlink,
+  utimes,
   writeFile,
 } from "node:fs/promises"
 import { join } from "node:path"
@@ -46,7 +47,7 @@ import { personIdentity, takeOverClaudeRecords } from "./claude-record-takeover"
 import { withHostFileLock } from "./host-file-records"
 import { replayStateFile, writeReplayState } from "./replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "./taken-messages"
-import { userTurnStateFile } from "./user-turn-state"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "./user-turn-state"
 
 const temp = temporaryDirectories("claude-host-records-")
 const binding = { sessionId: "0c3b6f6e-0000-4000-8000-000000000001", journalId: "journal-a" }
@@ -1001,6 +1002,54 @@ for (const older of Object.keys(OLDER_FILES) as (keyof typeof OLDER_FILES)[]) {
     },
   )
 }
+
+test.each([
+  ["showed attempt one 80 hours before it handled attempt two", "unseen", [1, 2]],
+  ["showed attempt two and never handled attempt one", "handled", [2]],
+] as const)(
+  "when the earlier release %s, the takeover finds attempt two %s",
+  async (_, later, attempts) => {
+    const paths = await setup()
+    const { sessionId } = binding
+    const stateDirectory = join(paths.configDir, "state")
+    const file = userTurnStateFile(stateDirectory, sessionId)
+    const [shown, retry] = attempts
+    let elapsed = 0
+    const clock = spyOn(performance, "now").mockImplementation(() => elapsed)
+    setSystemTime(new Date(SHOWN_AT))
+    try {
+      const turns = userTurnState(file, await readUserTurnState(file))
+      await turns.handle(`${SAME}#${shown}`)
+      await turns.delivered("shown-row", SAME)
+      if (retry !== undefined) {
+        elapsed = 80 * HOUR
+        setSystemTime(new Date(SHOWN_AT + elapsed))
+        await turns.handle(`${SAME}#${retry}`)
+      }
+    } finally {
+      clock.mockRestore()
+      setSystemTime()
+    }
+    await recordTakenMessage(stateDirectory, { sessionId, messageId: SAME })
+    const takenAt = new Date(SHOWN_AT + 1_000)
+    await utimes(
+      join(takenMessagesDirectory(stateDirectory, sessionId), takenMarkerName(SAME)),
+      takenAt,
+      takenAt,
+    )
+    await writeFile(paths.transcriptPath, user("shown-row", "Look at the tests."))
+    const now = SHOWN_AT + 81 * HOUR
+    const opened = await takeOverClaudeRecords({
+      binding,
+      records: createClaudeHostRecords({ binding, ...paths }),
+      stateDirectory,
+      now: () => now,
+    })
+    if (opened.kind !== "found") throw new Error(JSON.stringify(opened))
+    const second = personIdentity(binding, SAME, 2, "aside")
+    expect(decideDelivery(opened.value, second, undefined, now).kind).toBe(later)
+  },
+)
 
 const lastReceipt = (
   saved: ClaudeKeeperSaved,
