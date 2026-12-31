@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -817,9 +818,9 @@ func (rig diffRig) build(t *testing.T, g diffGraph) diffBuilt {
 	for _, branch := range g.branches {
 		apitest.WriteBranchAnswer(t, rig.database, branch.repo, branch.branch, branch.sha, branch.on)
 	}
-	checks := map[string]api.IndexedCheckForTest{}
+	checks := map[string]issues.IndexedCheckForTest{}
 	for _, check := range g.checks {
-		indexed, err := api.IndexedCheckBlockForTest(ctx, rig.database.Pool, api.CheckBlockRefForTest{IssueKey: built.issue, ArtifactID: built.artifact, BlockID: check.id})
+		indexed, err := issues.IndexedCheckBlockForTest(ctx, rig.database.Pool, issues.CheckBlockRefForTest{IssueKey: built.issue, ArtifactID: built.artifact, BlockID: check.id})
 		if err != nil || indexed.Version == 0 {
 			t.Fatalf("read the indexed check %s of %s: %+v, %v", check.id, built.issue, indexed, err)
 		}

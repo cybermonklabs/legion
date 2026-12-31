@@ -2088,8 +2088,8 @@ The measurement reads the lines with the query files of "The measurement's numbe
 
 ### The form of a line
 
-Every line goes through `eventline`'s own JSON handler: one JSON object a line, at INFO, in the form `internal/logging`'s `NewCloudHandler` writes for Cloud Logging, whatever handler the program writes its other logs with.
-Dispatch's default handler writes text and the listener's writes `level` and `msg`, so the lines go through neither; a test in `internal/logging` holds `eventline`'s handler to the same output as `NewCloudHandler`.
+Every line goes through `internal/logging`'s `NewCloudHandler`: one JSON object a line, at INFO, in the form Cloud Logging reads, whatever handler the program writes its other logs with.
+The listener, the intake receiver and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
 Each kind of line has one event name and a fixed set of keys, held by one Go type whose constructors build only the states its keys allow, and a test pins each set.
 
 Every line, a mark among them, carries these keys:
@@ -2636,7 +2636,10 @@ The whole count, exact or an upper bound, has these limits, which the report sta
 ## Profile server
 
 `ENVOY_PROFILE_PORT` starts a profile server on a port and a mux of its own, bound on `ENVOY_LISTEN_HOST` (`cmd/listener/profile_server.go`).
-It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile), `symbol` and `trace`, in a server with its own read-header timeout.
+It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile) and `trace`, in a server with its own read-header timeout.
+It answers 404 to `/debug/pprof/symbol`, which the index page still names: that handler reads a request of any size and holds its whole answer in memory.
+Without that route, `go tool pprof` reads each profile in its default format, which carries the function names, and fails on the text format (`?debug=1`) where it has no copy of the program.
+The server reads at most 1 KiB of a request's body, which no route needs: the other handlers read a request's form, and without the limit they hold tens of megabytes of it in memory, and a larger file in the temporary directory, for as long as the profile runs.
 Unset, no profile server starts; `0` binds a port the kernel chooses and logs the address it bound, for a test; a value outside 0 to 65535 refuses the start, naming the setting.
 Neither the API port nor `ENVOY_PROXY_PORT` serves any of these routes: the API mux answers 404 to them.
 The in-cluster listener's profile port is `6060`: a deployment that serves the listener's profiles sets `ENVOY_PROFILE_PORT=6060`; the listener's Deployment in `infra/gcp` (`dispatch_kube.go`) sets no profile port.
