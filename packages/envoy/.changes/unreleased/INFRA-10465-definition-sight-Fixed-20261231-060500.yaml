@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Once any project is private, a session whose person cannot see every project can again answer a definition's side question about a project that the person sees. `POST /api/v1/messages/{id}/reply` and `POST /api/v2/messages/{id}/replies` answered `404 MESSAGE_NOT_FOUND` to each such answer, so the definition was made without it. A definition in a project that the person cannot see still answers as an id that names nothing. A repeat under the same `Idempotency-Key` gets the kept answer only from the session that the question went to; before, another session with the same person got it too.
+time: 2026-12-31T06:05:00Z
+custom:
+  Issue: INFRA-10465

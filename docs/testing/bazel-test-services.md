@@ -129,13 +129,16 @@ They restore nothing else outside `events`, so a check of what a migration makes
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_replicas_first_migrated` restores that state on the first of two replicas only, and its test joins the second one to the store.
 `clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
-`clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+`clickhouse_before_phase_session_end`, `clickhouse_before_public_views_events_quota`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+The tests of the migration runner (`TestTheRunnerRecordsWhenItAppliedEachVersion`, `TestTheMigrationsApplyBeforeTheCIStreamExists`, `TestTwoRunnersApplyEachVersionOnceUnderTheKey` and `TestARunnerThatLostItsKeySendsNoFurtherStatement`) start from `clickhouse_before_public_views_events_quota`, one test to a target, and apply the migrations that its store lacks, the two newest when it was set.
+Each new migration adds its own time to theirs: when they apply more than about five, move their cutoff forward, and leave at least two to apply, so that the two runners race over more than one version and the runner that loses its key after its first version leaves at least one to the other.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`, or its service also names the state in `TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE` (with the state in the service's `data`).
 Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got; `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` do this.
-A store on two replicas is always cleared and migrated again.
+A later `Start` on two replicas always clears the store, and the test applies the migrations again.
 The two tests of the later migrations fail at a later `Start` instead, because they need the prepared store: repeat them with `--runs_per_test`.
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.

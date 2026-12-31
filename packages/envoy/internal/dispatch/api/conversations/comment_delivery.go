@@ -856,6 +856,12 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerCommentDelivery(w, r, input)
+		})
+		return
+	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -923,11 +929,24 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	if comment.DeletedAt != nil {
-		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
-		return
+		var stored bool
+		err := tx.QueryRow(r.Context(), `
+			select exists (
+				select from comment_deliveries
+				where comment_id = $1 and target = coalesce($2, target) and attempt = $3::bigint
+				  and (reply_id is not null or state = 'failed' and error = $4)
+			)
+		`, comment.ID, input.Target, input.Attempt, input.Error).Scan(&stored)
+		if err == nil && !stored {
+			err = core.DeletedPostError(refs.ItemComment)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	var plan commentReplyPlan
-	if input.Body != nil {
+	if input.Body != nil && comment.DeletedAt == nil {
 		if plan, err = s.planCommentReply(r.Context(), tx, actor, comment, *input.Body, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

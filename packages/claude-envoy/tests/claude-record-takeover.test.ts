@@ -725,6 +725,30 @@ test("a position saved in the replay file keeps its follow times, ends and owed 
   expect(claudeRecordReplay(result.value).consumer).toEqual(consumer)
 })
 
+test("an empty topic in the replay file of an earlier release is left out, and is said once", async () => {
+  const f = await setup()
+  const topic = "notifications.team.alpha"
+  const state = { topics: ["", topic], unfollowed: [""], unreleasedShortKeys: [""] }
+  const consumer = { follows: { "": 5, [topic]: 10 }, ended: { "": 6 } }
+  await writeFile(
+    replayStateFile(f.stateDirectory, sessionId),
+    JSON.stringify({ ledger: [], state, consumer }),
+  )
+  const said = spyOn(process.stderr, "write").mockReturnValue(true)
+  try {
+    const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    const replay = claudeRecordReplay(result.value)
+    expect({ topics: replay.state?.topics, follows: replay.consumer?.follows }).toEqual({
+      topics: [topic],
+      follows: { [topic]: 10 },
+    })
+    expect(said.mock.calls).toEqual([[expect.stringContaining("follows an empty topic")]])
+  } finally {
+    said.mockRestore()
+  }
+})
+
 const oldCards = (count: number): string =>
   Array.from({ length: count }, (_, index) => {
     const content = `envoy:\n  id: mail-${index}\n  from: sender\n  message: words number ${index}`
