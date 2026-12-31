@@ -1029,7 +1029,7 @@ func (s *Service) roomAwareness(room string) (*awareness.Awareness, bool) {
 }
 
 func (s *Service) injectAwareness(ctx context.Context, room string, update []byte) error {
-	return s.srv.Inject(ctx, cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
+	return s.srv.Inject(withRoomClose(ctx), cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
 }
 
 func (s *Service) notifyAwareness(ctx context.Context, room string, payloads ...string) error {

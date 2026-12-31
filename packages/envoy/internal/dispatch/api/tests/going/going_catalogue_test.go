@@ -397,7 +397,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 
 // TestGoingIssueUpdateKeepsTheCloseRefusal: a going close of an issue is one PATCH of its status
 // to done at each version's route, and the write a command run makes of that call
-// (ServeGoingWrite) answers each close refusal with the route's own status, code and words.
+// (ServeGoingWrite) answers each close refusal with the route's own status, code and words, and
+// returns that code, which the command run decides by.
 func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 	t.Parallel()
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
@@ -435,11 +436,11 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 						t.Errorf("the close sent %s %s, want PATCH %s", r.Method, r.URL.Path, want)
 					}
 					writes = append(writes, written)
-					core.WriteJSON(w, refusal.code.Status(), refused)
+					core.WriteErrorForTest(w, r, refusal.code, refusal.text)
 				})
 				server := &core.Server{}
 				server.GoingWrites = refusing
-				answer, busy := server.ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
+				answer, code, busy := server.ServeGoingWrite(t.Context(), core.ResolvedCaller{}, goingplan.Call{Method: sent.Route.Method, Path: sent.Path, Body: body}, nil)
 				if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
 					t.Fatalf("the close wrote %v, want one write of only status done", writes)
 				}
@@ -447,8 +448,9 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 				if err := json.Unmarshal(answer.Body, &got); err != nil {
 					t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
 				}
-				if busy != 0 || answer.Cut || answer.Status != refusal.code.Status() || got != refused {
-					t.Fatalf("the answer is %d %+v (cut %v, wait %v), want %d %+v whole with no wait", answer.Status, got, answer.Cut, busy, refusal.code.Status(), refused)
+				if busy != 0 || answer.Cut || answer.Status != refusal.code.Status() || got != refused || code != refusal.code {
+					t.Fatalf("the answer is %d %+v with code %s (cut %v, wait %v), want %d %+v with code %s, whole with no wait",
+						answer.Status, got, code.Name(), answer.Cut, busy, refusal.code.Status(), refused, refusal.code.Name())
 				}
 			})
 		}
