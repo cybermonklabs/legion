@@ -1025,3 +1025,33 @@ func TestAnUnreadMessageGetsItsTurnAfterARestart(t *testing.T) {
 		wantPrompts(t, r, "Do it.", "you have not read yet")
 	})
 }
+
+func TestAMessageThatALaterTurnReadGoesInOnceOverARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		kept := ""
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			switch turn.Text() {
+			case "Do it.":
+				kept = <-turn.Steers()
+			case "Go on.":
+				time.Sleep(10 * time.Millisecond)
+				turn.ShowSteered(kept)
+				return turn.Hold()
+			}
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		v.prompt("m-82", "Go on.")
+		pass(50 * time.Millisecond)
+		v = afterRestart(t, r)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(time.Hour)
+		wantShown(t, r, "Use main.", 1)
+		v.wantStates("m-81", "saved")
+	})
+}

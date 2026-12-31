@@ -514,7 +514,7 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // BeginTurn records a new open turn before the launcher starts it, with an ID that no other turn
 // has. message is the ID of the Envoy message that the turn is for, or empty. From then on the
 // message is owed, until Shown or Read gives its proof, and Message gives the window of its prompt. The
-// start closes the window of each other message, and each message that a stop held back is owed again.
+// start closes the window of each other message that a turn was started for, and each message that a stop held back is owed again.
 // actor is who sent the message. An empty one keeps the actor from before.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
@@ -533,7 +533,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string) (Turn, error) {
 		s.Open = &begun
 		for id, m := range s.Messages {
 			m.Stopped, m.Inside = false, m.Inside && m.Proof == ""
-			if m.Window.Conversation != "" && m.Window.Until.IsZero() {
+			if m.Window.Conversation != "" && m.Window.Until.IsZero() && !m.Inside {
 				m.Window.Until = now
 			}
 			s.Messages[id] = m
