@@ -276,7 +276,7 @@ func newWindow(s Snapshot) *window {
 		if s.Admission == RequireHeadCIOK && layer.Fact == UnreadQueue {
 			w.readiness[i] = GitHubAdmission(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 		}
-		if p.Draft && slices.Contains(p.Unread, UnreadState) {
+		if p.Draft && (slices.Contains(p.Unread, UnreadState) || p.ReadOwedSince != nil) {
 			p.Draft = false
 			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 		}
