@@ -174,6 +174,7 @@ export const issueFieldWrites = ({
         "Both flags skip children outside your credential's scope or hidden from you. They skip descendants reached through those children. " +
         "The parent-status rule can still refuse a close because of a skipped open descendant. Each planned change needs permission. " +
         "On a closed issue, change board rank or components, reopen it, or change external links without adding any URLs. " +
+        "On a Done issue, you can remove labels in a separate update. Send only the labels you want to keep, using their existing spelling. " +
         "Reopen it before making other changes. It still accepts comments and messages, but not asks or artifacts. " +
         "Where the parent-status rule applies, a closed issue cannot have open descendants. " +
         "On PARENT_STATUS_CONFLICT, read the issues listed in the refusal before changing status or parent. " +

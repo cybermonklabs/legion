@@ -10,8 +10,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/settings/project-default-assignees",
 	Caller:  core.CallerRule{Kind: core.CallerPersonForAPI},
-	Sight:   core.SightUntilPrivateForAPI,
-	Description: "List every project with the person it defaults to, by project key: every project names one, and that person is the last step of the chain that decides who a question reaches. Needs the person scope, as the default names a person: a credential the deployment configured, the shared token or a pod's, holds none." +
+	Sight:   core.SightOpenOnlyForAPI,
+	Description: "List every project that the caller sees with the person it defaults to, by project key: every project names one, and that person is the last step of the chain that decides who a question reaches. Needs the person scope, as the default names a person: a credential the deployment configured, the shared token or a pod's, holds none." +
 		" The response is [{project, assignee}], in project key order. Every project has a default assignee. " +
 		"No projects returns [].",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
