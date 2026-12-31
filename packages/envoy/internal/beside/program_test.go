@@ -385,35 +385,51 @@ func TestMessagesDuringALostConnectionComeAtTheNextOne(t *testing.T) {
 }
 
 func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
-	p := startPod(t, http.NotFoundHandler())
-	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
-	require.NoError(t, err)
-	inbox, err := js.SubscribeSync("notifications.agent.session-2")
-	require.NoError(t, err)
-	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
-		SessionID: "session-2", Dir: "/", Topics: []string{}, Capabilities: abilities, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
-	})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
-	p.mu.Lock()
-	p.never["m1"] = "plan_mode"
-	p.mu.Unlock()
-	asked := agentSent("m1", "/plan this")
-	asked.Topic = "notifications.agent." + hubSession
-	raw, err := json.Marshal(asked)
-	require.NoError(t, err)
-	_, err = js.Publish(asked.Topic, raw)
-	require.NoError(t, err)
+	for _, row := range []struct {
+		reason, says string
+		began        bool // the launcher had taken it
+	}{
+		{"plan_mode", "it begins with /plan", false},
+		{"program_died", "the agent's program ended three times", true},
+	} {
+		t.Run(row.reason, func(t *testing.T) {
+			p := startPod(t, http.NotFoundHandler())
+			js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+			require.NoError(t, err)
+			inbox, err := js.SubscribeSync("notifications.agent.session-2")
+			require.NoError(t, err)
+			status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+				SessionID: "session-2", Dir: "/", Topics: []string{}, Capabilities: abilities, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
+			})
+			require.Equal(t, http.StatusOK, status, "%s", answer)
+			if !row.began {
+				p.mu.Lock()
+				p.never["m1"] = row.reason
+				p.mu.Unlock()
+			}
+			asked := agentSent("m1", "/plan this")
+			asked.Topic = "notifications.agent." + hubSession
+			raw, err := json.Marshal(asked)
+			require.NoError(t, err)
+			_, err = js.Publish(asked.Topic, raw)
+			require.NoError(t, err)
+			if row.began {
+				p.waitFor("m1")
+				p.refuse("m1", row.reason)
+			}
 
-	got, err := inbox.NextMsg(20 * time.Second)
-	require.NoError(t, err)
-	var told listenerwire.Envelope
-	require.NoError(t, json.Unmarshal(got.Data, &told))
-	require.Equal(t, hubSession, told.SourceSession)
-	require.Equal(t, "m1", told.InReplyTo)
-	require.Contains(t, told.Payload, "it begins with /plan")
-	p.awaitConfirmed(t)
-	_, err = inbox.NextMsg(200 * time.Millisecond)
-	require.Error(t, err, "it is told once")
+			got, err := inbox.NextMsg(20 * time.Second)
+			require.NoError(t, err)
+			var told listenerwire.Envelope
+			require.NoError(t, json.Unmarshal(got.Data, &told))
+			require.Equal(t, hubSession, told.SourceSession)
+			require.Equal(t, "m1", told.InReplyTo)
+			require.Contains(t, told.Payload, row.says)
+			p.awaitConfirmed(t)
+			_, err = inbox.NextMsg(200 * time.Millisecond)
+			require.Error(t, err, "it is told once")
+		})
+	}
 }
 
 // forHub is an envelope for this session as one for the launcher's.

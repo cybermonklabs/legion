@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -85,7 +86,9 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const other = "agent:leg-9-implementer"
-				r := steered(t)
+				r := newRig(t)
+				r.wrap, r.agent.Steering, r.agent.Unshown = answersAtOnce, true, true
+				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() == "Do it." {
@@ -169,5 +172,28 @@ func TestAResultThatWentIntoATurnIsSavedAndFromLegionAfterARestart(t *testing.T)
 		r.dies()
 		wantLines(t, r.view("watch").messages(),
 			message("m-1", "Do it.", "", asked), message("job:call_1", result, legionacp.ActorLegion, ended))
+	})
+}
+
+func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		key := r.savesIn("Do it.", nil)
+		r.daemon.refusal = replaced
+		r.launch()
+		r.turn("m-1", "Do it.").next()
+		pass(time.Hour)
+		told := func(delivery string) {
+			t.Helper()
+			lines := r.view("watch").messages()
+			if len(lines) != 2 || !strings.HasPrefix(lines[1], fmt.Sprintf("%q: A report that you saved was refused.", delivery)) ||
+				!strings.Contains(lines[1], fmt.Sprintf(" by %q at ", legionacp.ActorLegion)) {
+				t.Fatalf("the client has the messages %q, want the one of the daemon and then the refusal %q by %q", lines, delivery, legionacp.ActorLegion)
+			}
+		}
+		told("")
+		r.dies()
+		told("saved-report-refused/" + *key)
 	})
 }

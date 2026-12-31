@@ -42,6 +42,7 @@ type hub struct {
 	waiting      []string
 	states       map[string]string
 	held         map[string]bool // what a stop or a failed turn holds back, until a turn ends well
+	told         map[string]bool // the messages of which clients have the line, until one is dropped
 	never        map[string]string
 	sources      string
 	refuses      map[string]bool
@@ -65,7 +66,7 @@ type hubClient struct {
 func startHub(t testing.TB) *hub {
 	h := &hub{
 		t: t, session: hubSession, starts: 1, texts: map[string]string{}, blocks: map[string][]acp.ContentBlock{}, writers: map[string]string{},
-		states: map[string]string{}, held: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, calls: map[string][]string{},
+		states: map[string]string{}, held: map[string]bool{}, told: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, calls: map[string][]string{},
 	}
 	t.Cleanup(h.stop)
 	return h
@@ -181,9 +182,7 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 			c.reply(id, answer, nil)
 			idle, h.idle = h.idle, nil
 		default:
-			delete(h.held, message)
-			c.took[message] = true
-			h.waiting = append(h.waiting, message)
+			h.takeLocked(message)
 			c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil)
 		}
 	case acp.AgentMethodSessionPrompt:
@@ -193,11 +192,9 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		case h.turn != "":
 			c.reply(id, nil, acp.NewRequestError(-32600, "busy", map[string]string{"reason": "session_busy", "turn": h.turn}))
 		default:
-			delete(h.held, message)
-			c.took[message] = true
 			c.prompts[message] = id
 			h.beginLocked(message)
-			h.waiting = append(h.waiting, message)
+			h.takeLocked(message)
 		}
 	default:
 		h.t.Errorf("the program sent %s", method)
@@ -232,8 +229,7 @@ func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (
 	if fate := h.fates[message]; fate != "" {
 		delete(h.fates, message)
 		if fate == "taken" || fate == "slow" {
-			c.took[message] = true
-			h.waiting = append(h.waiting, message)
+			h.takeLocked(message)
 		}
 		if fate == "silent" || fate == "slow" {
 			h.late = func(answer legionacp.SteeringResult) { c.reply(id, answer, nil) }
@@ -248,6 +244,9 @@ func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (
 		return message, true
 	}
 	if reason := h.never[message]; reason != "" {
+		if reason != "taken_back" {
+			h.sayRefusedLocked(message)
+		}
 		c.reply(id, nil, acp.NewRequestError(-32600, "never taken", map[string]string{"reason": reason}))
 		return message, true
 	}
@@ -301,7 +300,40 @@ func (h *hub) sayOfLocked(session string, update map[string]any) {
 	}
 }
 
+// takeLocked puts a message into the running turn. The launcher says so with the message itself, before it
+// answers.
+func (h *hub) takeLocked(message string) {
+	delete(h.held, message)
+	h.waiting = append(h.waiting, message)
+	for c := range h.clients {
+		c.took[message] = true
+	}
+	h.tellLocked(message)
+}
+
+func (h *hub) tellLocked(message string) {
+	if h.told[message] {
+		return
+	}
+	h.told[message] = true
+	h.sayLocked(map[string]any{"sessionUpdate": updateUserMessage, "messageId": message, "content": acp.TextBlock(h.texts[message])})
+}
+
+// refuse gives a message up, as the launcher does after three turns of it in which the program died.
+func (h *hub) refuse(message, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.never[message] = reason
+	h.waiting = slices.DeleteFunc(h.waiting, func(waits string) bool { return waits == message })
+	h.sayRefusedLocked(message)
+}
+
+func (h *hub) sayRefusedLocked(message string) {
+	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": legionacp.MessageRefused, "reason": h.never[message]})
+}
+
 func (h *hub) dropLocked(message string) {
+	delete(h.told, message)
 	h.mayComeLocked(message)
 	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "dropped"})
 }
@@ -460,6 +492,7 @@ func (h *hub) stop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.away, h.turn, h.waiting = true, "", nil
+	clear(h.told)
 	for c := range h.clients {
 		_ = c.conn.Close()
 		delete(h.clients, c)

@@ -376,8 +376,8 @@ func TestConversationShowsAPrompt(t *testing.T) {
 	at := func(minute int) time.Time { return time.Date(2026, 12, 27, 7, minute, 0, 0, time.UTC) }
 	blocks := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
 	claude, settings := prepare(t)
-	if found, err := claude.Shows(conversation, agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}); found || err != nil {
-		t.Fatalf("a conversation without a file: %t, %v", found, err)
+	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}); len(places) > 0 || err != nil {
+		t.Fatalf("a conversation without a file: %+v, %v", places, err)
 	}
 	keep(t, settings, prompt, "", queued, result, notice, given, during, joined)
 	for name, tc := range map[string]struct {
@@ -403,13 +403,46 @@ func TestConversationShowsAPrompt(t *testing.T) {
 		"neither an ID nor a content":          {agentrun.Sought{Since: at(12)}, false},
 		"a message without a text to look for": {agentrun.Sought{Blocks: []acp.ContentBlock{acp.ImageBlock("", "image/png")}}, false},
 	} {
-		if found, err := claude.Shows(conversation, tc.sought); found != tc.want || err != nil {
-			t.Errorf("%s: %t, %v, want %t", name, found, err, tc.want)
+		if places, err := claude.Shows(conversation, tc.sought); len(places) > 0 != tc.want || err != nil {
+			t.Errorf("%s: %+v, %v, want %t", name, places, err, tc.want)
 		}
 	}
 	keep(t, settings, strings.ReplaceAll(prompt, "aa658bf9", "bb658bf9"))
-	if found, err := claude.Shows(conversation, agentrun.Sought{ID: "bb658bf9-a72d-45b8-b6ed-3f449443e1d1"}); !found || err != nil {
-		t.Errorf("a prompt that came later: %t, %v", found, err)
+	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "bb658bf9-a72d-45b8-b6ed-3f449443e1d1"}); len(places) != 1 || err != nil {
+		t.Errorf("a prompt that came later: %+v, %v", places, err)
+	}
+}
+
+func TestEachPlaceOfAPrompt(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	const (
+		alone  = `{"type":"user","message":{"role":"user","content":"Yes."},"uuid":"r1","timestamp":"2026-12-27T07:12:00.000Z","origin":{"kind":"human"}}`
+		joined = `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Yes.\n"},{"type":"text","text":"Is it so?\n"},{"type":"text","text":"Yes."}]},"uuid":"r2","timestamp":"2026-12-27T07:13:00.000Z","origin":{"kind":"human"}}`
+		queued = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Yes."}],"source_uuid":"s3","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:00.000Z"}`
+	)
+	keep(t, settings, alone, joined, queued)
+	blocks := func(texts ...string) (blocks []acp.ContentBlock) {
+		for _, text := range texts {
+			blocks = append(blocks, acp.TextBlock(text))
+		}
+		return blocks
+	}
+	for name, tc := range map[string]struct {
+		sought agentrun.Sought
+		want   []agentrun.Place
+	}{
+		"by its words": {agentrun.Sought{Blocks: blocks("Yes.")}, []agentrun.Place{
+			{Row: "r1", Message: "r1"}, {Row: "r2", Message: "r2", Blocks: 1}, {Row: "r2", Message: "r2", Block: 2, Blocks: 1}, {Row: "r3", Message: "s3"},
+		}},
+		"two blocks of a shared row":            {agentrun.Sought{Blocks: blocks("Is it so?\n", "Yes.")}, []agentrun.Place{{Row: "r2", Message: "r2", Block: 1, Blocks: 2}}},
+		"by its ID, alone in its row":           {agentrun.Sought{ID: "s3", Blocks: blocks("Yes.")}, []agentrun.Place{{Row: "r3", Message: "s3"}}},
+		"by its ID, as a part of a row":         {agentrun.Sought{ID: "r2", Blocks: blocks("Is it so?")}, []agentrun.Place{{Row: "r2", Message: "r2", Block: 1, Blocks: 1}}},
+		"by its ID, when its words are changed": {agentrun.Sought{ID: "r1", Blocks: blocks("No.")}, []agentrun.Place{{Row: "r1", Message: "r1"}}},
+	} {
+		if places, err := claude.Shows(conversation, tc.sought); !slices.Equal(places, tc.want) || err != nil {
+			t.Errorf("%s: %+v, %v, want %+v", name, places, err, tc.want)
+		}
 	}
 }
 
