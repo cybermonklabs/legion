@@ -1332,7 +1332,8 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
 			// patch of the tree label alone that ends no pod: no tree's role ran there before. A
 			// warm pod that refuses that label holds no data of the issue, so it is deleted rather
-			// than tried again by each launch.
+			// than tried again by each launch. One whose label only did not land is kept for the next
+			// try. The launch that adopted it settles it by the same rule (settleRefusedAdoption).
 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
 				labelled, err := r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
 				if err == nil {
