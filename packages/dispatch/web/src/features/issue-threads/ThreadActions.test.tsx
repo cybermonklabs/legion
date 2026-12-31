@@ -870,6 +870,12 @@ test("a reply that came while the thread could not be read again is marked read 
     read.mockResolvedValue({ comment: ROOT, replies: [reply] });
     await readAgain(client);
     await screen.findByText(reply.body);
+    const line = document.querySelector<HTMLElement>('[data-foot-line][aria-expanded="false"]');
+    if (line === null) throw new Error("the foot draws no folded line");
+    await act(async () => line.click());
+    await waitFor(() =>
+      expect(document.querySelector(`[data-inbox-thread-turn="${reply.id}"]`)).not.toBeNull()
+    );
     await onFakeClock(() => dwellOn(sight, lastTurn()));
     await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
     expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([ROOT.id, { read_through: reply.created_at }]);
