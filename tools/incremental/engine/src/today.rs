@@ -1033,6 +1033,7 @@ impl Today {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::TICK;
     use crate::world::Stamp;
     use std::cell::RefCell;
     use std::fs::{self, Permissions};
@@ -1060,6 +1061,8 @@ mod tests {
         Looked,
         /// It has the answers to what both units rest on.
         Answered,
+        /// It read the files with the change and without it before the looks began, and knows what it read last by its stamp.
+        Known,
     }
 
     /// What the answers of a test rest on, and who changes it how.
@@ -1109,6 +1112,17 @@ mod tests {
             let on = self.on.map(|on| on(self.path));
             let own = store.facts.questions.number(Question::Own("q".to_owned(), String::new()));
             let rests = on.clone().map(|question| store.facts.questions.number(question));
+            if before == Before::Known {
+                for change in [&self.take_back, &self.change] {
+                    change(root);
+                    std::thread::sleep(6 * TICK);
+                    on.iter().for_each(|on| _ = world.answer(on));
+                }
+                let is_known = on.iter().any(|on| matches!(on, Question::File(path) if world.remembers(path)));
+                assert!(is_known || !on.iter().any(|on| matches!(on, Question::File(_))), "UNKNOWN: {}", self.name);
+                (self.take_back)(root);
+                std::thread::sleep(6 * TICK);
+            }
             let began = world.begin_looks(Moment::now(store.tick().unwrap()));
             if self.is_young {
                 (self.take_back)(root);
@@ -1116,7 +1130,7 @@ mod tests {
             today.begin(began, 0, &world, &store.facts);
             let mut from = Sources { world: &world, store: &mut store, plugin: None, settled: &settled, lists: &lists };
             match before {
-                Before::Nothing => {}
+                Before::Nothing | Before::Known => {}
                 Before::Looked => on.iter().for_each(|on| _ = world.since(on, began, false)),
                 Before::Answered => today.find(&mut from, None, &rests).unwrap(),
             }
@@ -1180,7 +1194,7 @@ mod tests {
                 symlink(to, root.join("link")).unwrap();
             }
         };
-        let remove = |root: &Path| fs::remove_file(root.join("one/new")).unwrap();
+        let remove = |root: &Path| _ = fs::remove_file(root.join("one/new"));
         let unlink = |root: &Path| fs::remove_file(root.join("link")).unwrap();
         let mode =
             |mode| move |root: &Path| fs::set_permissions(root.join("one/in"), Permissions::from_mode(mode)).unwrap();
@@ -1243,7 +1257,7 @@ mod tests {
             );
             (holds.len(), same_time)
         };
-        for (before, when) in [Before::Nothing, Before::Looked, Before::Answered]
+        for (before, when) in [Before::Nothing, Before::Looked, Before::Answered, Before::Known]
             .into_iter()
             .flat_map(|before| [When::Asked, When::Between, When::Later].map(|when| (before, when)))
         {
@@ -1251,6 +1265,9 @@ mod tests {
                 let held = holds(kind, before, when).0;
                 let is_there = held > 0 || when == When::Asked;
                 assert!(is_there, "UNKNOWN: no kept answer held for {}, {before:?}, {when:?}", kind.name);
+            }
+            if before == Before::Known {
+                continue;
             }
             // Of a file that changed after the looks began nothing is kept. Its case is there once the change has the same time.
             let is_there = (0..50).any(|_| holds(&young, before, when).1);
