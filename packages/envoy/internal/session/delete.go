@@ -269,6 +269,9 @@ func (r *SessionRegistry) readStoredListedByWriter(ctx context.Context, sessionI
 	case err != nil:
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, err)
 	}
+	if bus.LeaderEntryOf(got).WrittenByServer() {
+		return SessionEntry{}, false, nil
+	}
 	entry, err := DecodeEntry(sessionID, got.Value())
 	if err != nil {
 		return SessionEntry{}, false, nil
@@ -324,6 +327,9 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 			return 0, SessionEntry{}, false, false, false
 		}
 		stored, err := DecodeEntry(sessionID, entry.Value())
+		if err == nil && bus.LeaderEntryOf(entry).WrittenByServer() {
+			err = errors.New("the NATS server wrote it, not a session")
+		}
 		if err != nil {
 			stored = SessionEntry{}
 			r.logger().Warn("session registry judging a malformed value under an admitted stop",

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -332,6 +334,47 @@ func TestADaemonsCleanStopTakesNoListedRegistrationItCannotReadForMissing(t *tes
 	requireStatus(t, healed, http.StatusOK, "control: the clean stop of the same registration once its read heals")
 	if strings.TrimSpace(healed.Body.String()) != `{"deleted":true}` {
 		t.Errorf("control: the clean stop once the read healed answered %s, want deleted true", healed.Body.String())
+	}
+}
+
+// A record that the NATS server wrote under a session's key (a RePublish of another stream) is no
+// registration that a writer stored, though its body names the daemon's project, with the key or
+// with no key: a daemon's clean stop over it answers 403, as for a session it may not stop, and
+// writes nothing to the key. Control: the same daemon's stop of the PRIV registration the record
+// replaces answers 403.
+func TestADaemonsCleanStopTakesNoRecordTheServerWroteForARegistration(t *testing.T) {
+	t.Parallel()
+	const daemon = "access-token-of-the-INFRA-daemon"
+	for _, named := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the record names its key: %t", named), func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.makePrivate(t, "PRIV")
+			rig.broker.Says(daemon, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+			target := "ses_server_written_" + id.New()
+			const token = "access-token-of-the-private-session"
+			admission := sessionAnswer(target, "ada@example.com", rig.caller.JKT())
+			admission.Projects = []string{"PRIV"}
+			rig.broker.Says(token, admission)
+			requireStatus(t, rig.subscribe(t, token, target), http.StatusOK, "register a PRIV session")
+			requireStatus(t, rig.call(t, http.MethodDelete, daemon, cleanStopPath(target), ""), http.StatusForbidden, "control: the INFRA daemon's clean stop of the PRIV registration")
+			record := map[string]any{"projects": []string{"INFRA"}, "updated_at": time.Now().UnixMilli()}
+			if named {
+				record["session_id"] = target
+			}
+			body, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := testnats.RepublishesKey(t, rig.harness.client.Conn, bus.SessionBucket, target, body)
+
+			answer := rig.call(t, http.MethodDelete, daemon, cleanStopPath(target), "")
+
+			requireStatus(t, answer, http.StatusForbidden, "the INFRA daemon's clean stop over a record the server wrote")
+			if after := testnats.LastSequence(t, rig.harness.client.Conn, bus.SessionBucket, target); after != stored {
+				t.Errorf("the stop moved the key from sequence %d to %d, want no write", stored, after)
+			}
+		})
 	}
 }
 

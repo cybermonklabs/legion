@@ -129,8 +129,9 @@ func TestADeleteOfAWritersValueThatIsNoRegistrationWritesNoEnd(t *testing.T) {
 // key as an earlier build's registration does. It is no writer's registration (the leader reads it
 // as bus.LeaderServerWritten), so each delete removes it at the revision it is stored at, as
 // before, a stop handing its beforeDelete that revision as a record, as before, and none writes an
-// end line. Control: the line written on every delete StopWithin's fenced DeleteAt landed fails
-// the stop rows.
+// end line. An admitted stop (StopWithinAdmitted) judges it as an empty entry, so it hands its
+// beforeDelete that revision as no record. Control: the line written on every delete StopWithin's
+// fenced DeleteAt landed fails the stop rows.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestADeleteOfARecordTheServerWroteWritesNoEnd(t *testing.T) {
@@ -159,7 +160,7 @@ func TestADeleteOfARecordTheServerWroteWritesNoEnd(t *testing.T) {
 				if err != nil || outcome != EntryDeleted {
 					t.Fatalf("%s of %s = %s, %v; want deleted", deletes.name, key, outcome, err)
 				}
-				if want := []bool{true}; deletes.stops && !slices.Equal(records, want) {
+				if want := []bool{deletes.name != "an admitted stop"}; deletes.stops && !slices.Equal(records, want) {
 					t.Errorf("%s handed its beforeDelete records %v, want %v", deletes.name, records, want)
 				}
 				requireGone(t, kv, key, deletes.name)

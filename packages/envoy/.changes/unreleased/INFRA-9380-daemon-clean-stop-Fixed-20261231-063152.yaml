@@ -8,8 +8,9 @@ body: |-
   observation after admission and before the request's 3.5 s budget ends determines the answer.
   A read that finds the registration gone, or confirmation of the stop's own delete, returns
   `200 {"deleted":true}`. A read of a revision outside the admitted credential scope returns
-  `403`. A read of one kept by the time or client instance condition returns
-  `200 {"deleted":false,"reason":…}`.
+  `403`. The stop takes only a registration that a writer stored: a record that the NATS server
+  wrote under the session's key is answered `403` and stays. A read of one kept by the time or
+  client instance condition returns `200 {"deleted":false,"reason":…}`.
   The stop retries without a fixed attempt limit. If a write changed the registration after the
   stop read it and the next read did not answer before the deadline, the stop returns `409`.
   If the deadline ends with an unchanged admitted revision and no delete sent, or with no
