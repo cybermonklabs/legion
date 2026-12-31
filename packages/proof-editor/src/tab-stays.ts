@@ -27,8 +27,9 @@ class WayOutLine {
     const { clientHeight, clientWidth } = document.documentElement;
     const { offsetHeight, offsetWidth } = this.line;
     const under = bottom + EDGE_PX;
-    const fits = under + offsetHeight + EDGE_PX <= clientHeight;
-    this.line.style.top = `${Math.max(EDGE_PX, fits ? under : top - EDGE_PX - offsetHeight)}px`;
+    const lowest = clientHeight - offsetHeight - EDGE_PX;
+    const beside = under <= lowest ? under : top - EDGE_PX - offsetHeight;
+    this.line.style.top = `${Math.max(EDGE_PX, Math.min(beside, lowest))}px`;
     this.line.style.left = `${Math.max(EDGE_PX, Math.min(left, clientWidth - offsetWidth - EDGE_PX))}px`;
   }
 

@@ -80,7 +80,7 @@ export function confineKey(
   const block = blockIn(editable, blockId);
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
-    if (isListTabExit(event)) {
+    if (event.key === "Tab" && (event.target !== editable || isListTabExit(event))) {
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();

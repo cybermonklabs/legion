@@ -50,7 +50,6 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
-In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
 In the document editor, Redo of a list key restores the caret to where the key left it.
 This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.

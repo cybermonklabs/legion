@@ -372,6 +372,15 @@ test("a chord that was begun before the hold is dropped also where no key is hel
   }
 });
 
+test("Control+M ends the hold with the next Tab on a keyboard whose layout has no Latin letters", () => {
+  const root = editor();
+  root.focus();
+  lose(root);
+  expect(press("\u044c", { code: "KeyM", ctrlKey: true })).toEqual(held);
+  expect(press("Tab")).toEqual(free);
+  expect(press("a")).toEqual(free);
+});
+
 test("an answer box in the document counts as its text", () => {
   const root = editor();
   turnReadOnly(root);

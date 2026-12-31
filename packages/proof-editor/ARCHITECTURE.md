@@ -49,7 +49,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - In a text that takes keys, Tab is typing: it moves a list item (`src/list-tab.ts`) or goes from cell to cell, and where it can do neither the editor keeps it and a line names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
   Control+M and then Tab leaves every text alike (`src/list-tab-exit.ts`), so a person with a keyboard alone gets out.
-  The plugin stands behind every other one that takes Tab, such as the reference picker's.
+  The plugin stands behind the others that take Tab, the reference picker's and the list's, but before the table preset's own Tab keys, since Milkdown puts its key bindings behind every plugin, so it goes from cell to cell itself.
 
 - A plugin keeps nothing that a person waits on in its ProseMirror view, such as an armed key or a line on the page: an open editor gets further plugins, as that of the others' cursors a frame after its text, and each time ProseMirror destroys the view of every plugin and makes it anew.
 

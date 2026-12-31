@@ -14,10 +14,11 @@ function send(view: EditorView, event: KeyboardEvent): KeyboardEvent {
   return event;
 }
 
-function withControl(key: string): KeyboardEvent {
+function withControl(key: string, code?: string): KeyboardEvent {
   return new window.KeyboardEvent("keydown", {
     bubbles: true,
     cancelable: true,
+    code,
     ctrlKey: true,
     key,
   });
@@ -207,3 +208,31 @@ test("the way out and its line outlast the plugin of the others' cursors, which 
     awareness.destroy();
   }
 });
+
+test("the way out is heard on a keyboard whose layout has no Latin letters", async () => {
+  await withMarksEditor("Some words.\n", ({ view }) => {
+    caretAfter(view, "words");
+    send(view, withControl("\u044c", "KeyM"));
+    expect(send(view, keyEvent("Tab")).defaultPrevented, "the browser moves the focus").toBe(false);
+  });
+});
+
+for (const [where, caret, top] of [
+  ["under the cursor", { bottom: 120, top: 100 }, "128px"],
+  ["over the cursor at the window's foot", { bottom: 590, top: 570 }, "522px"],
+  ["at the window's foot for a cursor below it", { bottom: 5_020, top: 5_000 }, "552px"],
+  ["at the window's head for a cursor above it", { bottom: -480, top: -500 }, "8px"],
+] as const) {
+  test(`the line stands ${where}`, async () => {
+    await withMarksEditor("Some words.\n", ({ view }) => {
+      const region = document.querySelector<HTMLElement>(".proof-tab-stays");
+      if (region === null) throw new Error("the editor drew no region for the line");
+      Object.defineProperty(document.documentElement, "clientHeight", { value: 600 });
+      Object.defineProperty(region, "offsetHeight", { value: 40 });
+      caretAfter(view, "words");
+      view.coordsAtPos = () => ({ ...caret, left: 20, right: 20 });
+      send(view, keyEvent("Tab"));
+      expect(region.style.top).toBe(top);
+    });
+  });
+}

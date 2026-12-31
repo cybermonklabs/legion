@@ -4132,6 +4132,9 @@ test("no key edits the document while the node's block of the row's editor is no
     const name = `${Object.keys(modifiers).join("+")} ${key}`;
     expect(!pressIn(editable, key, modifiers), `${name} refused: ${!refused}`).toBe(refused);
   }
+  const control = document.createElement("button");
+  editable.append(control);
+  expect(pressIn(control, "Tab"), "a control inside the editor keeps its own Tab").toBe(true);
 });
 
 test("the caret goes into the row's editor only once the editor holds its edits to the node's block", async () => {
