@@ -14,7 +14,7 @@ import { AT, issueBody, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = dispatchEntry();
-const ROUTE = "/api/v1/delivery-rank";
+const ROUTE = "/api/v2/delivery-rank";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
 const makeDirectory = temporaryDirectories("dispatch-next-issue");
@@ -73,7 +73,7 @@ function openAsk(key: string): OpenAsk {
 }
 
 function ranked(keys: string[]): unknown {
-  return routeAnswer("POST /api/v1/delivery-rank", {
+  return routeAnswer("POST /api/v2/delivery-rank", {
     order: keys.map((issue) => ({
       issue,
       inherits: false,

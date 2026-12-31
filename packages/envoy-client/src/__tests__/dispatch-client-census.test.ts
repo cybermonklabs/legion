@@ -16,7 +16,12 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
 };
 const KEYED_PUTS: readonly string[] = [
   "acceptCommentDelivery",
+  "claimIssue",
   "reportWorkflowRun",
+] satisfies ClientMethod[];
+const STATUS_CHANGES: readonly string[] = [
+  "changeIssueStatus",
+  "dryRunStatusChange",
 ] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
@@ -32,8 +37,12 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         const method = init?.method ?? "GET";
         requests.push({ method, key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) });
         const written =
-          method === "POST" || method === "PATCH"
-            ? leastAnswerFor(method, new URL(String(url)).pathname)
+          method === "POST" || method === "PATCH" || KEYED_PUTS.includes(name)
+            ? leastAnswerFor(
+                method,
+                new URL(String(url)).pathname,
+                STATUS_CHANGES.includes(name) ? 1 : 0
+              )
             : undefined;
         return written === undefined
           ? Response.json({})

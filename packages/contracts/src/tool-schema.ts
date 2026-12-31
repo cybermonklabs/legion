@@ -9,12 +9,24 @@ export interface SchemaNode<E> {
 }
 
 export interface SchemaApi<E extends SchemaNode<E>> {
-  string(opts?: { min?: number; max?: number; maxHint?: string }): E;
+  string(opts?: {
+    min?: number;
+    max?: number;
+    maxHint?: string;
+    exempt?: (value: string) => boolean;
+  }): E;
   number(opts?: { int?: boolean; min?: number; max?: number }): E;
   boolean(): E;
   enum(values: readonly [string, ...string[]]): E;
   literal(values: readonly [SchemaLiteral, ...SchemaLiteral[]]): E;
-  array(item: E, opts?: { min?: number; max?: number }): E;
+  array(
+    item: E,
+    opts?: {
+      min?: number;
+      max?: number;
+      counted?: (items: readonly unknown[]) => readonly unknown[];
+    }
+  ): E;
   unknown(): E;
   object(shape: Record<string, E>, opts?: { strict?: boolean }): E;
   refineObject(
@@ -35,7 +47,18 @@ type ZodNode = z.ZodType & {
   min(value: number): ZodNode;
   max(value: number, params?: ZodErrorParams): ZodNode;
   int(): ZodNode;
+  superRefine(check: (value: unknown, context: ZodRefinement) => void): ZodNode;
 };
+
+interface ZodRefinement {
+  addIssue(issue: {
+    readonly code: "too_big";
+    readonly origin: "string" | "array";
+    readonly maximum: number;
+    readonly input: unknown;
+    readonly message: string;
+  }): void;
+}
 
 export function overCapMessage(length: number, max: number): string {
   return `is ${length - max} characters over the ${max}-character limit (${length}/${max})`;
@@ -75,11 +98,26 @@ export function zodSchemaApi(zod: unknown): SchemaApi<z.ZodType> {
       if (opts.max !== undefined) {
         const max = opts.max;
         const hint = opts.maxHint === undefined ? "" : `; ${opts.maxHint}`;
-        schema = schema.max(max, {
-          error: (issue) =>
-            overCapMessage(typeof issue.input === "string" ? issue.input.length : max + 1, max) +
-            hint,
-        });
+        const { exempt } = opts;
+        schema =
+          exempt === undefined
+            ? schema.max(max, {
+                error: (issue) =>
+                  overCapMessage(
+                    typeof issue.input === "string" ? issue.input.length : max + 1,
+                    max
+                  ) + hint,
+              })
+            : schema.superRefine((input, context) => {
+                if (typeof input !== "string" || input.length <= max || exempt(input)) return;
+                context.addIssue({
+                  code: "too_big",
+                  origin: "string",
+                  maximum: max,
+                  input,
+                  message: overCapMessage(input.length, max) + hint,
+                });
+              });
       }
       return schema;
     },
@@ -97,8 +135,20 @@ export function zodSchemaApi(zod: unknown): SchemaApi<z.ZodType> {
     array: (item, opts = {}) => {
       let schema = api.array(item as ZodNode);
       if (opts.min !== undefined) schema = schema.min(opts.min);
-      if (opts.max !== undefined) schema = schema.max(opts.max);
-      return schema;
+      const { max, counted } = opts;
+      if (max === undefined) return schema;
+      if (counted === undefined) return schema.max(max);
+      return schema.superRefine((items, context) => {
+        const input = Array.isArray(items) ? counted(items) : [];
+        if (input.length <= max) return;
+        context.addIssue({
+          code: "too_big",
+          origin: "array",
+          maximum: max,
+          input,
+          message: `Too big: expected array to have <=${max} items`,
+        });
+      });
     },
     object: (shape, opts = {}) => {
       let schema = api.object(shape as unknown as Record<string, ZodNode>);

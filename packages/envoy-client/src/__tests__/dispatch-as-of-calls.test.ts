@@ -525,7 +525,7 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
-  { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
+  { routes: ["GET /api/v2/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v1/agents"], kind: "no history" },
   { routes: ["GET /api/v1/credential-requests"], kind: "no history" },
   { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
@@ -874,7 +874,7 @@ function answerFor(
       });
     case "GET /api/v1/issues/{key}/references":
       return Response.json({ members: [], truncated: false });
-    case "GET /api/v1/issues/{key}/coverage":
+    case "GET /api/v2/issues/{key}/coverage":
       return Response.json(coverageBody());
     case "GET /api/v1/agents":
       return Response.json([HOLDER_AGENT]);

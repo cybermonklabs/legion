@@ -82,7 +82,7 @@ const ANSWERS_ROUTES = [
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
   "/api/v1/issues/{key}/references",
-  "/api/v1/issues/{key}/coverage",
+  "/api/v2/issues/{key}/coverage",
   "/api/v1/agents",
   "/api/v1/credential-requests",
 ];
@@ -674,7 +674,7 @@ function answerFor(
       };
     case "GET /api/v1/issues/{key}/references":
       return { body: { members: [], truncated: false } };
-    case "GET /api/v1/issues/{key}/coverage":
+    case "GET /api/v2/issues/{key}/coverage":
       return { body: coverageBody() };
     case "GET /api/v1/agents":
       return { body: [HOLDER_AGENT] };

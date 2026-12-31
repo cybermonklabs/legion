@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `dispatch issue`, `issue-update`, `issue blocker`, `claim`, `steps`, `delivery-rank` and
+  `next-issue`, and the coverage check that other commands print, ask `/api/v2` in place of
+  `/api/v1`. What they print stays the same, except the code of some refusals: an issue that
+  does not exist answers `ISSUE_NOT_FOUND`, and blockers that would close a loop answer
+  `ISSUE_CYCLE`.
+  `dispatch issue-update --label` takes the issue's own imported `repo:` label back unchanged,
+  up to 145 characters, and does not count it toward the 20 labels. Before, the command refused
+  such a label over 40 characters, so nobody could replace the other labels of that issue.
+time: 2026-12-31T04:15:00Z
+custom:
+  Issue: INFRA-10468

@@ -1031,7 +1031,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (path === "/api/v1/issues/DSP-1") {
+          if (/^\/api\/v[12]\/issues\/DSP-1$/.test(path)) {
             return Response.json({
               ...issue,
               ...(request.method === "PATCH" ? { status: "done" } : {}),
@@ -1064,7 +1064,7 @@ describe("the dispatch CLI", () => {
         expect(following).toEqual([
           command === "resolve-comment"
             ? `GET /api/v1/artifacts/${artifactId}`
-            : "PATCH /api/v1/issues/DSP-1",
+            : "PATCH /api/v2/issues/DSP-1",
         ]);
       } finally {
         jest.useRealTimers();
@@ -2871,7 +2871,7 @@ describe("the dispatch CLI", () => {
   for (const { argv, route, other, shown } of [
     {
       argv: ["issue", "--project", "ACME", "--title", "This call's title", "--force"],
-      route: "POST /api/v1/issues",
+      route: "POST /api/v2/issues",
       other: { key: "ACME-7", project: "ACME", title: "Another call's title" },
       shown: "Another call's title",
     },
@@ -4502,7 +4502,7 @@ describe("the dispatch CLI's subscription note", () => {
     const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === "/api/v1/issues") return notKept(201);
+      if (request.method === "POST" && pathname === "/api/v2/issues") return notKept(201);
       if (request.method === "POST" && pathname === "/api/v1/projects/DSP/related") {
         checkKeys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER));
         return notKept(200);
@@ -4519,7 +4519,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(created.code).toBe(0);
     expect(created.stdout.trim().split("\n")).toEqual([
       expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/issues was made, but Dispatch gives no copy of its answer, which was too large to keep or holds a comment or a message that was deleted, or a document version name a delete replaced \(ANSWER_NOT_KEPT\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
+        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/issues was made, but Dispatch gives no copy of its answer, which was too large to keep or holds a comment or a message that was deleted, or a document version name a delete replaced \(ANSWER_NOT_KEPT\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
       ),
     ]);
 
@@ -4556,7 +4556,7 @@ describe("the dispatch CLI's subscription note", () => {
         if (pathname === "/api/v1/projects/DSP/architecture-sources") {
           return Response.json({ sources: [] });
         }
-        if (pathname === "/api/v1/issues" && init?.method === "POST") {
+        if (pathname === "/api/v2/issues" && init?.method === "POST") {
           return refuse
             ? Response.json(
                 { code: "POSSIBLE_DUPLICATE", error: "possible duplicate of DSP-9", candidates },

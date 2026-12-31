@@ -86,7 +86,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const c = (await createIssue(project, "Blocker C")).key;
       const issues = { issue, a, b, c };
       const links = held.map((name) => issues[name]);
-      await asPerson("PATCH", `/api/v1/issues/${issue}`, { blocked_by: links });
+      await asPerson("PATCH", `/api/v2/issues/${issue}`, { blocked_by: links });
       expect(linksOf(`${issue} as set up`, await read(issue))).toEqual([...links].sort());
       return issues;
     }
