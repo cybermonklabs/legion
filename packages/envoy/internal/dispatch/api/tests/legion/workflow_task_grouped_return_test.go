@@ -123,7 +123,11 @@ func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t 
 func TestOverlappingFailureGroupsCombineThroughTheSharedCheck(t *testing.T) {
 	const head = apitest.TaskWorkflowHead
 	check := func(id string, attests ...string) map[string]any {
-		return map[string]any{"id": id, "role": "reviewer", "attests": attests}
+		task := map[string]any{"id": id, "role": "reviewer", "attests": attests}
+		if len(attests) > 1 {
+			task["repository"], task["pull_request"] = apitest.SettlementRepo, apitest.SettlementPull
+		}
+		return task
 	}
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "a", "role": "implementer"}, map[string]any{"id": "b", "role": "implementer"},
