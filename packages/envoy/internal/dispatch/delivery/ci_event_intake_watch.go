@@ -206,11 +206,11 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 	if hook := c.tuning.beforeRead.Load(); hook != nil {
 		(*hook)(len(messages))
 	}
-	stream, err := c.natsgo.CIStreamInfo(ctx, c.stream)
+	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {
 		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
 	}
-	consumer, err := c.natsgo.CIConsumerInfoOn(ctx, c.stream, c.durable)
+	consumer, err := c.nats.CIConsumerInfoOn(ctx, c.stream, c.durable)
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the durable: %w", err)
 	}
@@ -226,7 +226,7 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 		err = (*hook)(consumer.Created)
 	}
 	if err == nil {
-		after, err = c.natsgo.CIStreamInfo(ctx, c.stream)
+		after, err = c.nats.CIStreamInfo(ctx, c.stream)
 	}
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
