@@ -226,8 +226,7 @@ for (const [width, height] of [
     const state = question.locator("[data-tree-open-state]");
     await expect(state).toHaveAttribute("data-tree-open-state", "unanswered");
     const waits = page.locator(`aside [data-tree-map="ask/${id}"] [role=img]`);
-    const inContents = width >= 600 ? 1 : 0;
-    await expect(waits, "Contents marks the question as waiting").toHaveCount(inContents);
+    await expect(waits, "Contents marks the question as waiting").toHaveCount(1);
 
     const back = "Does a pause mean five seconds?";
     await question.locator("[data-ask-answer]").fill(back);
@@ -261,7 +260,7 @@ for (const [width, height] of [
       "data-tree-open-state",
       "unanswered"
     );
-    await expect(waits, "Contents marks the question again").toHaveCount(inContents);
+    await expect(waits, "Contents marks the question again").toHaveCount(1);
     await page.waitForTimeout(300);
     await movedOnlyByNewRow(page, replied, "the session's reply");
   });
