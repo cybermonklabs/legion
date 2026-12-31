@@ -614,6 +614,9 @@ type Machine struct {
 	owedEvents            []owedEvent
 	ranTask               string
 	completedTask         string
+	passedTask            string
+	endUnreported         bool
+	endWakes              bool
 	workAdvance           WorkAdvance
 	leaving               *leavingSession
 	restoredDoubt         restoredDoubt
@@ -752,6 +755,9 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
+	if p := c.Pending; c.State == StateIdle && p != nil && p.Relaunch() && p.Ran {
+		m.endUnreported = true
+	}
 	if c.WakePlace != nil && deps.WakePace.Pacer != nil {
 		var err error
 		m.keptPlace, err = deps.WakePace.Pacer.Restore(*c.WakePlace)
@@ -1789,6 +1795,12 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// Decided returns once the decision the machine is in, if any, has ended.
+func (m *Machine) Decided() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+}
+
 // SendReportReturn tells only the session still working under the report's process launch.
 func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
 	if !m.mu.TryLock() {
@@ -1866,6 +1878,11 @@ func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
 	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
 }
 
+// AwaitsReports says that the pod AwaitsPod names refused the start only for the unsent reports it keeps.
+func (m *Machine) AwaitsReports() bool {
+	return m.view.Load().awaitsReports
+}
+
 func (m *Machine) RegisteredPods() RegisteredPods {
 	return m.view.Load().RegisteredPods.clone()
 }
@@ -1901,7 +1918,8 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -1927,6 +1945,8 @@ type publishedView struct {
 	until        time.Time
 	registration RegistrationWatch
 	watching     bool
+
+	awaitsReports bool
 }
 
 func (p *publishedView) due() time.Time {
@@ -1954,6 +1974,7 @@ func (m *Machine) unlock() {
 		m.settleRefusal(m.worker())
 	}
 	m.armWindowEnd()
+	m.armPauseOwedRetry()
 	m.armRestoredResult()
 	m.endRefreshLane()
 	m.endPodPark()
@@ -2213,6 +2234,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
 		return m.fenceRequest("ready_for_update", ev.Generation, ev.Session)
+	case NewTriesSpent:
+		if ev.Generation != m.claim.Generation {
+			m.dropStale("NewTriesSpent", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
 	case CompactEnded:
 		if !m.ownsCompaction(ev.Generation) {
 			if lost := m.lostCompaction; lost != nil && lost.generation == ev.Generation {
@@ -2784,6 +2810,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 		m.claim.ProjectReleaseStopped = releaseStopped
 		return "", m.tryUnwritten(starting, l, err)
 	}
+	m.pauseOwed = 0
 	if m.launchWritten != nil {
 		close(m.launchWritten)
 		m.launchWritten = nil
@@ -2941,7 +2968,8 @@ const podRoundWaitLine = "supervise: this start waits for its pod's update round
 
 func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
-	if !waiting {
+	var refusal *runtime.AwaitingPodRound
+	if !waiting || errors.As(cause, &refusal) && m.awaitsPod != nil && m.awaitsPod.reason != refusal.Reason {
 		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
 	}
 	m.relaunchLater(podRoundRetry, WakeLaunch, func(ctx context.Context) error {
@@ -2969,7 +2997,7 @@ func (m *Machine) recordAwaitedPod(cause error) bool {
 	if kept {
 		since = prior.since
 	}
-	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reason: refusal.Reason, forReports: refusal.ForReports}
 	return !kept
 }
 
@@ -2982,8 +3010,10 @@ func (m *Machine) wantPodRound() {
 }
 
 type podRoundWait struct {
-	pod   runtime.Locator
-	since time.Time
+	pod        runtime.Locator
+	since      time.Time
+	reason     string
+	forReports bool
 }
 
 const credentialHoldRetry = time.Minute
@@ -4559,6 +4589,8 @@ func claimOf(ev Event) claim.Token {
 	case PodSessionTaken:
 		return ev.Claim
 	case SessionConflict:
+		return ev.Claim
+	case NewTriesSpent:
 		return ev.Claim
 	}
 	return ""

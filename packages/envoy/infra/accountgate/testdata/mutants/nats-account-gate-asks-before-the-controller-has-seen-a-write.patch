@@ -1,0 +1,14 @@
+# nats-account-gate-asks-before-the-controller-has-seen-a-write: a deploy does not wait for the controller on its own bound of a minute, so it goes on to the ten minutes that it gives the servers.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -53,7 +53,7 @@
+ 	defer cancel()
+ 	err = g.until(bounded, func() (_ bool, err error) {
+ 		hub, err = g.hub(bounded)
+-		return err == nil && hub.Status.ObservedGeneration == hub.Generation, err
++		return err == nil, err
+ 	})
+ 	return hub, err
+ }
