@@ -498,7 +498,6 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 		}
 	case "unread stack":
 		limit := 2
-		drawRank()
 		if low() {
 			limit = 3
 		}
