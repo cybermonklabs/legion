@@ -699,7 +699,7 @@ func TestADocumentsCommentsAtACutGoOutUnderAnETagOfTheirOwn(t *testing.T) {
 	const project = "ASDE"
 	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
 	handler := world.Handler
-	target := "/api/v2/artifacts/" + apitest.AsOfUpload(t, handler, "/api/v2/projects/"+project, "handbook.md", "# Handbook\n").ID + "/comments"
+	target := "/api/v2/artifacts/" + apitest.AsOfUpload(t, handler, "/api/v1/projects/"+project, "handbook.md", "# Handbook\n").ID + "/comments"
 	withdrawn := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, target, map[string]any{"body": "A remark its author withdraws later: walrus."}, "alice")).ID
 	present := testserver.ListRead(t, handler, target, apitest.ListReadOptions{})
 	presentETag := apitest.ListETagOf(t, present, "the document's comments before the cut")

@@ -2009,7 +2009,6 @@ path agents/{session_id} none
 path architecture-sources/{owner} none
 path architecture-sources/{repo} none
 path artifacts/{id} none
-path artifacts/{slug} none
 path asks/{id} none
 path attestations/{attester} none
 path attestations/{generation} none

@@ -553,6 +553,7 @@ func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 			{"op": "replace", "find": "The first words.", "with": "The second words."},
 			{"op": "delete", "block": "dropped"},
 		},
+		"precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token},
 	}, "alice", run.ID)
 	t.Logf("the edit written for the run: status=%d body=%s", edited.Code, edited.Body.String())
 	if edited.Code != http.StatusOK && edited.Code != http.StatusCreated {

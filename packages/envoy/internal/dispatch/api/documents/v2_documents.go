@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -326,7 +327,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 	}
 	blockID := r.PathValue("block_id")
 	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, blockID)
-	if errors.Is(err, pmdoc.ErrTargetNotFound) {
+	if errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.Is(err, docs.ErrServiceUnavailable) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.BlockNotFound, "the document holds no block %q", blockID))
 		return
 	}

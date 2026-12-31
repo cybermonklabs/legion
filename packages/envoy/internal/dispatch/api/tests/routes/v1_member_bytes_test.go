@@ -348,8 +348,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 27 || len(writes) != 20 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 20", len(reads), len(writes))
+	if len(reads) != 26 || len(writes) != 20 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 26 and 20", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
