@@ -35,7 +35,9 @@ async function saveWakeFailure(
   const delivery = reportFilePath(destination)
     ? {
         key: dispatchCreateKey(
-          "file-failure", reportDeliveryScope(config, destination), failure.key ?? JSON.stringify(failure)
+          "file-failure",
+          reportDeliveryScope(config, destination),
+          failure.key ?? JSON.stringify(failure)
         ),
         body: failure.message,
       }

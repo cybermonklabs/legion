@@ -145,9 +145,20 @@
       "$ref": "#/components/schemas/TextRewriteWithTrees"
     },
     "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
       "type": "string"
     },
     "urgency": {
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking"
+      ],
       "type": "string"
     },
     "waiting_on": {

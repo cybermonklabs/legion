@@ -117,6 +117,8 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
   };
 }
 
+export class DatedDispatchWordingUnreadable extends Error {}
+
 export async function readDispatchAskAtArrival(
   work: DispatchItem,
   get = dispatchGet
@@ -133,7 +135,9 @@ export async function readDispatchAskAtArrival(
   if (!matches) throw new Error("The dated Dispatch ask does not bind to the judgement revision");
   if (!stringField(ask, "question").trim()) {
     const kind = work.kind === "approvals" ? "approval" : "question";
-    throw new Error(`The dated Dispatch ${kind} has no readable wording`);
+    throw new DatedDispatchWordingUnreadable(
+      `The dated Dispatch ${kind} has no readable wording at ${work.arrived}`
+    );
   }
   return ask;
 }

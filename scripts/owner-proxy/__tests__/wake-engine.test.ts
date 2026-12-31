@@ -429,6 +429,31 @@ describe("one owner-proxy wake", () => {
     });
   });
 
+  test.each(["found", "verdict"] as const)(
+    "binds an older %s approval only while it waits for a judge",
+    async (type) => {
+      const original = {
+        ...first,
+        revision: { documents: [{ artifact_id: "document", version: 1 }] },
+      };
+      const request = { revision_arrived: original.arrived, request_seq: 42 };
+      const current = { ...original, ...request };
+      const run = fixture({
+        records: [...fakeRecords, { ...original, type, kind: "approvals", id: "old-request", at }],
+        source: { kind: "approvals" },
+        waiting: [{ ok: true, count: 1, items: [current] }],
+      });
+      const result = await run.execute();
+      if (type === "verdict") {
+        expect(result.work).toEqual([]);
+        expect(run.records.filter(({ type }) => type === "found")).toEqual([]);
+        return;
+      }
+      expect(result.work).toMatchObject([{ ...request, item: original.item, arrived: original.arrived }]);
+      expect(run.records.findLast(({ type }) => type === "found")).toMatchObject(request);
+    }
+  );
+
   test("leaves durable administrative questions with the owner while judging other questions", async () => {
     const run = fixture({
       records: [

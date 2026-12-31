@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -29,7 +30,7 @@ type IssueComponentsInput struct {
 }
 
 func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
-	return DecodeTriState(raw, func() *componentsInput {
+	return apiform.TriState(raw, func() *componentsInput {
 		return &componentsInput{Mode: "inherit"}
 	}, parseIssueComponentsValue)
 }
@@ -48,7 +49,7 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 			return nil, InputErrorf("components.ids", apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
 		}
 		if len(*input.IDs) > contracts.MaxIssueComponents {
-			return nil, CountExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
+			return nil, apiform.CountExceeded(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
 		}
 		seen := make(map[string]struct{}, len(*input.IDs))
 		for _, raw := range *input.IDs {
@@ -149,7 +150,7 @@ func componentsInputRefusal(ctx context.Context, q Queryer, project string, inpu
 	return nil
 }
 
-var IssueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk, false) + `, comp as (
+var IssueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
@@ -172,7 +173,7 @@ var issueComponentsWalk = `comp_chain as (
 		where c.depth < ` + ParentDepthCapSQL + `
 	)`
 
-var IssueComponentsTermsAtCut = IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk, false))
+var IssueComponentsTermsAtCut = IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk))
 
 func IssueComponentsTermsAtCutOver(owners string) string {
 	return owners + `, comp as (

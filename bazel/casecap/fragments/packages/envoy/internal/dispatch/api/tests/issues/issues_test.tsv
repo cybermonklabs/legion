@@ -82,8 +82,6 @@
 ["TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut"]	300
 ["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300
 ["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300
-["TestAPriorityListAnswersAsTheMergeBaseAnswers"]	300
-["TestAPriorityPageAnswersAsTheGeneralListing"]	300
 ["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
 ["TestAPriorityPageRefusesAnAfterItCannotAnswer"]	300
 ["TestAProjectControllerCanReopenAClosedChildAndItsParent"]	300
@@ -251,7 +249,6 @@
 ["TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID"]	300
 ["TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind"]	300
 ["TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem"]	300
-["TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWords"]	300
 ["TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted"]	300
 ["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]	300
 ["TestConcurrentThreeWayDependenciesDoNotCommitCycle"]	300
@@ -488,7 +485,6 @@
 ["TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing"]	300
 ["TestRacingReparentsAcrossProjectsCommitNoRing"]	300
 ["TestRankAcrossProjects"]	300
-["TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps"]	300
 ["TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved"]	300
 ["TestReopenCommentsDoNotNameIssuesOfAnotherProject"]	300
 ["TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring"]	300

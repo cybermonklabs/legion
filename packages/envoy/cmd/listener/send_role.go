@@ -88,7 +88,7 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 		record.refuseRoleClaimUnreadable(w, role, err)
 		return
 	}
-	record.refuseBusUnavailable(w, err)
+	record.refuseBusUnavailable(w, unresolvedHolder(record.logger, role, err))
 }
 
 func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {
@@ -144,7 +144,8 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody),
+			checkFinishedBody: d.stampedTooLarge,
+			optedOut:          optedOutOfHandoff(request.MessageBody),
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -161,6 +162,10 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 	}
+	if err := d.keptForwardTooLarge(*item); err != nil {
+		record.refuseBusUnavailable(w, err)
+		return
+	}
 	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, keep.For); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
 		return
@@ -170,7 +175,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, bus.ForwardKeep(item.Topic, keep))
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

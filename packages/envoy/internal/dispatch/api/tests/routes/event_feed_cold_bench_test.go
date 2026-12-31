@@ -99,19 +99,13 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	entries := core.EventDisplayTextsForTest(nil, events...)
+	entries, _ := core.EventDisplayTextsForTest(events)
 	keys := make([]texttrees.Key, 0, len(entries))
-	seen := make(map[texttrees.Key]struct{}, len(entries))
 	for _, entry := range entries {
 		if entry.Mode != pmdoc.DisplayBody {
 			b.Fatalf("the feed of %s carries a non-body text (mode %d), which these steps do not read", key, entry.Mode)
 		}
-		textKey := texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode}
-		if _, repeated := seen[textKey]; repeated {
-			continue
-		}
-		seen[textKey] = struct{}{}
-		keys = append(keys, textKey)
+		keys = append(keys, texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode})
 	}
 	table := texttrees.New(database.Pool)
 	stored, err := table.ReadKeys(ctx, keys)
@@ -126,10 +120,10 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the texts of the page", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			reader := core.BuiltDisplayTreesForTest(true)
+			reader := texttrees.Built(true)
 			core.AttachEventTreesForTest(events, reader)
-			if len(core.DisplayTreeReaderTextsForTest(reader)) != len(keys) {
-				b.Fatalf("the page registered %d texts, want %d", len(core.DisplayTreeReaderTextsForTest(reader)), len(keys))
+			if len(reader.Texts) != len(keys) {
+				b.Fatalf("the page registered %d texts, want %d", len(reader.Texts), len(keys))
 			}
 		}
 	})
@@ -166,17 +160,17 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		}
 		for b.Loop() {
 			copy(shaped, events)
-			reader := core.BuiltDisplayTreesForTest(true)
+			reader := texttrees.Built(true)
 			core.AttachEventTreesForTest(shaped, reader)
-			core.DisplayTreeReaderResolveForTest(reader)
+			reader.Resolve()
 		}
 	})
 
 	withTrees := make([]model.Event, len(events))
 	copy(withTrees, events)
-	shaping := core.BuiltDisplayTreesForTest(true)
+	shaping := texttrees.Built(true)
 	core.AttachEventTreesForTest(withTrees, shaping)
-	core.DisplayTreeReaderResolveForTest(shaping)
+	shaping.Resolve()
 	plain, err := core.EncodeListAnswerForTest(events)
 	if err != nil {
 		b.Fatalf("encode the feed without trees: %v", err)

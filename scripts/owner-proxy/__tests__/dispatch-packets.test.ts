@@ -191,67 +191,82 @@ test("prepares a project-document question from the scoped row and its document 
   expect(result).toMatchObject({ message: expect.stringContaining("revision moved") });
 });
 
-test("an authenticated approval packet refuses missing dated wording", async () => {
+test.each([
+  ["approval", undefined],
+  ["approval", " \n"],
+  ["question", undefined],
+] as const)("records unreadable dated %s wording in its sealed facts", async (kind, wording) => {
   const issue = "EXAMPLE-12";
   const id = "843b4aec-2804-42a5-9459-c60603000001";
   const artifact = "843b4aec-2804-42a5-9459-c60603000003";
-  const arrival = "2026-04-01T00:00:00Z";
+  const opened = "2026-04-01T01:00:00.000001Z";
+  const arrival = "2026-04-01T01:00:00.000002Z";
   const document = { artifact_id: artifact, name: "notes.md", version: 2, requested_version: 2 };
-  const ask = {
-    id,
-    issue_key: issue,
-    kind: "approval",
-    state: "open",
-    created_at: arrival,
-    question: "Approve notes.md?",
-    approval: { ...document, documents: [document] },
-  };
+  const approval = kind === "approval";
+  const path = `/api/v1/asks/${id}`;
   const work = {
-    kind: "approvals",
+    kind: approval ? "approvals" : "questions",
     item: `dispatch://${issue}/ask/${id}`,
     project: "EXAMPLE",
     mode: "shadow",
-    revision: { documents: [{ artifact_id: artifact, version: 2 }] },
-    arrived: arrival,
-    free_at: arrival,
+    revision: approval ? { documents: [{ artifact_id: artifact, version: 2 }] } : arrival,
+    arrived: opened,
+    revision_arrived: arrival,
+    ...(approval && { request_seq: 42 }),
+    free_at: opened,
     entry_id: "found",
     reason: "new",
   } satisfies WorkItem;
   const config = { owner: { email: "owner@example.com" } } as ProxyConfig;
   const reads: string[] = [];
-  const read = async (_config: ProxyConfig, path: string, cut?: string) => {
-    const { pathname, searchParams } = new URL(path, "http://fixture");
-    if (cut !== undefined) expect(searchParams.get("as_of")).toBe(cut);
-    reads.push(pathname);
-    switch (pathname) {
-      case `/api/v1/asks/${id}`:
-        return { ask: { ...ask, ...(cut === arrival && { question: " \n" }) } };
-      case `/api/v2/issues/${issue}/events`:
-        return {
-          total: 1,
-          items: [
-            {
-              type: "ask.opened",
-              seq: 42,
-              created_at: arrival,
-              payload: ask,
-            },
-          ],
-        };
-      case `/api/v1/issues/${issue}`:
-        return { title: "An existing issue" };
-      case `/api/v1/issues/${issue}/comments`:
-        return [];
-      case `/api/v1/artifacts/${artifact}/versions/2`:
-        return { number: 2, markdown: "The notes." };
-      default:
-        throw new Error(`Unexpected read ${path}`);
+  const read = async (_config: ProxyConfig, request: string, cut?: string) => {
+    reads.push(request);
+    const { pathname, searchParams } = new URL(request, "http://fixture");
+    expect(pathname).toBe(path);
+    if (cut !== undefined) {
+      expect(cut).toBe(arrival);
+      expect(searchParams.get("as_of")).toBe(arrival);
     }
+    return {
+      ask: {
+        id,
+        issue_key: issue,
+        kind,
+        state: "open",
+        created_at: opened,
+        edited_at: approval ? null : arrival,
+        question: cut === undefined ? "Unrelated current wording." : wording,
+        options: [{ id: "option", label: "Other text", description: "An unrelated option." }],
+        ...(approval && { approval: { ...document, documents: [document] } }),
+      },
+      ...(approval && { approval_requested_at: arrival, approval_request_seq: 42 }),
+    };
   };
-  const result = await prepareDispatchPackets(work, config, read).catch((error: unknown) => error);
-  if (typeof result === "string") await rm(result, { recursive: true, force: true });
-  expect(result).toMatchObject({ message: expect.stringContaining("no readable wording") });
-  expect(reads).not.toContain(`/api/v1/artifacts/${artifact}/versions/2`);
+  const packet = await prepareDispatchPackets(work, config, read);
+  try {
+    const initial = JSON.parse(await readFile(join(packet, "facts.json"), "utf8"));
+    expect(initial).toMatchObject({
+      item: {
+        item: work.item,
+        arrived: arrival,
+        revision: work.revision,
+        evidence_at: opened,
+        ...(approval && { request_seq: 42 }),
+      },
+      facts: {
+        cannotRead: `The dated Dispatch ${kind} has no readable wording at ${arrival}`,
+        evidence: [],
+      },
+      withheld: [],
+    });
+    const argument = await readFile(join(packet, "argument.json"), "utf8");
+    expect(JSON.parse(argument)).toMatchObject({ argument: "", entries: [] });
+    expect(JSON.stringify(initial) + argument).not.toContain("Unrelated current wording.");
+    expect(JSON.stringify(initial) + argument).not.toContain("An unrelated option.");
+    expect(reads).toEqual([path, `${path}?as_of=${encodeURIComponent(arrival)}`, path]);
+  } finally {
+    await rm(packet, { recursive: true, force: true });
+  }
 });
 
 test("binds a renewed approval to its projected request when scoped event history is missing", async () => {

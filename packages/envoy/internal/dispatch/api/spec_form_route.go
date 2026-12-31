@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
@@ -24,7 +25,7 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NotDocument, "only a document holds texts of The Spec")
 		return
 	}
-	version, present, valid := core.ParseQueryInt(r.URL.Query(), "version", 1, maxApprovalVersion)
+	version, present, valid := apiform.QueryInt(r.URL.Query(), "version", 1, maxApprovalVersion)
 	if present && !valid {
 		core.WriteError(w, r, apicode.InvalidQuery, "version must be a whole number of 1 or more")
 		return
@@ -39,7 +40,7 @@ func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
+	result, err := s.Deps.SpecForm.SpecFormOf(r.Context(), pool, core.TermsUnheld(), []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, core.ActRead)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

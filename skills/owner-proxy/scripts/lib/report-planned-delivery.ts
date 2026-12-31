@@ -3,7 +3,7 @@ import type { ProxyConfig } from "./config.ts";
 import { reportDeliveryScope } from "./failure-report-journal.ts";
 import { recoverReportJournal } from "./failure-report-recovery.ts";
 import { planCauseNotices } from "./report-cause-journal.ts";
-import { reportFilePath, REPORT_ISSUE } from "./report-destination.ts";
+import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
 import { wakeReportQueue } from "./report-wake-queue.ts";
 import { runReportPath, withRunReport } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
@@ -17,8 +17,13 @@ export async function flushWakeReports(
 ): Promise<void> {
   const queue = wakeReportQueue();
   const config = state.runtime.config;
-  if (!queue || queue.flushed || !config ||
-      !(reportFilePath(config.report_to) || REPORT_ISSUE.test(config.report_to))) return;
+  if (
+    !queue ||
+    queue.flushed ||
+    !config ||
+    !(reportFilePath(config.report_to) || REPORT_ISSUE.test(config.report_to))
+  )
+    return;
   queue.flushed = true;
   const scope = dispatchCreateKey("failure-cause-scope", reportDeliveryScope(config, ""));
   await withRunReport(
@@ -41,7 +46,12 @@ async function deliverWakePlan(
     if (row.queuedAt && !staged.has(row.retryOf)) staged.set(row.retryOf, row);
   }
   const plan = await planCauseNotices(
-    config, [...staged.values()], state.records, queue.at, healthy, activeJudgmentFailures(state)
+    config,
+    [...staged.values()],
+    state.records,
+    queue.at,
+    healthy,
+    activeJudgmentFailures(state)
   );
   let appendError: unknown;
   for (const { failure, id, cause, notice } of plan.observations) {
@@ -71,17 +81,24 @@ async function deliverWakePlan(
   for (const report of plan.notices) {
     if (reportFilePath(config.report_to) && !reportFilePath(report.destination)) continue;
     try {
-      const ownerUnknown = state.records.some((row) => row.delivery_key === report.key && row.state === "unknown");
-      await sendWakeReport(state, report.failure, {
-        planned: true,
-        ownerDelivered: false,
-        ownerUnknown,
-        destination: report.destination,
-        deliveryKey: report.key,
-        deliveryBody: report.body,
-        locallyRecorded: true,
-        pending: ["owner"],
-      }, report.key);
+      const ownerUnknown = state.records.some(
+        (row) => row.delivery_key === report.key && row.state === "unknown"
+      );
+      await sendWakeReport(
+        state,
+        report.failure,
+        {
+          planned: true,
+          ownerDelivered: false,
+          ownerUnknown,
+          destination: report.destination,
+          deliveryKey: report.key,
+          deliveryBody: report.body,
+          locallyRecorded: true,
+          pending: ["owner"],
+        },
+        report.key
+      );
     } catch (error) {
       if (error instanceof WakeDeadlineExceeded) throw error;
       appendError ??= error;

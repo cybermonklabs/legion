@@ -366,9 +366,9 @@
 #                                 a key=value connection string: services_up refuses one, since
 #                                 the batch can take a password out of a URL alone. It must hold
 #                                 no sslpassword parameter, a client key's passphrase, its key
-#                                 percent-decoded as safe_url decodes it (`%73slpassword=` is
-#                                 `sslpassword=`): services_up refuses one, since pg_sql takes
-#                                 only the password out of the URL it gives psql, and every user
+#                                 percent-decoded (`%73slpassword=` is `sslpassword=`):
+#                                 services_up refuses one, as pg-url.sh does,
+#                                 since libpq reads one from no environment variable, and every user
 #                                 of this machine can read psql's arguments. It must be the
 #                                 Postgres on this machine: services_up reads the URL with
 #                                 require_loopback_env (scripts/e2e/lib/loopback-dsn.sh) before
@@ -1558,17 +1558,19 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied tags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
   supplied=${!name:-}
-  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
+  [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf -v "$into" '%s' "$supplied"
   else
+    helper=$checkout/packages/envoy/scripts/nats-server-stamp.sh
+    [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || [ ! -f "$helper" ] || mapfile -t flags < <("$helper")
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") 2>>"$log" || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
     printf -v "$into" '%s' "$output"
   fi
@@ -1644,6 +1646,7 @@ start_dispatch() {
       printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
       printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
       printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
+      printf 'export ENVOY_MACHINE_ID=%q\n' "$tag"
       printf 'exec %q "$@"\n' "$binary"
     } >"$driver"
     chmod u+x "$driver"
@@ -1678,8 +1681,7 @@ given_services() {
 }
 
 safe_url() {
-  local url scheme rest user='' kept='' param key
-  local -a params=()
+  local url
   case $1 in
   postgres://* | postgresql://*) ;;
   *)
@@ -1691,22 +1693,7 @@ safe_url() {
     printf '%s\n' '<a Postgres URL pg-url.sh refuses>'
     return
   fi
-  scheme=${url%%://*} rest=${url#*://}
-  if [[ ${rest%%/*} == *@* ]]; then
-    user=${rest%%@*}@
-    rest=${rest#*@}
-  fi
-  case $rest in *\?*)
-    IFS='&' read -ra params <<<"${rest#*\?}"
-    rest=${rest%%\?*}
-    ;;
-  esac
-  for param in "${params[@]}"; do
-    key=${param%%=*}
-    printf -v key '%b' "${key//%/\\x}"
-    [ "$key" = sslpassword ] || kept+="&$param"
-  done
-  printf '%s://%s%s%s\n' "$scheme" "$user" "$rest" "${kept:+?${kept#&}}"
+  printf '%s\n' "$url"
 }
 
 pg_sql() {
@@ -1790,7 +1777,7 @@ services_up() {
       key=${param%%=*}
       printf -v key '%b' "${key//%/\\x}"
       [ "$key" != sslpassword ] ||
-        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase"
+        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: libpq reads one from no environment variable, so psql's arguments, which every user of this machine can read, would hold it"
     done
     for tool in psql python3; do
       command -v "$tool" >/dev/null ||

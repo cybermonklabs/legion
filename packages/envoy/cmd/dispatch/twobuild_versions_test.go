@@ -9,22 +9,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -189,15 +187,29 @@ func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
 	})
 }
 
-func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut, rules int) {
+func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the keyword table's fill to store a reach at or past the cut %s, of rules %d or later (the reach it stored)", cut, rules), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the keyword table's fill to store a reach at or past the cut %s (the reach it stored)", cut), func() (string, bool) {
 		var reach *time.Time
 		if err := database.Pool.QueryRow(context.Background(),
-			`select (select reach from public.search_text_versions_fill where id = 1 and rules >= $1)`, rules).Scan(&reach); err != nil {
+			`select (select reach from public.search_text_versions_fill where id = 1)`).Scan(&reach); err != nil {
 			t.Fatalf("read the keyword table's stored reach: %v", err)
 		}
 		if reach == nil {
+			return "none", false
+		}
+		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
+	})
+}
+
+func awaitKeywordReachPast(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the keyword table's fill to reach the cut %s (how far a server finds it)", cut), func() (string, bool) {
+		reach, reached, err := database.TextVersionsReach(context.Background())
+		if err != nil {
+			t.Fatalf("read how far the keyword table's fill has reached: %v", err)
+		}
+		if !reached {
 			return "none", false
 		}
 		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
@@ -387,6 +399,16 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 	}
 }
 
+func requireSuccessesNameTheirCaller(t *testing.T, build string, reading versionManifest) {
+	t.Helper()
+	for _, read := range reading.reads {
+		answer := reading.answers[read.key()]
+		if callers := answer.header.Values(addedCallerHeader); answer.status < http.StatusBadRequest && (len(callers) != 1 || callers[0] == "") {
+			t.Errorf("the %s answers the signed-in read %s with %d and the callers %q, want one", build, read, answer.status, callers)
+		}
+	}
+}
+
 func atTheCut(t *testing.T, target string, cut asof.Cut) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
@@ -520,6 +542,7 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 		approveVersion(t, p, dispatchTestLogin, document.id, number)
 		w.approvals = append(w.approvals, &servedApproval{document: document, number: number})
 	}
+	awaitNothingOwed(t, builds.database)
 	return w
 }
 
@@ -784,24 +807,32 @@ func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) ve
 	return manifest
 }
 
+func startVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, env map[string]string) *dispatchProcess {
+	t.Helper()
+	builds.migrateLane(t, builds.executable)
+	env = maps.Clone(env)
+	env[blockIndexWakeSetting] = "1"
+	return builds.startCurrent(t, env)
+}
+
+func awaitVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, world *previousWorld) {
+	t.Helper()
+	waitForVersionPass(t, builds.database)
+	assertVersionForms(t, builds.database)
+	awaitNothingOwed(t, builds.database)
+	awaitKeywordReachPast(t, builds.database, world.cut)
+}
+
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
-	restore := readBackRestores(t)
-	var tools storetest.Clients
-	if restore {
-		dispatchSlots.reserve(t, 3)
-		tools = storetest.RequireClients(t, builds.database)
-	} else {
-		dispatchSlots.reserve(t, 2)
-	}
+	dispatchSlots.reserve(t, 2)
 	env := map[string]string{blockIndexWakeSetting: "1"}
 	previous := builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
-	awaitNothingOwed(t, builds.database)
-	awaitKeywordFillPast(t, builds.database, world.cut, 0)
+	awaitKeywordFillPast(t, builds.database, world.cut)
 	reads := world.reads(t)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
 	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, previous))
@@ -870,25 +901,50 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			world.cut, abbreviatedBody(textAtTheCut.body), readBackChainAtTheCut, abbreviatedBody(versionAtTheCut.body))
 	}
 
-	builds.migrateLane(t, builds.executable)
-	passEnv := versionPassEvery200ms()
-	passEnv[blockIndexWakeSetting] = "1"
-	current := builds.startCurrent(t, passEnv)
+	current := startVersionReadBackUpgrade(t, builds, versionPassEvery200ms())
 	if !hasTable(t, builds.database, "artifact_version_forms") {
 		t.Fatalf("the %s's migrate step ran on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
 	awaitNothingOwed(t, builds.database)
-	waitForVersionPass(t, builds.database)
-	assertVersionForms(t, builds.database)
-	awaitNothingOwed(t, builds.database)
-	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
+	awaitVersionReadBackUpgrade(t, builds, world)
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
-	currentReading = manifest.withCompatibleResultsAbsentMarker(builds.build.commit, currentReading)
+	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
+	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
 	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
+	t.Run("the plan's task identities read through deltas without saved starts", func(t *testing.T) {
+		if _, err := builds.database.Pool.Exec(ctx, `
+			update artifact_version_forms f set task_run_starts = null
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid
+		`, world.plan.id); err != nil {
+			t.Fatalf("remove the plan's saved task run starts: %v", err)
+		}
+		requireNoStarts := func() {
+			t.Helper()
+			var saved int
+			if err := builds.database.Pool.QueryRow(ctx, `
+				select count(*) from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+				where v.artifact_id = $1::uuid and f.task_run_starts is not null
+			`, world.plan.id).Scan(&saved); err != nil || saved != 0 {
+				t.Fatalf("the plan holds %d saved task run maps, want none: %v", saved, err)
+			}
+		}
+		var identities []versionRead
+		for _, read := range reads {
+			if strings.Contains(read.target, "task-identities=true") {
+				identities = append(identities, read)
+			}
+		}
+		requireNoStarts()
+		for _, reader := range []*dispatchProcess{current, previous} {
+			reading := readEvery(identities, world.readThroughPlanIndexGap(t, builds.database, reader))
+			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading)
+			requireNoStarts()
+		}
+	})
 	releasePlanIndex()
 	var problems []string
 	currentLines, additions := manifest.differences(currentReading, acrossBuilds)
@@ -975,8 +1031,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	}
 
 	written, approved := writeHeadVersions(t, builds, world)
-	waitForVersionPass(t, builds.database)
-	assertVersionForms(t, builds.database)
 	for _, version := range written {
 		path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(version.number)
 		for _, reader := range []*dispatchProcess{previous, current} {
@@ -994,12 +1048,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	if hash := approvalHash(t, builds, world.chain.id, approved.number, readBackReviewer); hash != hex.EncodeToString(approvedSum[:]) {
 		t.Errorf("%s version %d, written at the head through %s and approved by %s: the approval holds the content hash %q, where its text's SHA-256 is %s",
 			world.chain.name, approved.number, approved.how, readBackReviewer, hash, hex.EncodeToString(approvedSum[:]))
-	}
-
-	if restore {
-		checkTheRestore(t, builds, tools, world, reads, written)
-	} else {
-		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test runs them", readBackRestoreSetting)
 	}
 
 	t.Run("control: a manifest entry changed by one byte fails the comparison, naming its version and route", func(t *testing.T) {
@@ -1342,6 +1390,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		if group.reader == previousSide {
 			previousReading, currentReading = readerReading, writerReading
 		}
+		requireSuccessesNameTheirCaller(t, currentSide.name, currentReading)
 		lines, additions := previousReading.differences(currentReading, acrossBuilds)
 		for _, line := range lines {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
@@ -1418,6 +1467,13 @@ func schemaVersionText(recorded *int) string {
 
 func versionPassEvery200ms() map[string]string {
 	return map[string]string{"DISPATCH_TEST_VERSION_PASS_INTERVAL": "200ms"}
+}
+
+func withBriefWaits(env map[string]string) map[string]string {
+	env = maps.Clone(env)
+	env["DISPATCH_TEST_SETTLE_DELAY"] = "100ms"
+	env["DISPATCH_TEST_LEASE_INTERVAL"] = "200ms"
+	return env
 }
 
 func versionPassOff() map[string]string {
@@ -1593,19 +1649,20 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 	t.Logf("every version of %d documents is stored in the form the storage rule gives it, %d of them as deltas", len(documents), deltas)
 }
 
-const readBackRestoreSetting = "DISPATCH_TWOBUILD_READ_BACK_RESTORE"
-
-func readBackRestores(t *testing.T) bool {
-	t.Helper()
-	switch value := os.Getenv(readBackRestoreSetting); value {
-	case "":
-		return true
-	case "off":
-		return false
-	default:
-		t.Fatalf("%s=%q: want off, or unset", readBackRestoreSetting, value)
-		return false
+func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 3)
+	tools := storetest.RequireClients(t, builds.database)
+	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
+	world := writePreviousWorld(t, builds)
+	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
+	awaitVersionReadBackUpgrade(t, builds, world)
+	for _, approval := range world.approvals {
+		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
 	}
+	written, _ := writeHeadVersions(t, builds, world)
+	checkTheRestore(t, builds, tools, world, world.reads(t), written)
 }
 
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {
@@ -1618,7 +1675,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	awaitNothingOwed(t, builds.database)
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
-	dumped := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
+	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
 	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
 	releasePlanIndex()
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
@@ -1639,7 +1696,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 			t.Errorf("the plan's stored task run maps immediately after restore, before boot, are %s, want the maps stored before the dump: %s", restoredTaskRuns, planTaskRuns)
 		}
 		awaitNothingOwed(t, restored)
-		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
+		awaitKeywordReachPast(t, restored, world.cut)
 		world.requirePlanPredecessorDeltas(t, restored)
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
@@ -1660,7 +1717,10 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 					builds.currentName(), path, world.chain.name, version.number, answer.status, abbreviatedBody(answer.body), version.text)
 			}
 		}
-		t.Logf("the dump, the restore, the boot and the %d reads and %d versions written at the head of the restored database took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
+		t.Logf("the dump, the restore, the boot, the %d reads and the reads of the %d versions this build wrote at the head before the dump took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
+	})
+	t.Run("save after the restore: the pass makes the version before the save a delta, and every version of the document reads back the same", func(t *testing.T) {
+		deltas = append(deltas, saveOnTheRestoredDatabase(t, process, restored, world, dumped, headText))
 	})
 	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
 		var deltaReads []versionRead
@@ -1733,6 +1793,51 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		}
 	})
 	stop(t, process)
+}
+
+func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored *store.Store, world *previousWorld, dumped versionManifest, headText map[int]string) readBackDelta {
+	t.Helper()
+	former := slices.Max(slices.Collect(maps.Keys(headText)))
+	texts := maps.Clone(headText)
+	for _, number := range world.chain.numbers {
+		read := versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)}
+		text, held := versionMarkdownIn(dumped.answers[read.key()])
+		if !held {
+			t.Fatalf("the reading before the dump holds no text of %s version %d", world.chain.name, number)
+		}
+		texts[number] = text
+	}
+	appendParagraph(t, process, world.chain.id, "The edit this build wrote on the restored database.")
+	saved, text := latestVersionOf(t, process, world.chain.id)
+	texts[saved] = text
+	if saved != former+1 || len(texts) != saved {
+		t.Fatalf("the save on the restored database left %s at version %d with the texts of %d versions known, want version %d and the text of each version up to it",
+			world.chain.name, saved, len(texts), former+1)
+	}
+	formerForm := func() string {
+		t.Helper()
+		return migrateRead[string](t, restored, `
+			select case when v.markdown is not null then 'whole' when f.text_form = 2 then 'a delta on version ' || f.delta_base else 'no text' end
+			from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1::uuid and v.number = $2`, world.chain.id, former)
+	}
+	if form := formerForm(); form != "whole" {
+		t.Fatalf("%s version %d is stored as %s once version %d is saved and before the pass, want whole", world.chain.name, former, form, saved)
+	}
+	process.call(t, http.MethodPut, "/api/v1/artifacts/_test/version-pass", "", http.StatusOK)
+	if form, want := formerForm(), fmt.Sprintf("a delta on version %d", saved); form != want {
+		t.Fatalf("%s version %d is stored as %s after the pass on the restored database, want %s", world.chain.name, former, form, want)
+	}
+	for _, number := range slices.Sorted(maps.Keys(texts)) {
+		path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)
+		markdown := versionMarkdownThrough(t, process, world.chain.id, number)
+		download := process.send(t, http.MethodGet, path+"?download=true", "", asUser(dispatchTestLogin))
+		if markdown != texts[number] || download.status != http.StatusOK || string(download.body) != texts[number] {
+			t.Errorf("after the pass on the restored database, GET %s answers the text\n%s\nand its download answers %d %s; want both to hold\n%s",
+				path, markdown, download.status, abbreviatedBody(download.body), texts[number])
+		}
+	}
+	return readBackDelta{document: world.chain, number: former}
 }
 
 type readBackDelta struct {
@@ -1832,6 +1937,8 @@ func writeHeadVersions(t *testing.T, builds *twoBuilds, world *previousWorld) ([
 	if saved := written[len(written)-1]; saved.text != approved.text {
 		t.Fatalf("the unchanged named save of %s wrote version %d as\n%s\nwant the text of version %d,\n%s", world.chain.name, saved.number, saved.text, approved.number, approved.text)
 	}
+	waitForVersionPass(t, builds.database)
+	assertVersionForms(t, builds.database)
 	return written, approved
 }
 
@@ -2093,9 +2200,8 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 		defer install("this build's artifact_version_text again", ours)
 		var text *string
 		err := builds.database.Pool.QueryRow(ctx, `select artifact_version_text($1::uuid, 1)`, run.id).Scan(&text)
-		var refusal *pgconn.PgError
-		if !errors.As(err, &refusal) || refusal.Code != "XX001" || !strings.Contains(refusal.Message, "malformed delta metadata") {
-			t.Errorf("with the reading build's own artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE XX001 naming malformed delta metadata", run.name, err)
+		if refusal := store.ReadSQLState(err); !refusal.Is(pgerrcode.DataCorrupted) || !strings.Contains(refusal.PgError().Message, "malformed delta metadata") {
+			t.Errorf("with the reading build's own artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE %s naming malformed delta metadata", run.name, err, pgerrcode.DataCorrupted)
 		}
 		path := "/api/v1/artifacts/" + run.id + "/versions/1"
 		if answer := reading.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status == http.StatusOK {

@@ -35,7 +35,9 @@ func checkInboxKeys(t *testing.T, row map[string]json.RawMessage, extras ...stri
 
 func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Clock: clock.Real(), EnvoyURL: apitest.NewAsOfListener(t), Relay: true,
+	})
 	live := apitest.CreateInteractionIssue(t, handler, "LIVE", "Ready for release", "A release spec")
 	off := apitest.CreateInteractionIssue(t, handler, "OFF", "Outside scope", "Another spec")
 	const asker = "session-0123456789abcdef"
@@ -46,12 +48,13 @@ func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 	otherPerson := testserver.OpenAskAs(t, handler, live.Key, asker, "A question for Bob")
 	otherProject := testserver.OpenAskAs(t, handler, off.Key, asker, "An off-project question")
 	apitest.HandAskOn(t, handler, otherPerson, "bob", "alice")
+	handedOnCut := apitest.DatabaseCut(t, database)
 	apitest.RequireTaken(t, "hand the turn to the agent", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+live.Key+"/comments", map[string]any{
 		"body": "I am still investigating.", "ask_id": agentTurn, "turn": "agent", "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	closed := testserver.OpenAskAs(t, handler, live.Key, asker, "Already answered")
 	apitest.RequireTaken(t, "answer the closed question", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+closed+"/answer",
-		map[string]any{"selected": []string{"Yes"}}, "alice"), http.StatusOK)
+		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
 
 	read := func(login, query string, wantIDs ...string) []map[string]json.RawMessage {
 		t.Helper()
@@ -117,12 +120,44 @@ func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 			t.Errorf("the default read lost the question's approval gate: %v", row)
 		}
 	}
-	read("bob", filter+"&project=LIVE&view=keys", otherPerson)
+	bobQuery := filter + "&project=LIVE&view=keys"
+	bobKeys := "/api/v1/inbox" + bobQuery
+	bobDetail := "/api/v1/asks/" + otherPerson
+	detail := apitest.DispatchRequest(t, handler, http.MethodGet, bobDetail, nil, "bob")
+	apitest.RequireTaken(t, "read the question handed to Bob", detail, http.StatusOK)
+	bobAsk := apitest.DecodeBody[struct {
+		Ask map[string]json.RawMessage `json:"ask"`
+	}](t, detail).Ask
+	var handedOn, created time.Time
+	if err := json.Unmarshal(bobAsk["asked_of_at"], &handedOn); err != nil {
+		t.Fatalf("read Bob's hand-on timestamp: %v", err)
+	}
+	if err := json.Unmarshal(bobAsk["created_at"], &created); err != nil || !created.Before(handedOn) {
+		t.Fatalf("Bob's key fixture needs a hand-on after creation: %s", detail.Body)
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	testserver.SafeHorizon(t, served)
+	for _, cut := range []string{"", handedOnCut.String()} {
+		query := bobQuery
+		if cut != "" {
+			query = strings.TrimPrefix(testserver.WithAsOf(t, bobKeys, handedOnCut), "/api/v1/inbox")
+		}
+		for _, row := range read("bob", query, otherPerson) {
+			checkInboxKeys(t, row, "asked_of_at")
+			var keyCreated, keyHandedOn time.Time
+			if err := json.Unmarshal(row["created_at"], &keyCreated); err != nil || !keyCreated.Equal(created) {
+				t.Errorf("Bob's key at %q changed creation time: %s", cut, row["created_at"])
+			}
+			if err := json.Unmarshal(row["asked_of_at"], &keyHandedOn); err != nil || !keyHandedOn.Equal(handedOn) {
+				t.Errorf("Bob's key at %q has hand-on %s, want %s", cut, row["asked_of_at"], handedOn)
+			}
+		}
+	}
 	read("alice", filter+"&project=OFF&view=keys", otherProject)
 
 	read("alice", filter+"&project=LIVE&view=keys&confirm_empty=true", question)
 	apitest.RequireTaken(t, "answer the last scoped question", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer",
-		map[string]any{"selected": []string{"Yes"}}, "alice"), http.StatusOK)
+		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
 	for _, view := range []string{"", "&view=keys"} {
 		path := "/api/v1/inbox" + filter + "&project=LIVE" + view
 		read("alice", filter+"&project=LIVE"+view)
@@ -331,9 +366,9 @@ func TestEventLogMetadataAndScopedDetailPreserveAskRouting(t *testing.T) {
 	apitest.RequireTaken(t, "edit the question while it waits on the agent", apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+agentTurn,
 		map[string]any{"question": "Still waiting on the agent", "actor": apitest.SessionActor()}), http.StatusOK)
 	apitest.RequireTaken(t, "answer approval", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+request.ID+"/answer",
-		map[string]any{"selected": []string{"Approve"}}, "alice"), http.StatusOK)
+		map[string]any{"selected": []string{"Approve"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
 	apitest.RequireTaken(t, "answer question", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer",
-		map[string]any{"selected": []string{"Yes"}}, "alice"), http.StatusOK)
+		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, "alice"), http.StatusOK)
 	closed := testserver.OpenAskAs(t, handler, live.Key, asker, "Closed by the asker")
 	apitest.RequireTaken(t, "retract open question", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+closed+"/resolve",
 		map[string]any{"kind": "retracted", "reason": "No longer needed", "actor": apitest.SessionActor()}), http.StatusOK)

@@ -13,9 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -89,6 +88,7 @@ func addresses(pattern, prefix string) bool {
 }
 
 func IssueProject(ctx context.Context, q Queryer, key string) (project string, private bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	return ScanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from public.issues i
@@ -97,35 +97,11 @@ func IssueProject(ctx context.Context, q Queryer, key string) (project string, p
 	`, key))
 }
 
-func PostgresUUID(value string) (string, bool) {
-	if strings.HasPrefix(value, "{") {
-		if !strings.HasSuffix(value, "}") {
-			return "", false
-		}
-		value = value[1 : len(value)-1]
-	}
-	digits := make([]byte, 0, 32)
-	for index := range len(value) {
-		c := value[index]
-		switch {
-		case c == '-' && len(digits) > 0 && len(digits)%4 == 0 && len(digits) < 32 && value[index-1] != '-':
-		case len(digits) < 32 && ('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'):
-			digits = append(digits, c|0x20)
-		default:
-			return "", false
-		}
-	}
-	if len(digits) != 32 || strings.HasSuffix(value, "-") {
-		return "", false
-	}
-	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
-}
-
 // isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
 // also takes a URN and any two characters around an id, and PostgreSQL refuses both.
 func isRowID(value string) bool {
 	_, err := uuid.Parse(value)
-	_, stored := PostgresUUID(value)
+	_, stored := access.CanonicalID(value)
 	return err == nil && stored
 }
 
@@ -142,6 +118,7 @@ func CheckIssueProject(ctx context.Context, q Queryer, caller, checkIssue string
 }
 
 func ProjectVisibility(ctx context.Context, q Queryer, key string) (private, found bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	err = q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -170,9 +147,9 @@ func Unaddressed(err error) bool {
 }
 
 // name and an invented one would say something about what exists. withinProjectScope answers it
-// (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
+// (refuseRetractionOfUncoveredCheck), and planStatusChangeOn answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does
-func OutsideProjectScopeError(covers string) *ApiError {
+func OutsideProjectScopeError(covers string) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
 }

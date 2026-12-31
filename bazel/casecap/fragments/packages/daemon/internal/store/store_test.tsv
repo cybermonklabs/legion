@@ -22,7 +22,6 @@
 ["TestAClaimWriteAfterAReportLeavesTheReportStanding"]	300
 ["TestAClaimWriteAndThePublicationItQueuesCommitTogether"]	300
 ["TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue"]	300
-["TestAClaimWriteThatChangesItsStateQueuesOneStateEvent"]	300
 ["TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt"]	300
 ["TestAClaimWriteWhoseCommitReplyIsLostWakesItsRoleHolders"]	300
 ["TestAClaimWriteWithAProcessRecordsItsLaunchOnce"]	300
@@ -285,7 +284,7 @@
 ["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300
 ["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]	300
 ["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]	300
-["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]	300
+["TestMergedHeadsAreConfirmedOwnRepositoryHeads"]	300
 ["TestMergedIntoIssueBaseMigrationAndWayBack"]	300
 ["TestMessageWakePacingUpgradeAndWayBack"]	300
 ["TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks"]	300

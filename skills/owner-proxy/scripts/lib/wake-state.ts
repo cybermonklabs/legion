@@ -165,6 +165,10 @@ export class WakeState {
       stableRevision(existing.revision as JsonValue) === stableRevision(item.revision) &&
       requestOrder === 0;
     if (alreadyFound && existing.type !== "found") return;
+    const gainedRequestBinding =
+      alreadyFound &&
+      ((existing.revision_arrived === undefined && item.revision_arrived !== undefined) ||
+        (existing.request_seq === undefined && item.request_seq !== undefined));
     const reason = existing ? "changed" : "new";
     const { arrived, observed_at, observation_source } = item;
     const timestamp = arrived ?? observed_at;
@@ -215,7 +219,7 @@ export class WakeState {
       keys: item.keys,
       owner_wait: item.ownerWait || existing?.owner_wait === true,
     };
-    if (!alreadyFound || (fields.owner_wait && existing.owner_wait !== true)) {
+    if (!alreadyFound || gainedRequestBinding || (fields.owner_wait && existing.owner_wait !== true)) {
       await this.append({ ...fields, type: "found", state: "waiting" });
     }
   }
