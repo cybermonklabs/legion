@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -137,9 +138,7 @@ func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 }
 
 func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome) error {
-	ended := m.claim.EndedWork
-	checkoutFailed := ended.Generation == m.claim.Generation && ended.Death == runtime.DeathMissingCheckout
-	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
+	if Charges(o) && m.spendRelaunchBudget(o) {
 		return m.persistFailedClaim(ctx, failureCause(o), "launch failures ran out")
 	}
 	return m.queueEndedTaskProcess(ctx)
@@ -410,6 +409,168 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", err
 	}
 	return forgot, nil
+}
+
+type TaskRetry struct {
+	Launch     *claim.TaskLaunch
+	Binding    string
+	Generation uint64
+	StoppedRow int64
+	Stopped    bool
+	Fresh      bool
+	By         Asker
+	StartRow   func(ctx context.Context, token claim.Token, mark int64) (int64, error)
+}
+
+var ErrStopMoved = errors.New("a stop recorded after the retry read the claim's stop mark holds the claim")
+
+// ReadStoredStop raises the claim's stop mark to the mark the store holds. A stop the workflow records
+// (store.QueueClaimStop) writes only the store, so a retry that took the mark from memory alone would
+// keep reading a mark the store no longer holds, and each retry would be refused.
+func (m *Machine) ReadStoredStop(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ReadStoredStop"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.deps.Store == nil {
+		return nil
+	}
+	reading, cancel := m.bounded(ctx)
+	stored, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("read the stored stop mark of claim %s: %w", m.claim.Token, err)
+	}
+	if found && stored.StoppedStartRow != 0 && (m.claim.StoppedStartRow == 0 || stored.StoppedStartRow > m.claim.StoppedStartRow) {
+		m.claim.StoppedStartRow = stored.StoppedStartRow
+	}
+	return nil
+}
+
+// CheckTaskRetry asks what PrepareTaskRetry asks before the retry changes anything: whether the claim stands as
+// the retry read it, whether the record still asks it for its step, and, for a new session, whether the claim
+// runs no live process and whether another process holds its session and role.
+func (m *Machine) CheckTaskRetry(ctx context.Context, r TaskRetry) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "CheckTaskRetry"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	return m.taskRetryRefusal(ctx, r, false)
+}
+
+func (m *Machine) taskRetryRefusal(ctx context.Context, r TaskRetry, pass bool) error {
+	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
+		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped || !m.holdsRetriedTask(r) {
+		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
+			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+	}
+	if err := judgeStanding(ctx, m.claim.Token, pass); err != nil {
+		return err
+	}
+	if !r.Fresh {
+		return nil
+	}
+	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
+		return &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+	}
+	if _, err := forgottenBy(r.By); err != nil {
+		return err
+	}
+	_, err := m.mayForget(ctx, "retry in a new session")
+	return err
+}
+
+func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "PrepareTaskRetry"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.taskRetryRefusal(ctx, r, true); err != nil {
+		return err
+	}
+	why := ""
+	if r.Fresh {
+		forgot, err := forgottenBy(r.By)
+		if err != nil {
+			return err
+		}
+		why = forgot
+	}
+	if r.Launch != nil {
+		m.log.Info("supervise: a retry a person or the controller asked starts a claim holding its task launch past the stop that ended it",
+			"launch", r.Launch.Launch, "attempt", r.Launch.Attempt, "task", r.Launch.Task, "issue", r.Launch.Issue,
+			"stoppedStartRow", m.claim.StoppedStartRow)
+	} else {
+		m.log.Info("supervise: a retry a person or the controller asked starts a worker whose task reconcile holds its next launch past the stop that ended it",
+			"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
+	}
+	if err := m.startPastStop(ctx, r.StartRow); err != nil {
+		return err
+	}
+	if len(m.claim.LaunchFailureTimes) > 0 {
+		m.clearLaunchFailures()
+		m.endLaunchFailureHold()
+	}
+	if m.claim.State == StateFailed {
+		m.log.Info("supervise: a retry queues the failed task worker again with its budgets whole, so that its task's next launch starts it",
+			"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
+		m.claim.State = StateQueued
+		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+		m.claim.LeakCheckCause = ""
+	}
+	if r.Fresh {
+		if m.claim.Session != "" {
+			m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before its task's next launch starts it",
+				"by", string(r.By), "session", m.claim.Session, "state", m.claim.State)
+			m.forgetSession(why)
+		}
+		m.claim.authorizeFreshCodexLaunch()
+	}
+	return m.persist(ctx)
+}
+
+func (m *Machine) startPastStop(ctx context.Context, startRow func(context.Context, claim.Token, int64) (int64, error)) error {
+	if !m.claim.StopHolds() {
+		return nil
+	}
+	mark := m.claim.StoppedStartRow
+	if startRow == nil && m.deps.StopRow != nil {
+		startRow = func(ctx context.Context, _ claim.Token, _ int64) (int64, error) { return m.deps.StopRow(ctx) }
+	}
+	if mark < 0 || startRow == nil {
+		return m.liftStop(ctx)
+	}
+	row, err := startRow(ctx, m.claim.Token, mark)
+	if errors.Is(err, ErrStopMoved) {
+		return &RefusedError{State: m.claim.State, Request: "retry the task launch", Err: fmt.Errorf(
+			"%w; that later stop holds the claim: read the claim's state (`read_state`, or `legion claims list`), then send the retry again", err)}
+	}
+	if err != nil {
+		return fmt.Errorf("retry the task launch of %s: take the outbox row its start stands at past the stop mark %d: %w", m.claim.Token, mark, err)
+	}
+	if row <= mark {
+		return m.liftStop(ctx)
+	}
+	m.log.Info("supervise: the retry starts the claim at an outbox row past its stop mark, which keeps refusing each start row queued before the stop",
+		"stoppedStartRow", mark, "lastStartRow", m.claim.LastStartRow, "startRow", row)
+	m.claim.LastStartRow = max(m.claim.LastStartRow, row)
+	return nil
+}
+
+func (m *Machine) holdsRetriedTask(r TaskRetry) bool {
+	held := m.claim.Pending
+	if r.Launch == nil {
+		return held == nil || held.TaskLaunch == nil
+	}
+	return held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *r.Launch && held.ID == r.Binding
 }
 
 func (m *Machine) launchBudgetSpent() bool {

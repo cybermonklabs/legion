@@ -32,8 +32,11 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -76,7 +79,6 @@ type AppContext struct {
 	hosts                          hostOrigins
 	trustedProxies                 []netip.Prefix
 	eventHead                      func(context.Context) (int64, error)
-	apiV1End                       time.Time
 	now                            func() time.Time
 	cspReports, cspReportsRefused  *metrics.Counter
 	conversationFrame              string
@@ -140,7 +142,6 @@ type AppContextOptions struct {
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
-	APIV1End                 time.Time
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
 	ConversationFrameOrigins []string
@@ -256,7 +257,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentsDepsInput:    opts.AgentsDepsInput,
 		PostsDepsInput:     opts.PostsDepsInput,
 		ProjectsDepsInput:  opts.ProjectsDepsInput,
-		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)},
+		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -301,7 +302,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		apiDeps:             apiDeps,
 		eventHead:           eventHead,
 		lifetime:            opts.Lifetime,
-		apiV1End:            opts.APIV1End,
 		cspReports:          cspReports,
 		cspReportsRefused:   cspReportsRefused,
 		conversationFrame:   conversationFrame,
@@ -321,13 +321,13 @@ type apiAssets struct {
 func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, error) {
 	_, content, err := a.store.GetAsset(ctx, []string{key})
 	if errors.Is(err, ErrAssetNotFound) {
-		return nil, api.ErrDashboardAssetNotFound
+		return nil, platform.ErrDashboardAssetNotFound
 	}
 	return content, err
 }
 
 // APIDeps is the API's dependencies that BuildAppContext parsed and New registers the routes
-// with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
+// with. A pass that does what a route does outside a request (usecases.RunIssueAskRepair, which
 // restores the approval requests a reopen restores) runs on these, so it holds every field the
 // routes hold, the roots of The Spec among them.
 func (ctx *AppContext) APIDeps() core.Deps {
@@ -364,8 +364,8 @@ type router struct {
 	eventHead     func(context.Context) (int64, error)
 	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
 	cspReportRate *rate.Limiter
-	apiV1Ending   apiV1Ending
 }
 
 func newRouter(ctx *AppContext) *router {
@@ -375,7 +375,6 @@ func newRouter(ctx *AppContext) *router {
 		assets:        newAssetCache(maxCachedAssetBytes),
 		pageScripts:   pageScripts{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
-		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
 	}
 }
 
@@ -397,7 +396,7 @@ type APIMount func(api.RouteMux, context.Context, core.Deps) api.Background
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
 // publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
-// delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
+// delivery-resume lease (conversations.RunDeliveryResume). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it. The API's routes
 // are the ones mount mounts (APIMount).
 func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Background) {
@@ -406,7 +405,7 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 	var handler http.Handler = mux
 	switch {
 	case set.Has(roles.API):
-		handler = r.endAPIV1(mux, r.enforceCookieOrigin(mux))
+		handler = deprecateAPIV1(r.enforceCookieOrigin(mux))
 		if ctx.devSignInHost != "" {
 			handler = requireHost(ctx.devSignInHost, handler)
 		}
@@ -443,13 +442,13 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 		return r, mount(mux, ctx.lifetime, deps)
 	}
 	shares := deps.Shares
-	deps.ReferenceReadGate = r.gateAPIV1Member
 	background := mount(mux, ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
 	r.pageLogin = background.PageLogin
+	r.askAtCommit = background.AskAtCommit
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
@@ -663,7 +662,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		if req.Context().Err() == nil {
 			slog.Warn("dispatch: whoami could not read the event log's head", apirefusal.LogFields(err)...)
 		}
-		if errors.Is(err, api.ErrEventHeadUnproven) {
+		if errors.Is(err, access.ErrEventHeadUnproven) {
 			apirefusal.Write(w, req, apirefusal.V1, apicode.EventHeadUnavailable, "no event id is proven final yet; ask again")
 			return
 		}
@@ -680,7 +679,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if database := r.ctx.apiDeps.Store; database != nil {
-		restricted, err := api.RestrictedMember(req.Context(), database, login)
+		restricted, err := access.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
@@ -697,8 +696,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
-	login, err := api.TimeSignIn(r.ctx.Identity, req)
+	login, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
+		core.ForgetEndedCaller(req.Context(), w.Header(), err)
 		writeSignInRefusal(w, req, err)
 		return "", false
 	}
@@ -1068,13 +1068,17 @@ func contentType(path string) string {
 
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	form := routeRefusalForm(req)
-	code, hint := apicode.NotFound, "GET /api/v1 lists every route"
-	if form == apirefusal.V2 {
-		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
+	call := req.Method + " " + req.URL.Path
+	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
+	switch {
+	case form == apirefusal.V2:
+		code = apicode.NoRoute
+	case underAPIV1(req.URL.Path) && !awaitsAPIV1Route(req):
+		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
 	}
 	w.Header().Set("Connection", "close")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
-		return hintedBody{Code: name, Error: "no route for " + req.Method + " " + req.URL.Path, Hint: hint}
+		return hintedBody{Code: name, Error: message, Hint: hint}
 	})
 }
 
@@ -1195,73 +1199,43 @@ var apiV1Roots = []string{"/api/v1"}
 
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
-func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
+const apiV1EndedMessage = "Dispatch does not serve %s. " +
+	"If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. " +
+	"If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. " +
+	"Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. " +
+	"For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. " +
+	"For Codex: codex plugin add codex-envoy@legion-plugins."
+
+func deprecateAPIV1(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if !underAPIV1(req.URL.Path) {
-			next.ServeHTTP(w, req)
-			return
-		}
-		header := w.Header()
-		header.Set("Deprecation", apiV1Deprecation)
-		header.Set("Link", apiV1Index)
-		if r.apiV1Ended() {
-			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended, r.ctx.apiDeps.Shares)(w, req)
-			return
-		}
-		if sunset := r.apiV1Ending.sunset; sunset != "" {
-			header.Set("Sunset", sunset)
+		if underAPIV1(req.URL.Path) {
+			w.Header().Set("Deprecation", apiV1Deprecation)
+			w.Header().Set("Link", apiV1Index)
 		}
 		next.ServeHTTP(w, req)
 	})
 }
 
-func (r *router) gateAPIV1Member(read http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if underAPIV1(req.URL.Path) && r.apiV1Ended() {
-			r.answerAPIV1Ended(w, req)
-			return
-		}
-		read.ServeHTTP(w, req)
-	})
+// AwaitedAPIV1Routes are the /api/v1 routes that clients call before any build serves them. Until one
+// does, their addresses answer 404 "no route for", which those clients send again; a 410 ends the call.
+var AwaitedAPIV1Routes = []string{
+	"GET /api/v1/agents/{session_id}/comments",
+	"POST /api/v1/agents/{session_id}/comments",
+	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state",
+	"POST /api/v1/comments/{id}/direct-replies",
 }
 
-type apiV1Ending struct {
-	at           time.Time
-	sunset       string
-	endedMessage string
-}
-
-func newAPIV1Ending(end time.Time) apiV1Ending {
-	if end.IsZero() {
-		return apiV1Ending{}
+var awaitedAPIV1 = func() *http.ServeMux {
+	mux := http.NewServeMux()
+	for _, route := range AwaitedAPIV1Routes {
+		mux.Handle(route, http.NotFoundHandler())
 	}
-	return apiV1Ending{
-		at:           end,
-		sunset:       end.UTC().Format(http.TimeFormat),
-		endedMessage: "/api/v1 ended at " + end.Format(time.RFC3339Nano) + "; GET /api/v2 lists every route",
-	}
-}
+	return mux
+}()
 
-func (r *router) apiV1Ended() bool {
-	at := r.apiV1Ending.at
-	return !at.IsZero() && !r.now().Before(at)
-}
-
-func (r *router) answerAPIV1Ended(w http.ResponseWriter, req *http.Request) {
-	apirefusal.WriteBody(w, req, apirefusal.V1, apicode.APIV1Ended, 0, func(name string) any {
-		return hintedBody{Code: name, Error: r.apiV1Ending.endedMessage, Hint: "GET /api/v2"}
-	})
-}
-
-func endedRoute(mux *http.ServeMux, req *http.Request) string {
-	_, pattern := mux.Handler(req)
-	if _, path, withMethod := strings.Cut(pattern, " "); withMethod {
-		pattern = path
-	}
-	if pattern == "" || pattern == "/" {
-		return unmatchedRoute
-	}
-	return pattern
+func awaitsAPIV1Route(req *http.Request) bool {
+	_, pattern := awaitedAPIV1.Handler(req)
+	return pattern != ""
 }
 
 func underAPIV1(path string) bool {
