@@ -229,7 +229,10 @@ func TestRenderReuseANilOriginCommitCreditsNoOne(t *testing.T) {
 }
 
 func testADeleteThatDanglesABoldRun(t *testing.T) {
+	phase := startRenderTestClock(t)
+	defer phase("browser and assertions")
 	service, artifactID, sh := newRenderReuseService(t)
+	phase("cold fixture")
 	watch := watchNilOriginCredits(t, service, artifactID)
 
 	browsers := []model.Actor{reuseAlice, reuseBob}
@@ -326,7 +329,10 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 }
 
 func testANilOriginCommitThatChangesTheText(t *testing.T) {
+	phase := startRenderTestClock(t)
+	defer phase("browser and assertions")
 	service, artifactID, sh := newRenderReuseService(t)
+	phase("cold fixture")
 	watch := watchNilOriginCredits(t, service, artifactID)
 
 	alice := newRoomPeer(t, service, artifactID, 1, reuseAlice, nil)
@@ -401,7 +407,10 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 }
 
 func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
+	phase := startRenderTestClock(t)
+	defer phase("browser and assertions")
 	service, artifactID, sh := newRenderReuseService(t)
+	phase("cold fixture")
 	watch := watchNilOriginCredits(t, service, artifactID)
 
 	bob := newRoomPeer(t, service, artifactID, 2, reuseBob, nil)

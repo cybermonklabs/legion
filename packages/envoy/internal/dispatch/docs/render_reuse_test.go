@@ -100,8 +100,9 @@ type renderShadow struct {
 	forkRenderingChecks int
 	onForkRead          func()
 
-	ops       []shadowOp
-	lastAfter *string
+	ops                  []shadowOp
+	lastAfter            *string
+	diagnosticShadowTime time.Duration
 }
 
 type shadowRoom struct {
@@ -164,6 +165,11 @@ func watchRenders(t *testing.T, service *Service, artifactID string) *renderShad
 		}
 		sh.forkRead()
 	}
+	t.Cleanup(func() {
+		sh.mu.Lock()
+		defer sh.mu.Unlock()
+		t.Logf("render phase shadow reconstruction: %s", sh.diagnosticShadowTime)
+	})
 	testcleanup.Add(t, func() {
 		sh.mu.Lock()
 		sh.closed = true
@@ -212,6 +218,8 @@ func describeRendering(markdown *string) string {
 }
 
 func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
+	started := time.Now()
+	defer func() { sh.diagnosticShadowTime += time.Since(started) }()
 	base, updates := log.Drain()
 	if base != nil {
 		room.doc = newDocumentCopy()
@@ -604,6 +612,18 @@ func sortedIDs(ids map[string]struct{}) []string {
 	return slices.Sorted(maps.Keys(ids))
 }
 
+func startRenderTestClock(t *testing.T) func(string) {
+	t.Helper()
+	last := time.Now()
+	phase := func(name string) {
+		now := time.Now()
+		t.Logf("render phase %s: %s", name, now.Sub(last))
+		last = now
+	}
+	t.Cleanup(func() { phase("cleanup") })
+	return phase
+}
+
 func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 	t.Helper()
 	return newRenderReuseServiceTo(t, nil)
@@ -739,7 +759,10 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			phase := startRenderTestClock(t)
+			defer phase("assertions")
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			phase("warm fixture")
 			edited := false
 			sh.onForkRead = func() {
 				if edited {
@@ -761,6 +784,7 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 				t.Fatal("the write never read its fork")
 			}
 			waitForLandedAppends(t, service, artifactID)
+			phase("write, concurrent browser edit and persistence")
 			sh.check(t)
 			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 2})
 			sh.versions(t, write)
@@ -860,12 +884,17 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			name = "after the commit"
 		}
 		t.Run(name, func(t *testing.T) {
+			phase := startRenderTestClock(t)
+			defer phase("publish and assertions")
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			phase("warm fixture")
 			reload := func() {
 				closeDocumentRoom(t, service, artifactID)
+				phase("close room")
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("reload the room: %v", err)
 				}
+				phase("load room")
 			}
 			reloaded := false
 			if !afterCommit {
@@ -886,10 +915,12 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			write := sh.op(t, joined, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 21 opens the section with enough words"}))
+			phase("stage delete")
 			sh.onForkRead = nil
 			if err := ledger.writes.Commit(ctx); err != nil {
 				t.Fatalf("commit the write: %v", err)
 			}
+			phase("commit delete")
 			rendering := write.renderings[0]
 			if !rendering.warm() {
 				t.Fatal("the write's fork was not read warm, so nothing here is tested")
@@ -899,6 +930,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 				reloaded = true
 				editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlocks(t, "A paragraph typed into the reloaded room.\n"))
 				waitForLandedAppends(t, service, artifactID)
+				phase("browser edit and persistence")
 			}
 			if !reloaded {
 				t.Fatal("the room was never reloaded")
@@ -977,13 +1009,17 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			phase := startRenderTestClock(t)
+			defer phase("assertions")
 			service, artifactID, sh := newRenderReuseService(t)
+			phase("cold fixture")
 			m := sh.measure()
 			var ops []func(ctx context.Context) error
 			for _, op := range test.ops {
 				ops = append(ops, applyOps(service, artifactID, reuseAgent, op))
 			}
 			write := sh.writeThenLoad(t, ops...)
+			phase("write and load")
 			sh.check(t)
 			m.expect(t, test.want)
 			sh.versions(t, write)
@@ -1362,6 +1398,8 @@ func insertBlocksAfter(t *testing.T, prefix, markdown string) func(*pmdoc.Node) 
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	t.Parallel()
+	phase := startRenderTestClock(t)
+	defer phase("assertions")
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
@@ -1372,6 +1410,7 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	}
 	seedServiceText(t, service, artifactID, document)
 	browser := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
+	phase("typing fixture")
 	m := sh.measure()
 
 	var spliced, untouched, enters, blockEdits, agentWrites int
@@ -1413,6 +1452,7 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	browser.editTree(dropBlock(t, "The doomed paragraph"))
 	blockEdits++
 	waitForLandedAppends(t, service, artifactID)
+	phase("typing, splitting and persistence")
 	write := sh.write(t, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "The agent paragraph is rewritten", With: "The agent paragraph was rewritten"}))
 	agentWrites++
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
@@ -1431,6 +1471,7 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	typeAt(nestedItem, len(nestedItem+" now"), " yes")
 
 	waitForLandedAppends(t, service, artifactID)
+	phase("agent write, remaining typing and persistence")
 	sh.check(t)
 	m.expect(t, renderPaths{
 		noteIncremental: uint64(spliced + enters + blockEdits),
