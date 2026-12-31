@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { receiptSchema, timestampSchema, withheldSchema } from "../../../shared/contract";
+import { recordMetrics } from "../../../shared/experiment-record";
 import { experimentWindowSchema } from "../../../shared/experiment-window";
 import { timePartsSchema } from "../../../shared/timeline";
 
@@ -54,6 +55,60 @@ const gradeSourceSchema = versionedSourceSchema.safeExtend({
   failure: gradeFailureSchema.optional(),
   /** Global grade refresh or publication failure, separately from the individual measure reasons. */
   refreshReason: z.string().min(1).nullable().optional(),
+});
+
+/**
+ * The source of the experiment's own record: `observedAt` is the time of the read the shown
+ * record comes from (a failed read keeps the last good read's time), and the record holds
+ * MLflow's readings at or before it; `version` is the time of the newest reading in the window,
+ * null while the record is unknown; `reason` says why the record is not from the last refresh.
+ */
+const recordSourceSchema = z.strictObject({
+  observedAt: timestampSchema.nullable(),
+  version: timestampSchema.nullable(),
+  reason: z.string().min(1).nullable(),
+});
+
+/** One reading of the record: its time, its step and the value of each metric recorded there. */
+const recordReadingSchema = z.strictObject({
+  at: timestampSchema,
+  step: z.int(),
+  /** A metric with no value at this time and step is absent, which is not a recorded 0. */
+  values: z.partialRecord(z.enum(recordMetrics), z.number()),
+});
+
+const recordRunSchema = z.strictObject({
+  /** The experiment the record is kept under. */
+  experiment: z.string().min(1),
+  /** The run of that experiment, null where the record names no single run. */
+  runId: z.string().min(1).nullable(),
+  runName: z.string().nullable(),
+  /** The run's own repository tag, for audit: it selects no merge and no grade. */
+  repository: z.string().min(1).nullable(),
+  /** Each reading in the window, oldest first; empty while the run's readings are unknown. */
+  readings: z.array(recordReadingSchema),
+  /**
+   * Why this run's readings are unknown, or, beside readings, that the window runs past the last
+   * read of its record, whose time it names; null when the readings are the record for the whole
+   * window.
+   */
+  reason: z.string().min(1).nullable(),
+  /** The time of the newest reading in the window, null while they are unknown. */
+  version: timestampSchema.nullable(),
+});
+
+/**
+ * What the experiment records of itself, as recorded: no number here is computed from another,
+ * and a recorded 0 is 0 while an unknown reading is empty with its reason. It is not the CI
+ * grade (`graded`), and it classifies no merge.
+ */
+const recordSchema = z.strictObject({
+  /** The metrics the record holds, in the order the page shows them. */
+  metrics: z.array(z.enum(recordMetrics)),
+  /** One entry for each record the selected experiments keep; two that keep one show it once. */
+  runs: z.array(recordRunSchema),
+  /** Why the whole record is unknown; null when a run of it has a reading in the window. */
+  reason: z.string().min(1).nullable(),
 });
 
 export type GradeFailure = z.infer<typeof gradeFailureSchema>;
@@ -243,6 +298,8 @@ export const experimentSchema = z.strictObject({
      */
     measures: z.array(gradeMeasureSchema).optional(),
   }),
+  /** What the experiment itself records, beside the merges and apart from the CI grades. */
+  record: recordSchema,
   /**
    * The merged pull requests linked to the selected experiments' launches in the window, from the
    * scoped merge facts read `v-experiment-merge-facts` (the view
@@ -480,13 +537,15 @@ export const experimentSchema = z.strictObject({
    * `grades.observedAt` is the observation time of the kept scoped read for the selection.
    * Its `version` and `publishedAt` are the newest applicable coverage listing's `listed_at`.
    * `grades.reason` is `graded.reason`. `grades.failure` describes the latest failed refresh,
-   * which can leave a kept publication and its counts available.
+   * which can leave a kept publication and its counts available. `record` (the experiment's own
+   * MLflow record) feeds `record` and nothing else.
    */
   sources: z.strictObject({
     sessions: sourceSchema,
     calls: sourceSchema,
     merges: versionedSourceSchema,
     grades: gradeSourceSchema,
+    record: recordSourceSchema,
   }),
   notes: z.array(z.string().min(1)),
 });

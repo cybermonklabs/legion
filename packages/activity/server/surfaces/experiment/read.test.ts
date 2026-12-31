@@ -11,6 +11,7 @@ import { mergeFactsSurface } from "./merges";
 import * as experimentRead from "./read";
 import {
   at,
+  caseMetrics,
   costHour,
   day,
   experimentModel,
@@ -22,7 +23,9 @@ import {
   prepared,
   proofMerged,
   read,
+  readExact,
   reasonKind,
+  recordStored,
   roleOf,
   sessionOf,
   standalone,
@@ -1968,4 +1971,186 @@ test("the merges source takes an opaque version and a publication time, each nul
     parses({ version: "v1", publishedAt: "v1" }),
     parses({ version: "" }),
   ]).toEqual([true, true, true, false, false]);
+});
+
+describe("the experiment's own record", () => {
+  const before = { at: at("2026-12-25T23:00:00Z"), step: 4, values: { "checked.points": 3 } };
+  const first = {
+    at: at("2026-12-26T06:00:00Z"),
+    step: 11,
+    values: { "checked.points": 0, "total.points": 12 },
+  };
+  const second = {
+    at: at("2026-12-26T18:30:00Z"),
+    step: 17,
+    values: { "checked.built.proofs": 31, "total.functions": 480 },
+  };
+  const atTheEnd = { at: day.to, step: 23, values: { "checked.points": 9 } };
+  const readings = [before, first, second, atTheEnd];
+  const run = {
+    experiment: "a-run",
+    runId: "5e0b7c3d9a1f42d8b6c0e7a9d3f15b84",
+    runName: "A run",
+    repository: "fixture-orchard/pear-lab",
+  };
+
+  test("shows the run and each reading of the window with its time, step and values, a 0 as 0", () => {
+    using model = experimentModel();
+    recordStored(model, { readings });
+    const experiment = read(model);
+    expect(experimentSchema.safeParse(experiment).success).toBe(true);
+    expect(experiment.record).toEqual({
+      metrics: caseMetrics,
+      runs: [
+        {
+          ...run,
+          readings: [
+            {
+              at: "2026-12-26T06:00:00.000Z",
+              step: 11,
+              values: { "checked.points": 0, "total.points": 12 },
+            },
+            {
+              at: "2026-12-26T18:30:00.000Z",
+              step: 17,
+              values: { "checked.built.proofs": 31, "total.functions": 480 },
+            },
+          ],
+          reason: null,
+          version: "2026-12-26T18:30:00.000Z",
+        },
+      ],
+      reason: null,
+    });
+    expect(experiment.sources.record).toEqual({
+      observedAt: iso(day.to + hour),
+      version: "2026-12-26T18:30:00.000Z",
+      reason: null,
+    });
+  });
+
+  test("the record's metrics are the shared cases' six keys, and the answer refuses any other name", () => {
+    using model = experimentModel();
+    recordStored(model, { readings });
+    const experiment = read(model);
+    const parses = (metrics: readonly string[]) =>
+      experimentSchema.safeParse({ ...experiment, record: { ...experiment.record, metrics } })
+        .success;
+    expect(experiment.record.metrics).toEqual(caseMetrics);
+    expect([parses(caseMetrics), parses([...caseMetrics, "fixture.points"])]).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  test("an experiment with no stored record reads unknown with a reason, and no reading", () => {
+    using model = experimentModel();
+    const { record, sources } = read(model);
+    expect(record.runs).toEqual([
+      {
+        experiment: "forest-exp-a",
+        runId: null,
+        runName: null,
+        repository: null,
+        readings: [],
+        reason: expect.any(String),
+        version: null,
+      },
+    ]);
+    expect({ reason: reasonKind(record.reason), source: sources.record }).toEqual({
+      reason: "string",
+      source: { observedAt: null, version: null, reason: expect.any(String) },
+    });
+  });
+
+  test("a run with no reading in the window reads unknown with its reason, not 0", () => {
+    using model = experimentModel();
+    recordStored(model, { readings: [before] });
+    const { record } = read(model);
+    expect(record.runs).toEqual([
+      { ...run, readings: [], reason: expect.any(String), version: null },
+    ]);
+    expect(record.runs[0]?.reason).toContain("2026-12-25T23:00:00.000Z");
+  });
+
+  test("a reading exactly at the window's start is in the window", () => {
+    using model = experimentModel();
+    recordStored(model, { readings: [before, first, second] });
+    const { record } = readExact(model, {
+      from: "2026-12-26T06:00:00Z",
+      to: "2026-12-27T00:00:00Z",
+    });
+    expect(record.runs[0]?.readings.map(({ at, step }) => [at, step])).toEqual([
+      ["2026-12-26T06:00:00.000Z", 11],
+      ["2026-12-26T18:30:00.000Z", 17],
+    ]);
+  });
+
+  test("a start a nanosecond after a reading's millisecond leaves that reading out, and names it as the newest before the window", () => {
+    using model = experimentModel();
+    recordStored(model, { readings: [before, first, second] });
+    const after = (to: string) =>
+      readExact(model, { from: "2026-12-26T06:00:00.000000001Z", to }).record.runs[0];
+    expect(after("2026-12-27T00:00:00Z")?.readings.map(({ at, step }) => [at, step])).toEqual([
+      ["2026-12-26T18:30:00.000Z", 17],
+    ]);
+    expect(after("2026-12-26T07:00:00Z")).toMatchObject({
+      readings: [],
+      reason: expect.stringContaining("2026-12-26T06:00:00.000Z"),
+      version: null,
+    });
+  });
+
+  test("a failed read keeps the last good record, with the failure beside it and the good read's time", () => {
+    using model = experimentModel();
+    const refused = "MLflow refused the read: HTTP 503";
+    recordStored(model, {
+      readings,
+      failedAt: day.to + 2 * hour,
+      reason: refused,
+      failure: "read",
+      failedRecord: "a-run-next",
+    });
+    const { record, sources } = read(model);
+    expect(record.runs[0]).toMatchObject({ experiment: "a-run" });
+    expect(record.runs[0]?.readings).toHaveLength(2);
+    // The notice names the ID the failed read asked for, not the ID the kept record is under.
+    expect(sources.record).toEqual({
+      observedAt: iso(day.to + hour),
+      version: "2026-12-26T18:30:00.000Z",
+      reason: `a-run-next: ${refused}`,
+    });
+  });
+
+  test("an unknown record from MLflow's own answer names the run it found and no reading", () => {
+    using model = experimentModel();
+    const twoRuns = "MLflow holds more than one run for experiment a-run";
+    recordStored(model, { reason: twoRuns, failure: "answer" });
+    const { record, sources } = read(model);
+    expect(record.runs).toEqual([{ ...run, readings: [], reason: twoRuns, version: null }]);
+    expect(sources.record).toEqual({
+      observedAt: iso(day.to + hour),
+      version: null,
+      reason: null,
+    });
+  });
+
+  test("the run's repository is shown for audit and selects nothing: the merges and grades stay", () => {
+    using model = experimentModel();
+    mergesRead(model);
+    proofMerged(model, 41, day.from + 3 * hour);
+    const withoutRecord = read(model);
+    recordStored(model, { readings, repository: "fixture-thicket/sparrow-lab" });
+    const experiment = read(model);
+    expect({
+      delivered: experiment.delivered,
+      graded: experiment.graded,
+      repository: experiment.record.runs[0]?.repository,
+    }).toEqual({
+      delivered: withoutRecord.delivered,
+      graded: withoutRecord.graded,
+      repository: "fixture-thicket/sparrow-lab",
+    });
+    expect(withoutRecord.delivered.proofs).toBe(1);
+  });
 });

@@ -2,7 +2,7 @@
 
 Activity joins issue, session, and delivery evidence so an operator can see what happened in a selected scope and time window.
 The browser and agent clients share a checked JSON contract.
-The service holds the store credential and checks the caller before it sends assets or reads data.
+The service holds the store credential and, for the Experiment page's own record of each experiment, an MLflow credential; it checks the caller before it sends assets or reads data.
 The [Activity component note](../../.dispatch/architecture/activity.md) records the package boundary.
 
 ## Boundaries
@@ -10,6 +10,7 @@ The [Activity component note](../../.dispatch/architecture/activity.md) records 
 Source readers bind query parameters and decode store rows.
 The reader uses one store identity according to deployment configuration.
 A caller's scope is a filter within that identity's data, not a grant to use a different identity.
+The writer's record step reads MLflow with one more identity of its own (`ACTIVITY_MLFLOW_*`), only for the Experiment page's record of each experiment; no caller's request reads MLflow.
 All preview callers must be authorized for the team reader's visibility.
 
 The SQLite read model separates source latency from user requests.
@@ -82,6 +83,7 @@ If a configured proof cannot establish that match, the writer keeps the prior pu
 When a source's status becomes available, the writer replaces the core data with a full read before it clears that source's pending recovery.
 If that read keeps older rows for a held session or an unread classifier revision, the notice follows the saved rows until they are replaced or leave the window.
 Each surface keeps the pending sources for its foreground reads and the notices for its history parts.
+The exception is a surface whose data comes from neither the store nor the core's store data, such as the Experiment record (MLflow's readings, for the experiments the core's memberships choose): it keeps no pending source, a stored read that the check has not verified does not reset its checkpoint, and at each publication with a replica check its stored read, when it has one and no unverified history, counts as verified.
 When the foreground check can verify one of those sources, only the owning surface retries from an empty checkpoint.
 That surface removes a history notice when a successful foreground write replaces the saved history and the source stays available through publication.
 When the Activity check still reports a Pulls history source as unavailable, Pulls can check that source using its own policy before and after reading a fresh preparation.
