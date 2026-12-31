@@ -63,7 +63,6 @@ go_test(
         "frame_test.go",
         "helpreads_test.go",
         "migration_test.go",
-        "slack_test.go",
         "source_test.go",
         "topics_test.go",
     ],
@@ -72,7 +71,6 @@ go_test(
     deps = [
         "//packages/envoy/clitest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/slackpost/slackposttest",
         "//packages/envoy/testcheckout",
         "@com_github_rogpeppe_go_internal//testscript",
     ],
