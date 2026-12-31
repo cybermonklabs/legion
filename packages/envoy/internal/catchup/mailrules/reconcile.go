@@ -115,6 +115,7 @@ type WholeWanted struct {
 
 // ReconcileFacts contains the finished copy and separately read log and fan-out facts.
 // RowExpired says that Row is below the log's first number, and Copied that the records hold a copy, be it one without a list.
+// RestoreNoted says that the session's record names the records' present identity. The write that put it there brought the gap for the restore.
 type ReconcileFacts struct {
 	LogID             string
 	RecordLogID       string
@@ -139,6 +140,7 @@ type ReconcileFacts struct {
 	LastCount         uint64
 	Now               int64
 	RecordsCurrent    bool
+	RestoreNoted      bool
 	BackupReached     bool
 	BothStoresChanged bool
 	RowKnown          bool
@@ -257,6 +259,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		mark = &WholeWanted{Every: true, Since: mark.Since}
 	}
 	out := ReconcileDecision{Entry: selected, LastCount: lastCount, WholeWanted: mark}
+	restored := !f.RecordsCurrent && !f.RestoreNoted
 	var gap owedListGap
 	if f.RecordLogID != f.LogID && ((f.Finished != nil && f.Finished.LogID != f.LogID) || (f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)) {
 		gap = unknownListGap(f.Now)
@@ -275,7 +278,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		if f.RecordLogID != f.LogID {
 			gap = gap.join(unknownListGap(f.Now))
 		}
-	} else if !f.RecordsCurrent {
+	} else if restored {
 		gap = gap.join(unknownListGap(f.Now))
 	}
 	if f.Finished != nil && f.Finished.LogID == f.LogID {
@@ -370,7 +373,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	if selected == nil {
 		out.Status = "no_list"
 		outlived := f.RowExpired && f.Copied
-		if f.Row.LogSeq != 0 && !outlived || !f.RecordsCurrent {
+		if f.Row.LogSeq != 0 && !outlived || restored {
 			gap = gap.join(unknownListGap(f.Now))
 		}
 		return out, gap

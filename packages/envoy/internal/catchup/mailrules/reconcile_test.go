@@ -1,6 +1,9 @@
 package mailrules
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 	finished := ListEntry{LogID: "l", Number: 9, WriteID: "finished", Count: 2, Kind: "handover"}
@@ -252,6 +255,25 @@ func TestANewRecordsIdentityNotesAGapEvenWhenEveryAnswersNoList(t *testing.T) {
 	got := ReconcileList(ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 8, Finished: &entry, Newest: &entry, NewestRead: true, Row: LogPosition{"l", 7}, RowID: "P", AtRow: &entry, Fanout: LogPosition{"l", 8}, BackupReached: true, WholeWanted: &WholeWanted{Every: true, Since: 1}, RowKnown: true, AllSlicesPlaced: true})
 	if got.Status != "take_over" || !got.Gap || got.WholeWanted == nil || !got.WholeWanted.Every {
 		t.Fatalf("the every mark hid a new records identity: %+v", got)
+	}
+}
+
+func TestARestoreOfTheRecordsIsNotedWithTheirNameAlone(t *testing.T) {
+	entry := ListEntry{LogID: "l", Number: 7, WriteID: "P", Count: 5, Kind: "list"}
+	for _, copied := range []struct {
+		name   string
+		list   *ListEntry
+		status string
+	}{{"a copy with a list", &entry, "take_over"}, {"a copy without a list", nil, "no_list"}} {
+		for _, noted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, noted=%t", copied.name, noted), func(t *testing.T) {
+				f := ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 8, Finished: copied.list, Newest: copied.list, NewestRead: true, Fanout: LogPosition{"l", 8}, Copied: true, RestoreNoted: noted, BackupReached: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000}
+				got := ReconcileList(f)
+				if got.Status != copied.status || got.Gap == noted {
+					t.Fatalf("the gap for the restore belongs to the write that names the records: %+v", got)
+				}
+			})
+		}
 	}
 }
 

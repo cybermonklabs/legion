@@ -1,0 +1,15 @@
+# nats-mailrules-restore-noted-by-each-finder: whoever finds the records restored notes a gap, though the session's record already names them. So two replicas give one restore two names, and a program is told of it twice.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARestoreOfTheRecordsIsNotedWithTheirNameAlone
+# package: ./internal/catchup/lists/
+# must fail: TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce/the_records_came_back
+# must fail: TestALossKeepsItsNameWhereTwoReplicasFindItAtOnce/the_records_came_back_without_a_record_of_the_session
+# package: ./internal/catchup/calls/
+# must fail: TestARestoreThatAPageHasToldStaysToldWhenTheComparisonComesSecond
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -262,3 +262,3 @@
+-	restored := !f.RecordsCurrent && !f.RestoreNoted
++	restored := !f.RecordsCurrent
+ 	var gap owedListGap
+ 	if f.RecordLogID != f.LogID && ((f.Finished != nil && f.Finished.LogID != f.LogID) || (f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)) {

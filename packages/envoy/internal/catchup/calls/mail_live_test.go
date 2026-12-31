@@ -444,6 +444,51 @@ func TestWhatOneCallFindsForOneMailboxIsOneGap(t *testing.T) {
 	findsOne(overtaken, got.page)
 }
 
+func TestARestoreThatAPageHasToldStaysToldWhenTheComparisonComesSecond(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	copied := s.holds(session, nil)
+	s.fanoutReads(session, s.rowOf(session))
+	s.changeRecord(session, func(record *stores.Session) { record.RecordsID = "records-before" })
+	s.changeCopy(session, func(copied *stores.ListCopy) { copied.RecordsID = "records-before" })
+
+	network, beside := testnats.StartProxy(t, s.cluster.URLs()[0]), testnats.StartProxy(t, s.cluster.URLs()[0])
+	asked, comparing := s.equips(s.startReplica(network.URL())), s.startReplica(beside.URL())
+	held := network.Withhold(recordsBucket+"list."+session, "")
+	type answer struct {
+		page native.SessionMailPage
+		err  error
+	}
+	answered, compared := make(chan answer, 1), make(chan error, 1)
+	ctx := s.context()
+	go func() {
+		page, err := s.mailOf(ctx, asked, session, nil)
+		answered <- answer{page, err}
+	}()
+	testwait.Receive(t, "the copy that the call writes behind its gap", held.Held())
+	late := []*testnats.Withheld{beside.Withhold(recordsBucket+"session."+session, ""), beside.Withhold(recordsBucket+"list."+session, "")}
+	go func() { compared <- comparing.calls.settings.Keeper.Compare(ctx, comparing.store, session) }()
+	testwait.Eventually(t, "the comparison to write what it has found", func() bool { return late[0].Count()+late[1].Count() != 0 })
+	held.Release()
+	got := testwait.Receive(t, "the page of the session", answered)
+	require.NoError(t, got.err)
+	require.Len(t, got.page.Gaps, 1)
+	for _, write := range late {
+		write.Release()
+	}
+	require.NoError(t, testwait.Receive(t, "the comparison of the session", compared))
+	require.Equal(t, []string{got.page.Gaps[0].GapID}, s.gapIDs(session))
+
+	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Gaps: []native.SessionGapID{{Session: session, GapID: got.page.Gaps[0].GapID}}})
+	require.NoError(t, err)
+	page := s.mail(session, nil)
+	require.Empty(t, page.Gaps, "the page names the restore once more")
+	require.Len(t, page.Copies, 1)
+	require.Equal(t, copied.Seq, page.Copies[0].Seq)
+}
+
 func TestAFullRecordGivesItsGapsAlone(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
