@@ -340,7 +340,13 @@ impl World {
 
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
     fn state(&self) -> MutexGuard<'_, State> {
-        self.st.lock().unwrap_or_else(|held| held.into_inner())
+        if let Ok(state) = self.st.try_lock() {
+            return state;
+        }
+        let since = std::time::Instant::now();
+        let state = self.st.lock().unwrap_or_else(|held| held.into_inner());
+        order::sums::add(3, since);
+        state
     }
 
     fn digests(&self) -> MutexGuard<'_, Cache> {
@@ -884,6 +890,12 @@ impl World {
             self.state().late.insert(target);
         };
         let mut own = None;
+        order::sums::WAITS.with_borrow_mut(|waits| {
+            let nr = reads_nr();
+            waits.0 = nr;
+            waits.1.clear();
+            waits.1.extend_from_slice(path);
+        });
         for one in earlier {
             let Some(span) = one.span() else {
                 is_late("an earlier call was read for too long, and it can have changed what this one finds here");
@@ -2099,6 +2111,7 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        let since = std::time::Instant::now();
         self.doings.takes();
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
@@ -2113,6 +2126,7 @@ impl World {
         }
         crate::span::stops(Some(call.tid));
         self.order.comes(call);
+        READS_NR.set(call.nr);
         let mut turns = self.comes(call);
         let mut read = mem::based(|| self.surely(call, || self.read(call)));
         let texts = std::mem::take(&mut read.texts);
@@ -2123,6 +2137,7 @@ impl World {
         }
         order::is_read();
         crate::span::stops(None);
+        order::sums::read(since);
     }
 
     fn met(&self) -> MutexGuard<'_, Met> {
@@ -4539,4 +4554,12 @@ mod tests {
             world.state().spans.targets[SHARED].gaps.is_empty() && world.state().spans.targets[SHARED].hosts.is_empty()
         );
     }
+}
+
+thread_local! {
+    static READS_NR: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+fn reads_nr() -> i32 {
+    READS_NR.get()
 }

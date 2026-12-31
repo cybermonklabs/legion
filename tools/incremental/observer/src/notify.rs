@@ -180,6 +180,12 @@ pub fn stands_aside() -> Aside {
     })
 }
 
+impl Aside {
+    pub fn is_one(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 impl Drop for Aside {
     fn drop(&mut self) {
         if let Some(threads) = &self.0 {

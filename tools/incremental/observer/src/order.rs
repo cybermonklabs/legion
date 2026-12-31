@@ -230,12 +230,12 @@ impl Heard {
     /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
     pub fn span(&self) -> Option<Option<usize>> {
         let is_known = || self.span.get().is_some() || self.places.get().is_some();
-        self.until(is_known).then(|| self.span.get().copied())
+        self.until(0, is_known).then(|| self.span.get().copied())
     }
 
     /// The places to which it comes, once it is read. `None` where that takes too long.
     pub fn places(&self) -> Option<&[Arc<Place>]> {
-        self.until(|| self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
+        self.until(1, || self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
     }
 
     /// Whether the kernel can still be at it.
@@ -249,24 +249,37 @@ impl Heard {
 
     /// Waits until the kernel is through with it, and says whether it is.
     pub fn ends(&self) -> bool {
-        self.until(|| !self.is_on_its_way())
+        self.until(2, || !self.is_on_its_way())
     }
 
     /// Waits until something is so of it, or it is over. Says whether that came in time. Most often it comes at once, and a sleep takes
     /// longer than that. Where it does not, another thread serves meanwhile.
-    fn until(&self, is_so: impl Fn() -> bool) -> bool {
+    fn until(&self, kind: usize, is_so: impl Fn() -> bool) -> bool {
+        let since = Instant::now();
+        let mut has_waited = false;
         const SOON: Duration = Duration::from_micros(200);
         let (began, mut aside) = (Instant::now(), None);
         while !self.is_over() && !is_so() {
             let waited = began.elapsed();
+            has_waited = true;
             if waited >= mem::MADE_WITHIN {
+                sums::add(kind, since);
                 return false;
             }
             if waited < SOON {
                 std::thread::yield_now();
             } else {
-                aside.get_or_insert_with(notify::stands_aside);
+                if aside.is_none() {
+                    aside = Some(notify::stands_aside());
+                    sums::aside(aside.as_ref().is_some_and(notify::Aside::is_one));
+                }
                 std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
+            }
+        }
+        if has_waited {
+            sums::add(kind, since);
+            if kind == 2 {
+                sums::name(since, self.call.nr);
             }
         }
         true
@@ -469,5 +482,71 @@ mod tests {
         assert_eq!(reads(call(one, SYS_openat, look)), [two]);
         assert_eq!(reads(call(two, SYS_stat, look)), [], "that one looks");
         assert_eq!(reads(call(one, SYS_stat, look)), [], "its thread has made another call since");
+    }
+}
+
+/// What the calls wait for, for a count and not for a product.
+pub mod sums {
+    use std::cell::RefCell;
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    static MANY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static NANOS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static LONGEST: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static ASIDE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static READ: AtomicU64 = AtomicU64::new(0);
+
+    thread_local! {
+        /// What waits here: the number of the call, and its path.
+        pub static WAITS: RefCell<(i32, Vec<u8>)> = const { RefCell::new((0, Vec::new())) };
+    }
+
+    fn nanos(since: Instant) -> u64 {
+        since.elapsed().as_nanos() as u64
+    }
+
+    pub fn add(kind: usize, since: Instant) {
+        let took = nanos(since);
+        MANY[kind].fetch_add(1, Relaxed);
+        NANOS[kind].fetch_add(took, Relaxed);
+        LONGEST[kind].fetch_max(took, Relaxed);
+    }
+
+    pub fn aside(is_one: bool) {
+        ASIDE[usize::from(!is_one)].fetch_add(1, Relaxed);
+    }
+
+    fn write(ending: &str, line: &str) {
+        if let Some(mut at) = std::env::var_os("OBSERVER_WAITS") {
+            at.push(ending);
+            let mut to = std::fs::File::options().append(true).create(true).open(at).expect("the file for the waits");
+            to.write_all(line.as_bytes()).expect("a line of the waits");
+        }
+    }
+
+    pub fn name(since: Instant, earlier: i32) {
+        if MANY[2].load(Relaxed) % 64 == 0 {
+            WAITS.with_borrow(|(nr, path)| {
+                let path = String::from_utf8_lossy(path).replace('\n', "?");
+                write(".names", &format!("{} {nr} {earlier} {path}\n", nanos(since) / 1_000_000));
+            });
+        }
+    }
+
+    pub fn read(since: Instant) {
+        READ.fetch_add(nanos(since), Relaxed);
+        let calls = CALLS.fetch_add(1, Relaxed) + 1;
+        if calls % 16_384 == 0 {
+            let ms = |of: &AtomicU64| of.load(Relaxed) / 1_000_000;
+            let each = ["whose", "where", "over", "lock"].iter().enumerate().map(|(at, name)| {
+                format!("| {name} {} ms {} longest-ms {} ", MANY[at].load(Relaxed), ms(&NANOS[at]), ms(&LONGEST[at]))
+            });
+            let [aside, nobody] = &ASIDE;
+            let each: String = each.collect();
+            write("", &format!("calls {calls} read-ms {} {each}| aside {} nobody {}\n", ms(&READ), aside.load(Relaxed), nobody.load(Relaxed)));
+        }
     }
 }
