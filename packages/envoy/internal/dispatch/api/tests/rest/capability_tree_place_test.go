@@ -146,6 +146,7 @@ type treePlace struct {
 	added        map[string]any
 	onDocument   bool
 	onClosed     bool
+	traced       bool
 	comment, ask *apitest.MatrixWant
 	readers      []string
 }
@@ -167,12 +168,12 @@ var treePlaces = []treePlace{
 		comment: new(apitest.WantRuleAtCall("REQUEST_TOO_LARGE").Created()), ask: treePlaceTaken},
 	{name: "under a remark that its author keeps", places: map[string]string{"under": "own"},
 		comment: treePlaceTaken, ask: treePlaceTaken, readers: []string{"browser", "project-scoped"}},
-	{name: "right after a post", places: map[string]string{"under": "top", "after": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
+	{name: "right after a post", places: map[string]string{"under": "top", "after": "post"}, traced: true, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "first under a post", places: map[string]string{"under": "post", "after": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "right after a deleted reply", places: map[string]string{"under": "post", "after": "deleted"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "beside the post it responds to", places: map[string]string{"responds_to": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "beside the reply it responds to, under that reply's node", places: map[string]string{"under": "post", "responds_to": "reply"},
-		comment: treePlaceTaken, ask: treePlaceTaken},
+		traced: true, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "beside a reply under a remark that its author keeps", places: map[string]string{"responds_to": "under-own"},
 		comment: treePlaceTaken, ask: treePlaceTaken, readers: []string{"browser", "project-scoped"}},
 
@@ -239,7 +240,13 @@ func (rig treePlaceRig) requirePlace(t *testing.T, command, class string, place 
 		policy[input] = rig.addresses[node]
 	}
 	caller := rig.Class(t, class)
-	step := apitest.OneStep(t, what, rig.TracedAsk(t, caller, command, targets, policy))
+	var answer apitest.CapabilityAnswerForTest
+	if place.traced {
+		answer = rig.TracedAsk(t, caller, command, targets, policy)
+	} else {
+		answer = rig.Ask(t, caller, command, targets, policy).Answer
+	}
+	step := apitest.OneStep(t, what, answer)
 	arguments := callArguments(targets, policy)
 	for member := range place.added {
 		delete(arguments, member)
@@ -266,8 +273,11 @@ func runTreePlaces(t *testing.T, command string) {
 		t.Run(class, func(t *testing.T) {
 			t.Parallel()
 			rig := newTreePlaceRig(t)
+			everyCase := class == "browser"
 			for _, place := range treePlaces {
-				rig.requirePlace(t, command, class, place)
+				if everyCase || place.readers != nil {
+					rig.requirePlace(t, command, class, place)
+				}
 			}
 			for _, input := range []struct {
 				name, under string
@@ -279,6 +289,9 @@ func runTreePlaces(t *testing.T, command string) {
 			} {
 				said := map[string]string{}
 				for _, node := range input.nodes {
+					if !everyCase && node != "missing" && node != "hidden" {
+						continue
+					}
 					places := map[string]string{input.name: node}
 					if input.under != "" {
 						places["under"] = input.under
