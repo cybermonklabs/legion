@@ -6,6 +6,7 @@ import {
   bench,
   C,
   HOUR,
+  noList,
   openLost,
   Program,
   SESSION,
@@ -109,8 +110,7 @@ test("a list that went back in and stands lower in the log again is found by a w
   service.growLog(2n);
   expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true });
   expect(service.moment().log.last).toBe(2n);
-  const { log_id } = base;
-  expect(await program.list({ start: false, base: { log_id, list_seq: 2n } })).toEqual(TRY_AGAIN);
+  expect(await program.list({ start: false, base: { ...base, list_seq: 2n } })).toEqual(TRY_AGAIN);
   expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true });
 });
 
@@ -157,14 +157,14 @@ test("a base that an old entry of the log still has is lost all the same", async
   await program.stored({ start: false, base: second, add: [B] });
   service.holdFanout(true);
   service.restore({ log: later.log });
-  expect(await program.list({ base })).toEqual({ status: "no_list" });
+  expect(await program.list({ base })).toEqual(noList(4));
   expect(service.gaps(SESSION)).toEqual([openLost(0)]);
 });
 
 test("while fan-out has no place in the log's new identity, no list is taken and none goes back", async () => {
   const { service, program } = bench();
   const { log: empty } = service.moment();
-  const { list_id } = await program.signIn();
+  const { list_id, write } = await program.signIn();
   for (const [log, id] of [
     [service.moment().log, "log-2"],
     [empty, "log-3"],
@@ -172,7 +172,7 @@ test("while fan-out has no place in the log's new identity, no list is taken and
     service.holdFanout(true);
     service.restore({ log }, { log: id });
     const { last } = service.moment().log;
-    const base = { log_id: id, list_seq: 1n };
+    const base = { log_id: id, list_seq: 1n, write };
     expect(await program.list()).toEqual(TRY_AGAIN);
     expect(await program.list({ start: false, base, add: [B] })).toEqual(TRY_AGAIN);
     expect(await program.end(list_id)).toEqual(TRY_AGAIN);
@@ -239,5 +239,24 @@ test("while the session's own end goes back in, its calls wait", async () => {
   }
   service.growLog(5n);
   expect(await program.mail()).toEqual({ code: "no_list" });
-  expect(await program.list({ start: false, base })).toEqual({ status: "no_list" });
+  expect(await program.list({ start: false, base })).toEqual(noList(3));
+});
+
+test("a record whose 32nd gap is that of an own end gives no page until the end stands again", async () => {
+  const { service, program } = bench();
+  const base = await program.signIn();
+  const { log, records, fanout } = service.moment();
+  await program.stored({ start: false, base, add: [B] });
+  service.growLog(5n);
+  const later = service.moment();
+  service.restore({ log, records, fanout });
+  await program.end(base.list_id);
+  for (let noted = 0; noted < 31; noted += 1) service.noteGap(SESSION, { kind: "went_back" });
+  service.restore({ fanout: later.fanout });
+  for (let call = 0; call < 2; call += 1) {
+    expect(await program.mail()).toEqual(TRY_AGAIN);
+    expect(service.gaps(SESSION)).toHaveLength(32);
+  }
+  service.growLog(5n);
+  expect(await program.page()).toMatchObject({ gaps_full: true, gaps: service.gaps(SESSION) });
 });

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   beat,
@@ -30,7 +31,7 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
   rig.advance(600_000);
   expect(rig.calls("mail")).toHaveLength(2);
   giveGap(rig, "handled");
-  expect(currentReceipt(rig).gaps).toEqual([gap()]);
+  expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
   ack(rig);
   expect(currentReceipt(rig).handled).toBeNull();
   expect(currentReceipt(rig).places.get(session)).toEqual({ seq: 0n, log_seq: 0n, log_id: "l1" });
@@ -45,7 +46,7 @@ test("GP2: a gap with an open start reaches the host as it came, and its receipt
   rig.answer("mail", page([], 0n, { gaps: [{ ...gap(), open_start: true }] }));
   expect(rig.given().at(-1)?.item).toEqual({ kind: "gap", gap: { ...gap(), open_start: true } });
   giveGap(rig, "handled");
-  expect(currentReceipt(rig).gaps).toEqual([gap()]);
+  expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
   expect(currentReceipt(rig).gaps[0]).not.toHaveProperty("open_start");
 });
 
@@ -119,7 +120,7 @@ test("GP1: one gap-only receipt restores every standing mailbox place", () => {
   rig.answer("mail", page([], 1n, { gaps: [gap()] }));
   giveGap(rig, "handled");
   expect(currentReceipt(rig).places.get(session)).toEqual({ seq: 1n, log_seq: 10n, log_id: "l1" });
-  expect(currentReceipt(rig).gaps).toEqual([gap()]);
+  expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
   ack(rig);
   expect(rig.state.mailbox.answered?.seq).toBe(1n);
   expect(messages(rig)).toEqual(["m1"]);
@@ -175,7 +176,7 @@ test("GP2: a gap waits for a free one of sixteen slots, before new page copies",
   giveGap(rig, "handled");
   expect(currentReceipt(rig).gaps).toEqual([]);
   ack(rig);
-  expect(currentReceipt(rig).gaps).toEqual([gap()]);
+  expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
 });
 
 test("GP2: a restored page's gap precedes new mail without constraining a revived put-off copy", () => {
@@ -265,7 +266,7 @@ for (const isLater of [false, true]) {
     answer(asked);
     expect(rig.given()).toHaveLength(given);
     expect(rig.calls("receipt")).toHaveLength(receipts + 1);
-    expect(currentReceipt(rig).gaps).toEqual([gap()]);
+    expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
   });
 }
 
@@ -312,8 +313,8 @@ for (const broken of [false, true]) {
     giveGap(rig, "handled");
     if (rig.state.attempts.some(({ kind }) => kind === "receipt")) ack(rig);
     const receipt = currentReceipt(rig);
-    expect(receipt.gaps).toContainEqual(joined);
-    expect(receipt.gaps.some((value) => value.since === 10)).toBe(false);
+    expect(receipt.gaps).toContainEqual(gapIdOf(joined));
+    expect(receipt.gaps.some(({ gap_id }) => gap_id === old.gap_id)).toBe(false);
   });
 }
 
@@ -326,7 +327,7 @@ test("GP6: a future gap kind is shown unchanged ahead of the page's messages", (
     "message",
   ]);
   giveGap(rig, "handled");
-  expect(currentReceipt(rig).gaps).toEqual([value]);
+  expect(currentReceipt(rig).gaps).toEqual([gapIdOf(value)]);
 });
 
 test("rule 9: a gap that was put off comes again after its five seconds, though a new connection has dropped the copy before it", () => {

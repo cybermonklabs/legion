@@ -130,7 +130,7 @@ test("rule 10: a refusal of a list that is too large leaves the other tries with
 test("rule 10: a no_list leaves the other tries of an older end without an answer", () => {
   const first = send(change(follows(), [unfollow("e", "T")]));
   const { state, call } = send(reconnect(first.state));
-  const noList = { status: "no_list" } as const;
+  const noList = { status: "no_list", last_write: null } as const;
   const gone = saved(takeAnswer(state, call, noList, 0, () => 0));
   expect(lost(answer(back(gone), changed(list(12))))).toEqual([]);
   const alone = saved(takeAnswer(first.state, first.call, noList, 0, () => 0));

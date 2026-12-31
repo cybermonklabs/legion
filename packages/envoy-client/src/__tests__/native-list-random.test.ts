@@ -3,6 +3,7 @@ import { BROKEN } from "../../test/native/list-order-broken";
 import { REPAIRED_CALLS } from "../../test/native/list-order-calls-repaired";
 import { KNOWN } from "../../test/native/list-order-known";
 import { playOrder, searchLists } from "../../test/native/list-order-search";
+import { TOLD } from "../../test/native/list-order-told";
 import { REPAIRED_TOPICS } from "../../test/native/list-order-topics-repaired";
 
 test.each([
@@ -17,7 +18,7 @@ test.each([
   }
 );
 
-test.each([...KNOWN, ...REPAIRED_CALLS, ...REPAIRED_TOPICS])(
+test.each([...KNOWN, ...REPAIRED_CALLS, ...REPAIRED_TOPICS, ...TOLD])(
   "rules 7, 9, 10, 11 and 13: $name",
   ({ order }) => {
     expect(playOrder(order)).toEqual({ order, faults: [] });

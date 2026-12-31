@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { gapIdOf, hexId } from "../../test/native/hex-id";
 import {
   answer,
   ask,
@@ -211,7 +212,7 @@ test("GP4: a gap is given until the host has saved it, also behind a receipt for
 });
 
 test("GP5: a joined gap comes after a break, and each receipt ends the one that it names", () => {
-  const joined = { ...gap, since: 9 };
+  const joined = { ...gap, gap_id: hexId("joined"), since: 9 };
   const next = take(ask(cut(saveGap(ready(), gap))), mailPage([], spot(40), { gaps: [joined] }));
   expect(next.gaps).toEqual([joined]);
   let state = confirmed(next.state, spot(40), [gap]);
@@ -225,7 +226,7 @@ test("GP6: a gap of an unknown kind is given as it stands with the copies of its
   const next = numbered(ready(), range(41, 42), 42, { gaps: [future] });
   expect(next.gaps).toEqual([future]);
   expect(ids(next.copies)).toEqual(["m41", "m42"]);
-  expect(saveGap(next.state, future).savedGaps).toEqual([future]);
+  expect(saveGap(next.state, future).savedGaps).toEqual([gapIdOf(future)]);
 });
 
 test("NF1: one copy that cannot be read spoils neither its page nor the copies behind it", () => {
@@ -303,7 +304,7 @@ test("LO1: another message under the number of a refused one reaches the host", 
 });
 
 test("LO7: a live copy goes on by the first list of the restored log, whose number is lower", () => {
-  const first = { ...gate, firstList: { log_id: "l2", list_seq: 7n } };
+  const first = { ...gate, firstList: { ...gate.firstList, log_id: "l2", list_seq: 7n } };
   expect(isNext(ready(), live({ log_id: "l2", list_seq: 7n }), first).kind).toBe("give");
 });
 

@@ -21,7 +21,7 @@ class Followed {
   readonly host = new SessionRecord({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T", "U"] },
+    savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T", "U"] },
   });
   rig: Rig;
 
@@ -245,7 +245,7 @@ function takenOffWhileAsked(): Followed {
   expect(run.rig.last("list").request).toMatchObject({
     request: { start: true, whole: false, base: null },
   });
-  run.rig.answer("list", { status: "no_list" });
+  run.rig.answer("list", { status: "no_list", last_write: null });
   run.host.untilAsked(run.rig);
   expect(run.host.options.listWasAsked).toBe(true);
   run.beat({ log_id: "l2", list_seq: null, taken_off: new Map([[reason, ["T"]]]) });

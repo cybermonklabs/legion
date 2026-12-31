@@ -34,7 +34,6 @@ const withoutList = (rig: Rig): Rig => {
   beat(rig, { list_seq: null }).answer("list", {
     status: "no_list",
     last_write: null,
-    came_by: null,
   });
   saveAll(rig);
   return rig;
@@ -80,7 +79,10 @@ test("rule 14: an end after no_list sends the receipt first and waits for its an
   const rig = withoutList(open());
   const before = rig.calls("receipt").length;
   rig.event({ kind: "end", withinMs: 20_000 }).run();
-  rig.word("m1", "handled").word("m2", "handled").answer("list", { status: "no_list" });
+  rig
+    .word("m1", "handled")
+    .word("m2", "handled")
+    .answer("list", { status: "no_list", last_write: null });
   expect(rig.calls("receipt").length).toBeGreaterThan(before);
   expect(rig.acts.filter(({ kind }) => kind === "end-presence")).toEqual([]);
   ack(rig);
@@ -110,7 +112,10 @@ for (const last of ["receipt", "refusal"] as const)
     rig.word("m1", "handled").word("m2", "never");
     expect(rig.calls("receipt")).toHaveLength(receipts + 1);
     expect(rig.calls("refuse")).toHaveLength(1);
-    rig.event({ kind: "end", withinMs: 20_000 }).run().answer("list", { status: "no_list" });
+    rig
+      .event({ kind: "end", withinMs: 20_000 })
+      .run()
+      .answer("list", { status: "no_list", last_write: null });
     expect(ends()).toBe(0);
     if (last === "refusal") ack(rig);
     else rig.answer("refuse", { status: "refused" });
@@ -131,7 +136,7 @@ test("EN6, third run: an end after no_list, on a connection that has had no page
   const [first] = rig.given();
   if (first === undefined) throw new Error("message 1 was not given");
   rig.event({ kind: "word", call: first.call, word: "handled" });
-  beat(reconnect(rig), { list_seq: null }).answer("list", { status: "no_list" });
+  beat(reconnect(rig), { list_seq: null }).answer("list", { status: "no_list", last_write: null });
   expect(rig.last("list").request).toMatchObject({ request: { whole: false } });
   const [lists, reads] = [rig.calls("list").length, rig.calls("mail").length];
   rig.event({ kind: "end", withinMs: 20_000 }).run();

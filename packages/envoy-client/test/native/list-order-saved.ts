@@ -1,19 +1,27 @@
 import type { SessionList } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
-import type { SessionNews } from "../../src/native/session-news";
+import type { ListAt, SessionNews } from "../../src/native/session-news";
 import {
   type Due,
   type Fault,
+  type Held,
+  heldAs,
   mayTell,
   mustTell,
   nothingDue,
   type Owed,
-  type Place,
 } from "./list-order-facts";
 import { ELSEWHERE, type ListHost } from "./list-order-host";
 import type { RemovalJudge } from "./list-order-removals";
 import { OWN, TOPICS } from "./list-order-service";
 import { isMarkedFollow, type WishJudge } from "./list-order-wishes";
+
+const placeOf = ({ logId, listSeq, write, cameBy }: ListAt): Held => ({
+  log: logId,
+  seq: listSeq,
+  write,
+  ...(cameBy === undefined ? {} : { cameBy }),
+});
 
 export class SavedListJudge {
   readonly #fault: Fault;
@@ -21,12 +29,15 @@ export class SavedListJudge {
   readonly #wishes: WishJudge;
   readonly #removals: RemovalJudge;
   #due = nothingDue();
-  #known?: Place & { readonly topics: readonly string[] };
+  #known?: Held & { readonly topics: readonly string[] };
+  #gone?: { readonly stay: bigint | undefined };
+  #isCompared = false;
   readonly #restoring = new Set<string>();
-  readonly #unproved = new Set<string>();
+  readonly #unproved = new Map<string, number>();
+  #untold: readonly string[] = [];
   #tries: readonly ListCall[] = [];
-  #isEndedBefore = new Set<string>();
-  #isForgotten = false;
+  /** @internal The wishes that a start found: a try from before it can have carried each of them. */
+  readonly #ofBefore = new Set<string>();
 
   constructor(host: ListHost, wishes: WishJudge, removals: RemovalJudge, fault: Fault) {
     this.#host = host;
@@ -43,27 +54,31 @@ export class SavedListJudge {
     const { savedList } = this.#host.disk;
     this.#restoring.clear();
     this.#tries = [];
-    this.#isEndedBefore = new Set(
-      this.#wishes.open.filter(({ kind }) => kind === "unfollow").map(({ topic }) => topic)
-    );
+    this.#ofBefore.clear();
+    for (const { id } of this.#wishes.open) this.#ofBefore.add(id);
     this.#known =
-      savedList === undefined
-        ? undefined
-        : { log: savedList.at.logId, seq: savedList.at.listSeq, topics: savedList.topics };
-    this.#isForgotten = false;
+      savedList === undefined ? undefined : { ...placeOf(savedList.at), topics: savedList.topics };
+    this.#gone = undefined;
   }
 
-  get known(): (Place & { readonly topics: readonly string[] }) | undefined {
+  get known(): (Held & { readonly topics: readonly string[] }) | undefined {
     return this.#known;
   }
 
-  forgetsAll(): void {
+  forgetsAll(stay: bigint | undefined): void {
     if (this.#known !== undefined) this.#known = { ...this.#known, topics: [] };
-    this.#isForgotten = true;
+    this.#gone = { stay };
   }
 
-  proves(topic: string): void {
-    this.#unproved.delete(topic);
+  comparesWith(stay: bigint | undefined): void {
+    this.#isCompared =
+      this.#gone === undefined
+        ? this.#known !== undefined && this.#known.cameBy === stay
+        : this.#gone.stay === stay;
+  }
+
+  proves(topic: string, notice = Infinity): void {
+    if (notice >= (this.#unproved.get(topic) ?? Infinity)) this.#unproved.delete(topic);
   }
 
   loses(topic: string): void {
@@ -72,7 +87,7 @@ export class SavedListJudge {
   }
 
   #had(topic: string): boolean | undefined {
-    return this.#known?.topics.includes(topic);
+    return this.#isCompared ? this.has(topic) : undefined;
   }
 
   tries(call: ListCall): void {
@@ -84,17 +99,17 @@ export class SavedListJudge {
   }
 
   #explains(topic: string, holds: boolean, isAnswered: boolean): Owed {
-    const isOlder = this.#wishes.open.some(
+    const older = this.#wishes.open.filter(
       (wish) => wish.topic === topic && (wish.kind === "follow") === holds
     );
     const isTried =
       !isAnswered && this.#tries.some(({ add, remove }) => (holds ? add : remove).includes(topic));
-    if (!holds && isOlder && isTried) return "yes";
-    return isTried || (isOlder && (holds || this.#isEndedBefore.has(topic))) ? "may" : "no";
+    if (!holds && older.length > 0 && isTried) return "yes";
+    return isTried || older.some(({ id }) => this.#ofBefore.has(id)) ? "may" : "no";
   }
 
   has(topic: string): boolean {
-    return this.#had(topic) === true;
+    return this.#known?.topics.includes(topic) === true;
   }
 
   comesBack(topic: string, isUnknown: boolean): void {
@@ -118,12 +133,12 @@ export class SavedListJudge {
   ): void {
     const { holds, isExplained, isAnswered, isTold, isNews } = how;
     const due = this.#due;
-    const had = this.#had(topic);
+    const isPromised = !holds && this.has(topic) && this.#wishes.isToldOn(topic);
+    const had = isPromised || this.#had(topic);
     if (isExplained || due.restored.has(topic) || this.#restoring.has(topic)) return;
     const kind = holds ? "follow" : "unfollow";
     if (this.#wishes.newest(topic)?.kind === kind) return;
-    const isHeardGone = isTold || this.#isForgotten;
-    if (had === undefined && !isHeardGone) return;
+    if (had === undefined && !isTold) return;
     const isExplainedByTry = this.#explains(topic, holds, isAnswered);
     if (isExplainedByTry === "may" && had !== holds) (holds ? due.mayAdd : due.mayLeave).add(topic);
     if (isExplainedByTry !== "no") return;
@@ -135,17 +150,18 @@ export class SavedListJudge {
 
   adopts(list: SessionList): void {
     this.#tries = [];
-    this.#isEndedBefore.clear();
-    if (this.#known === undefined)
-      for (const topic of TOPICS)
-        if (
-          list.topics.includes(topic) !== this.#host.follows.has(topic) &&
-          this.#wishes.newest(topic) === undefined
-        )
-          this.#unproved.add(topic);
+    this.#ofBefore.clear();
+    const had = new Set(this.#known?.topics ?? this.#host.follows);
+    this.#untold = this.#isCompared
+      ? []
+      : TOPICS.filter(
+          (topic) =>
+            list.topics.includes(topic) !== had.has(topic) &&
+            this.#wishes.newest(topic) === undefined
+        );
+    this.#gone = undefined;
     this.#known = {
-      log: list.log_id,
-      seq: list.list_seq,
+      ...heldAs(list),
       topics: list.topics.filter((topic) => !this.#due.older.has(topic)),
     };
   }
@@ -153,9 +169,11 @@ export class SavedListJudge {
   comparesList(
     saved: NonNullable<SessionNews["list"]>,
     list: SessionList,
-    on: readonly string[]
+    on: readonly string[],
+    notice: number
   ): void {
     const due = this.#due;
+    for (const topic of this.#untold) this.#unproved.set(topic, notice);
     for (const topic of TOPICS) {
       const isSaved = saved.topics.includes(topic);
       if (isSaved && !list.topics.includes(topic))

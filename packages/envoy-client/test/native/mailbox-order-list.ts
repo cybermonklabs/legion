@@ -1,9 +1,17 @@
 import type { SessionLiveGap, SessionMailCopy } from "@legion/contracts/envoy-native";
+import { hexId } from "./hex-id";
 
 export interface Threshold {
   readonly log_id: string;
   readonly list_seq: bigint;
+  readonly write: string;
 }
+
+export const thresholdOf = (log_id: string, list_seq: bigint): Threshold => ({
+  log_id,
+  list_seq,
+  write: hexId("list", log_id, list_seq),
+});
 
 export class ListStage {
   threshold: Threshold | undefined;

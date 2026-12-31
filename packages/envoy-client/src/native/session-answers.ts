@@ -12,6 +12,7 @@ import {
   acknowledge,
   complete,
   giveUpRead,
+  isBelowRead,
   isReadHeard,
   type Mailbox,
   outdateReads,
@@ -319,8 +320,9 @@ function listAnswered(
   );
   const isNew = follows.answeredCall !== turn.state.follows.answeredCall;
   const isLost = result.status === "no_list";
+  const { list: before } = turn.state.lanes;
   if (isNew) outdate(turn, (one) => isOtherStart(one, list));
-  settle(turn, "list", isNew ? Infinity : call, !(isLost && list.whole));
+  settle(turn, "list", isNew ? Infinity : call);
   update(turn, {
     follows,
     saving: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined,
@@ -328,6 +330,13 @@ function listAnswered(
   if (!isNew) return;
   if (isLost) owesRead(turn);
   fit(turn, "list");
+  countNotices(turn, list, result);
+  const wholeTries = isLost && list.whole ? turn.state.wholeTries + 1 : 0;
+  update(turn, { wholeTries });
+  if (wholeTries > 0) {
+    const pace = overtaken(turn.state.lanes.list, wholeTries, turn.now, turn.random);
+    lane(turn, "list", unmoved(before, pace, turn.now));
+  }
   if (result.status === "changed" && !isPassive(follows, turn.now)) {
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });
@@ -335,14 +344,30 @@ function listAnswered(
   }
   if (isLost && !list.start) update(turn, { lost: { tries: turn.state.lost.tries + 1 } });
   if (result.status !== "stored") return;
-  if (list.changes.length > 0 || follows.changes.size === 0)
-    update(turn, { changedTries: 0, lost: { tries: 0 } });
+  const { topics: put = [] } = result.later ?? {};
+  const isStep = list.changes.some(({ topic }) => !list.whole || !put.includes(topic));
+  if (isStep || follows.changes.size === 0) update(turn, { changedTries: 0, lost: { tries: 0 } });
   const { tries, pace = overtaken({}, tries, turn.now, turn.random) } = turn.state.lost;
   update(turn, { lost: { tries, pace } });
   if (!turn.state.ready) {
     update(turn, { ready: true });
     turn.acts.push({ kind: "ready" });
   }
+}
+
+function countNotices(turn: Turn, { notices }: ListCall, result: SessionListResult): void {
+  const { tries, newest: before } = turn.state.confirming;
+  const newest = Math.max(before, ...notices.values());
+  if (result.status === "stored" && result.list.taken_off.size + result.added.length === 0)
+    update(turn, { confirming: { tries: 0, newest } });
+  else if (newest > before)
+    update(turn, {
+      confirming: {
+        tries: tries + 1,
+        newest,
+        pace: overtaken({}, tries + 2, turn.now, turn.random),
+      },
+    });
 }
 
 function owesRead(turn: Turn): void {
@@ -372,13 +397,14 @@ function pageAnswered(
     defer(turn, attempt, lanes.mail);
     return;
   }
+  for (const { message_id: messageId } of page.copies.filter((copy) => isBelowRead(read, copy)))
+    turn.acts.push({ kind: "line", what: "copy-below-read", messageId, since: turn.now });
   if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: "mail", store: page.mailbox_id });
-  const from = read.after.get(name);
   const { putAside, row: before } = turn.state;
   const isUnasked = ({ message_id: id }: SessionMailCopy): boolean =>
     !putAside.has(id) &&
     !before.entries.some(({ key, since }) => key === id && since !== undefined);
-  const isFurther = from !== undefined && (page.through.get(name)?.seq ?? 0n) > from;
+  const isFurther = [...read.after].some(([of, from]) => (page.through.get(of)?.seq ?? 0n) > from);
   settleRead(turn, attempt, next.kind === "page" && (isFurther || next.copies.some(isUnasked)));
   update(turn, {
     mailbox: next.state,

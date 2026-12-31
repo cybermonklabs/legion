@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionMailGap } from "@legion/contracts/envoy-native";
+import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
+import { gapIdOf } from "../../test/native/hex-id";
 import { copy, gap, MailboxRun, spot } from "../../test/native/mailbox-bench";
 import { isSafe } from "../native/mailbox";
 
 const both = [copy(1, "a"), copy(2, "b")];
 
-function restored(gaps: readonly SessionMailGap[] = []) {
+function restored(gaps: readonly SessionMailPageGap[] = []) {
   const run = new MailboxRun();
   run.reads(both, 2, { gaps });
   for (const one of gaps) run.saves(one);
@@ -13,7 +14,7 @@ function restored(gaps: readonly SessionMailGap[] = []) {
   run.reads(both, 2, { gaps });
   run.handles("a");
   const receipt = run.sends();
-  expect(receipt).toMatchObject({ place: 1n, gaps });
+  expect(receipt).toMatchObject({ place: 1n, gaps: gaps.map(gapIdOf) });
   return { run, receipt };
 }
 
@@ -196,7 +197,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
   });
 
   describe("ninth run: the host hears of the gap once, and a second receipt names it", () => {
-    const went: SessionMailGap = { ...gap, kind: "went_to", to: "s2" };
+    const went: SessionMailPageGap = { ...gap, kind: "went_to", to: "s2" };
     const named = { gaps: [went] };
 
     test("the page names it before the receipt is answered", () => {
@@ -204,7 +205,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
       run.putsOff("b");
       run.isAnswered(run.asks(), both, 2, named);
       run.isConfirmed(receipt);
-      expect(run.sends()?.gaps).toEqual([went]);
+      expect(run.sends()?.gaps).toEqual([gapIdOf(went)]);
       run.connects();
       run.reads(both, 2, named);
       expect(run.told).toEqual([went]);
@@ -217,7 +218,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
       run.isConfirmed(receipt);
       run.isAnswered(read, both, 2, named);
       expect(run.told).toEqual([went]);
-      expect(run.sends()?.gaps).toEqual([went]);
+      expect(run.sends()?.gaps).toEqual([gapIdOf(went)]);
     });
 
     for (const isLast of [true, false])
@@ -230,7 +231,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
         run.isAnswered(second, both, 2, named);
         if (isLast) run.isConfirmed(receipt);
         expect(run.told).toEqual([went]);
-        expect(run.sends()?.gaps).toEqual([went]);
+        expect(run.sends()?.gaps).toEqual([gapIdOf(went)]);
       });
 
     test("the read was only owed when the receipt was answered: one from the start", () => {
@@ -239,7 +240,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
       run.isConfirmed(receipt);
       run.isAnswered(run.asks(), both, 2, named);
       expect(run.told).toEqual([went]);
-      expect(run.sends()?.gaps).toEqual([went]);
+      expect(run.sends()?.gaps).toEqual([gapIdOf(went)]);
     });
 
     test("the read was only owed when the receipt was answered: one for a higher number", () => {
@@ -248,7 +249,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
       run.isConfirmed(receipt);
       run.isAnswered(run.asks(), [copy(3, "c")], 3, named);
       expect(run.told).toEqual([went]);
-      expect(run.sends()?.gaps).toEqual([went]);
+      expect(run.sends()?.gaps).toEqual([gapIdOf(went)]);
     });
 
     test("a page without a place for this mailbox names it before the receipt is answered", () => {
@@ -256,7 +257,7 @@ describe("RD14: after a restore of the session records the host gets message 1 o
       run.beats(3);
       run.isAnswered(run.asks(), [], 0, { ...named, through: new Map(), retry_after_ms: 1000 });
       run.isConfirmed(receipt);
-      expect(run.sends()?.gaps).toEqual([went]);
+      expect(run.sends()?.gaps).toEqual([gapIdOf(went)]);
       expect(run.told).toEqual([went]);
     });
   });
@@ -370,7 +371,7 @@ describe("RC6: what is finished stays finished when a copy comes to light below 
     run.connects();
     run.reads([copy(6, "b"), copy(7, "c")], 7, { gaps: [gap] });
     run.saves(gap);
-    expect(run.sends()).toMatchObject({ place: 5n, gaps: [gap] });
+    expect(run.sends()).toMatchObject({ place: 5n, gaps: [gapIdOf(gap)] });
     run.handles("b");
     expect(run.sends()?.place).toBe(7n);
     expect(run.given).toEqual(["a", "c", "b"]);

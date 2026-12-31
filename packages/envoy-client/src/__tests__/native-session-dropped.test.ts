@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { envelopeText } from "../../test/native/envelope-text";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   copy,
@@ -110,7 +111,7 @@ test("rule 13: an empty mailbox confirms a gap after its log was restored under 
   giveGap(rig, "handled");
   expect(currentReceipt(rig)).toEqual(
     expect.objectContaining({
-      gaps: [gap()],
+      gaps: [gapIdOf(gap())],
       places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l2" }]]),
     })
   );

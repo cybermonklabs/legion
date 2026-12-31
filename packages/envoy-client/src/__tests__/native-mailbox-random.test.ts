@@ -4,8 +4,10 @@ import { CONTROLS } from "../../test/native/mailbox-order-broken";
 import { END_CONTROLS } from "../../test/native/mailbox-order-ends";
 import type { Event } from "../../test/native/mailbox-order-events";
 import { HIDDEN_PLACE_CONTROLS } from "../../test/native/mailbox-order-hidden";
+import { JOINED_CONTROLS, JOINED_RUNS } from "../../test/native/mailbox-order-joined";
 import { KNOWN_ORDERS } from "../../test/native/mailbox-order-known";
 import { LATE_CONTROLS } from "../../test/native/mailbox-order-late";
+import { LEFT_CONTROLS } from "../../test/native/mailbox-order-left";
 import { LOWER, LOWER_CONTROLS, LowerNamer } from "../../test/native/mailbox-order-lower";
 import { DECIDED_ORDERS, RUNS } from "../../test/native/mailbox-order-runs";
 import {
@@ -119,7 +121,7 @@ describe("decided rules", () => {
 });
 
 describe("runs of the rules", () => {
-  test.each([...FOUND_BEFORE, ...RUNS])("$name", ({ order }) => {
+  test.each([...FOUND_BEFORE, ...RUNS, ...JOINED_RUNS])("$name", ({ order }) => {
     expect(played(order)).toEqual([]);
   });
 });
@@ -169,13 +171,15 @@ describe("control orders", () => {
 const NAMED_CONTROLS = [
   ...HIDDEN_PLACE_CONTROLS,
   ...LATE_CONTROLS,
+  ...LEFT_CONTROLS,
   ...AHEAD_CONTROLS,
   ...END_CONTROLS,
   ...LOWER_CONTROLS,
   ...WAIT_CONTROLS,
+  ...JOINED_CONTROLS,
 ];
 
-describe("rule 4: broken clients that hold or pass a place wrongly", () => {
+describe("rules 4 and 9: broken clients that hold or pass a place wrongly, or end a gap", () => {
   test.each(NAMED_CONTROLS)("$name: its broken client is found", (control) => {
     const { name: _name, statement, order, ...trial } = control;
     expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));

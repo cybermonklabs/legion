@@ -20,7 +20,7 @@ test("FO4: a rolled-back smaller saved list adopts all the service's standing to
   const host = new SessionRecord({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] },
   });
   const rig = host.start().answer("list", {
     status: "changed",
@@ -37,9 +37,9 @@ test("FO5: the completed whole-list save keeps its mark until the restarted page
   const host = new SessionRecord({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] },
   });
-  let rig = host.start().answer("list", { status: "no_list" });
+  let rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   rig.answer("list", { ...STORED, list: { ...list, list_seq: 11n, topics: ["T"] } });
   host.saveAll(rig);
@@ -69,7 +69,7 @@ test("FO5: the completed whole-list save keeps its mark until the restarted page
 
 test("FO6: without a comparison baseline a failing list save does not hold the pending host wish", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
-  let rig = host.start().answer("list", { status: "no_list" });
+  let rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [follow]);
   rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: 20n } });
   const id = rig.state.saving?.id;
@@ -107,7 +107,7 @@ test("FO14: the final follow settles every overtaken word before a completed-sav
 
 test("FO16: lost new-session whole answer repeats new_session until stored and not after a later loss", () => {
   const host = new SessionRecord({ changes: [], isNew: true });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [follow]);
   const whole = rig.last("list");
   rig.advance(5000);
@@ -128,7 +128,7 @@ test("FO16: lost new-session whole answer repeats new_session until stored and n
     })
     .run();
   expect(rig.last("list").request).toMatchObject({ request: { new_session: false, whole: false } });
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: { new_session: false, start: true, whole: true },
@@ -150,7 +150,7 @@ test("FO21: a completed adopted list retains both difference notices across rest
   const host = new SessionRecord({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] },
   });
   let rig = host.start().answer("list", {
     status: "changed",
@@ -174,7 +174,7 @@ test("FO12.1: after the heartbeat removes T1, the later follow stores only T2 an
   const host = new SessionRecord({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 1n }, topics: initial.topics },
+    savedList: { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: initial.topics },
   });
   const rig = host
     .start()
@@ -244,7 +244,7 @@ for (const followsAgain of [false, true]) {
 
 test("FO19.1: partial whole acceptance keeps the accepted order and opens mail after list_full", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [
     { id: "t3", topic: "T3", kind: "follow" },
     { id: "t1", topic: "T1", kind: "follow" },
@@ -281,7 +281,7 @@ test("FO19.1: partial whole acceptance keeps the accepted order and opens mail a
 });
 
 test("FO17: a topic in later is not told as gone while a save is slow, and the library's own follow of it goes out after its time", () => {
-  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["C", "B"] };
+  const savedList = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["C", "B"] };
   const host = new SessionRecord({ changes: [], isNew: false, listWasAsked: true, savedList });
   const rig = host.start();
   const stored = (list_seq: bigint, topics: readonly string[]) => ({
@@ -290,7 +290,7 @@ test("FO17: a topic in later is not told as gone while a save is slow, and the l
   });
   rig.answer("list", stored(11n, ["C", "B"]));
   host.change(rig, [{ id: "x", topic: "X", kind: "follow" }]);
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["C", "B"] } });
   const later = { topics: ["C"], retry_after_ms: 30_000 };
   rig.answer("list", { ...stored(12n, ["B"]), later });

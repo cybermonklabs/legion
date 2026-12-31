@@ -38,20 +38,20 @@ const moved = (): Follows =>
 const words = (state: Follows) =>
   state.news.map(({ news }) => [news.takenOff.map(({ topic }) => topic), news.answered]);
 
-test("rule 10: a saved move is not acknowledged while a newer removal of the topic waits for its save", () => {
+test("rules 10 and 25: a topic that a move brought is never named in saved, and a later removal of it is once it is saved", () => {
   let state = moved();
-  expect(nextList(state, 0)?.saved).toEqual(["T"]);
-  state = answer(state, changed({ ...list(12, ["A"]), taken_off: off("T") }));
-  expect(words(state)).toEqual([[["T"], []]]);
   expect(nextList(state, 0)).toBeUndefined();
   state = change(state, [follow("b", "B")]);
+  expect(nextList(state, 0)).toMatchObject({ add: ["B"], saved: [] });
+  state = answer(state, changed({ ...list(12, ["A"]), taken_off: off("T") }));
+  expect(words(state)).toEqual([[["T"], []]]);
   expect(nextList(state, 0)).toMatchObject({ add: ["B"], saved: [] });
   expect(nextList(saved(state), 0)?.saved).toEqual(["T"]);
 });
 
-test("rule 10: the answer to a call that acknowledged a move ends no removal that was saved since", () => {
-  const sent = send(moved());
-  expect(sent.call.saved).toEqual(["T"]);
+test("rule 10: the answer to a call from before a removal was saved leaves its topic for the next call to name", () => {
+  const sent = send(change(moved(), [follow("b", "B")]));
+  expect(sent.call.saved).toEqual([]);
   let state = saved(beat(sent.state, 11, off("T")));
   state = saved(
     takeAnswer(state, sent.call, stored({ ...list(12, ["A"]), taken_off: off("T") }), 0, () => 0)
@@ -191,7 +191,7 @@ test("rule 7: before the first answer another log changes nothing, so the saved 
   const state = remembered(hostList(["T"], 10n));
   const heard = underLog(beat(state, 3, off(), "l2"), "l2");
   expect(nextList(heard, 0)).toMatchObject({ start: true, base: { log_id: "l1", list_seq: 10n } });
-  const lost = answer(heard, { status: "no_list" });
+  const lost = answer(heard, { status: "no_list", last_write: null });
   expect(isHostAsked(saved(lost))).toBe(false);
   expect(nextList(saved(lost), 0)).toMatchObject({ whole: true, add: ["T"] });
 });
@@ -228,15 +228,16 @@ test("MV2: a topic of the old path in later is followed too, where a whole list 
   expect([...next.changes.keys()]).toEqual(["T", "X"]);
 });
 
-test("rule 10: a saved move is still acknowledged when a later removal of the topic is over", () => {
-  let state = answer(moved(), changed({ ...list(12, ["A"]), taken_off: off("T") }));
-  state = answer(change(state, [follow("b", "B")]), changed(list(13, ["A", "T"])));
+test("rule 10: a removal that is over before its save is not named in saved, also of a topic that a move brought", () => {
+  const wish = follow("b", "B");
+  let state = answer(change(moved(), [wish]), changed({ ...list(12, ["A"]), taken_off: off("T") }));
+  state = answer(state, changed(list(13, ["A", "T"])));
   expect(words(state)).toEqual([
     [["T"], []],
     [[], []],
   ]);
   state = saved(state);
-  expect(nextList(state, 0)).toMatchObject({ add: ["B"], saved: ["T"] });
+  expect(nextList(state, 0)).toMatchObject({ add: ["B"], saved: [] });
 });
 
 test("rule 10: a topic that the service adds after its saved removal comes with the service's own reason", () => {
@@ -300,14 +301,20 @@ test("rule 14: the end names the list of an answer that a sign-in for another lo
   const named = takeAnswer(state, second.call, stored(list(12, ["A"])), 0, () => 0);
   expect(named).toEqual({ ...state, newestList: { id: "list-12", call: second.call.call } });
   expect(takeAnswer(named, first.call, changed(list(11)), 0, () => 0)).toEqual(named);
-  for (const word of ["list_too_large", { status: "no_list" }] as const)
+  for (const word of ["list_too_large", { status: "no_list", last_write: null }] as const)
     expect(takeAnswer(state, second.call, word, 0, () => 0)).toEqual(state);
 });
 
 test("rule 14: the end names the list of an older try that is answered after a no_list", () => {
   const first = send(newFollows({ changes: [], isNew: false }));
   const second = send(retryList(first.state));
-  const asked = takeAnswer(second.state, second.call, { status: "no_list" }, 0, () => 0);
+  const asked = takeAnswer(
+    second.state,
+    second.call,
+    { status: "no_list", last_write: null },
+    0,
+    () => 0
+  );
   const late = takeAnswer(asked, first.call, stored(list(11)), 0, () => 0);
   expect(late).toEqual({ ...asked, newestList: { id: "list-11", call: first.call.call } });
 });

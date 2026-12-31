@@ -8,7 +8,7 @@ import { heartbeatFence } from "../native/session";
 const HOUR = 3_600_000;
 
 test("HB11.4: direct mail that is handled after a list nobody has read moves neither time, also after that list is lost", () => {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [] };
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [] };
   const host = new SessionRecord({ changes: [], isNew: false, savedList });
   const kept = () => [host.confirmed, ...host.nothingMissingAt.values()];
   const beat = (
@@ -34,7 +34,7 @@ test("HB11.4: direct mail that is handled after a list nobody has read moves nei
   beat(rig, 10 * HOUR, { ...known(1n), list_seq: 3n, list_read: false });
   direct(rig, 2, 3n);
   expect(kept()).toEqual([9 * HOUR, 9 * HOUR]);
-  const again = host.start(11 * HOUR).answer("list", { status: "no_list" });
+  const again = host.start(11 * HOUR).answer("list", { status: "no_list", last_write: null });
   host.saveAll(again);
   again.answer("list", stored(4n)).answer("mail", page([copy(3)], 3n, { gaps: [gap()] }));
   host.saveAll(again);

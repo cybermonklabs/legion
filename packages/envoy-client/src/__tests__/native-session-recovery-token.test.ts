@@ -10,7 +10,7 @@ test("FO27.3: a recovery that needs a fresh token keeps its base and its topics 
   });
   saveAll(rig);
   const signs = signIns(rig);
-  rig.advance(rig.now + 5_000).answer("list", { status: "no_list" });
+  rig.advance(rig.now + 5_000).answer("list", { status: "no_list", last_write: null });
   const lists = rig.calls("list").length;
   expect(signIns(rig)).toBe(signs);
   saveAll(rig);

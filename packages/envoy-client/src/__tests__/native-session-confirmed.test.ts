@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { hexId } from "../../test/native/hex-id";
 import {
   comes,
   copy,
@@ -59,6 +60,16 @@ test("confirmed H3: only the number of the saved list confirms, whoever stored t
   saveAll(rig);
   beat(rig, 300, 400, { ...known(), list_seq: 2n });
   expect(times(rig)).toEqual([300, 300]);
+});
+
+test("HB11.3 and LO14.1: the number of the saved list with another write confirms neither clock", () => {
+  const rig = running();
+  beat(rig, 100, 200);
+  beat(rig, 300, 400, { ...known(), list_write: hexId("another list") });
+  expect(times(rig)).toEqual([100, 100]);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, base: { list_seq: 1n, write: list.write } },
+  });
 });
 
 test("confirmed H4: a pending list or loss save holds both clocks but not mail", () => {
@@ -207,7 +218,11 @@ test("confirmed H14: a loss that no save holds yet holds both clocks", () => {
 });
 
 test("confirmed H15: a record of losses that waits for its save alone holds both clocks", () => {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [], leavesOut: [] };
+  const savedList = {
+    at: { logId: "l1", listSeq: 1n, write: list.write },
+    topics: [],
+    leavesOut: [],
+  };
   const options = { changes: [], isNew: false, savedList, projectRecord: "none" } as const;
   const host = new SessionRecord(options);
   const rig = host.start(0).answer("list", stored(1n)).answer("mail", page());
@@ -226,7 +241,7 @@ test("confirmed H16: the same number under another log confirms neither clock, a
   beat(rig, 10, 20);
   beat(rig, 30, 40, { ...known(), log_id: "l2" });
   expect(times(rig)).toEqual([10, 10]);
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [] };
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [] };
   const again = new SessionRecord({ changes: [], isNew: false, savedList }).start();
   beat(again, 30, 40, { ...known(), log_id: "l2" });
   expect(times(again)).toEqual([undefined, undefined]);

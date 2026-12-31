@@ -6,105 +6,20 @@ import {
   bench,
   HOUR,
   lost,
+  noList,
   openLost,
   SESSION,
   START,
 } from "../../test/native/session-mail/bench";
 
 describe("lost gap times and open_start", () => {
-  test("a mailbox restore whose before matches the record starts at the through entry's time", async () => {
-    const { service, program, store, pass } = bench();
-    await program.signIn();
-    await pass(5_000);
-    store(1);
-    const { mailboxes } = service.moment();
-    await pass(4_000);
-    store(2);
-    service.restore({ mailboxes }, { mailboxes: "mailbox-2" }, 1n);
-    await pass(3_000);
-    expect((await program.page()).gaps).toEqual([lost(5_000, undefined, "mailbox-2")]);
-  });
-
-  test("a mailbox restore with through 0 starts 72 hours before the restore without open_start", async () => {
-    const { service, program, pass } = bench();
-    await program.signIn();
-    const { mailboxes } = service.moment();
-    await pass(5_000);
-    service.restore({ mailboxes }, { mailboxes: "mailbox-2" });
-    await pass(3_000);
-    expect((await program.page()).gaps).toEqual([lost(5_000 - 72 * HOUR, undefined, "mailbox-2")]);
-  });
-
-  test("a store and a copy that are lost at once are one gap, which names the copy", async () => {
-    const { service, program, store, pass } = bench();
-    await program.signIn();
-    store(1);
-    await pass(5_000);
-    store(2);
-    const { mailboxes } = service.moment();
-    await pass(4_000);
-    service.restore({ mailboxes }, { mailboxes: "mailbox-2" }, 2n);
-    service.loseCopy(SESSION, 1n);
-    await pass(3_000);
-    expect((await program.page()).gaps).toEqual([openLost(12_000, 1, "mailbox-2")]);
-  });
-
-  test("a log restore whose before matches the record starts at the restored log's newest entry", async () => {
-    const { service, program, pass } = bench();
-    await pass(5_000);
-    const first = await program.signIn([A, B]);
-    const { log } = service.moment();
-    await pass(4_000);
-    await program.stored({ start: false, base: first, remove: [A] });
-    service.restore({ log }, { log: "log-2" });
-    await pass(3_000);
-    expect((await program.page()).gaps).toEqual([lost(5_000)]);
-  });
-
-  test("a lost copy with a standing copy before it starts when that earlier copy was stored", async () => {
-    const { service, program, store, pass } = bench();
-    await program.signIn();
-    await pass(5_000);
-    store(1);
-    await pass(4_000);
-    store(2);
-    store(3);
-    service.loseCopy(SESSION, 2n);
-    await pass(3_000);
-    expect((await program.page()).gaps).toEqual([lost(5_000, 2)]);
-  });
-
-  test("a copy lost right behind a gap of fan-out starts when that gap was stored", async () => {
-    const { service, program, store, pass } = bench();
-    await program.signIn();
-    await pass(5_000);
-    service.storeGap(SESSION);
-    const known = (await program.page()).gaps;
-    await program.receipt({ gaps: known });
-    await pass(4_000);
-    store(1);
-    service.loseCopy(SESSION, 2n);
-    await pass(3_000);
-    expect((await program.page()).gaps).toEqual([lost(5_000, 2)]);
-  });
-
-  test("a lost copy without a standing copy before it starts 72 hours before the gap with open_start", async () => {
-    const { service, program, store, pass } = bench();
-    await program.signIn();
-    await pass(5_000);
-    store(1);
-    service.loseCopy(SESSION, 1n);
-    await pass(3_000);
-    expect((await program.page()).gaps).toEqual([openLost(8_000, 1)]);
-  });
-
-  test("a fan-out gap entry keeps the time stored in that entry without open_start", async () => {
+  test("a fan-out gap keeps its stored time and can cover mail from before it", async () => {
     const { service, program, pass } = bench();
     await program.signIn();
     await pass(5_000);
     service.storeGap(SESSION);
     await pass(3_000);
-    expect((await program.page()).gaps).toEqual([lost(5_000)]);
+    expect((await program.page()).gaps).toEqual([{ ...lost(5_000), open_start: true }]);
   });
 
   test("a topic held in waiting starts at the whole list's time without open_start", async () => {
@@ -112,13 +27,13 @@ describe("lost gap times and open_start", () => {
     service.topic(B, { later: 30_000 });
     await pass(5_000);
     await program.list();
-    await program.stored({ whole: true, add: [A, B] });
+    const { list: base } = await program.stored({ whole: true, add: [A, B] });
     const first = (await program.page()).gaps;
     expect(first).toEqual([openLost(5_000)]);
     await program.receipt({ gaps: first });
     await pass(30_000);
     service.topic(B);
-    await program.stored({ start: false, base: { log_id: "log-1", list_seq: 1n }, add: [B] });
+    await program.stored({ start: false, base, add: [B] });
     expect((await program.page()).gaps).toEqual([lost(5_000)]);
   });
 
@@ -161,14 +76,27 @@ describe("lost gap times and open_start", () => {
     expect((await program.page()).gaps).toEqual([openLost(8_000, 1)]);
   });
 
+  test("a list and the mailboxes that are lost at once are one gap, whose start nobody knows", async () => {
+    const { service, program, store, pass } = bench();
+    const first = await program.signIn();
+    const { log, records } = service.moment();
+    await pass(5_000);
+    store(1);
+    await program.stored({ start: false, base: first, add: [B] });
+    const { mailboxes } = service.moment();
+    service.restore({ log, records, mailboxes }, { mailboxes: "mailbox-2" }, 1n);
+    await pass(3_000);
+    expect((await program.page()).gaps).toEqual([openLost(8_000, undefined, "mailbox-2")]);
+  });
+
   test("a base lost in both stores under the same log starts 72 hours before the gap with open_start", async () => {
     const { service, program, pass } = bench();
     await program.signIn();
     service.growLog(2n);
     await pass(8_000);
-    expect(await program.list({ base: { log_id: "log-1", list_seq: 2n } })).toEqual({
-      status: "no_list",
-    });
+    expect(
+      await program.list({ base: { log_id: "log-1", list_seq: 2n, write: "f".repeat(32) } })
+    ).toEqual(noList(1));
     expect(service.gaps(SESSION)).toEqual([openLost(8_000)]);
   });
 
@@ -176,7 +104,7 @@ describe("lost gap times and open_start", () => {
     const { service, program, pass } = bench();
     await program.signIn();
     await pass(8_000);
-    await program.list({ base: { log_id: "log-1", list_seq: 1_000_002n } });
+    await program.list({ base: { log_id: "log-1", list_seq: 1_000_002n, write: "f".repeat(32) } });
     expect(service.gaps(SESSION)).toEqual([openLost(8_000)]);
   });
 
@@ -233,7 +161,7 @@ describe("lost gap times and open_start", () => {
     const [openGap] = (await program.page()).gaps;
     expect(openGap).toEqual(openLost(5_000));
     if (openGap === undefined) throw new Error("no open gap");
-    expect(() =>
+    const receipt = JSON.parse(
       encodeSessionReceiptRequest({
         request_id: program.id(),
         mailbox_id: "mailbox-1",
@@ -243,7 +171,8 @@ describe("lost gap times and open_start", () => {
         gaps: [openGap],
         given_again: [],
       })
-    ).toThrow("open_start");
+    );
+    expect(receipt.gaps).toEqual([{ session: SESSION, gap_id: openGap.gap_id }]);
     await program.receipt({ gaps: [openGap] });
     expect((await program.page()).gaps).toEqual([]);
 
@@ -251,10 +180,11 @@ describe("lost gap times and open_start", () => {
     service.noteGap(SESSION, { since: START + 10_000, last_lost: 32n });
     service.noteGap(SESSION, { since: START + 10_005, open_start: true });
     expect(service.gaps(SESSION).at(-1)).toEqual({
+      gap_id: expect.stringMatching(/^[0-9a-f]{32}$/),
       kind: "lost",
       session: SESSION,
       mailbox_id: "mailbox-1",
-      since: START + 9_999,
+      since: START + 10_000,
       last_lost: 32n,
       open_start: true,
     });

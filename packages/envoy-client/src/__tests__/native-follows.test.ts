@@ -19,6 +19,7 @@ import {
   stored,
   takeAnswer,
   wholeListAfterMark,
+  writeOf,
 } from "../../test/native/follows-bench";
 import {
   change,
@@ -48,7 +49,7 @@ describe("sign-in and recovery", () => {
       add: ["a"],
       remove: [],
     });
-    expect(started.firstList).toEqual({ log_id: "l1", list_seq: 10n });
+    expect(started.firstList).toEqual({ log_id: "l1", list_seq: 10n, write: writeOf(10) });
   });
   test("FO3, FO4: changed adopts the service list, not the host's old conversation", () => {
     let state = answer(
@@ -67,7 +68,10 @@ describe("sign-in and recovery", () => {
     expect(nextList(state, 0)?.add).toEqual(["local"]);
   });
   test("FO4: not-known waits for the host to save followsGone before the empty whole list", () => {
-    let state = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+    let state = answer(newFollows({ changes: [], isNew: false }), {
+      status: "no_list",
+      last_write: null,
+    });
     expect(isHostAsked(state)).toBe(false);
     state = saved(state);
     expect(isHostAsked(state)).toBe(true);
@@ -93,7 +97,7 @@ describe("sign-in and recovery", () => {
     expect(saved(state).listWasAsked).toBe(false);
   });
   test("FO5: a remembered list goes out once the host has saved that it was asked", () => {
-    let state = answer(remembered(), { status: "no_list" });
+    let state = answer(remembered(), { status: "no_list", last_write: null });
     expect(nextList(state, 0)).toBeUndefined();
     expect(marks(state)).toEqual(["mark"]);
     state = saved(state);
@@ -108,7 +112,7 @@ describe("sign-in and recovery", () => {
     const [end] = ended.news;
     const { state: open, call } = send(ended);
     const lost = (saving?: number) =>
-      takeAnswer(open, call, { status: "no_list" }, 0, () => 0, saving);
+      takeAnswer(open, call, { status: "no_list", last_write: null }, 0, () => 0, saving);
     expect(marks(lost())).toEqual([]);
     expect(nextList(lost(), 0)).toMatchObject({ whole: true, add: ["T"] });
     const out = lost(end?.id);
@@ -124,17 +128,26 @@ describe("sign-in and recovery", () => {
   test("FO5: a page that came before a newer no_list ends no mark", () => {
     const state = answer(pastGaps(remembered(hostList(), { listWasAsked: true })), {
       status: "no_list",
+      last_write: null,
     });
     expect(endAsk(state)).toBe(state);
   });
   test("one call: the first definite answer retires its retry and preserves the host question", () => {
     const first = send(newFollows({ changes: [follow("a")], isNew: false }));
     const again = send(retryList(first.state));
-    let state = takeAnswer(again.state, first.call, { status: "no_list" }, 0, () => 0);
+    let state = takeAnswer(
+      again.state,
+      first.call,
+      { status: "no_list", last_write: null },
+      0,
+      () => 0
+    );
     expect(state.open).toBeUndefined();
     state = wholeListAfterMark(state, [follow("x")]);
     expect(nextList(state, 0)).toMatchObject({ whole: true, add: ["x", "a"] });
-    expect(takeAnswer(state, again.call, { status: "no_list" }, 0, () => 0)).toBe(state);
+    expect(takeAnswer(state, again.call, { status: "no_list", last_write: null }, 0, () => 0)).toBe(
+      state
+    );
     const whole = send(state);
     expect(besidesId(takeAnswer(whole.state, again.call, stored(list(99)), 0, () => 0))).toEqual(
       besidesId(whole.state)
@@ -142,7 +155,7 @@ describe("sign-in and recovery", () => {
   });
   test("FO6: a competing whole list becomes ordinary local additions on the new base", () => {
     let state = wholeListAfterMark(
-      answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }),
+      answer(newFollows({ changes: [], isNew: false }), { status: "no_list", last_write: null }),
       [follow("x"), follow("y")]
     );
     state = saved(answer(state, changed(list(20, ["remote"]))));
@@ -161,7 +174,7 @@ describe("sign-in and recovery", () => {
     });
     state = signIn(state, "rights");
     expect(nextList(state, 0)).toMatchObject({ start: true, new_session: true });
-    state = answer(state, { status: "no_list" });
+    state = answer(state, { status: "no_list", last_write: null });
     state = wholeListAfterMark(state, [follow("x")]);
     expect(nextList(state, 0)?.new_session).toBe(true);
     state = saved(answer(state, stored()));
@@ -181,7 +194,7 @@ describe("sign-in and recovery", () => {
       add: ["U"],
       remove: [],
     });
-    expect(state.firstList).toEqual({ log_id: "l2", list_seq: 4n });
+    expect(state.firstList).toEqual({ log_id: "l2", list_seq: 4n, write: writeOf(4, "l2") });
     expect(isHostAsked(state)).toBe(false);
   });
   test("rule 13: an own stored list with a lower number lowers the base and never the first list", () => {
@@ -192,7 +205,7 @@ describe("sign-in and recovery", () => {
     const newest = send(state);
     state = takeAnswer(newest.state, newest.call, stored(list(3)), 0, () => 0);
     expect(state.base?.list_seq).toBe(3n);
-    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n });
+    expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n, write: writeOf(10) });
     expect(takeAnswer(state, old.call, stored(list(99)), 0, () => 0)).toBe(state);
     expect(takeAnswer(state, newest.call, stored(list(99)), 0, () => 0)).toBe(state);
   });
@@ -212,7 +225,7 @@ describe("sign-in and recovery", () => {
       })
     );
     expect(current.firstList?.list_seq).toBe(10n);
-    expect(nextList(current, 0)?.base).toEqual({ log_id: "l1", list_seq: 20n });
+    expect(nextList(current, 0)?.base).toEqual({ log_id: "l1", list_seq: 20n, write: writeOf(20) });
   });
   test("LO9: a current replaces_wanted asks for one sign-in without a topic change", () => {
     let state = signed([follow("x")]);

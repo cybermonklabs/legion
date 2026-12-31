@@ -13,7 +13,7 @@ const restored = { topic: "T", reason: "changed_elsewhere" } as const;
 
 function race(...words: readonly TopicChange[]) {
   const host = new SessionRecord({ changes: [], isNew: false });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, words);
   rig.answer("list", changed);
   return { host, rig };
@@ -58,7 +58,7 @@ test("FO6: a second follow before that save shares its loss, so the topic is tol
   expect([...rig.state.follows.changes.values()]).toEqual([
     { ...first, id: "t2", before: [{ id: "t", kind: "follow" }] },
   ]);
-  const again = host.start().answer("list", { status: "no_list" });
+  const again = host.start().answer("list", { status: "no_list", last_write: null });
   host.saveAll(again);
   again.answer("list", { ...changed, list: { ...winner, list_seq: 9n } });
   host.saveAll(again);
@@ -81,7 +81,7 @@ for (const cut of ["before", "after"] as const) {
     expect(host.options.changes).toEqual([cut === "after" ? first : marked]);
     const again = host.start();
     if (cut === "before") {
-      again.answer("list", { status: "no_list" });
+      again.answer("list", { status: "no_list", last_write: null });
       host.saveAll(again);
       host.whole(again, [marked]);
       again.answer("list", changed);
@@ -109,7 +109,7 @@ test("FO6: a stop before that save repeats the recovery, though the program that
 
 test("FO6: the same answer to a repeated whole list tells the restored topic no second time", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [marked]);
   const older = rig.last("list").call;
   rig.advance(5000);
@@ -138,7 +138,7 @@ test("FO6: once that save has ended, a list of another program holds no sign-in 
 
 test("FO17: the mark tells nothing on a later stored list while its topic still waits", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [marked]);
   rig.answer("list", {
     ...STORED,
@@ -237,7 +237,7 @@ for (const at of ["before-sign-in", "before-add-back"] as const) {
 
 test("FO6 v33: an unmarked restart with no durably saved topic adopts the service list", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
-  host.start().answer("list", { status: "no_list" });
+  host.start().answer("list", { status: "no_list", last_write: null });
   const again = host.start().answer("list", changed);
   host.saveAll(again);
   expect(again.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
@@ -252,7 +252,7 @@ test("FO6 v33: an unmarked restart with no durably saved topic adopts the servic
 for (const isSaved of [false, true]) {
   test(`FO17 v33: a marked deferred host follow stays ordinary after restart ${isSaved ? "after" : "before"} its answer save`, () => {
     const host = new SessionRecord({ changes: [], isNew: false });
-    let rig = host.start().answer("list", { status: "no_list" });
+    let rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.whole(rig, [marked]);
     rig.answer("list", {
       ...STORED,
@@ -275,7 +275,7 @@ for (const isSaved of [false, true]) {
 
 test("FO6 v34: a new session's competing whole list creates no restoration notice or save gate", () => {
   const host = new SessionRecord({ changes: [], isNew: true });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [first]);
   rig.answer("list", changed);
   expect(rig.state.saving).toBeDefined();
@@ -290,7 +290,7 @@ test("FO6 v34: a new session's competing whole list creates no restoration notic
 for (const between of ["another change", "restart before save", "restart after save"]) {
   test(`FO17 v34: marked deferred T retains both page gaps across ${between}`, () => {
     const host = new SessionRecord({ changes: [], isNew: false });
-    let rig = host.start().answer("list", { status: "no_list" });
+    let rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.whole(rig, [marked]);
     const later = { topics: ["T"], retry_after_ms: 30_000 };
     rig.answer("list", { ...STORED, list: { ...list, list_seq: 11n }, later });

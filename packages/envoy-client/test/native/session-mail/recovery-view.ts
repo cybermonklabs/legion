@@ -20,7 +20,6 @@ export interface Confirmed {
   readonly context: string;
 }
 
-/** @internal The place moves only up, and no further than the newest copy that the service sees. */
 function confirm(
   record: SessionRecord,
   { place, context }: Confirmed,
@@ -100,21 +99,38 @@ function cut(record: SessionRecord, state: ServiceState, entries: readonly Entry
   record.told = record.told.filter((seq) => seq <= through);
 }
 
+function newestNamed(entries: readonly Entry[], seq: bigint, now: number): Entry | undefined {
+  const standing = entries.filter((entry) => !gone(entry, now));
+  const named = new Set(
+    standing.map((entry) => (entry.type === "copy" ? entry.copy.before : entry.before))
+  );
+  return standing.filter((entry) => entry.seq < seq && named.has(entry.seq)).at(-1);
+}
+
 function entriesLost(
   entries: readonly Entry[],
   untold: readonly Entry[],
   now: number
 ): readonly Loss[] {
-  const gaps = untold.flatMap((entry) => (entry.type === "gap" ? [{ since: entry.first_at }] : []));
+  const gaps = untold.flatMap((entry) =>
+    entry.type === "gap"
+      ? [
+          {
+            since: entry.since,
+            ...(entry.reason === "subagent_mail_before_list" ? {} : { open_start: true as const }),
+          },
+        ]
+      : []
+  );
   const copies = untold.filter((entry) => entry.type === "copy");
   const first = copies[0];
   const last = copies.at(-1);
   if (first === undefined || last === undefined) return gaps;
-  const before = entries[entries.indexOf(first) - 1];
-  const isKnown =
-    before !== undefined && !gone(before, now) && !copies.some((entry) => expired(entry, now));
+  const before = copies.some((entry) => expired(entry, now))
+    ? undefined
+    : newestNamed(entries, first.seq, now);
   const since = before?.type === "gap" ? before.first_at : before?.storedAt;
-  const loss = isKnown && since !== undefined ? { since } : unknownLoss(now);
+  const loss = since === undefined ? unknownLoss(now) : { since };
   return [...gaps, { ...loss, last_lost: last.seq }];
 }
 

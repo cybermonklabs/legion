@@ -18,19 +18,19 @@ const a = { id: "a", topic: "A", kind: "follow" } as const;
 const b = { id: "b", topic: "B", kind: "follow" } as const;
 const waits = { topics: ["A"], retry_after_ms: 30_000 };
 
-const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+const savedList = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] };
 const later = { topics: ["T"], retry_after_ms: 30000 };
 const deferred = { ...list, list_seq: 11n, list_id: "deferred", topics: [] };
 
 for (const cut of ["before-save", "during-prior", "during-complete"] as const) {
   test(`FO17 ${cut}: a deferred remembered whole leaves an atomic list and pending follow`, () => {
     const host = new SessionRecord({ changes: [], isNew: false, savedList });
-    let rig = host.start().answer("list", { status: "no_list" });
+    let rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.saveAll(rig);
     rig.answer("list", { ...STORED, list: deferred, later });
     const news = rig.state.follows.news.at(-1)?.news;
     expect(news).toMatchObject({
-      list: { at: { logId: "l1", listSeq: 11n }, topics: [] },
+      list: { at: { logId: "l1", listSeq: 11n, write: list.write }, topics: [] },
       changes: [{ id: "deferred/T", topic: "T", kind: "follow" }],
       takenOff: [],
     });
@@ -96,7 +96,7 @@ test("FO17: a topic that waits for ten minutes is told after two, stops no mail,
 
 test("FO17: the gap of a whole list's topic that had to wait reaches the host once the topic is taken", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [a, b]);
   rig.answer("list", { ...STORED, list: { ...list, topics: ["B"] }, later: waits });
   rig.answer("mail", page([copy(1)]));
@@ -115,7 +115,7 @@ test("FO17: the gap of a whole list's topic that had to wait reaches the host on
 for (const isSaved of [false, true]) {
   test(`FO17: a crash ${isSaved ? "after" : "before"} the save of a whole list keeps the host's own topic, and makes no second change`, () => {
     const host = new SessionRecord({ changes: [], isNew: false });
-    let rig = host.start().answer("list", { status: "no_list" });
+    let rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.whole(rig, [a, b]);
     rig.answer("list", { ...STORED, list: { ...list, topics: ["B"] }, later: waits });
     expect(rig.state.follows.news.flatMap(({ news }) => news.changes ?? [])).toEqual([]);
@@ -136,7 +136,7 @@ for (const isSaved of [false, true]) {
 
 test("FO17: an end made during the save of the library's own follow wins after a crash too", () => {
   const host = new SessionRecord({ changes: [], isNew: false, savedList });
-  let rig = host.start().answer("list", { status: "no_list" });
+  let rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   rig.answer("list", { ...STORED, list: deferred, later });
   const end = { id: "end-t", topic: "T", kind: "unfollow" } as const;
@@ -154,10 +154,10 @@ test("FO17: an end made during the save of the library's own follow wins after a
 
 for (const isSaved of [false, true]) {
   test(`FO17: a base far too high whose list came back lower, with a crash ${isSaved ? "after" : "before"} its save`, () => {
-    const high = { at: { logId: "l1", listSeq: 5_000_000n }, topics: ["T"] };
+    const high = { at: { logId: "l1", listSeq: 5_000_000n, write: list.write }, topics: ["T"] };
     const low = { ...deferred, list_seq: 90_180n };
     const host = new SessionRecord({ changes: [], isNew: false, savedList: high });
-    let rig = host.start().answer("list", { status: "no_list" });
+    let rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.saveAll(rig);
     rig.answer("list", { ...STORED, list: low, later });
     if (isSaved) host.saveAll(rig);

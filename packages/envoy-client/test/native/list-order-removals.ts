@@ -52,15 +52,6 @@ export class RemovalJudge {
     return this.#told.has(topic);
   }
 
-  isGone(topic: string, given: ReadonlySet<string>): boolean {
-    return (
-      this.#told.has(topic) &&
-      !this.#wishes.waiting.some(
-        (wish) => wish.topic === topic && wish.kind === "follow" && given.has(wish.id)
-      )
-    );
-  }
-
   get isWordOwed(): boolean {
     return this.owedWords.length > 0;
   }
@@ -202,8 +193,11 @@ export class RemovalJudge {
     return true;
   }
 
-  tellsBack(on: readonly string[], moved: readonly string[]): void {
-    for (const topic of moved) this.#doubtsWord(topic, Infinity);
+  isAdded(topic: string): void {
+    this.#words.delete(topic);
+  }
+
+  tellsBack(on: readonly string[]): void {
     for (const topic of TOPICS) {
       const removal = this.#told.get(topic);
       if (on.includes(topic)) this.#told.delete(topic);
@@ -218,9 +212,7 @@ export class RemovalJudge {
     else removal.isMaybeOver = false;
   }
 
-  saved(id: number, off: readonly string[], now: number, moved: readonly string[] = []): void {
-    for (const topic of moved)
-      if (!this.#words.has(topic)) this.#words.set(topic, { owed: "may", at: now });
+  saved(id: number, off: readonly string[], now: number): void {
     for (const topic of off) {
       const removal = this.#told.get(topic);
       if (removal?.notice === id) removal.savedAt = now;

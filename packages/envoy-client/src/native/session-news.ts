@@ -1,5 +1,8 @@
 import type {
+  SessionGapId,
+  SessionList,
   SessionListBase,
+  SessionMailPageGap,
   SessionTopicGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
@@ -20,6 +23,8 @@ export interface TakenOff {
 export interface ListAt {
   readonly logId: string;
   readonly listSeq: bigint;
+  readonly write: string;
+  readonly cameBy?: bigint;
 }
 
 export type SessionWord =
@@ -35,6 +40,8 @@ export type SessionWord =
       readonly until?: number;
     };
 
+export type SessionGap = SessionMailPageGap & { readonly followsSlept?: true };
+
 export interface SessionNews {
   readonly answered: readonly string[];
   readonly changes?: readonly TopicChange[];
@@ -49,6 +56,7 @@ export interface SessionNews {
     readonly topic: string;
     readonly reason: "move" | "changed_elsewhere";
   }[];
+  readonly gap?: SessionGap;
   readonly followsGone?: true;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;
@@ -70,23 +78,32 @@ export interface SavedList {
   readonly leavesOut?: readonly SessionTopicGap[];
 }
 
-export type KnownList = SavedList | { readonly at?: undefined; readonly topics: readonly never[] };
-
 export interface NewsQueue {
-  readonly savedList?: KnownList;
+  readonly savedList?: SavedList;
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
 }
 
-export const listAt = ({ log_id, list_seq }: SessionListBase): ListAt => ({
+export const listAt = ({
+  log_id,
+  list_seq,
+  write,
+  came_by: cameBy,
+}: SessionListBase & Pick<SessionList, "came_by">): ListAt => ({
   logId: log_id,
   listSeq: list_seq,
+  write,
+  ...(cameBy === undefined ? {} : { cameBy }),
 });
 
-export const listBase = ({ logId, listSeq }: ListAt): SessionListBase => ({
+export const listBase = ({ logId, listSeq, write }: ListAt): SessionListBase => ({
   log_id: logId,
   list_seq: listSeq,
+  write,
 });
+
+export const isSameBase = (one: SessionListBase, other: SessionListBase): boolean =>
+  one.log_id === other.log_id && one.list_seq === other.list_seq && one.write === other.write;
 
 const NO_NEWS: SessionNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
 
@@ -124,17 +141,20 @@ export function isRemovalBeingSaved({ news }: NewsQueue, topic: string): boolean
   return news.some(({ news }) => removedBy(news).has(topic));
 }
 
-export function isNoticeBeingSaved({ news }: NewsQueue, topic: string): boolean {
-  return news.some(({ news }) => removedBy(news).has(topic) || movedBy(news).includes(topic));
+export function isGapBeingSaved({ news }: NewsQueue, { gap_id }: SessionGapId): boolean {
+  return news.some(({ news }) => news.gap?.gap_id === gap_id);
 }
 
-export const movedBy = ({ takenOn }: SessionNews): readonly string[] =>
-  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
+export const endsMark = ({ gap, listAskIsOver }: SessionNews): boolean =>
+  listAskIsOver === true || gap?.followsSlept === true;
 
 export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
   new Set(
     takenOff.filter(({ reason }) => reason !== "changed_elsewhere").map(({ topic }) => topic)
   );
+
+export const toldOn = ({ news }: NewsQueue): ReadonlySet<string> =>
+  new Set(news.flatMap((entry) => entry.news.takenOn.map(({ topic }) => topic)));
 
 type TopicWord = Omit<TopicChange, "topic">;
 
@@ -155,13 +175,10 @@ export function wordsAfter(
     : left;
 }
 
-export function afterSave(before: KnownList | undefined, news: SessionNews): KnownList | undefined {
+export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
   const saved = news.list ?? before;
-  if (news.followsGone)
-    return saved?.at === undefined ? { topics: [] } : withTopics(saved, () => false);
   const removed = removedBy(news);
-  if (saved?.at === undefined || removed.size === 0) return saved;
-  return withTopics(saved, (topic) => !removed.has(topic));
+  return saved && withTopics(saved, (topic) => !news.followsGone && !removed.has(topic));
 }
 
 export const withTopics = <L extends SavedList>(
@@ -175,5 +192,5 @@ export const withTopics = <L extends SavedList>(
     : { leavesOut: list.leavesOut.filter(({ topic }) => isKept(topic)) }),
 });
 
-export const listOnceSaved = ({ savedList, news }: NewsQueue): KnownList | undefined =>
-  news.reduce<KnownList | undefined>((saved, entry) => afterSave(saved, entry.news), savedList);
+export const listOnceSaved = ({ savedList, news }: NewsQueue): SavedList | undefined =>
+  news.reduce<SavedList | undefined>((saved, entry) => afterSave(saved, entry.news), savedList);
