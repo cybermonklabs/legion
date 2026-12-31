@@ -55,6 +55,7 @@ The service starts the writer, its read workers and surface children by running 
 A worker thread starts each surface child and relays its messages.
 Its script is `server/surface-launcher.ts`, which loads only the launcher in `server/surface-child.ts`: the service's entry imports all of the service's modules, and a worker that ran it would load them again for each launch, which takes hundreds of milliseconds on a loaded host.
 `server/build.ts` builds that script as `surface-launcher.js` beside `activity-server.js`, and `build-preview.sh` compiles both files into the executable.
+At start the service checks that this script is where the worker will load it, and refuses to start with a message that names the missing path (`checkSurfaceLauncher` in `server/surface-child.ts`).
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
 Read workers, surface children and the writer wait up to 5 s for a SQLite lock.
 The main process's visibility lookup has zero busy timeout.

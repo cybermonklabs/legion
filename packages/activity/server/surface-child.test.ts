@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -75,7 +76,9 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
 );
 
 // Fails if the server's build, run as it is or compiled the way the preview's executable is,
-// cannot find its launcher's worker script, or if its child does not run in its own mode.
+// cannot find its launcher's worker script, or if its child does not run in its own mode. Also
+// fails if a worker whose script is gone does not log that script's path, or rejects the child's
+// start with no error, which the Ask surface logs as "unknown error".
 processRow(
   "a built server and an executable compiled from it start a surface child through the launcher beside the service",
   async () => {
@@ -83,10 +86,16 @@ processRow(
     const entry = join(directory, "entry.ts");
     await Bun.write(
       entry,
-      `import { spawnSurfaceChild } from ${JSON.stringify(join(import.meta.dir, "surface-child.ts"))};
+      `import { checkSurfaceLauncher, spawnSurfaceChild } from ${JSON.stringify(join(import.meta.dir, "surface-child.ts"))};
 if (process.argv[2] === "--surface") {
   process.send?.({ mode: process.argv.slice(2) });
+} else if (process.argv[2] === "--unchecked") {
+  // A child asked for without the start's check, as when the script goes after the service starts.
+  const child = spawnSurfaceChild(import.meta.path, {}, "probe", () => undefined);
+  const rejected = await child.started.then(() => false, (cause) => cause instanceof Error);
+  console.log(JSON.stringify({ rejected, exited: await child.exited }));
 } else {
+  checkSurfaceLauncher();
   const child = spawnSurfaceChild(import.meta.path, {}, "probe", (message) => {
     console.log(JSON.stringify(message));
     child.kill("SIGTERM");
@@ -97,6 +106,7 @@ if (process.argv[2] === "--surface") {
 `
     );
     const files = await buildServer(join(directory, "bundle"), entry);
+    const [service = "", launcher = ""] = files;
     const executable = join(directory, "service");
     const compile = Bun.spawnSync({
       cmd: [process.execPath, "build", ...files, "--compile", "--outfile", executable],
@@ -104,13 +114,17 @@ if (process.argv[2] === "--surface") {
       stderr: "pipe",
     });
     expect([compile.exitCode, compile.stderr.toString()]).toEqual([0, ""]);
-    for (const cmd of [[process.execPath, files[0] ?? ""], [executable]]) {
-      const run = Bun.spawn({ cmd, cwd: "/", stdout: "pipe", stderr: "pipe" });
+    async function run(cmd: string[]) {
+      const child = Bun.spawn({ cmd, cwd: "/", stdout: "pipe", stderr: "pipe" });
       const [printed, errors, code] = await Promise.all([
-        new Response(run.stdout).text(),
-        new Response(run.stderr).text(),
-        run.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
       ]);
+      return { printed, errors, code };
+    }
+    for (const cmd of [[process.execPath, service], [executable]]) {
+      const { printed, errors, code } = await run(cmd);
       expect([cmd, code, errors]).toEqual([cmd, 0, ""]);
       expect(
         printed
@@ -118,6 +132,48 @@ if (process.argv[2] === "--surface") {
           .split("\n")
           .map((line) => JSON.parse(line))
       ).toEqual([{ mode: ["--surface", "probe"] }, { exited: expect.any(Number) }]);
+    }
+    await rm(launcher);
+    const unchecked = await run([process.execPath, service, "--unchecked"]);
+    expect([unchecked.code, JSON.parse(unchecked.printed)]).toEqual([
+      0,
+      { rejected: true, exited: 1 },
+    ]);
+    expect(unchecked.errors).toContain(
+      `The surface launcher's worker could not run its script ${launcher}`
+    );
+  }
+);
+
+// Fails if a built server starts without its launcher's worker script beside it, which would fail
+// each surface child later, or if its refusal does not name the missing file.
+processRow(
+  "a built server refuses to start when its surface launcher's script is not beside it",
+  async () => {
+    const directory = temp();
+    const [service = "", launcher = ""] = await buildServer(join(directory, "bundle"));
+    await rm(launcher);
+    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
+    const run = Bun.spawn({
+      cmd: [process.execPath, service],
+      cwd: "/",
+      env: await serviceSettings(directory, store.url),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      const [printed, errors, code] = await settled(
+        "the built server to refuse to start",
+        Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
+      );
+      expect(code).toBe(1);
+      expect(printed).not.toContain("Activity listening");
+      expect(errors).toContain(
+        `The surface launcher's script ${launcher} is missing. Keep it beside the server's script`
+      );
+    } finally {
+      run.kill("SIGKILL");
+      await store.stop(true);
     }
   }
 );

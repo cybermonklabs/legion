@@ -20,7 +20,7 @@ import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
-import { spawnSurfaceChild } from "./surface-child";
+import { checkSurfaceLauncher, spawnSurfaceChild } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import { warmFile } from "./warm";
@@ -46,6 +46,7 @@ const config = z.object({
 export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
 
 export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
+  checkSurfaceLauncher();
   const settings = config.parse(env);
   const web = resolve(settings.ACTIVITY_WEB_DIST);
   if (!(await Bun.file(resolve(web, "index.html")).exists()))

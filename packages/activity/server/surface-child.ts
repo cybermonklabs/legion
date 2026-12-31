@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parentPort } from "node:worker_threads";
 import { selfCommand } from "./self-command";
 import type { SurfaceChild } from "./surface-modules";
@@ -36,6 +37,17 @@ const launcherScript = new URL(
   `./surface-launcher.${import.meta.path.endsWith(".ts") ? "ts" : "js"}`,
   import.meta.url
 );
+
+/**
+ * Throws when the launcher's worker script is not where the worker will load it, so that the
+ * service refuses to start instead of failing each surface child with an error that names no file.
+ */
+export function checkSurfaceLauncher() {
+  if (!existsSync(launcherScript))
+    throw new Error(
+      `The surface launcher's script ${fileURLToPath(launcherScript)} is missing. Keep it beside the server's script: the service runs it in a worker thread to start each surface child.`
+    );
+}
 
 /**
  * Keeps the blocking process launch and its IPC off the service's request thread. The launch runs
@@ -83,7 +95,18 @@ export function spawnSurfaceChild(
   });
   worker.addEventListener("error", (event) => {
     event.preventDefault();
-    started.reject(event.error);
+    let cause: unknown = event.error;
+    // A script that does not load gives the event no error, only a message.
+    if (cause === null || cause === undefined) {
+      const script = fileURLToPath(launcherScript);
+      console.error(
+        "The surface launcher's worker could not run its script",
+        script,
+        event.message
+      );
+      cause = new Error(`The surface launcher's worker could not run its script ${script}.`);
+    }
+    started.reject(cause);
     if (pid === undefined) {
       done = true;
       worker.terminate();
