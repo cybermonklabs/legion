@@ -10,6 +10,7 @@ import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
 } from "@legion/contracts/dispatch-tools-constants";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PHASES,
@@ -135,19 +136,23 @@ const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL 
   long: `handoff_complete's report holds at most ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes`,
 });
 
-const reportPullRequest = z.object({
-  pull_request: z
-    .strictObject({
-      repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
-      number: z.number().int().positive(),
-      repository_id: z.number().int().positive().optional(),
-      pull_id: z.number().int().positive().optional(),
-      merge_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
-    })
-    .optional(),
-});
+const reportPullRequest = /* @__PURE__ */ lazySchema("reportPullRequest", () =>
+  z.object({
+    pull_request: z
+      .strictObject({
+        repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
+        number: z.number().int().positive(),
+        repository_id: z.number().int().positive().optional(),
+        pull_id: z.number().int().positive().optional(),
+        merge_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
+      })
+      .optional(),
+  })
+);
 
-const reportedMerge = z.object({ head: z.string().regex(COMMIT_ID_PATTERN) });
+const reportedMerge = /* @__PURE__ */ lazySchema("reportedMerge", () =>
+  z.object({ head: z.string().regex(COMMIT_ID_PATTERN) })
+);
 
 function returnTo(op: "handoff_complete" | "request_backward_move") {
   const error = `${op}'s return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first`;
