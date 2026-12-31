@@ -13,7 +13,7 @@ type Act =
   | { readonly touch: boolean; readonly x: number; readonly y: number };
 
 interface Run {
-  acted: Act;
+  acted: readonly Act[];
   last: Act;
 }
 
@@ -40,11 +40,11 @@ function pressesIn(queryClient: QueryClient): Presses {
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
     const { run } = presses;
-    if (run !== undefined && (isSameAct(run.last, act) || isSameAct(run.acted, act))) {
+    if (run !== undefined && [run.last, ...run.acted].some((known) => isSameAct(known, act))) {
       run.last = act;
       return;
     }
-    presses.run = { acted: act, last: act };
+    presses.run = { acted: [act], last: act };
     presses.sent = undefined;
   };
   window.addEventListener(
@@ -89,7 +89,7 @@ function useItemPresses(item: string) {
     const presses = pressesIn(queryClient);
     const start = (repeats: boolean): void => {
       const { run } = presses;
-      if (run !== undefined) run.acted = run.last;
+      if (run !== undefined) run.acted = [run.last];
       presses.sent = { at: performance.now(), item, repeats };
     };
     const isSecond = (repeats: boolean): boolean => {
@@ -104,8 +104,12 @@ function useItemPresses(item: string) {
     return {
       came: () => {
         const { run, sent } = presses;
-        if (run !== undefined && sent === undefined) run.acted = run.last;
-        came.current = { at: performance.now(), by: run };
+        const now = performance.now();
+        if (run !== undefined) {
+          const justSent = sent !== undefined && now - sent.at < SECOND_PRESS_MS;
+          run.acted = justSent ? [...run.acted, run.last] : [run.last];
+        }
+        came.current = { at: now, by: run };
       },
       cancel: (fn: () => void) => {
         if (isSecond(false)) return;

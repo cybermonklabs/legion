@@ -70,6 +70,11 @@ async function tap(name: string, coords = SPOT): Promise<void> {
   await userOnFakeClock().pointer([{ coords, keys: "[TouchA]", target }]);
 }
 
+async function pressBeside(clientX: number): Promise<void> {
+  const coords = { ...SPOT, clientX };
+  await userOnFakeClock().pointer([{ coords, keys: "[MouseLeft]", target: document.body }]);
+}
+
 beforeEach(() => {
   jest.useFakeTimers();
 });
@@ -190,13 +195,43 @@ test.each([
 test("a refused click beside the one that opened a question does not let the next through", async () => {
   const { sent, show } = onePlace();
   show(undefined);
-  await userOnFakeClock().pointer([
-    { coords: { ...SPOT, clientX: 300 }, keys: "[MouseLeft]", target: document.body },
-  ]);
+  await pressBeside(300);
   show("second");
   await press("Answer second", { ...SPOT, clientX: 277 });
   await press("Answer second", { ...SPOT, clientX: 302 });
   expect(sent).toEqual([]);
+});
+
+test.each([
+  ["an old Cancel", "Cancel first", 1_100, [277, 300, 277, 302], []],
+  ["a send just before", "Answer first", 600, [276, 281, 271, 305], ["first"]],
+] as const)(
+  "after %s, a refused click beside the one that opened a question does not let the next through",
+  async (_, before, wait, [acting, opening, beside, back], expected) => {
+    const { sent, show } = onePlace();
+    await press(before, { ...SPOT, clientX: acting });
+    show(undefined);
+    await tick(wait);
+    await pressBeside(opening);
+    show("second");
+    await tick(150);
+    await press("Answer second", { ...SPOT, clientX: beside });
+    await tick(150);
+    await press("Answer second", { ...SPOT, clientX: back });
+    expect(sent).toEqual([...expected]);
+  }
+);
+
+test("a click near an old Cancel, away from the one that opened a question, sends at once", async () => {
+  const { sent, show } = onePlace();
+  await press("Cancel first", { ...SPOT, clientX: 317 });
+  show(undefined);
+  await tick(2_500);
+  await pressBeside(303);
+  show("second");
+  await tick(80);
+  await press("Answer second", { ...SPOT, clientX: 334 });
+  expect(sent).toEqual(["second"]);
 });
 
 test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {
