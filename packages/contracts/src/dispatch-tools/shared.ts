@@ -892,7 +892,7 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
         `The CLI uploads to ${owner} and appends a Markdown image reference per file, in order after a blank line. ` +
         "A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. " +
         "Listing conversation uploads requires the person scope: dispatch api --path '/api/v2/agents/<session>/artifacts?limit=200'. " +
-        "It lists the oldest first. If total is more than 200, read the later uploads with &offset=200. " +
+        "It lists the oldest first. If total is more than 200, read the newest with &offset=<total minus 200>. " +
         "To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. " +
         "If the post needs that picture, recover its reference before posting. " +
         "Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit."
