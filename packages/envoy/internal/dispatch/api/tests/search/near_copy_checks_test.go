@@ -214,6 +214,7 @@ func termSetStart(t *testing.T) string {
 type waitingStatement struct {
 	Pid   int
 	SQL   string
+	Cut   bool
 	Start int
 }
 
@@ -225,43 +226,35 @@ func (w waitingStatement) String() string {
 	return fmt.Sprintf("backend %d runs %q", w.Pid, text)
 }
 
+func (w waitingStatement) startsWith(start string) bool {
+	return strings.HasPrefix(w.SQL, start) || (w.Cut && w.SQL != "" && strings.HasPrefix(start, w.SQL))
+}
+
 func statementWaitingForSearchItems(t *testing.T, ctx context.Context, database *store.Store, trace *apitest.StatementTrace) (waitingStatement, bool) {
 	t.Helper()
-	rows, err := database.Pool.Query(ctx, `
-		select distinct l.pid from pg_locks l
+	waiting := waitingStatement{Start: len(trace.Recorded())}
+	err := database.Pool.QueryRow(ctx, `
+		select l.pid, a.query, octet_length(a.query) >= (select setting::int - 1 from pg_settings where name = 'track_activity_query_size')
+		  from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		 where not l.granted and l.relation = 'search_items'::regclass and l.mode <> 'AccessExclusiveLock'
-		   and l.database = (select oid from pg_database where datname = current_database())`)
+		   and l.database = (select oid from pg_database where datname = current_database())
+		 order by l.waitstart nulls last, l.pid
+		 limit 1`).Scan(&waiting.Pid, &waiting.SQL, &waiting.Cut)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return waitingStatement{}, false
+	}
 	if err != nil {
 		t.Fatalf("read the waiters on search_items: %v", err)
 	}
-	pids, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		t.Fatalf("read the waiters on search_items: %v", err)
-	}
-	open := map[int]waitingStatement{}
-	for index, event := range trace.Recorded() {
-		pid := int(event.Pid)
-		if event.Ended {
-			delete(open, pid)
-		} else {
-			open[pid] = waitingStatement{Pid: pid, SQL: event.Sql, Start: index}
-		}
-	}
-	for _, pid := range pids {
-		if waiting, ok := open[pid]; ok {
-			return waiting, true
-		}
-	}
-	return waitingStatement{}, false
+	return waiting, true
 }
 
 func termSetWaitingForSearchItems(t *testing.T, ctx context.Context, database *store.Store, trace *apitest.StatementTrace, who string, answered <-chan *httptest.ResponseRecorder) waitingStatement {
 	t.Helper()
-	start := termSetStart(t)
 	waiting := testwait.UntilBeforeAnswer(t, "a statement of "+who+" to wait for search_items", "the create", answered, func() (waitingStatement, bool) {
 		return statementWaitingForSearchItems(t, ctx, database, trace)
 	})
-	if !strings.HasPrefix(waiting.SQL, start) {
+	if !waiting.startsWith(termSetStart(t)) {
 		t.Fatalf("%s first waits for search_items in a statement that is not a set statement of the terms step: %s", who, waiting)
 	}
 	return waiting
@@ -269,10 +262,11 @@ func termSetWaitingForSearchItems(t *testing.T, ctx context.Context, database *s
 
 func requireTermSetEndedInError(t *testing.T, trace *apitest.StatementTrace, waiting waitingStatement, how string) {
 	t.Helper()
+	start := termSetStart(t)
 	ended := testwait.Until(t, "the set statement to end "+how, func() (apitest.StatementTraceEvent, bool) {
 		events := trace.Recorded()[waiting.Start:]
 		index := slices.IndexFunc(events, func(event apitest.StatementTraceEvent) bool {
-			return event.Ended && int(event.Pid) == waiting.Pid && event.Sql == waiting.SQL
+			return event.Ended && int(event.Pid) == waiting.Pid && strings.HasPrefix(event.Sql, start)
 		})
 		if index < 0 {
 			return apitest.StatementTraceEvent{}, false
