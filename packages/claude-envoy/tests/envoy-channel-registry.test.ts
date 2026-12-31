@@ -647,7 +647,7 @@ test("a registration that reached no listener, and the end of that outage, are t
 test("both status lines of an outage of the listener name the session and the same outage", async () => {
   const { told } = await registrationsThroughOutage(0)
   const [began, ended] = told.map(({ line }) => line)
-  const about = { of: "listener", session: "ses_claude", outage: expect.any(Number) }
+  const about = { of: "listener", session: "ses_claude", outage: expect.any(Number) } as const
   expect({ began, ended }).toEqual({
     began: { ...about, isOver: false },
     ended: { ...about, isOver: true },
