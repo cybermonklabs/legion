@@ -27,6 +27,11 @@ The end of a limit changes the window's input (`RunningHolderLimits.Apply`), so 
 Passes are scheduled by the evaluator's interval (`PassInterval`), not at the end of a limit: a pass that waits for the evaluator's lease, or for a GitHub token after a backoff, judges later, and the hold lasts until that pass.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it.
 
+Outside the merge queue, a pull request is not ready where a required check that counts for readiness was read at its head and has not passed.
+Unless it is a running holder, it then holds nothing by its rank, also while GitHub's conflict result, its state or its reviews are unread.
+This is on purpose: none of those three unread facts makes another pull request wait for it.
+The approval check is no such check: where it alone has not passed, an unread state still makes others wait.
+
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
 
 Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
@@ -47,6 +52,10 @@ Before a ruleset requires `merge-window`, read what a complete read costs in a `
 Its queries, points and time are totals over every repository of the pass.
 The `dispatch: merge window repository read` line gives the repository's `wall` time before the separate REST file-list reads.
 A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`.
+GitHub leaves a small share of new connections without an answer, and git waits for such a connection for up to 300 seconds.
+So the conflict worker's git reaches an `https` origin through a relay in the worker's own process, which sends the first message again on a new connection where the origin answers nothing for 5 seconds, on three connections at most.
+Each one it gives up logs `merge window: the origin left a new connection without an answer`.
+A request that names a proxy of its own, as the merge bot's do, goes through that proxy and has no such bound.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
 
@@ -112,11 +121,16 @@ If a complete pass skips an unapproved pull request, it can still end a mergeabi
 The `uncounted` field on the `dispatch: merge window repository repair` line lists the reasons a partial read kept `read_at`.
 The reasons are `repairs_past_bound` when more repairs were owed than `windowRepairReads`, `repair_read_failed` when a repair read failed, `repair_facts_unproved` when responses left facts owed, `codeowners_unread` when the CODEOWNERS file stayed unread, and `events_behind` when events lagged the pass's start.
 The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
-GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
+GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request outside draft with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
 Where many are unanswered, a complete read takes fewer queries than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
 If another bounded pass could finish after the last observation expires, the reconciler reads the repository completely before trying another bounded pass, unless the CODEOWNERS file is already owed and can be retried by a partial pass.
 One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to the base, and none 78 seconds after it.
+GitHub computes the answer once it is asked: in another measurement 59 of 60 approved pull requests were `UNKNOWN` 6 seconds after a push, and none of them 7 seconds after that first question.
+So a complete read asks again for each pull request outside draft that it wrote with an `UNKNOWN` answer, at once and then up to two more times 5 seconds apart (`windowUncomputedReads`).
+It spends at most 30 seconds on that and keeps the last 30 seconds of the pass for the stages after it.
+A default branch that moves more often than the passes run would otherwise leave the same answers missing in pass after pass.
+On the `dispatch: merge window reconcile pass` line, `mergeable_asked_again` counts the pull requests that a pass asked for again, and `mergeable_uncomputed` those that its complete reads leave without an answer, whether or not it asked again.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
 A larger fall between two first deliveries therefore usually means that messages left the stream undelivered, by a purge, an expiry or a loss.
@@ -262,6 +276,7 @@ A change of the title or summary alone makes no new run where the posted run is 
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
 
+A pass can outlast a repository's check token, so it renews a token that is in its last minute before each run that it creates or updates.
 A verdict that revokes a recorded pass is ordered before its repository's first success, so GitHub does not show two conflicting pull requests as passing.
 A refused write can leave the old success visible until a later pass.
 Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.

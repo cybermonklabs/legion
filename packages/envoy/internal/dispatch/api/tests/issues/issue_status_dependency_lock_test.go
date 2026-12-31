@@ -145,7 +145,7 @@ func TestAReopenOfAnIssueClosedAfterItsPlanIsRefusedAndItsRetryReopens(t *testin
 		!strings.Contains(refused.Body.String(), "so its reopen was not locked") {
 		t.Fatalf("the unplanned reopen of %s: HTTP %d %s, want 409 PARENT_CONTENDED naming the unlocked reopen", key, refused.Code, refused.Body)
 	}
-	if got := apitest.ReadTestIssue(t, handler, key).Status; got != "done" {
+	if got := apitest.ReadIssue(t, handler, key, "alice").Status; got != "done" {
 		t.Fatalf("the refused reopen left %s in %s, want done", key, got)
 	}
 	apitest.SetIssueStatus(t, handler, key, "in_progress")
@@ -183,13 +183,10 @@ func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	apitest.RequireAdmitted(t, "the checked admission after the lock's release", response, sequence)
 }
 
-// TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission is the race the dependency lock of
-// a reopen guards. The checked admission of X reads its blocker B as done (checkIssueAdmission);
-// before the admission commits, B's reopen is sent. Nothing else orders the two under READ
-// COMMITTED: each locks its own issue's owner and row. A reopen that took no dependency lock would
-// commit first, and the admission would then commit X in_progress on a blocker no longer met.
-// Taking the dependency locks the admission holds, the reopen queues behind the admission's backend
-// (pg_locks) and lands after it.
+// TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission sends the reopen of a blocker after
+// the checked admission read that blocker as done and before the admission commits. The admission holds
+// the owner lock of each blocker, so the reopen queues behind it and lands after it. A reopen that
+// committed first would leave the issue in_progress on a blocker no longer met.
 func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
@@ -236,7 +233,7 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 	}
 	apitest.RequireAdmitted(t, "the admission that read its blocker as done", admitted, sequence)
 	apitest.WantStatus(t, "the reopen after the admission", apitest.AwaitResponse(t, reopened), http.StatusOK)
-	if got := apitest.ReadTestIssue(t, rig.Handler, blocker).Status; got != "in_progress" {
+	if got := apitest.ReadIssue(t, rig.Handler, blocker, "alice").Status; got != "in_progress" {
 		t.Fatalf("the reopen left %s in %s, want in_progress", blocker, got)
 	}
 }

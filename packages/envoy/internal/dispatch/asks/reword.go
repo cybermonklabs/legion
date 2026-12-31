@@ -59,7 +59,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	if wording.Settled {
 		inBlock = next.ask.BlockID != nil
 	}
-	changes, err := u.queueText(ctx, next.ask, &previous.Question, inBlock, editedAt)
+	changes, index, err := u.planText(ctx, next.ask, &previous.Question, inBlock, editedAt)
 	if err != nil {
 		return Ask{}, nil, fmt.Errorf("index the reworded ask %s: %w", id, err)
 	}
@@ -76,7 +76,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 		payload.Rewrite, payload.Quiet = wording.Rewrite, true
 	}
 	u.change(next)
-	return ask, handOut(u, ask, model.AskEdited, who, payload, Event{stamps: true, facts: []*graphstore.Uncaused{&node}}), nil
+	return ask, handOut(u, ask, model.AskEdited, who, payload, Event{stamps: true, facts: []*graphstore.Uncaused{&node}, index: index}), nil
 }
 
 func (u *Unsent) planWordsForRun(ctx context.Context, previous model.AskEditPrevious, ask Ask, who model.Actor, at time.Time) (graphstore.Uncaused, error) {

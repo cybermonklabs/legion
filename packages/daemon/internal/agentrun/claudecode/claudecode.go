@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -70,7 +72,12 @@ type Claude struct {
 
 // Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Claude, error) {
-	text, err := os.ReadFile(settings.RoleText)
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
@@ -88,6 +95,13 @@ func (c *Claude) UseModelRoute(route claudelaunch.ModelRouteSettings, env []stri
 func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
+
+// Capabilities declare nothing beyond ACP's defaults.
+func (c *Claude) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
+
+// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
+// its background jobs did not end.
+func (c *Claude) Background() []agentrun.Job { return nil }
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
@@ -109,7 +123,7 @@ func (c *Claude) Command() agentrun.Command {
 }
 
 // Open opens the conversation, and lets Claude Code use each tool without a question.
-func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string, history bool) (*acpclient.Session, error) {
+func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
 		return nil, err
@@ -118,15 +132,11 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string, hist
 	if servers == nil {
 		servers = []acp.McpServer{}
 	}
-	again := acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: c.meta()}
 	var session *acpclient.Session
-	switch {
-	case id == "":
+	if id == "" {
 		session, err = conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: meta})
-	case history:
-		session, err = conn.Load(ctx, acp.SessionId(id), again)
-	default:
-		session, err = conn.Resume(ctx, acp.SessionId(id), again)
+	} else {
+		session, err = conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, Meta: c.meta()})
 	}
 	if errors.Is(err, acpclient.ErrNoSession) {
 		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
@@ -158,6 +168,7 @@ func (c *Claude) meta() map[string]any {
 		"plugins":           plugins,
 		"strictMcpConfig":   true,
 		"permissionPrompts": "none",
+		"disallowedTools":   []string{"AskUserQuestion", "EnterPlanMode", "ExitPlanMode"},
 	}
 	if c.settings.Model != "" {
 		options["model"] = c.settings.Model
@@ -169,7 +180,7 @@ func (c *Claude) meta() map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText},
+		"systemPrompt": map[string]any{"append": c.roleText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{
@@ -180,6 +191,15 @@ func (c *Claude) meta() map[string]any {
 			},
 		},
 	}
+}
+
+// Ask sets the permission mode that Claude Code has already.
+func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.Session) error {
+	err := session.SetOption(ctx, modeOption, modeAllowed)
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
+	}
+	return err
 }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the

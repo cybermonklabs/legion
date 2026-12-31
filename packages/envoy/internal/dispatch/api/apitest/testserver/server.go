@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -179,6 +178,7 @@ type TestServerOptions struct {
 	// list, so a test of the composed routes gives the mount of the composition.
 	Register               RegisterServer
 	TestHooks              bool
+	TestHookProcessID      func() string
 	ServedOrigins          []string
 	FormerOrigins          []string
 	PushPublicKey          string
@@ -222,6 +222,7 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	PrepareOpenAPI         bool
 	apitest.IssuesTestOptions
 	DeploysTestOptions
 	apitest.DocumentsTestOptions
@@ -280,9 +281,8 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.Lifetime)
 	options.Lifetime = lifetime
 	var steps []func()
-	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	var once sync.Once
-	return handler, deps, served, func() {
+	stop = func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -290,6 +290,15 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 			}
 		})
 	}
+	built := false
+	defer func() {
+		if !built {
+			stop()
+		}
+	}()
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	built = true
+	return handler, deps, served, stop
 }
 
 func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
@@ -361,7 +370,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Store:                  database,
 		Identity:               people,
 		IdentityCache:          options.IdentityCache,
-		IdentityCacheOff:       options.IdentityCacheOff,
 		AgentTokens:            apitest.SharedAgentTokens(t, "agent-token"),
 		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
 		Telemetry:              options.Telemetry,
@@ -376,7 +384,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
@@ -401,12 +409,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Shares:                 options.Shares,
 		DeploysDepsInput:       deploysTestInput(options.DeploysTestOptions),
 		ProjectsDepsInput:      projectsTestInput(options.ProjectsTestOptions),
-		ListenerRosterUncached: options.ListenerRosterUncached,
 		Clock:                  serverClock,
 		Logger:                 cmp.Or(options.Logger, logs),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
+	}
+	if options.IdentityCacheOff {
+		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
 	searchTestDeps(options.SearchTestOptions, &deps)
@@ -447,6 +457,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)
+	// PrepareOpenAPI renders the /api/v2 OpenAPI document through the server's own PrepareOpenAPI
+	// hook before the server answers a request, as the dispatch command does before it serves
+	// (cmd/dispatch/startup_http.go). Without it the first GET /api/v2/openapi renders it.
+	if options.PrepareOpenAPI {
+		if err := api.ServerBackgroundForTest(served).PrepareOpenAPI(); err != nil {
+			t.Fatalf("prepare the /api/v2 OpenAPI document, as the dispatch command does before it serves: %v", err)
+		}
+	}
 	documentClock, _ := options.DocumentClock.(*clocktest.Fake)
 	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { WaitBackgroundOf(t, served) })
@@ -623,7 +641,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		if apitest.WorkRunning(&(*api.ServerDetachedForTest(served))) {
 			return at + ": detached work is running"
 		}
-		if apitest.WorkRunning((*api.ServerReadWorkersForTest(served))) {
+		if apitest.WorkRunning(api.ServerReadWorkersForTest(served)) {
 			return at + ": a read worker is running"
 		}
 	}
@@ -674,7 +692,6 @@ var quietServers = struct {
 }{byDatabase: map[string][]*QuietServer{}}
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
-	(*api.ServerReadWorkersForTest(served)) = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
 	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)
