@@ -1496,7 +1496,7 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		}
 		query, err := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
 		if err != nil {
-			writeSessionsQueryRefusal(w, err)
+			writeSessionsQueryRefusal(w, err.(*listenerwire.SessionsQueryError))
 			return
 		}
 		list := sessions.List
