@@ -37,6 +37,8 @@ type listenerToken struct{}
 
 func (listenerToken) Read() (string, error) { return "listener-token", nil }
 
+func (listenerToken) Forget() {}
+
 func wakesOf(t *testing.T, m *Machine) func() []wakeCall {
 	t.Helper()
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id = 'ses-' || id where session_id is null`); err != nil {
