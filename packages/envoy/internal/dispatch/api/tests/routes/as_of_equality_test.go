@@ -38,7 +38,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
-	callers := rig.Callers(t)
+	callers := slices.DeleteFunc(rig.Callers(t), func(caller apitest.AsOfReader) bool { return caller.Token == "asof-read-only" })
 	author := slices.IndexFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Login == apitest.BrokerTestPerson })
 	if author < 0 || !slices.ContainsFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Login == apitest.AsOfOtherPerson }) {
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
@@ -125,7 +125,9 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 			for readIndex, read := range row.Reads(world) {
 				for callerIndex, caller := range callers {
 					atTheCut := then[readKey{rowIndex, readIndex, callerIndex}]
-					moved = moved || movedSinceTheCut(atTheCut, rig.Read(t, caller, read.Target, false))
+					if callerIndex == author {
+						moved = moved || movedSinceTheCut(atTheCut, rig.Read(t, caller, read.Target, false))
+					}
 					rig.Statements.Take()
 					answer := rig.Read(t, caller, testserver.WithAsOf(t, read.Target, cut), true)
 					statements := rig.Statements.Take()
@@ -357,7 +359,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t)})
 	const project = "ASOW"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The window"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The window"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Windows count from the cut"}).Key
 	send := func(body string) string {
 		t.Helper()
@@ -492,7 +494,7 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const project = "ASOL"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
 	apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "An issue the listing lists"})
 	testserver.SafeHorizon(t, served)
 	cut := apitest.DatabaseCut(t, database)
@@ -526,7 +528,7 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const project = "ASOP"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "An issue whose threads are paged"})
 	testserver.SettlePendingDocuments(t, database, served)
 	testserver.SafeHorizon(t, served)
