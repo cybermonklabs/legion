@@ -784,8 +784,6 @@ func (w *world) hears(l string, epoch uint64) {
 	w.judgeSoon(l)
 }
 
-// judgeOwnName fails a library whose host has not heard that a role stands still while each claim of it was refused in the name of
-// this session and process (rule 13, K10).
 func (w *world) judgeOwnName(l string) {
 	r := w.of[l]
 	if !r.ownSince.IsZero() && r.wanted && !w.stopping && r.silentAt.Before(r.ownSince) && time.Since(r.ownSince) > saidWithin {
@@ -842,15 +840,11 @@ func (w *world) judgeHolder(c call, a answer, stands bool) {
 	}
 }
 
-// keepsRole says whether this holder keeps the role against a soft claim: another session that is live, has not handed the role back
-// and is not the last one of this process.
 func (w *world) keepsRole(h *native.RoleLeaseHolder) bool {
 	env := w.out.env
 	return h != nil && h.Session != env.Session && h.HolderState == native.HolderLive && !h.HandedBack && !(h.Session == env.Previous && h.ClientInstanceID == env.Process)
 }
 
-// judgeRefused asks for the word that the refusal of the host's own claim brings: pending where the role can still come, lost where
-// its holder keeps it, and nothing where a soft claim follows the one by force.
 func (w *world) judgeRefused(c call, h *native.RoleLeaseHolder) {
 	switch r := w.of[c.l]; {
 	case h != nil && h.Session == w.out.env.Session:

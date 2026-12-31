@@ -15,8 +15,7 @@ type lease struct {
 	rights           string
 	released         bool
 	handedBack       bool
-	// at is when the session took the role, and backAt when it handed it back.
-	at, backAt time.Time
+	at, backAt       time.Time
 }
 
 type stored struct {
@@ -54,7 +53,6 @@ func (w *world) push(l string) {
 	})
 }
 
-// state is how a holder counts now. One that has ended its process is gone at once.
 func (w *world) state(x *lease) native.HolderState {
 	at, stands := w.beat[x.session+x.process]
 	switch age := time.Since(at); {
@@ -70,13 +68,10 @@ func (w *world) state(x *lease) native.HolderState {
 
 func (w *world) live(x *lease) bool { return w.state(x) == native.HolderLive }
 
-// noneHolds says whether nobody holds the role: there is no lease, it was released, or its holder handed it back for so long
-// that he no longer counts.
 func (w *world) noneHolds(x *lease) bool {
 	return x == nil || x.released || x.handedBack && time.Since(x.backAt) >= w.data.World.LiveFor.d()
 }
 
-// keeps says whether this lease stands against a soft claim: its holder is live, and not the last session of the claiming process.
 func (w *world) keeps(x *lease, previous, process string) bool {
 	return !w.noneHolds(x) && w.live(x) && !(x.session == previous && x.process == process)
 }
