@@ -9,7 +9,7 @@ import {
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { documentRouteOf } from "../refs/page-routes";
-import { KeyHints } from "../shell/ShortcutHelp";
+import { KeyHints } from "../shell/KeyHints";
 import {
   type BarScopeLevel,
   type BarTargets,
