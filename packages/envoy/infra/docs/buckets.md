@@ -32,8 +32,8 @@ NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets check --nats nats://<hub>:4
 
 The command reaches a hub on another machine: it sets `ENVOY_ALLOW_REMOTE_NATS=1` for its own
 connection, as `--nats` names the hub. It takes its replies under `--inbox-prefix`, by default
-`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and no other
-reply prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
+`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and not that
+prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
 clustered hub's `gke` user does, or with `create --break-glass`
 ([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
 what the command and the restore after `check` send, and nothing more (`buckets.Grant`):
