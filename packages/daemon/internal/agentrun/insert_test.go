@@ -152,8 +152,7 @@ func (p jobs) Shows(conversation string, sent []string) (agentrun.Shown, error) 
 
 // compacts is the turn of a compaction in Codex: until it ends, its request for the summary looks like an answer.
 func (s *script) compacts(turn *agentruntest.Turn, takes time.Duration) agentruntest.Outcome {
-	s.unseen.Store(false)
-	defer s.unseen.Store(true)
+	defer s.unseen.Store(s.unseen.Swap(false))
 	turn.Say("This is a summary.")
 	select {
 	case <-time.After(takes):

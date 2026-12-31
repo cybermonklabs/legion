@@ -999,6 +999,7 @@ func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ends     agentruntest.Outcome
 		stops    bool
+		read     bool
 		compacts func(r *rig, v *viewer)
 		takes    time.Duration
 		later    []string
@@ -1019,7 +1020,9 @@ func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
 			pass(time.Second)
 			v.stop(r.running())
 		}, takes: time.Minute, later: []string{"/compact"}},
-		"after a person's stop": {stops: true, compacts: person, later: []string{"/compact"}},
+		"after a person's stop":               {stops: true, compacts: person, later: []string{"/compact"}},
+		"the model read it right before":      {read: true, compacts: person, later: []string{"/compact"}},
+		"the model read it before a long one": {read: true, compacts: person, takes: time.Minute, later: []string{"/compact"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1054,6 +1057,7 @@ func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
 					pass(time.Second)
 				}
 				wantPrompts(t, r, "Do it.")
+				s.unseen.Store(!tc.read)
 				tc.compacts(r, v)
 				pass(time.Hour)
 				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
