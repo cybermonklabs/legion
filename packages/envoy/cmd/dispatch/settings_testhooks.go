@@ -87,7 +87,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_ROOM_QUERY_DEADLINE", Default: "the room queries' `500ms` budget from each query's start", Required: "no",
 		Description: "When each document room query a test process asks ends, instead of 500 ms after its start. The check of a published write for a lost edit keeps its own deadline. Accepts an RFC 3339 moment or `none` for no end. A test that checks what an answer holds sets its own give-up moment, so a loaded machine does not run out the latency budget a deployment keeps. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_ROOM_REREAD", Default: "`on`", Required: "no",
-		Description: "`off` stops a test process's periodic check of its live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the check repairs. `on` or `off`; any other value refuses startup."},
+		Description: "`off` stops every check of a test process's live document rooms against the store, so an edit whose room message is lost stays unread and a test can show what the checks repair. `on` or `off`; any other value refuses startup."},
 	{Name: "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", Default: "`on`", Required: "no",
 		Description: "`off` stops periodic awareness outage marks in a test process. Initial disconnect announcements, direct awareness queries and reconnect announcements stay active. `on` or `off`; any other value refuses startup."},
 	{Name: "DISPATCH_TEST_ROOM_DROP_LEGACY", Required: "no",
