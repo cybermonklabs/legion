@@ -1289,6 +1289,13 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			return nil, nil, err
 		}
 	}
+	if others, err := e.store.LiveIssues(ctx, tx, e.cfg.Project); err == nil {
+		for _, other := range others {
+			if other.Tree != issue.Tree {
+				_ = e.superviseIssueClaims(ctx, tx, other, record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(in.By, status)}, true)
+			}
+		}
+	}
 	if err := e.stopMembers(ctx, tx, root, members, status, in.By); err != nil {
 		return nil, nil, err
 	}
