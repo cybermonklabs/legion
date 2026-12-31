@@ -127,14 +127,16 @@ The lease imports nothing of the hand-over: `step` tells it in `Beside` whether 
 An event only changes what is known, and calls go out at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
-`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every order of two events after each of 44 starts, about half of the starts each, on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
-Their judge sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library, so it does not follow a change of the lease.
+`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every order of two events after each of 49 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
+The first file has the 18 early starts, and the second has the 14 later ones and the 17 with a late answer or an old lease.
+Their judge goes by the calls, the answers, the host's words, the clock and that service.
+Of the state of the library it sees one thing: whether the mail of the role goes on (`mail.held` and `isStaying`), which has to be so where the host last heard `held`.
 Clients that break one rule each (`broken-clients.ts` beside it) show that the judge finds what it is for.
 They end the program with the same `endTimes` and `hasEnded` as `RoleMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
 After each event the judge asks what the host has been promised (`checks.ts` beside it): a claim for each role that it wants, a `read` after each loss, the name of a new holder, and one word where a role stands still.
 At the end of each order it compares the role service with the host: a session holds a role only where its host last heard `held`, and where another session keeps the role or another process of this session has it, a host that asked for it last heard `lost` or `pending`.
-It leaves out a lease that a restore brings back after the 12 minutes of looks, since nothing asks for that one any more.
+It leaves out a lease that a restore brings back after the 12 minutes of looks, since nothing asks for that one any more, unless an answer has named it since.
 `native-role-steady.test.ts` counts calls instead (`steady.ts` beside the judge): it holds one kind of answer to each call for ten minutes, or two kinds of one call in turn, and no kind of call may go on faster than its longest pause.
 A role that none of these answers brings has to be told once, and only once, as standing still.
 It plays a fixed draw, and `LEGION_TEST_ROLE_STEADY_SHARE=0/40` plays the first of 40 shares of all of them.
@@ -234,6 +236,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Then the library releases that epoch, once for each such answer, and only after that claims the role if the host wants it.
   The service can tell that release to wait for long, or carry it out and still say so.
   So a `read` that went out after such an answer ends the release with all its tries, if it no longer names this session and process with that epoch.
+  A second restore can bring the lease back again, so an answer to a release that went out before such an answer ends only that one try.
   Until then a claim could only bring the same epoch again, so none goes.
   While the host wants the role, a `read` goes at each heartbeat for that long, also after the 12 minutes, and also where a claim would go after a change of rights.
   Where the session holds an epoch that it did not know of yet when the claim behind such an answer went out, the answer is only late.
@@ -255,6 +258,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - While a release has no answer no claim goes, since a claim would renew the epoch, and the late release would then free the role.
   Where every try was told to wait, nothing can come late, so the claim goes at once and the role stays held.
+  A `done` leaves the session no lease, so no release of another epoch has to go after it, neither of an older one nor of a newer one.
 
 - A claim by force for which the host names no epoch takes the role only where nobody has it.
   A `read` goes first, and the claim goes directly after the answer that nobody has the role, with no other call or word between.
@@ -284,7 +288,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - While a claim waits for a time that the service named, a `read` goes at each heartbeat for as long as that wait lasts, also after the 12 minutes.
   Where it names another session that keeps the role, the wish is over and the host hears `lost`, except for a claim by force whose epoch is still the newest.
-  Such a `read` ends no wish where it went out before the last refusal came, or where a claim that went out within the last 5 seconds has no answer yet.
+  Such a `read` ends no wish where it went out before the last refusal came, or where a claim without an answer went out less than 5 seconds before the newest `read` that is answered.
+  The time of that answer does not count, since a slow one says nothing of a claim that came to the service after the `read`.
   Where it says that nobody has the role any more under a newer epoch, the host hears `lost` without a name for the hold that it had, and the claim goes after its wait.
   Where the claim waits for no such time, its answer tells the host, which hears nothing of that loss before.
 
@@ -298,7 +303,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Only where the refusal and what the library knows both name another session that keeps the role is the wish over.
 
 - After a `not_allowed` the host hears neither `held` nor `pending` and gets no mail until an answer under new rights shows that they reach the role.
-  A `read` that names this session's own lease does not show it, since the service names that lease under any rights.
+  A `read` that names a lease of this session does not show it, also not one of another process, since the service names such a lease under any rights.
+  The next claim shows it, so it goes without the pauses of a pending role, which begin with the `pending` that the host hears.
 
 - A refusal in the name of this session and process says nothing of another holder, so it ends no wish.
   The next claim goes after a growing pause, as after a lost lease, but the first one for a new word of the host goes at once.
