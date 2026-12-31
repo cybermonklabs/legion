@@ -120,13 +120,14 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		log:      settings.Log,
 		journal:  kept,
 		changed:  make(chan struct{}),
+		steps:    1,
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
-		claims:   make(map[string][]written),
 		saved:    make(map[string]bool),
 		passed:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
@@ -178,7 +179,7 @@ type runner struct {
 	wantsTask    bool
 	closing      bool
 	turn         *turn
-	past         int
+	steps        int // the starts and the ends of turns, plus one
 	queue        []*turn
 	work         *turn
 	unread       []*turn
@@ -189,7 +190,6 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
-	claims       map[string][]written
 	saved        map[string]bool
 	played       part
 	untaken      map[string]bool
@@ -202,10 +202,13 @@ type runner struct {
 	shell        *shellRun
 	serving      context.Context
 	running      []journal.Held
+	listed       []journal.Held // what the program said last of running
 	cut          []journal.Held
 	dead         bool
 	passed       map[string]bool
 	gotAt        map[string]time.Time
+	gave         map[string]*turn // the turn in which each ID of a message went to the program
+	halted       bool             // whether a turn was stopped since the last answer to a prompt that nobody stopped
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -383,6 +386,10 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
+	}
+	if agent := conn.Agent(); string(agent.Meta[legionacp.KeyMessageID]) != "true" {
+		about := cmp.Or(agent.AgentInfo, &acp.Implementation{Name: "the adapter"})
+		return process, conn, exited, fmt.Errorf("%s %s: %w", about.Name, about.Version, ErrNoMessageID)
 	}
 	return process, conn, exited, r.open(ctx, conn)
 }

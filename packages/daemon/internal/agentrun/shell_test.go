@@ -177,7 +177,7 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 		writer.prompt("m-3", "/compact")
 		failed := false
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if strings.HasPrefix(turn.Text(), "Go on.") && !failed {
+			if strings.HasSuffix(turn.Text(), "Go on.") && !failed {
 				failed = true
 				return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "no"}}
 			}
@@ -259,31 +259,22 @@ func TestACommandThatRanInACrashHasNoKnownEnd(t *testing.T) {
 	})
 }
 
-type exact struct {
-	agentrun.Program
-	agent *agentruntest.Agent
-}
-
-func (e exact) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
-	whole := func(shown string) bool { return len(sought.Blocks) > 0 && shown == sought.Blocks[0].Text.Text }
-	if sought.ID == "" && !sought.More && !slices.ContainsFunc(e.agent.Shown(conversation), whole) {
-		return nil, nil
-	}
-	return e.Program.Shows(conversation, sought)
-}
-
-func TestAMessageThatCarriedACommandIsSaved(t *testing.T) {
+func TestAMessageThatCarriedACommandKeepsItsWriter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.wrap = func(program agentrun.Program) agentrun.Program { return namesNoPrompt{exact{program, r.agent}} }
-		r.launch()
-		r.agent.Play = holdsOn("Do it.")
+		r := start(t)
 		r.host.shell = prints("ok\n", nil)
 		writer := r.viewAs(ana, "write")
 		writer.asksShell("m-1", "true")
 		writer.prompt("m-2", "Do it.")
 		pass(time.Second)
 		writer.saw("m-2: Do it., by "+ana, "m-2 is saved")
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.launch()
+		if got, want := r.viewAs(ana, "write").earlier(), "m-2: Do it., by "+ana; !slices.Contains(got, want) {
+			t.Errorf("after a new start the clients have %q, want %q", got, want)
+		}
 	})
 }
 

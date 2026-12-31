@@ -21,13 +21,19 @@ var errTooManyTurns = errors.New("the program started more turns than the journa
 
 func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 && !r.rewinding }
 
+// heard takes what a message of the program says: what became of its turns, and which jobs run now. Both change at
+// once. So where a job runs until the program begins the turn with its result, one of the two is always there.
 func (r *runner) heard(signal Signal) {
-	if !signal.says() {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.deaf {
+	r.apply(signal)
+	if r.runsOn(running(r.program.Background())) && (r.free() || r.turn != nil && r.turn.kind == journal.KindProgram) {
+		r.saveRunning()
+	}
+}
+
+func (r *runner) apply(signal Signal) {
+	if r.deaf || !signal.says() {
 		return
 	}
 	if signal.ofJobs() {
@@ -42,6 +48,7 @@ func (r *runner) heard(signal Signal) {
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
 		r.program.Ending(acp.PromptResponse{}, nil)
+		r.work = nil
 		return
 	}
 	switch {
@@ -94,8 +101,30 @@ func (r *runner) leave() {
 	t.ending = t.result
 }
 
+// settleTurn gives a turn to the stop before it. A stop ends all that was there: the turn that ran, each turn of the
+// program that waited behind it and had not completed, and each message that the program had got. The adapter answers a stop at once. Claude
+// Code can begin such a message all the same, or say only later how such a turn ended. In whatever order that comes,
+// it ends as stopped, and gives no new try, no debt and no turn. Only what came after the stop starts work.
+//
+// While the turn of a later message is open, the daemon needs no other one.
+func (r *runner) settleTurn(t *turn) {
+	t.settled = true
+	switch open := r.turn; {
+	case open == t:
+		if err := r.failure(r.journal.Settle(t.id)); err != nil {
+			r.log.Error("the journal does not say that a stop had ended this work", "turn", t.id, "error", err)
+		}
+	case open != nil && open.kind != journal.KindProgram && !open.stopped:
+		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == t })
+	}
+}
+
 func (r *runner) took(id string) {
 	t := r.prompted()
+	if in := r.gave[id]; r.work != nil && in != nil && in != t && in.stopped {
+		r.settleTurn(r.work)
+		return
+	}
 	switch {
 	case t == nil || r.work == nil || slices.Contains(r.work.took, id):
 		return
@@ -131,6 +160,9 @@ func (r *runner) resulted() {
 		r.unread = append(r.unread, t)
 	}
 	r.readResults()
+	if t.kind == journal.KindProgram {
+		r.leave()
+	}
 }
 
 func (r *runner) readResults() {
@@ -152,6 +184,13 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
+	if !t.stopped {
+		clear(r.gave)
+		r.halted = false
+	}
+	if t.resulted && r.work == t {
+		r.work = nil
+	}
 	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil
@@ -163,11 +202,17 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
-	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
+	r.runsOn(running(r.program.Background())) // The end can say that the program died, with no update after it.
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
-	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
+	switch {
+	case ending.Reason != launcherwire.EndReasonStopped || t.stopped || t.settled:
+	case t.kind == journal.KindProgram && r.halted:
+		// Claude Code began this turn, for the end of a job, just before the stop reached it. The launcher heard of the
+		// turn after the stop, and only this end says that it was stopped too.
+		r.settleTurn(t)
+	default:
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
 	if ending.Reason == launcherwire.EndReasonInterrupted {
@@ -271,6 +316,8 @@ func (r *runner) saveNext() (more bool, err error) {
 			return false, err
 		}
 		r.queue = r.queue[1:]
+		r.runsOn(r.listed)
+		r.saveRunning()
 		return true, nil
 	}
 	t := r.turn
@@ -288,16 +335,17 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	words := ""
-	if m := r.messages[t.message]; m != nil {
-		words = wordsOf(m.blocks)
-	}
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), words)
+	_, client := r.messages[t.message]
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
 	if err := r.failure(err); err != nil {
 		return err
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
+	if t.settled {
+		r.settleTurn(t)
+	}
+	r.steps++
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
@@ -331,7 +379,7 @@ func (r *runner) saveEnd(t *turn) error {
 		r.readShellsIn(t.id)
 	}
 	r.turn = nil
-	r.past++
+	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 	}

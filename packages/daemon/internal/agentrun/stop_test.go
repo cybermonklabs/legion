@@ -214,9 +214,9 @@ func TestStopAnswersForItsOwnTurnOnly(t *testing.T) {
 func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		message, work bool
-		ends          []launcherwire.EndReason
-		prompts       []string
+		message, work, output bool
+		ends                  []launcherwire.EndReason
+		prompts               []string
 	}{
 		"when nobody says anything": {
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
@@ -226,6 +226,11 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 			message: true,
 			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted},
 			prompts: []string{"Do it.", "And this."},
+		},
+		"when the program then works, and says nothing but its output": {
+			output:  true,
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
+			prompts: []string{"Do it."},
 		},
 		"when the program then starts a turn that fails": {
 			work:    true,
@@ -245,8 +250,9 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 					<-turn.Done()
 					turn.Dismiss()
 					turn.Show()
+					turn.Say("I stop.")
 					<-late
-					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}}
+					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}, Subagent: tc.output}
 				}
 				r.launch()
 				r.turn("m1", "Do it.").silent()
@@ -260,6 +266,13 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 				pass(time.Second)
 				if tc.work {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+				}
+				if tc.output {
+					r.agent.Send(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("The subagent is done.")})
+					pass(time.Second)
+					if r.running() == "" {
+						t.Error("the program works, and the daemon sees no turn")
+					}
 				}
 				pass(time.Hour)
 				ends := r.daemon.ends()
@@ -494,5 +507,222 @@ func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
 			t.Fatalf("the program never got the stopped message, and its repeat got %+v, want a new turn", answer)
 		}
 		wantPrompts(t, r, "Do it.", "And this.", "The next work.")
+	})
+}
+
+// said has Claude Code's own messages, with what the end of a job or a prompt with this ID adds to them.
+type said struct{ prompt string }
+
+func (s said) with(message map[string]any) map[string]any {
+	if s.prompt != "" {
+		message["user_message_uuids"] = []string{s.prompt}
+	}
+	return message
+}
+
+func (s said) begins() []map[string]any {
+	messages := []map[string]any{{"type": "system", "subtype": "session_state_changed", "state": "running"}}
+	if s.prompt != "" {
+		messages = append(messages, map[string]any{"type": "command_lifecycle", "command_uuid": s.prompt, "state": "queued"},
+			map[string]any{"type": "command_lifecycle", "command_uuid": s.prompt, "state": "started"})
+	}
+	return append(messages, s.with(map[string]any{"type": "system", "subtype": "status", "status": "requesting"}))
+}
+
+func (s said) ends(cost float64, result map[string]any) map[string]any {
+	result["type"], result["total_cost_usd"], result["origin"] = "result", cost, map[string]any{"kind": "human"}
+	if s.prompt == "" {
+		result["origin"] = map[string]any{"kind": "task-notification"}
+	}
+	return s.with(result)
+}
+
+func (s said) completes(cost float64) map[string]any {
+	return s.ends(cost, map[string]any{"subtype": "success", "is_error": false, "result": "Done."})
+}
+
+func (s said) aborts(cost float64) map[string]any {
+	return s.ends(cost, map[string]any{"subtype": "error_during_execution", "is_error": true, "terminal_reason": "aborted_streaming"})
+}
+
+func (s said) fails(cost float64) map[string]any {
+	return s.ends(cost, map[string]any{"subtype": "success", "is_error": true, "api_error_status": 529, "result": "API Error: 529 Overloaded"})
+}
+
+var claudeRests = map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"}
+
+// The adapter answers a stop at once, and Claude Code can still have the end of a job from before the stopped message,
+// or that message itself. No order of these starts the agent again.
+func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
+	t.Parallel()
+	const completed, stopped = launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped
+	job := said{}
+	for name, tc := range map[string]struct {
+		before func() []map[string]any
+		after  func(message said) []map[string]any
+		cancel bool
+		ends   []launcherwire.EndReason
+	}{
+		"the message waited behind the end of a job": {
+			before: job.begins,
+			after:  func(said) []map[string]any { return []map[string]any{job.aborts(3), claudeRests} },
+			ends:   []launcherwire.EndReason{stopped, stopped},
+		},
+		"the controller cancelled the message that waited": {
+			before: job.begins,
+			after:  func(said) []map[string]any { return []map[string]any{job.aborts(3), claudeRests} },
+			cancel: true,
+			ends:   []launcherwire.EndReason{stopped, stopped},
+		},
+		"the message was stopped right after it was sent": {
+			after: func(message said) []map[string]any { return append(message.begins(), message.aborts(3), claudeRests) },
+			ends:  []launcherwire.EndReason{stopped, stopped},
+		},
+		"the stopped message ends with an error of the model": {
+			after: func(message said) []map[string]any { return append(message.begins(), message.fails(3), claudeRests) },
+			ends:  []launcherwire.EndReason{stopped, stopped},
+		},
+		"the turn with the end of a job completed before the stop": {
+			before: func() []map[string]any { return append(job.begins(), job.completes(2)) },
+			after:  func(message said) []map[string]any { return append(message.begins(), message.aborts(3), claudeRests) },
+			ends:   []launcherwire.EndReason{stopped, completed, stopped},
+		},
+		"the turn with the end of a job failed before the stop": {
+			before: func() []map[string]any { return append(job.begins(), job.fails(2)) },
+			after:  func(message said) []map[string]any { return append(message.begins(), message.aborts(3), claudeRests) },
+			ends:   []launcherwire.EndReason{stopped, stopped, stopped},
+		},
+		"the turn with the end of a job completes after the stop": {
+			before: job.begins,
+			after: func(message said) []map[string]any {
+				return slices.Concat([]map[string]any{job.completes(2)}, message.begins(), []map[string]any{message.aborts(3), claudeRests})
+			},
+			ends: []launcherwire.EndReason{stopped, stopped, stopped},
+		},
+		"the turn with the end of a job began before the stop came to Claude Code": {
+			after: func(message said) []map[string]any {
+				return slices.Concat(job.begins(), []map[string]any{job.aborts(2)}, message.begins(), []map[string]any{message.aborts(3), claudeRests})
+			},
+			ends: []launcherwire.EndReason{stopped, stopped, stopped},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					r.agent.Jobs("local_agent", "first")
+					return agentruntest.Outcome{Subagent: true}
+				}
+				r.launch()
+				r.turn("m-1", "Begin.").next()
+				pass(time.Second)
+				var message said
+				var answer func(acp.StopReason)
+				r.agent.Aside = func(id string, answers func(acp.StopReason)) { message, answer = said{id}, answers }
+				r.agent.Jobs("local_agent")
+				r.turn("m-2", "And this.")
+				pass(20 * time.Millisecond)
+				if tc.before != nil {
+					r.agent.Raw(tc.before()...)
+				}
+				pass(time.Second)
+				turn := r.running()
+				if tc.cancel {
+					go func() { _, _ = r.daemon.orders().CancelTurn(t.Context(), r.opened, turn) }()
+				} else {
+					r.stopTurn(turn)
+				}
+				pass(10 * time.Millisecond)
+				r.agent.Aside = nil
+				answer(acp.StopReasonCancelled)
+				synctest.Wait()
+				r.agent.Raw(tc.after(message)...)
+				pass(time.Hour)
+				wantPrompts(t, r, "Begin.", "And this.")
+				wantReasons(t, r, append([]launcherwire.EndReason{completed}, tc.ends...)...)
+				want := 0
+				for _, end := range tc.ends {
+					if end == stopped {
+						want++
+					}
+				}
+				lines := r.view("watch").earlier()
+				if cancelled := strings.Count(strings.Join(lines, "\n")+"\n", " with cancelled\n"); cancelled != want {
+					t.Errorf("a client saw %q, want %d turns that were cancelled", lines, want)
+				}
+				wantRefused(t, r.turn("m-2", "And this.").next(), launcherwire.RefusalStopped)
+				r.turn("m-3", "Go on.").next()
+				pass(time.Minute)
+				wantPrompts(t, r, "Begin.", "And this.", "Go on.")
+			})
+		})
+	}
+}
+
+// The adapter can drop a stopped message before Claude Code gets it, or Claude Code begins it when it has the next one
+// already.
+func TestAMessageAfterAStopIsNotTakenForTheStoppedOne(t *testing.T) {
+	t.Parallel()
+	for name, late := range map[string]func(said) []map[string]any{
+		"Claude Code never got the stopped one": func(said) []map[string]any { return nil },
+		"Claude Code begins the stopped one":    func(first said) []map[string]any { return append(first.begins(), first.aborts(1)) },
+		"the stopped one ends with an error":    func(first said) []map[string]any { return append(first.begins(), first.fails(1)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var messages []said
+				var answers []func(acp.StopReason)
+				r.agent.Aside = func(id string, answer func(acp.StopReason)) {
+					messages, answers = append(messages, said{id}), append(answers, answer)
+				}
+				r.launch()
+				r.turn("m-1", "Begin.")
+				pass(time.Millisecond)
+				r.stopTurn(r.running())
+				pass(time.Millisecond)
+				answers[0](acp.StopReasonCancelled)
+				pass(time.Millisecond)
+				r.turn("m-2", "Do this instead.")
+				pass(time.Millisecond)
+				wantPrompts(t, r, "Begin.", "Do this instead.")
+				r.agent.Raw(late(messages[0])...)
+				pass(time.Millisecond)
+				r.agent.Raw(append(messages[1].begins(), messages[1].completes(2), claudeRests)...)
+				pass(time.Millisecond)
+				answers[1](acp.StopReasonEndTurn)
+				pass(time.Hour)
+				wantPrompts(t, r, "Begin.", "Do this instead.")
+				wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted)
+			})
+		})
+	}
+}
+
+func TestStoppedWorkDoesNotStartAgainAfterADeath(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var message said
+		var answer func(acp.StopReason)
+		r.agent.Aside = func(id string, answers func(acp.StopReason)) { message, answer = said{id}, answers }
+		r.launch()
+		r.turn("m-1", "Begin.")
+		pass(time.Millisecond)
+		r.stopTurn(r.running())
+		pass(time.Millisecond)
+		answer(acp.StopReasonCancelled)
+		pass(time.Millisecond)
+		r.agent.Raw(message.begins()...)
+		pass(time.Millisecond)
+		if r.running() == "" {
+			t.Fatal("Claude Code began the stopped message, and the daemon sees no turn")
+		}
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Begin.")
 	})
 }

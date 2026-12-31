@@ -129,12 +129,13 @@ func (r *runner) loseShells() {
 	}
 }
 
-func (r *runner) shellReports(t *turn) (reports []acp.ContentBlock) {
-	if commandIn(t.blocks) != "" {
-		return nil
-	}
+func (r *runner) untold(run *shellRun) bool {
+	return run.Result != nil && !run.Read && run.Conversation == r.conversation
+}
+
+func (r *runner) shellReports(t *turn) (reports []string) {
 	for _, run := range r.shells {
-		if run.Result == nil || run.Read || run.Conversation != r.conversation {
+		if !r.untold(run) {
 			continue
 		}
 		run.Turns = append(run.Turns, t.id)
@@ -146,10 +147,6 @@ func (r *runner) shellReports(t *turn) (reports []acp.ContentBlock) {
 		reports = append(reports, shellReport(run))
 	}
 	return reports
-}
-
-func (r *runner) toldShells(turn string) bool {
-	return slices.ContainsFunc(r.shells, func(run *shellRun) bool { return slices.Contains(run.Turns, turn) })
 }
 
 func (r *runner) readShellsIn(turn string) {

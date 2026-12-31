@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
@@ -67,9 +68,19 @@ type Claude struct {
 	children map[acp.SessionId]bool
 	mode     string
 	model    string
+	jobs     []agentrun.Job
+	unread   []agentrun.Job // those that ended after the agent's last request to the model
+	missed   int            // how many of unread had ended before the last result
+
+	// An idle names no turn. That of a result can come after the first output of the next turn, and then it ends
+	// nothing. While a subagent runs, a result has no idle of its own.
+	owed      bool // the idle of the last result is still to come
+	worked    bool // the agent itself worked after the last result
+	subagents bool
 
 	reading sync.Mutex
 	kept    conversation
+	disk    rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -78,7 +89,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -93,7 +104,9 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
-// Capabilities ask the adapter for the sessions of subagents, and for the output of a command while it runs.
+// Capabilities let the adapter answer a prompt at its own result while a subagent still runs. Without
+// subagents it holds that answer back until Claude Code has worked on the subagent's end. Each update of a
+// subagent then comes on a session of its own. They also ask for the output of a command while it runs.
 // They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
 // text of a file that Claude Code read.
 func (c *Claude) Capabilities() acp.ClientCapabilities {
@@ -103,9 +116,14 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 	}
 }
 
-// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
-// its background jobs did not end.
-func (c *Claude) Background() []agentrun.Job { return nil }
+// Background gives the jobs of Claude Code's own list, and each one that left it until the model has its result:
+// Claude Code puts that into its next request, and can say up to three seconds later that it works. When it opens
+// the conversation again, it writes itself which jobs did not end, but it starts no turn for that.
+func (c *Claude) Background() []agentrun.Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Concat(c.unread, c.jobs)
+}
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
@@ -192,6 +210,8 @@ func (c *Claude) meta() map[string]any {
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "api_retry"},
+				{"type": "system", "subtype": "background_tasks_changed"},
+				{"type": "system", "subtype": "status"},
 			},
 		},
 	}
@@ -269,6 +289,11 @@ func isDocument(kind string) bool {
 			"application/pdf", "application/json", "application/xml", "application/javascript", "application/typescript",
 			"application/x-yaml", "application/yaml", "application/toml", "application/x-sh", "application/sql", "application/graphql",
 		}, kind)
+}
+
+func isPDF(file *acp.ContentBlockResource) bool {
+	return file.Resource.BlobResourceContents != nil && file.Resource.BlobResourceContents.MimeType != nil &&
+		plain(*file.Resource.BlobResourceContents.MimeType) == "application/pdf"
 }
 
 func plain(kind string) string {

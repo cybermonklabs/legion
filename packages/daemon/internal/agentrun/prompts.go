@@ -140,7 +140,7 @@ func missingBlock(block acp.ContentBlock) acp.ContentBlock {
 	return acp.TextBlock(fmt.Sprintf("[The message had %s here (%s), which this program does not take. Ask the sender for it in another form if you need it.]", kind, detail))
 }
 
-func shellReport(run *shellRun) acp.ContentBlock {
+func shellReport(run *shellRun) string {
 	parts := []string{
 		"This shell command was run in your directory, by a person or by another agent. Nothing is asked of you: this is the command and what it printed.",
 		"!" + run.Command,
@@ -167,7 +167,7 @@ func shellReport(run *shellRun) acp.ContentBlock {
 	case code != nil && *code != 0:
 		parts = append(parts, fmt.Sprintf("The command ended with exit status %d.", *code))
 	}
-	return acp.TextBlock(strings.Join(parts, "\n\n"))
+	return strings.Join(parts, "\n\n")
 }
 
 func refusedPrompt(request savedRequest) []acp.ContentBlock {
