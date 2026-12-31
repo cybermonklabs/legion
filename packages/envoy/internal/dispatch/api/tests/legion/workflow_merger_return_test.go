@@ -351,6 +351,18 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 	}
 }
 
+// TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure publishes a failed required check while a
+// generated merger's launch is live, so the merger holds the work it merges (R7a). The daemon then
+// closes the merger's task and opens it with the exact end proof of its launch. The open retires
+// the launch, so the held failure starts its one fix, as at the launch's own retirement.
+func TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure(t *testing.T) {
+	m := newBoundMergerFixture(t)
+	m.publish("no", "fail", "failure")
+	m.requireHeldFailure(t)
+	m.closeAndOpenTask(t)
+	m.requireOneFixStarted(t)
+}
+
 func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) {
 	const currentBase = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const staleBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

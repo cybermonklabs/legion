@@ -512,16 +512,19 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 // fails at that head. While the merger's launch is live, the failure starts no separate fix of the
 // implementer's work, as for a generated merger (mergerHolds): the merger reads the failure, and
 // two workers must not write to one branch. When the daemon ends the merger's launch, the held
-// failure starts that fix (ReleaseMergerCI). When the merger instead returns the work with its own
-// failing report, as its role prompt says, Dispatch returns the implementer's task once from that
-// report, as for a generated merger (startMergerReturn). A failing report that names the pull
-// request is not a return: Dispatch refuses it with the generated merger's 400, and the work stays
-// held. The control is a merger whose launch the daemon ended before the check failed: it holds
-// nothing, and the failure starts the fix at once.
+// failure starts that fix (ReleaseMergerCI). The same holds when the daemon closes the merger's
+// task and opens it with the exact end proof of its launch: the open retires the launch. When the
+// merger instead returns the work with its own failing report, as its role prompt says, Dispatch
+// returns the implementer's task once from that report, as for a generated merger
+// (startMergerReturn). A failing report that names the pull request is not a return: Dispatch
+// refuses it with the generated merger's 400, and the work stays held. The control is a merger
+// whose launch the daemon ended before the check failed: it holds nothing, and the failure starts
+// the fix at once.
 func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, end string }{
 		{name: "the merger's launch is live", end: "retire"},
+		{name: "the merger's task is closed and opened", end: "release"},
 		{name: "the live merger returns the work", end: "return"},
 		{name: "the live merger's failing report names its pull request", end: "named"},
 		{name: "the merger's launch ended before the failure", end: "before"},
@@ -554,8 +557,11 @@ func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 				m.requireHeldFailure(t)
 				return
 			}
-			if tc.end == "retire" {
+			switch tc.end {
+			case "retire":
 				end()
+			case "release":
+				m.closeAndOpenTask(t)
 			}
 			m.requireOneFixStarted(t)
 		})
