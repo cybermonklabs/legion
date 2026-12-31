@@ -278,6 +278,15 @@ The absolute `exp` and `not_held_until` fields remain readable.
 They set no local admission timer, but still bound a NATS user's protocol expiry.
 The NATS auth service also ends each user it admits at most 900 seconds after the hub asked for its admission, by the hub's clock, whatever those fields say ([What it depends on](#what-it-depends-on)).
 
+An active answer for a token that names a session also includes `session_use`, which says what use of the session the token was issued for.
+It has seven members: the `session`, the account `principal`, and the `person`, `service`, `held_for`, `project_scope` and `projects` that the token stores.
+A `null` means that the token stores no such fact, and an empty text or list means that it stores an empty one.
+It is no row of the broker's [session-use record](#session-use-record-and-recovery): it has no number, and it says neither that the broker recorded the use nor that Dispatch confirmed it.
+It gives no authority. The answer's other members alone say whom the token acts for and what it may do.
+The member is optional: a token that names no session has none, and neither does an answer from a broker built before the member.
+The shared verifier of Dispatch and the listener treats a missing `session_use`, or one that does not match the rest of the answer, as an unknown use, and does not refuse the token for it.
+Where the answer holds `issued_projects`, the verifier compares the use's `projects` with that list, because the answer's own `projects` can have lost one of them since.
+
 For many tokens, the same callers can use `POST /v1/oauth/introspect/batch` with `{"tokens":[...]}`.
 The route streams at most 50,000 strings under a 32 MiB body bound.
 This fits 50,000 current 87-character opaque tokens even when every character uses a six-byte JSON escape.
@@ -3965,7 +3974,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a grant's approval chain does not verify; it releases nothing grant=… record_id=… enrollment=… at=<values, airlock or reuse> reason=…` | At WARN, each time a release finds that a grant's whole approval chain no longer verifies. `at` says where: `values`, the session's own release, answered `403 GRANT_CHAIN_INVALID`; `airlock`, the airlock proxy's read of the values it swaps in, which the proxy answers the same; or `reuse`, the broker's check of a live grant it would hand back to a new request for the same names, which passes that grant over for the next newest and, with none left, asks afresh. `grant` is the grant, `record_id` the record its chain rests on, `enrollment` the enrollment that holds it, and `reason` the refusal's text, which names the link that failed. Most often that is `aud does not match`: the grant's record was signed for another `BROKER_PUBLIC_URL`, by a broker at another address that shares this database or by this broker before its public URL changed, and the grant's session, which asks here now, still holds it. A database failure during the check writes no such line, and the line holds no secret value, no token and no request object. |
 | `group members read group=<address> members=<n> result=<result>` | At INFO with `result=ok`, and at WARN otherwise: one line for each read of a group a served secret names, when a five-minute read of the namespace first names the group and once an hour after that ([A group's secret](/legion/broker/concepts/#a-groups-secret)). `members` is how many members the broker holds for the group after the read, since a failed read keeps the last good read's members. `result` names what refused a read: `no directory account` (`BROKER_DIRECTORY_ACCOUNT` is unset), `the token mint for <account> answered <code> …` with IAM's status and reason (`IAM_PERMISSION_DENIED` where the broker's identity holds no Token Creator on the reader account), or `the Directory answered <code> …` with Google's status and reason (where the reader account holds no Groups Reader role, among other causes). A group whose last `result=ok` line is more than 2 hours old admits nobody. |
 | `group approval lapsed grant=… record_id=… secret=<NAME>,… decider=<login> group=<address> reason="decider is not a member now" at=<values, airlock or reuse>` | At WARN, each time a release or a reuse refuses a grant that a member of a group approver decided, because the group does not admit that member now. Where the group is stale or was never read, it is a lapsed grant: the session is answered `GRANT_NOT_LIVE`, and no other line is written. Where the group was read in the last 2 hours and does not list the member, the approval chain is broken: `broker: a grant's approval chain does not verify` is written beside this line, and the session is answered `403 GRANT_CHAIN_INVALID`. `at` says where, as on that line. |
-| `broker: released a grant grant=… request=… enrollment=… names=[<NAME> …] reason=<reason> call_reason=<reason> command=[<argument> …]` | At INFO, once for each release of a grant, after its `grant.used` audit row is written: what each grant was spent on, and why. `reason` is the reason the grant's request gave. A session's release adds `call_reason`, the `--reason` its own call gave, where that differs from the grant's: a session that asks again for secrets it holds a live grant of gets that grant back, and its new reason is in no request. The broker drops the characters a request's reason may not hold and cuts it to 400 characters. A session's release also adds `command`, the argument vector the `agent-secrets NAME -- <command>` form said the release starts: its first 32 arguments, each cut to 256 bytes. What the cut of a GitHub profile's permissions left out is not in this line: each entry has a line of its own (`broker: a profile's permission was left out …`, above). In the cut command the broker replaces with `[redacted]` each secret it can name: each value of eight bytes or more that the release handed out, each string of eight bytes or more inside a stored JSON value, each token inside a document a minter made, each placeholder of a name the airlock holds back, and every GitHub token, AWS access key id, Google OAuth access token, Slack token of any `xox` prefix and PEM private key, wherever it came from; an argument the cut ended loses any end that starts one of them. **A secret of no such kind — a value from another store, a password typed in, a value shorter than eight bytes — is logged as the session typed it, so pass secrets in the command's environment, as the exec form does, and never on its command line.** `call_reason` and `command` are the session's own word, which the broker records and does not check, and a client from before the fields names neither, which logs an empty `command`. The airlock proxy's release of a grant writes `airlock=true` in their place, since it starts no command. The `grant.used` row's `detail` holds the same fields, and `GET /v1/grant-log` answers that detail to every account with the power to read the grant log. While a client of this version meets a broker from before these fields, that broker refuses each release once with `400 INVALID_NARROWING` naming the unknown field, and the client sends it again without them: the older broker writes a `broker: answer refused … code=INVALID_NARROWING` line and counts `broker_answers_total{outcome="refused",code="INVALID_NARROWING"}` for each, which is expected until the broker is rolled. |
+| `broker: released a grant grant=… request=… enrollment=… names=[<NAME> …] reason=<reason> call_reason=<reason> command=[<argument> …]` | At INFO, once for each release of a grant, after its `grant.used` audit row is written: what each grant was spent on, and why. `reason` is the reason the grant's request gave. A session's release adds `call_reason`, the `--reason` its own call gave, where that differs from the grant's: a session that asks again for secrets it holds a live grant of gets that grant back, and its new reason is in no request. The broker drops the characters a request's reason may not hold and cuts it to 400 characters. A session's release also adds `command`, the argument vector the `agent-secrets NAME -- <command>` form said the release starts: its first 32 arguments, each cut to 256 bytes. What the cut of a GitHub profile's permissions left out is not in this line: each entry has a line of its own (`broker: a profile's permission was left out …`, above). In the cut command the broker replaces with `[redacted]` each secret it can name: each value of eight bytes or more that the release handed out, each string of eight bytes or more inside a stored JSON value, each token inside a document a minter made, each placeholder of a name the airlock holds back, and every GitHub token, AWS access key id, Google OAuth access token, Slack token of any `xox` prefix, Tailscale or Anthropic key or token, PEM private key and signed JWT that starts with `eyJ`, wherever it came from; an argument the cut ended loses any end that starts one of them, and with it other base64 text that starts with `eyJ` and runs to the cut. **A secret of no such kind — a value from another store, a password typed in, a value shorter than eight bytes — is logged as the session typed it, so pass secrets in the command's environment, as the exec form does, and never on its command line.** `call_reason` and `command` are the session's own word, which the broker records and does not check, and a client from before the fields names neither, which logs an empty `command`. The airlock proxy's release of a grant writes `airlock=true` in their place, since it starts no command. The `grant.used` row's `detail` holds the same fields, and `GET /v1/grant-log` answers that detail to every account with the power to read the grant log. While a client of this version meets a broker from before these fields, that broker refuses each release once with `400 INVALID_NARROWING` naming the unknown field, and the client sends it again without them: the older broker writes a `broker: answer refused … code=INVALID_NARROWING` line and counts `broker_answers_total{outcome="refused",code="INVALID_NARROWING"}` for each, which is expected until the broker is rolled. |
 | `broker: an enrollment took a session name from the account paired with its own session=<session> from=<principal> to=<principal> enrollment=<id>` | At WARN, once the enrollment has committed: a pod of an account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the name's holder enrolled under that name while the holder's claim on it had not run out (90 days past its last lease or token), and took the name. `from` is the holder and `to` the enrolling pod's account, each a principal, `account:` and the service account. Where a login of the same account enrolled both pods, the enrollment also took what the holder's enrollments of that name held: their grants, pending requests and withheld names ([Concepts](/legion/broker/concepts/#requests-and-grants)). The line alone does not say that anything moved: where another daemon's login enrolled the new pod, the line is written and nothing moves, and the old enrollment keeps what it holds, dormant, until `BROKER_SESSION_CARRY_SECONDS` runs out or a pod its own daemon's login enrols takes it. It is expected while a deployment moves its pods to another account; outside such a move it is a pod of one account of a pair taking a session of the other's. |
 | `broker: the token exchange took a session name from the account paired with its own session=<session> from=<principal> to=<principal>` | At WARN, once the exchange has committed: the same take, made by a pod's token exchange rather than its enrollment. The pod's next enrollment under the name takes what the holder's enrollments of it hold that a login of the same account enrolled, and nothing where another daemon's login enrols it. |
 | `broker: the token exchange took a session name for a pane from another machine of the pane's person session=<session> from=<principal> to=<principal>` | At INFO, once the exchange has committed: a pane's trade (`urn:envoy:params:oauth:token-type:pane-session`) took the name from `from`, another machine that last claimed the name through a pane's trade, since the name belongs to the person the pane's machine `to` acts for (the person the name's registration records, whatever `from`'s entry names now) and any machine of a pane session name's person registers it (`BROKER_PANE_REGISTRARS` under [What to run](#what-to-run)). Only the name claim changes. The panes of two machines of one person that trade under one name in turn write this line at each turn. A name `from` holds through any other trade, its pods' among them, is never taken this way. |
@@ -4847,6 +4856,9 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
+| `broker_session_use_messages_without_answer_total` | counter | | Each message about session uses to which Dispatch gave no valid answer: no answer, a status other than `200`, or an answer that does not match the message. [The log lines](#log-lines-of-the-session-use-record) say when that began and ended. |
+| `broker_session_use_sealed_new_total` | counter | `added`, `status` | New uses of sealed sessions ([When a session waits for Dispatch](#when-a-session-waits-for-dispatch)). `added` is what the use adds: a `person`, a `service` with no person, or a `project`; a use that adds two counts twice. `status` is `refused`, or `would_refuse` while the row rules are off, for a use that Dispatch had not confirmed after two seconds. |
+| `broker_session_use_confirmation_seconds` | histogram | | The time from a new use until Dispatch confirms it, for a use that the broker issued without Dispatch's yes or refused. It goes on across a restart of the broker. |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits; one dropped while the auth service leaves a queue is not counted), or `too_large` (over 32 KiB as it arrived). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
@@ -4969,7 +4981,13 @@ boots and still serves; its listener redials for as long as it runs. Every conne
 opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
 that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
 `track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
-the broker at the database's default isolation.
+the broker at the database's default isolation. The two pools above also send `enable_seqscan = 'off'`.
+PgBouncer refuses that one with `unsupported startup parameter: enable_seqscan`, and then no session
+gets in at the hub, and with `BROKER_NATS_HOLD_READ=true` nobody but the operator. The log has the error
+in the warning
+`the NATS login's database: connections without the statements of a login`.
+With the name in `ignore_startup_parameters` sessions get in, but a sign-in can read whole tables by a
+plan from the time when they were nearly empty.
 
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it
@@ -5568,3 +5586,145 @@ No row any of them answers holds a secret value.
 
 [Run the broker locally](/legion/broker/guides/run-locally/) starts a whole stack (Postgres, the
 broker on the memory store, and its clients) with one script.
+
+## Session-use record and recovery
+
+The broker keeps a numbered record of what the credentials of each agent session were issued for: the session, the account, the person or the service, and the projects.
+It never changes or deletes a row.
+Dispatch needs these rows to decide who may read what a session wrote.
+
+With `BROKER_PROJECT_ACCESS_URL` set, each broker process sends Dispatch the rows that Dispatch has not confirmed, at most 500 in a message.
+It does so every five seconds and after each new use, with `POST /api/v2/access/session-uses` and the token in `BROKER_PROJECT_ACCESS_TOKEN_FILE`.
+Dispatch must list the broker's account in `DISPATCH_ACCESS_ACCOUNTS`.
+The messages also name the projects that the broker's settings give now to each account that held a session before the record began.
+Without the URL, the broker keeps the record and sends nothing.
+
+### Updating to the first release with the record
+
+1. Back up the broker's database, and wait until the backup has ended.
+   `pg_dump` holds a lock on each table that it reads.
+   Beside a running backup the migration stops after five seconds with `canceling statement due to lock timeout`, and the broker does not start.
+2. Update the broker.
+   Its migration `0078_numbered_oauth_uses` copies the stored tokens, grants and token facts into the record.
+   Until it ends, a request that issues or ends a token or a grant waits, also at a broker of the release before.
+   Such a request can time out.
+   A check of a token needs none of the migration's locks, but it shares the broker's connections with the requests that wait, so it can wait too.
+   [How long the migration takes](#how-long-the-migration-takes) says what to set before a large one.
+3. Update Dispatch to a release that serves `POST /api/v2/access/session-uses`.
+   Until then, a broker with `BROKER_PROJECT_ACCESS_URL` set logs `broker: Dispatch gave no valid answer to the session uses` once in each process, and `broker_session_use_messages_without_answer_total` rises.
+   The broker issues credentials as before.
+4. Before you turn on Dispatch's row rules, watch the metrics for one working day that includes a Dispatch deployment.
+   `broker_session_use_sealed_new_total` with `status="would_refuse"` counts the uses that the broker would have refused.
+
+### How long the migration takes
+
+The migration reads the stored tokens, the narrowed tokens, the grants, the facts that the broker kept of ended tokens, and the sessions from before it kept any.
+It writes at most two rows for each different use among them, and that takes most of the time.
+On test machines it took at most about one second for 2,000 such rows, 11 seconds for 20,000 and 100 seconds for 200,000: half of them were tokens, each with a session of its own, and half were kept facts.
+This counts the rows of a database:
+
+```sql
+select
+  (select count(*) from oauth_access_tokens) as tokens,
+  (select count(*) from oauth_narrowed_access_tokens) as narrowed_tokens,
+  (select count(*) from result_grants) + (select count(*) from approve_grants) as grants,
+  (select count(*) from oauth_token_facts) as kept_facts,
+  (select count(distinct session) from sessions_before_token_facts) as older_sessions;
+```
+
+The broker opens no port while it migrates.
+A health check that gives up earlier ends the broker in the middle of the migration.
+If the migration can take longer than your health check allows, raise the check's start period before the update.
+
+The AWS component of this repository ends a task that does not answer within about 90 seconds, and it has no input for that time.
+If the migration can take longer there, run it before you update the component:
+
+1. Register a copy of the component's task definition for the broker with the new image.
+   Leave the `healthCheck` of the broker's container out of the copy, and leave out the Tailscale container if there is one.
+2. Start one task of the copy by itself, not as a service, in the cluster, the subnets and the security group of the broker's service.
+   The broker of the earlier release goes on running beside it, and requests that issue or end a token or a grant wait, as step 2 of [Updating to the first release with the record](#updating-to-the-first-release-with-the-record) says.
+3. When the task logs `broker listening`, the migration is done.
+   Stop the task and update the component.
+
+A migration that fails or is ended changes nothing: the database stays as it was.
+One that has a statement of more than five minutes fails too.
+The broker then logs `broker: fatal` and exits.
+A supervisor that starts it again starts the migration again, which takes its locks again.
+Where the earlier broker still runs beside the new one, it goes on serving.
+The AWS component stops the earlier task before it starts the new one, so there nothing serves until you start the earlier image again.
+
+### Going back to an earlier release
+
+Start the earlier image, and restore nothing.
+A backup from before the update would bring back tokens that were revoked since, and lose the new ones.
+The earlier broker works on the migrated database, and the database goes on writing the record.
+
+Do this only while Dispatch's row rules are off for the broker:
+
+```sql
+select effective_on is not true as may_go_back from oauth_token_facts_delivery;
+```
+
+An earlier broker does not ask Dispatch before it issues, so with the rules on it would let a session read a project before Dispatch knows of it.
+`false` means that Dispatch enforces the rules, or that a project is private or being prepared, or that a person is limited.
+Then keep this release.
+Do not switch a protection off in Dispatch to make a rollback possible.
+If the rules were turned off for another reason, wait until the query answers `true`: the broker stores Dispatch's next answer, which takes a few seconds.
+
+An earlier broker stores no answer of Dispatch.
+While it runs, the query therefore keeps the last answer that this release stored, even if someone turns the rules on.
+Leave the row rules off in Dispatch until this release runs again.
+
+### When a session waits for Dispatch
+
+Dispatch's row rules decide, for each stored entry, who may read it.
+Each answer of Dispatch says whether they are on, and the broker stores the last answer.
+
+While they are off, or Dispatch has never said, the broker issues each credential at once and tells Dispatch beside it.
+An outage of Dispatch then delays no credential.
+
+While they are on, a new use of a sealed session waits for Dispatch.
+A session is sealed once Dispatch has confirmed a use of it, or has told the broker of one, and it stays sealed for good.
+A use of its own that Dispatch could not settle seals the session too, but confirms nothing for it.
+A use is new when it adds a person, a service with no person, or a project that Dispatch has not confirmed for the session.
+The broker waits at most two seconds, then answers `503 temporarily_unavailable` with "Dispatch has not confirmed this session's new use; try again."
+A new use of a session that is not sealed waits at most two seconds too, and then gets its credential.
+A renewal that adds nothing waits for nothing.
+After a start, a process treats every session as sealed until it and Dispatch have sent each other all their rows and each session in them is sealed.
+
+A Dispatch that refuses the broker's own account counts as one that does not answer.
+
+The record has one lock, which each credential of a session takes for a moment.
+If a process that holds it stops, the database ends that process's transaction after five seconds, and the next credential goes on.
+A request waits at most seven seconds each time that it takes the lock, and a request for a token never longer than its own eight seconds.
+It then gets `503 temporarily_unavailable` with "The broker's record of session uses did not answer in time; try again."
+In that case look at the broker's database, not at Dispatch.
+
+A broker whose database says that the row rules are on does not start without `BROKER_PROJECT_ACCESS_URL`.
+It names the setting in its error.
+
+### Log lines of the session-use record
+
+Each process logs a failure once at WARN when it starts, with `error`, and once at INFO when it ends, with the number of `failures` and the `seconds` that it lasted.
+
+| When it starts | When it ends | What to check |
+| --- | --- | --- |
+| `broker: Dispatch gave no valid answer to the session uses` | `broker: Dispatch gives valid answers to the session uses again` | That Dispatch runs, serves the route and lists the broker's account. `error` holds the HTTP status, if there was one. |
+| `broker: sending the session uses to Dispatch makes no progress` | `broker: sending the session uses to Dispatch makes progress again` | Dispatch answers, but its answers confirm no further row. Read Dispatch's log. |
+| `broker: reading the session uses to send failed` | `broker: reading the session uses to send succeeds again` | The broker's database. |
+| `broker: reading the accounts of older sessions failed` | `broker: reading the accounts of older sessions succeeds again` | The broker's database. |
+| `broker: storing Dispatch's answer to the session uses failed` | `broker: storing Dispatch's answer to the session uses succeeds again` | The broker's database, or an answer that contradicts a stored row, which `error` then says. |
+| `broker: counting the new uses of sealed sessions failed` | `broker: counting the new uses of sealed sessions succeeds again` | The broker's database. `broker_session_use_sealed_new_total` and `broker_session_use_confirmation_seconds` stand still meanwhile. |
+| `broker: writing down a new use for the counts failed` | `broker: writing down a new use for the counts succeeds again` | The broker's database. The same two metrics miss the uses of that time. No credential is refused for it. |
+
+### Restoring a database
+
+1. Stop every broker process before you restore the broker's database or Dispatch's.
+2. Restore the database.
+3. Start the broker.
+   The broker and Dispatch then send each other the rows that the other side lacks, also where the broker has issued credentials before the first message.
+   A use that neither database holds stays lost.
+
+While the row rules are off, a restored broker issues credentials at once.
+Do not turn the row rules on after a restore.
+This release has no command that closes the sessions whose uses the restore lost, so Dispatch could show such a session to a person who may not read it.

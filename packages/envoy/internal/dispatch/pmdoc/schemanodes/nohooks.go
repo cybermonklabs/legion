@@ -2,4 +2,4 @@
 
 package schemanodes
 
-func attributeNodesRead() {}
+func afterAttributeNodesReadForTest() {}
