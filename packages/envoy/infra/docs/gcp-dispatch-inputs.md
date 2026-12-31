@@ -524,7 +524,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (144), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed, search and meaning-vector index builds, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (145), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed, search and meaning-vector index builds, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (53), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 8 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 2.
@@ -736,7 +736,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 1008 in this build, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
+This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 1015 in this build, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch connections in this step-off baseline are the migration runner's lock watch (1), each migration run's shared-key session (3, one for each new or surge pod), the backend of each concurrent index build that runs on after its worker process stopped (3: search, meaning-vector and owed), `versions` (1) and the operator's read login (2), which are 10 together.
 With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
 Each shared-key session has a 60-second idle timeout renewed every 20 seconds and ends when the run finishes.
@@ -764,7 +764,7 @@ connectionBudget:
   maxConnections: 900
   otherDatabases: 165
   roles:
-    server: 720 # 5 × dispatchConnectionsPerPod
+    server: 725 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: migration-run-key, count: 3, connections: 1 }

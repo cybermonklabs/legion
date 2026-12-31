@@ -952,7 +952,8 @@ const bootRaces = 20
 // one's pool, because two booting processes are what this is about.
 //
 // Both boots' stores wait for the key on one fake clock (Store.locking), and the test moves it past
-// each pause a boot arms between two tries for the key while no session holds the key
+// each pause a boot arms between two tries for the key while no session holds the key, and past
+// the pause of awaitOwnerLockGateDrain, which a boot arms with the key held
 // (receiveEveryRunnerMovingPastTheKeyPauses), so no boot waits a pause out on the wall clock.
 func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	t.Parallel()
