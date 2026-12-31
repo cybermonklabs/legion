@@ -91,6 +91,7 @@ type accountScan struct {
 	openInterior func()
 	interior     *interiorScan
 	due          []owed
+	questions    questionQueue
 	statusesWait bool
 	moved        bool
 	failed       []lanerepair.Object
@@ -152,8 +153,9 @@ func (sc *accountScan) ended(j *readJob) {
 
 type readOffers struct {
 	readMoment
-	lost           [2][2]*readJob
-	due, silentDue [2]int
+	lost  [2][2]*readJob
+	due   [2]int
+	asked *askedCommit
 }
 
 func (s *RepairStep) offersOf(ctx context.Context, sc *accountScan) readOffers {
@@ -200,19 +202,18 @@ func (s *RepairStep) offerLost(ctx context.Context, sc *accountScan, o *readOffe
 func (o *readOffers) offerNeeds(sc *accountScan) {
 	for limit := range o.room {
 		of := repairLimit(limit)
-		room, roomForSilent := o.needRoom(of, false), o.needRoom(of, true)
+		room := o.needRoom(of, false)
 		for i, n := range sc.due {
 			if limitOf(n.object.Kind) != of.resource() || sc.reads.repos[n.object.Repo] == repoUnreadable {
 				continue
 			}
-			if n.need == silentRun {
-				if o.silent[limit] == 0 && n.requests <= roomForSilent {
-					o.silentDue[limit], o.silent[limit] = i, n.requests
-				}
-			} else if o.takes[forNeed][limit] == 0 && n.requests <= room {
+			if o.takes[forNeed][limit] == 0 && n.requests <= room {
 				o.due[limit], o.takes[forNeed][limit] = i, n.requests
 			}
 		}
+	}
+	if lead, ok := sc.questions.lead(sc.reads); ok {
+		o.asked, o.question = lead, 1
 	}
 }
 
@@ -238,16 +239,15 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 		if !ok {
 			break
 		}
-		r.needs, r.silent, r.lostOwed = next.turn == forNeed, next.silent, offers.lostOwed()
+		r.needs, r.question, r.lostOwed = next.turn == forNeed, next.question, offers.lostOwed()
 		var job *readJob
 		var object lanerepair.Object
-		need := offers.due[next.limit]
-		if next.silent {
-			need = offers.silentDue[next.limit]
-		}
-		if r.needs {
+		switch need := offers.due[next.limit]; {
+		case r.question:
+			object = offers.asked.object()
+		case r.needs:
 			object = sc.due[need].object
-		} else {
+		default:
 			job = offers.lost[next.turn][next.limit]
 			object = job.debt.object
 		}
@@ -257,8 +257,10 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 		}
 		before := r.drawnOn(next.limit)
 		switch {
+		case r.question:
+			s.askGroup(ctx, p, sc)
 		case r.needs:
-			if s.readDue(sc, need) {
+			if s.readDue(sc, offers.due[next.limit]) {
 				read++
 			}
 		case next.limit == onGraphQL:
@@ -283,7 +285,7 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 
 func (s *RepairStep) endInterior(ctx context.Context, p *repairPass, sc *accountScan) {
 	r := sc.reads
-	r.needs, r.silent = false, false
+	r.needs, r.question = false, false
 	for j := s.nextInside(ctx, sc); j != nil; j = s.nextInside(ctx, sc) {
 		if !r.ready(j.debt.object) {
 			if _, deferred := s.readable(ctx, p, r, j.debt.object); !deferred {

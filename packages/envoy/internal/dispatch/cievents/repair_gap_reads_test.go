@@ -18,7 +18,7 @@ import (
 func (rig *needsRig) restart() {
 	before := rig.step
 	rig.step = NewRepairStep(rig.pool, before.Publisher, before.Waits, slog.New(slog.NewJSONHandler(rig.logs, nil)), metrics.New())
-	rig.step.Now, rig.step.ReadPace = before.Now, before.ReadPace
+	rig.step.Now, rig.step.ReadPace, rig.step.ListenerRequests = before.Now, before.ReadPace, before.ListenerRequests
 }
 
 func (rig *needsRig) deliver(sha, context string, created, at time.Time) {

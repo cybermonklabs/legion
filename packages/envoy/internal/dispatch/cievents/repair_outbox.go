@@ -57,7 +57,8 @@ func (s *RepairStep) storeAndPublish(ctx context.Context, r *installationReads, 
 	if s.stopBeforePublish != nil && s.stopBeforePublish() {
 		return nil
 	}
-	return s.publishStored(ctx, &r.pass.lostStop, answers)
+	_, err := s.publishStored(ctx, &r.pass.lostStop, answers, func() bool { return true })
+	return err
 }
 
 func (s *RepairStep) storeAnswers(ctx context.Context, epoch, through int64, answers []storedAnswer, unanswered []lanerepair.Object) error {
@@ -95,22 +96,27 @@ func (s *RepairStep) storeAnswers(ctx context.Context, epoch, through int64, ans
 	return err
 }
 
-func (s *RepairStep) publishStored(ctx context.Context, stop *streamStop, answers []storedAnswer) error {
+func (s *RepairStep) publishStored(ctx context.Context, stop *streamStop, answers []storedAnswer, mayGoOn func() bool) (sent int, err error) {
 	if len(answers) == 0 {
-		return nil
+		return 0, nil
 	}
 	if s.publishRefused != nil {
 		if err := s.publishRefused(); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	var published []string
-	var err error
 	for i, answer := range answers {
+		if !mayGoOn() {
+			break
+		}
 		if i%outboxAnswersPerCheck == 0 {
 			if err = s.streamRoom(ctx, stop); err != nil {
 				break
 			}
+		}
+		if s.beforeEachAnswer != nil {
+			s.beforeEachAnswer()
 		}
 		if _, _, err = s.Publisher.PublishInputs(ctx, answer.subject, []contracts.RepairInput{answer.input}); err != nil {
 			break
@@ -118,12 +124,12 @@ func (s *RepairStep) publishStored(ctx context.Context, stop *streamStop, answer
 		published = append(published, answer.id)
 	}
 	if len(published) == 0 || s.stopAfterStore != nil && s.stopAfterStore() {
-		return err
+		return len(published), err
 	}
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
 	defer cancel()
 	_, deleteErr := s.Pool.Exec(write, `delete from ci_repair_outbox where message_id = any($1)`, published)
-	return errors.Join(err, deleteErr)
+	return len(published), errors.Join(err, deleteErr)
 }
 
 func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop, until time.Time) error {
@@ -132,6 +138,7 @@ func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop, until 
 		answer      []byte
 		at          time.Time
 	}
+	mayGoOn := func() bool { return time.Now().Before(until) }
 	for last := (stored{}); ; {
 		rows, err := collect(ctx, s.Pool, `select message_id, subject, answer, stored_at from ci_repair_outbox
 			where (stored_at, message_id) > ($2, $3) order by stored_at, message_id limit $1`,
@@ -150,16 +157,17 @@ func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop, until 
 				}
 				answers = append(answers, answer)
 			}
-			if err := s.publishStored(ctx, stop, answers); errors.Is(err, errStreamFull) {
+			sent, err := s.publishStored(ctx, stop, answers, mayGoOn)
+			for _, answer := range answers[:sent] {
+				s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", answer.id,
+					"kind", answer.input.Kind, "repo", answer.input.Repo, "object_id", answer.input.ObjectID)
+			}
+			if errors.Is(err, errStreamFull) {
 				return ctx.Err()
 			} else if err != nil {
 				return fmt.Errorf("publish %d stored answers from %s on: %w", len(answers), answers[0].id, err)
 			}
-			for _, answer := range answers {
-				s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", answer.id,
-					"kind", answer.input.Kind, "repo", answer.input.Repo, "object_id", answer.input.ObjectID)
-			}
-			if !time.Now().Before(until) {
+			if !mayGoOn() {
 				return nil
 			}
 		}

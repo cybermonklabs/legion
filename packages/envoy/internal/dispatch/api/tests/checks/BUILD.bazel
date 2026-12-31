@@ -52,6 +52,7 @@ go_test(
         "gate_task_evidence_recheck_test.go",
         "gate_task_missing_evidence_test.go",
         "issue_ask_repair_passes_test.go",
+        "late_completion_answers_test.go",
         "main_test.go",
         "result_role_test.go",
         "results_after_merge_test.go",

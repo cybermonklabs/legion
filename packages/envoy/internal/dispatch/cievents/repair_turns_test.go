@@ -46,7 +46,7 @@ func (c turnsControl) went(turns *limitTurns, read chosenRead, requests int) {
 	}
 }
 
-const silentRunOwed = int(forNeed) + 1
+const questionOwed = int(forNeed) + 1
 
 type drawnReads struct {
 	random  *rand.Rand
@@ -59,6 +59,9 @@ func drawReads(random *rand.Rand, longest int) *drawnReads {
 	d := &drawnReads{random: random, longest: longest}
 	for kind := range d.owes {
 		for limit := range d.owes[kind] {
+			if kind == questionOwed && repairLimit(limit) == onREST {
+				continue
+			}
 			d.owes[kind][limit] = []float64{0, 0.5, 0.95, 1, 1}[random.IntN(5)]
 			d.draw(kind, limit)
 		}
@@ -121,18 +124,17 @@ func passesOfDrawnReads(random *rand.Rand, control turnsControl) (faults map[str
 			needFits := func(kind, limit int) bool {
 				requests := reads.next[kind][limit]
 				return fits(kind, limit) && (!lost || took.needs+requests <= 40) && (repairLimit(limit) == onREST || took.queries+requests <= 10) &&
-					(kind != silentRunOwed || took.silentNeeds+requests <= 10)
+					(kind != questionOwed || took.questions+requests <= 8)
 			}
-			others := [2]bool{needFits(int(forNeed), 0), needFits(int(forNeed), 1)}
 			for limit := range room {
-				sendable[forNeed][limit] = others[limit] || others == [2]bool{} && needFits(silentRunOwed, limit)
+				sendable[forNeed][limit] = needFits(int(forNeed), limit) || needFits(questionOwed, limit)
 			}
 			for kind := range idle {
 				for limit := range room {
 					idle[kind][limit] = idle[kind][limit] || reads.next[kind][limit] == 0
 				}
 			}
-			next, ok := nextRead(readMoment{turns: turns, takes: [3][2]int(reads.next[:3]), silent: reads.next[silentRunOwed], room: room,
+			next, ok := nextRead(readMoment{turns: turns, takes: [3][2]int(reads.next[:3]), question: reads.next[questionOwed][onGraphQL], room: room,
 				needs: took, openOfSix: openTurnsOfSix})
 			if !ok {
 				if sendable != [3][2]bool{} {
@@ -141,13 +143,13 @@ func passesOfDrawnReads(random *rand.Rand, control turnsControl) (faults map[str
 				break
 			}
 			kind, limit := next.turn, int(next.limit)
-			if !sendable[kind][limit] || next.silent && others != [2]bool{} {
+			if !sendable[kind][limit] || next.question && needFits(int(forNeed), limit) {
 				fault("refused", "pass %d gives kind %d a turn on limit %d that it cannot use", pass, kind, limit)
 				break
 			}
 			from := int(kind)
-			if next.silent {
-				from = silentRunOwed
+			if next.question {
+				from = questionOwed
 			}
 			requests := reads.next[from][limit]
 			var rest, graphQL bool
@@ -175,8 +177,8 @@ func passesOfDrawnReads(random *rand.Rand, control turnsControl) (faults map[str
 				if next.limit == onGraphQL {
 					took.queries += requests
 				}
-				if next.silent {
-					took.silentNeeds += requests
+				if next.question {
+					took.questions += requests
 				}
 			}
 			control.went(&turns, next, requests)
@@ -211,11 +213,12 @@ func passesOfDrawnReads(random *rand.Rand, control turnsControl) (faults map[str
 // the requests of one limit that go while a kind has a read that it can send. With reads of one request
 // an open pull request waits for at most 3, the oldest for 4 and a need for 2, and with longer reads none
 // waits for more than 7 times the longest. No pass gives the needs more than 40 requests while a lost
-// object can be read, 10 by GraphQL and 10 for silent runs, and these go only where no other need can. In
-// passes of a hundred no kind that owes all the time goes without a read twice in a row. Two reads in a
-// row draw on one limit only where the other has nothing to send. In one endless pass the needs' share
-// stays within one read of 4 in ten. Controls: the row starts at 0 in each pass; one pair of numbers
-// serves both limits; an unused turn leaves a debt; each pass starts with REST.
+// object can be read, 10 by GraphQL and 8 of these for questions about silent commits, and a question goes
+// only where no other need by GraphQL can. In passes of a hundred no kind that owes all the time goes
+// without a read twice in a row. Two reads in a row draw on one limit only where the other has nothing to
+// send. In one endless pass the needs' share stays within one read of 4 in ten. Controls: the row starts at
+// 0 in each pass; one pair of numbers serves both limits; an unused turn leaves a debt; each pass starts
+// with REST.
 func TestEachKindGetsItsTurn(t *testing.T) {
 	t.Parallel()
 	const runs = 1500

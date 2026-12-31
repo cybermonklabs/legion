@@ -50,8 +50,8 @@ func repairRoom(m repairMoment) int {
 type needMoment struct {
 	sent, passesBegun int
 	needs, queries    int
-	silent            bool
-	silentNeeds       int
+	question          bool
+	questions         int
 	graphQL, lostOwed bool
 	published, most   int
 }
@@ -67,8 +67,8 @@ func needRoom(m needMoment) int {
 	if m.graphQL {
 		room = min(room, NeedGraphQLReadsPerPass-m.queries)
 	}
-	if m.silent {
-		room = min(room, SilentRunReadsPerPass-m.silentNeeds)
+	if m.question {
+		room = min(room, QuestionsPerPass-m.questions)
 	}
 	return max(room, 0)
 }
@@ -211,7 +211,7 @@ type limitTurns struct {
 type readMoment struct {
 	turns     limitTurns
 	takes     [3][2]int
-	silent    [2]int
+	question  int
 	room      [2]int
 	needs     needMoment
 	openOfSix int
@@ -230,35 +230,33 @@ func (m readMoment) lostOwed() bool {
 	return false
 }
 
-func (m readMoment) needRoom(limit repairLimit, silent bool) int {
+func (m readMoment) needRoom(limit repairLimit, question bool) int {
 	needs := m.needs
-	needs.graphQL, needs.silent, needs.lostOwed = limit == onGraphQL, silent, m.lostOwed()
+	needs.graphQL, needs.question, needs.lostOwed = limit == onGraphQL, question, m.lostOwed()
 	return min(m.room[limit], needRoom(needs))
 }
 
-func (m readMoment) needsThatFit() (fit [2]bool, silent bool) {
+func (m readMoment) needsThatFit() (fit [2]bool, question bool) {
 	for limit, requests := range m.takes[forNeed] {
 		fit[limit] = fitsIn(requests, m.needRoom(repairLimit(limit), false))
 	}
-	if fit != [2]bool{} {
-		return fit, false
+	if !fit[onGraphQL] {
+		question = fitsIn(m.question, m.needRoom(onGraphQL, true))
+		fit[onGraphQL] = question
 	}
-	for limit, requests := range m.silent {
-		fit[limit] = fitsIn(requests, m.needRoom(repairLimit(limit), true))
-	}
-	return fit, true
+	return fit, question
 }
 
 type chosenRead struct {
-	turn   repairTurn
-	limit  repairLimit
-	silent bool
-	step   turnStep
+	turn     repairTurn
+	limit    repairLimit
+	question bool
+	step     turnStep
 }
 
 func nextRead(m readMoment) (read chosenRead, ok bool) {
 	var offers [2]turnOffer
-	needs, silent := m.needsThatFit()
+	needs, question := m.needsThatFit()
 	for limit, room := range m.room {
 		offers[limit] = turnOffer{openHead: fitsIn(m.takes[forOpenHead][limit], room), oldest: fitsIn(m.takes[forOldest][limit], room),
 			need: needs[limit]}
@@ -268,7 +266,7 @@ func nextRead(m readMoment) (read chosenRead, ok bool) {
 		read.limit = onREST
 	}
 	read.turn, read.step, ok = m.turns.on[read.limit].choose(offers[read.limit], m.openOfSix)
-	read.silent = silent && read.turn == forNeed
+	read.question = question && read.turn == forNeed && read.limit == onGraphQL
 	return read, ok
 }
 
@@ -294,7 +292,7 @@ type gitHubLimits struct {
 }
 
 func limitOf(kind string) string {
-	if kind == contracts.GithubStatusKind {
+	if kind == contracts.GithubStatusKind || kind == commitSuites {
 		return githubrate.GraphQL
 	}
 	return githubrate.Core
@@ -362,7 +360,7 @@ type installationReads struct {
 	unnamed       passPlaces
 	drawn         [2]int
 	needs         bool
-	silent        bool
+	question      bool
 	lostOwed      bool
 	counts        *passCounts
 	last          time.Time
@@ -446,7 +444,7 @@ func (r *installationReads) taken() needMoment {
 	r.pass.mu.Lock()
 	defer r.pass.mu.Unlock()
 	places := r.placesTaken()
-	taken := needMoment{sent: places.requests, needs: places.needs, queries: places.queries, silentNeeds: places.silent}
+	taken := needMoment{sent: places.requests, needs: places.needs, queries: places.queries, questions: places.questions}
 	if r.counts != nil {
 		taken.published, taken.most = int(r.counts.needBytes.Load()), r.mostNeedBytes
 	}
@@ -627,8 +625,9 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 	}
 	place := passPlaces{requests: 1}
 	if r.needs {
-		need := needMoment{sent: moment.sent, passesBegun: moment.passesBegun, needs: before.needs, queries: before.queries, silent: r.silent,
-			silentNeeds: before.silent, lostOwed: r.lostOwed, graphQL: limit.resource == githubrate.GraphQL}
+		need := needMoment{sent: moment.sent, passesBegun: moment.passesBegun, needs: before.needs, queries: before.queries,
+			question: r.question && limit.resource == githubrate.GraphQL, questions: before.questions, lostOwed: r.lostOwed,
+			graphQL: limit.resource == githubrate.GraphQL}
 		if needRoom(need) == 0 {
 			return nil, res, errPassSpent
 		}
@@ -636,8 +635,8 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 		if need.graphQL {
 			place.queries = 1
 		}
-		if need.silent {
-			place.silent = 1
+		if need.question {
+			place.questions = 1
 		}
 	}
 	if guarded {
@@ -767,6 +766,7 @@ type repairPass struct {
 	counts   map[int64]*passCounts
 	turns    map[int64]*installationTurns
 	due      []owed
+	silent   *silentWork
 
 	lostStop, needsStop streamStop
 
@@ -784,7 +784,7 @@ type passQuota struct {
 
 func newRepairPass(start time.Time, interval time.Duration) *repairPass {
 	return &repairPass{start: start, interval: interval, reads: map[string]*installationReads{}, quotas: map[int64]*passQuota{},
-		counts: map[int64]*passCounts{}, turns: map[int64]*installationTurns{},
+		counts: map[int64]*passCounts{}, turns: map[int64]*installationTurns{}, silent: &silentWork{},
 		lostStop:  streamStop{reads: "lost", percent: CIRepairStreamCeiling},
 		needsStop: streamStop{reads: "owed", percent: CIRepairNeedsStreamCeiling}}
 }

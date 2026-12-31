@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -61,11 +63,22 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
 		}
+		endRequests := func() {}
 		if repair != nil {
+			requests := cistore.NewRequestReader(state.natsClient, logging.NewWithWriter("ci-repair", state.log))
+			repair.ListenerRequests = requests.Requests
+			endRequests = func() {
+				end, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciVerifyWatchEnd)
+				defer cancel()
+				requests.End(end)
+			}
 			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
-		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
+		runner.startJob(jobDeliveryReconcile, func() {
+			defer endRequests()
+			reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile])
+		})
 	}
 	runner.startJob(jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
