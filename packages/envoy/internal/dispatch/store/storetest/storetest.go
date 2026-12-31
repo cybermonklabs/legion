@@ -527,7 +527,26 @@ const readRoleColumnsVersion = "20261224052013"
 // OpenAtSendRequestKeyColumn's template and the two question revision templates (migrateWith).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants, rowSecurityTriggersOff}
+
+const rowSecurityTriggersOff = `do $$
+declare
+  found record;
+  off int := 0;
+begin
+  for found in
+    select t.tgrelid::regclass as of, t.tgname as name from pg_catalog.pg_trigger t
+    where not t.tgisinternal and t.tgparentid = 0
+      and t.tgname in ('zz_row_security_stamp', 'zz_row_security_stamp_unfilled', 'zz_row_security_propagate')
+  loop
+    execute format('alter table %s disable trigger %I', found.of, found.name);
+    off := off + 1;
+  end loop;
+  if off < 100 then
+    raise exception 'only % triggers of the row security were found', off;
+  end if;
+end
+$$`
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
