@@ -957,15 +957,17 @@ func TestEachTryOfAMessageHasItsID(t *testing.T) {
 	want("while it waits", "", 0)
 	steered := r.steer("message-1", "")
 	want("in a turn", "conversation-1", 2, steered)
+	again := r.steer("message-1", "")
+	want("in the same turn again", "conversation-1", 2, steered, again)
 	r.end(first, launcherwire.EndReasonCompleted)
 	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
 	own := r.begin("message-1")
-	want("in its own turn, in a new conversation", "conversation-2", 2, steered, own)
-	if own == steered || r.Message("message-1").Turn != own {
-		t.Errorf("the tries have the IDs %q and %q, want two, and the second one is that of the turn", steered, own)
+	want("in its own turn, in a new conversation", "conversation-2", 2, steered, again, own)
+	if own == steered || again == steered || r.Message("message-1").Turn != own {
+		t.Errorf("the tries have the IDs %q, %q and %q, want three, and the last one is that of the turn", steered, again, own)
 	}
 	r.must(r.Shown(own, "message-1"))
-	want("with its proof", "conversation-2", 2, steered, own)
+	want("with its proof", "conversation-2", 2, steered, again, own)
 	r.end(own, launcherwire.EndReasonCompleted)
 	if got := r.Blocks(first); got != 0 {
 		t.Errorf("a message that is of no client has %d blocks, want none", got)
