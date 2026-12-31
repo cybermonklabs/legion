@@ -46,6 +46,11 @@ type TourStep struct {
 	ReplayMoves       []string
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
+	Unowned           bool
+	File              string
+	Compared          bool
+	Unserved          string
+	Refused           func(body []byte) string
 }
 
 type TourRequest struct {
