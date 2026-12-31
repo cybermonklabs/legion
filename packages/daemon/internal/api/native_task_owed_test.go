@@ -164,7 +164,7 @@ func TestClaimOwedReadsAnImportedLaunchWithoutPendingDelivery(t *testing.T) {
 	}
 	launch := claim.TaskLaunch{Issue: issue, Task: "converted-test", Attempt: "30c9fa7b-d4c0-4d4c-bc14-74650fd39aec", Launch: 4}
 	proof := claim.TaskLaunchProof{TeamRun: team, BindingID: "295aa217-de4a-4dcc-b399-bbfec8774b3b"}
-	if err := store.CompleteTaskWorkflowImport(ctx, h.store.Pool(), issue, importID, []byte(`{}`), []store.ImportedTaskProcess{{
+	if _, err := store.CompleteTaskWorkflowImportCustody(ctx, h.store.Pool(), issue, importID, []byte(`{}`), []store.ImportedTaskProcess{{
 		TaskLaunch: launch, TaskLaunchProof: proof, Claim: string(worker.token), Session: worker.session, Generation: current.Generation,
 	}}); err != nil {
 		t.Fatal(err)

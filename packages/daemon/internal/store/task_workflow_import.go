@@ -729,11 +729,6 @@ type ImportedTaskProcess struct {
 	ReleaseEnd ReleaseEnd
 }
 
-func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
-	_, err := CompleteTaskWorkflowImportCustody(ctx, pool, issue, id, receipt, processes, opened...)
-	return err
-}
-
 // CompleteTaskWorkflowImportCustody completes the staged import, and returns the custody it wrote for each captured
 // process, in the order of processes.
 func CompleteTaskWorkflowImportCustody(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess,
