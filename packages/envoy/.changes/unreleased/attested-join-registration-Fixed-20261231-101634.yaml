@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Dispatch refuses a new tester or reviewer plan without an assigned pull request when
+  several tasks in the same repository are attested and none joins the others.
+time: 2026-12-31T10:16:34Z
+custom:
+    Issue: INFRA-3570

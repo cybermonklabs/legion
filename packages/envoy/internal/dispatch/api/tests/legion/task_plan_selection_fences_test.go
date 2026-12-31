@@ -5,6 +5,7 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -15,6 +16,73 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo, pull = "acme/widgets", 73
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	for i, tc := range []struct {
+		name, role, inputRepo string
+		join, namedPull       bool
+		replay, delegated     bool
+		want                  int
+	}{
+		{name: "independent tester inputs", role: "tester", inputRepo: "ACME/Widgets", want: http.StatusBadRequest},
+		{name: "independent reviewer inputs", role: "reviewer", want: http.StatusBadRequest},
+		{name: "transitive join", role: "tester", join: true, want: http.StatusOK},
+		{name: "independent repositories", role: "reviewer", inputRepo: "acme/other", replay: true, want: http.StatusOK},
+		{name: "assigned pull request", role: "tester", namedPull: true, want: http.StatusOK},
+		{name: "delegated input evidence", role: "reviewer", delegated: true, want: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := map[string]any{"id": "build-b", "role": "implementer"}
+			if tc.inputRepo != "" {
+				b["repository"] = tc.inputRepo
+			}
+			if tc.delegated {
+				b["child_issue"] = apitest.CreateAtCutIssue(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key),
+					"Deliver the second input in a child issue", map[string]any{"parent": rig.Issue.Key})
+			}
+			tasks := []map[string]any{{"id": "build-a", "role": "implementer"}, b}
+			attests := []string{"build-a", "build-b"}
+			if tc.join {
+				tasks = append(tasks,
+					map[string]any{"id": "bridge", "role": "implementer", "needs": []string{"build-b"}},
+					map[string]any{"id": "join", "role": "joiner", "needs": []string{"bridge", "build-a"}},
+				)
+				attests = append(attests, "join")
+			}
+			check := map[string]any{"id": "check", "role": tc.role, "attests": attests}
+			if tc.namedPull {
+				check["repository"], check["pull_request"] = repo, pull
+			}
+			id := uuid.NewString()
+			path := "/plans/" + id
+			body := map[string]any{"source": "default", "generation": i + 1, "tasks": append(tasks, check)}
+			response := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+			apitest.WantStatus(t, "register the attestation plan", response, tc.want)
+			if tc.want == http.StatusBadRequest {
+				code, diagnostic := testserver.RefusalOf(t, response)
+				if code != "PLAN_INPUT" || !strings.Contains(diagnostic, "task check") ||
+					!strings.Contains(diagnostic, "build-a") || !strings.Contains(diagnostic, "build-b") ||
+					!strings.Contains(diagnostic, "Add a join") {
+					t.Fatalf("refusal = %s %q, want PLAN_INPUT naming the tasks and asking for a join", code, diagnostic)
+				}
+				if plan, found, err := workflowstore.PlanOfIssue(t.Context(), rig.Database.Pool, rig.Issue.Key, id); err != nil || found {
+					t.Fatalf("refused plan was stored: found=%t plan=%+v err=%v", found, plan, err)
+				}
+			}
+			if tc.replay {
+				apitest.SeedExec(t, rig.Database, "move the issue to the second repository", `update issues set repo = $2 where key = $1`, rig.Issue.Key, tc.inputRepo)
+				apitest.WantStatus(t, "replay the registered plan after both inputs resolve to the same repository",
+					rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK)
+				apitest.SeedExec(t, rig.Database, "restore repository inheritance", `update issues set repo = null where key = $1`, rig.Issue.Key)
+			}
+		})
+	}
+}
 
 func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
