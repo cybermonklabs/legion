@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where Legion's launcher runs Oh My Pi, the copy of the conversation in which Envoy's program asks a side question registers nothing with the daemon and asks for no role. Before, it registered as the worker's session.
+time: 2026-12-31T12:34:14Z
+custom:
+  Issue: INFRA-8609

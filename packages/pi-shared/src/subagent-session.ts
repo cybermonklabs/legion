@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -39,7 +40,21 @@ interface SubagentSessionAnswer {
   readonly settled: boolean;
 }
 
+/**
+ * A launcher runs one conversation in the process. Another main session there is a copy that Envoy's program made of it
+ * (ACP `session/fork`) to answer a side question, and the host's roster calls that one `main` too.
+ */
+function copiesLaunchedSession(context: SessionIdentityContext): boolean {
+  const launched = envoyPluginInterface().bootstrappedSession.file;
+  return (
+    Boolean(process.env[LAUNCHER_SOCKET_VARIABLE]) &&
+    launched !== undefined &&
+    launched !== context.sessionManager.getSessionFile()
+  );
+}
+
 async function isSubagentSession(context: SessionIdentityContext): Promise<SubagentSessionAnswer> {
+  if (copiesLaunchedSession(context)) return { subagent: true, settled: true };
   const registered = registeredSubagent(context);
   if (registered !== undefined) return { subagent: registered, settled: true };
   try {
