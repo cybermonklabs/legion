@@ -473,8 +473,8 @@ test("with a touch screen at 1280 px a press on a control of the approvals lands
     content: "# Verification\n\nOne check.\n",
     name: "verification.md",
   });
-  await requestApproval(issue.primary_artifact_id, {}, session);
-  await requestApproval(verification.artifact.id, {}, session);
+  await requestApproval(issue.primary_artifact_id, { summary: "Read it." });
+  await requestApproval(verification.artifact.id, { summary: "Read it." });
 
   const alice = await asUser(browser, "alice", {
     hasTouch: true,
