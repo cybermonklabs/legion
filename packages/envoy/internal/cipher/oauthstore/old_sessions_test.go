@@ -24,7 +24,7 @@ const (
 )
 
 // beforeTokenFacts puts the schema back to its state before 0075: it drops what 0075 made, and
-// makes again the actor bindings' tables, which 0075 reads and 0080 dropped.
+// makes again the actor bindings' tables, which 0075 reads and 0081 dropped.
 func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `drop function keep_oauth_token_facts() cascade;

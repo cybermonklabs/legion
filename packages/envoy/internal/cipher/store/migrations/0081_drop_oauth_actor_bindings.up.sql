@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0080_drop_oauth_actor_bindings.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0081_drop_oauth_actor_bindings.up.sql
 -- The actor pilot (BROKER_ACTOR_PILOT) is gone, and with it every route and read of the two
 -- tables 0072 made for it: POST /v1/oauth/exchange/actor-bindings, its end and its renewal, and the
 -- pilot's exchange. An actor now signs in as a workload of an OIDC issuer the broker is configured
