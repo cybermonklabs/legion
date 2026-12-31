@@ -1,0 +1,14 @@
+# nats-private-projects-own-deletion-is-foreign: Dispatch's own deletion counts as somebody else's, so a public project that the database lacks is made private.
+# package: ./envoybus/
+# must fail: TestDispatchsOwnDeletionStandsWhereTheDatabaseLacksTheProject
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -432,7 +432,7 @@
+ 	for i, project := range given {
+ 		reads.Go(func() error {
+ 			block, err := p.headerBlock(ctx, listed, listed.Deleted[project])
+-			own[i] = err == nil && CheckPrivateProjectsDeletion(block) == nil
++			own[i] = err != nil && CheckPrivateProjectsDeletion(block) == nil
+ 			return err
+ 		})
+ 	}

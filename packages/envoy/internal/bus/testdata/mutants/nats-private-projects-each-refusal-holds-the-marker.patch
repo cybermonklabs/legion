@@ -1,0 +1,14 @@
+# nats-private-projects-each-refusal-holds-the-marker: a leader that finds no number for the key of a public project keeps the completion marker away for good.
+# package: ./internal/bus/
+# must fail: TestAPassWhereTheLeaderCannotOpenTheBlockOfItsKeys/no_completion_marker_and_only_keys_of_public_projects_refused
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -234,7 +234,7 @@
+ 			if unnumbered {
+ 				pass.Refused = append(pass.Refused, project)
+ 			}
+-			complete = complete && unnumbered && says.public()
++			complete = false
+ 			continue
+ 		}
+ 		if err != nil {
