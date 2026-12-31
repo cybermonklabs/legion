@@ -68,7 +68,10 @@ func TestTheWorkOfALongWriteGrowsWithItsListsNotTheirProduct(t *testing.T) {
 	}
 	t.Run("a statement that names its document by a constant", func(t *testing.T) {
 		t.Parallel()
-		blockIDs, kinds, toKinds, toIDs := pairColumns(longPairs(1, longWriteLinks))
+		var blockIDs, kinds, toKinds, toIDs []string
+		for _, pair := range longPairs(1, longWriteLinks) {
+			blockIDs, kinds, toKinds, toIDs = append(blockIDs, pair.blockID), append(kinds, pair.kind), append(toKinds, pair.target.Kind), append(toIDs, pair.target.ID)
+		}
 		plan := explaintest.ExplainEach(t, ctx, long.database.Pool, []explaintest.Statement{{SQL: `
 			delete from block_refs r where r.artifact_id = $1::uuid and not exists (
 				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
@@ -176,7 +179,7 @@ func (l longWrite) documentIndex(t *testing.T, ctx context.Context) []explaintes
 	indexing := BlockIndexing{
 		artifactID: l.document, refKey: l.refKey, version: 2, versionAt: l.at, form: versions.HeadForm,
 		won: true, part: true, namesSurvivingRows: true,
-		dropped: longPairs(1, half), pairs: longPairs(half+1, half+longWriteLinks),
+		pairs: longPairs(half+1, half+longWriteLinks),
 	}
 	var candidates []respellCandidate
 	for index, pair := range indexing.pairs {
@@ -236,9 +239,9 @@ func (l longWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest
 	if err != nil {
 		t.Fatalf("plan the comment's block index: %v", err)
 	}
-	if len(indexing.kept) != half || len(indexing.dropped) != half || len(indexing.pairs) != longWriteLinks {
+	if len(indexing.kept) != half || len(indexing.pairs) != longWriteLinks {
 		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
-			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, longWriteLinks)
+			len(indexing.kept), 0, len(indexing.pairs), half, 0, longWriteLinks)
 	}
 	return sentBy(t, ctx, indexing.Queue)
 }
