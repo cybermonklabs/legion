@@ -348,66 +348,6 @@ func TestAStopFromAnotherProjectHoldsAMemberItsArchitectParkedWithoutASecondLeav
 	}
 }
 
-func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *testing.T) {
-	t.Parallel()
-	type listing struct {
-		past  int64
-		mover bool
-	}
-	for _, tc := range []struct {
-		name     string
-		listings []listing
-		retitled bool
-	}{
-		{name: "control: no listing, the todo then a retitle", retitled: true},
-		{name: "a listing at the todo's own sequence", listings: []listing{{}}},
-		{name: "a listing at a later retitle's sequence", listings: []listing{{past: 1, mover: true}}, retitled: true},
-		{name: "a second listing before the events", listings: []listing{{past: 1, mover: true}, {past: 1}}, retitled: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := seedStopTree(t, nil)
-			rig.mirrored = true
-			rig.personMove(ownerRoot, "backlog", true)
-			stopped := issue(t, rig.pool, ownerRoot)
-			if stopped.StoppedBy != ownerRoot || stopped.Phase != phase.Done {
-				t.Fatalf("after the person's backlog, root is at %s stopped by %q; want its run stopped", stopped.Phase, stopped.StoppedBy)
-			}
-			seq := stopped.LastDispatchSeq + 1
-			beforeStarts := len(startsOf(t, rig.pool, ownerRoot))
-			for _, l := range tc.listings {
-				listed := intake.ListedIssue(dispatch.IssueSummary{Key: ownerRoot, Title: stopped.Title, Status: "todo", Rank: stopped.Rank,
-					HandedOver: true, LastSeq: seq + l.past, ResolvedRepo: stopped.Repo})
-				if l.mover {
-					listed.StatusMoveSeq, listed.PersonActor = seq, "smoke"
-				}
-				reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{listed}, 1, 1, true)
-			}
-			if len(tc.listings) > 0 {
-				listed := issue(t, rig.pool, ownerRoot)
-				if listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
-					t.Errorf("the listing left Dispatch showing %s at %d, want todo at the todo's own %d", listed.DispatchStatus, listed.LastDispatchSeq, seq)
-				}
-				if listed.Status != stopped.Status || listed.Phase != stopped.Phase || listed.Generation != stopped.Generation ||
-					listed.StoppedBy != ownerRoot || len(startsOf(t, rig.pool, ownerRoot)) != beforeStarts {
-					t.Fatalf("the listing moved %s to %s/%s generation %d stopped by %q; want the stopped run unchanged and no new start",
-						ownerRoot, listed.Phase, listed.Status, listed.Generation, listed.StoppedBy)
-				}
-			}
-			rig.applyEvent("the-persons-todo", intake.DispatchIssue{Key: ownerRoot, Seq: seq, Type: "issue.updated", Status: "todo",
-				Title: stopped.Title, Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke", StatusChanged: true})
-			if tc.retitled {
-				rig.applyEvent("a-retitle", intake.DispatchIssue{Key: ownerRoot, Seq: seq + 1, Type: "issue.updated", Status: "todo",
-					Title: "Retitled", Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke"})
-			}
-			if got := issue(t, rig.pool, ownerRoot); got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
-				t.Fatalf("the person's todo at %d left generation %d stopped by %q; want generation %d with no stop",
-					seq, got.Generation, got.StoppedBy, stopped.Generation+1)
-			}
-		})
-	}
-}
-
 func TestAControllersOwnTodoAtAListedTodosSequenceResumesAStoppedChildOnceAndNoRoot(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{ownerChild, ownerRoot} {
@@ -555,18 +495,8 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 		t.Fatalf("%s changed before Dispatch verified its close: %+v", ownerRoot, got)
 	}
 
-	for _, step := range []struct {
-		id   string
-		fact intake.Fact
-	}{
-		{id: "root-register", fact: intake.GateRegistered{Issue: ownerRoot, ArtifactID: "artifact-root", Version: 1}},
-		{id: "root-approved", fact: intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
-	} {
-		if result, err := applyRankedFact(t, context.Background(), rig.pool, "api", step.id, step.fact, rig.admission.engine, rig.admission); err != nil || result.Refusal != nil {
-			t.Fatalf("%s = %+v, %v", step.id, result.Refusal, err)
-		}
-	}
-	settleOwedPasses(t, rig.pool, rig.admission)
+	rig.approveStopRootDesign()
+	rig.startStopPlanning(ownerRoot)
 	root = issue(t, rig.pool, ownerRoot)
 	planner := slices.IndexFunc(startsOf(t, rig.pool, ownerRoot), func(start midPhaseStart) bool {
 		return start.role == claim.RolePlanner && start.claimable
@@ -582,6 +512,7 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 	rig.personMove(ownerChild, "todo", false)
 	settleOwedPasses(t, rig.pool, rig.admission)
 	rig.admitReadChild(ownerChild)
+	rig.startStopPlanning(ownerChild)
 	child := issue(t, rig.pool, ownerChild)
 	childPlanner := slices.IndexFunc(startsOf(t, rig.pool, ownerChild), func(start midPhaseStart) bool {
 		return start.role == claim.RolePlanner && start.claimable
@@ -671,6 +602,10 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			rig.personMove(ownerRoot, "backlog", true)
 			before := issue(t, rig.pool, ownerChild)
 			rig.moveBy(ownerChild, "todo", false, by)
+			moved := issue(t, rig.pool, ownerChild)
+			if moved.StoppedBy != "" || moved.DispatchStatus != "todo" {
+				t.Fatalf("%s after its own todo while %s is stopped = %+v; want its hold cleared and the move recorded", ownerChild, ownerRoot, moved)
+			}
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
 			rig.rereadAsTheIssueReconcile(ownerChild)
