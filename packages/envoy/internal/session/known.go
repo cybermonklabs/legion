@@ -652,9 +652,10 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // removal whose topic is already absent. A false judgment means the session is gone; an
 // unjudgeable row must return an error. No absent or undecodable record is created or replaced.
 //
-// restored names topics that the caller took out of the row and stored there again. Another write of
-// the record can have left them out in between, so a full record whose scope is that of registration
-// takes back those the row holds.
+// restored names topics that the caller took out of the row and stored there again, and registration
+// is then the entry by which the caller judged them, since the session's entry can have changed or
+// ended by now. Another write of the record can have left them out in between, so a full record whose
+// scope is that of registration takes back those the row holds.
 func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored ...string) error {
 	watcher := s.watch()
 	if sessionID == "" || watcher == nil {

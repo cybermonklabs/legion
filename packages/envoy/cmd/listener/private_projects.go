@@ -105,9 +105,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	var originalFailure error
 	var completionErr error
 	var rowChanged bool
-	var restored []string
+	var restored restoredTopics
 	reconcileAfterFailure := func(sent bus.Sent) error {
-		err := reconcileFollowedTopics(ctx, d, sessionID, sent, true, restored...)
+		err := reconcileRestoredTopics(ctx, d, sessionID, sent, true, restored)
 		if err != nil {
 			logger.Warn("known-session record not written after an interest change",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -154,7 +154,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 						slog.String("session_id", sessionID), slog.Any("topics", removal.Taken))
 				}
 				restored, err = keepNewerTopics(ctx, d, hold, held, removal, mutation)
-				rowChanged = removalStands(removal, restored)
+				rowChanged = true
 				failedStep = "keep the topics of a newer registration"
 			}
 			if err != nil {
@@ -168,7 +168,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			err = d.consumers.refollowStrict(ctx, d, sessionID)
 			filterHeld = errors.Is(err, errFilterHeld)
 			if err != nil && !filterHeld {
-				if rowChanged || len(restored) > 0 {
+				if rowChanged {
 					completionErr = reconcileAfterFailure(sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 				}
 				failedStep, originalFailure = "set the consumer filter", err
@@ -177,7 +177,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	}
 	if !filterHeld {
 		if originalFailure == nil {
-			completionErr = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged, restored...)
+			completionErr = reconcileRestoredTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged, restored)
 		}
 		if !errors.Is(completionErr, errInterestRowMissing) {
 			if originalFailure != nil {
@@ -263,33 +263,41 @@ func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held 
 	return entry, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
 }
 
-func removalStands(removal *store.TopicRemoval, restored []string) bool {
-	return len(removal.Taken) == 0 || len(restored) < len(removal.Taken)
+type restoredTopics struct {
+	topics []string
+	entry  session.SessionEntry
 }
 
-func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removal *store.TopicRemoval, sent *interestMutation) (restored []string, err error) {
+func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removal *store.TopicRemoval, sent *interestMutation) (restored restoredTopics, err error) {
 	defer func() { removal.End() }()
 	for len(removal.Taken) > 0 {
-		kept, err := newerTopics(ctx, d, hold, held, removal.Taken)
+		kept, entry, err := newerTopics(ctx, d, hold, held, removal.Taken)
 		if len(kept) == 0 {
 			return restored, err
 		}
 		stored, restoreErr := removal.Restore(ctx, kept, sent)
-		restored = append(restored, stored...)
-		if err != nil || restoreErr != nil || len(stored) == 0 {
+		switch {
+		case err != nil || len(stored) == 0:
 			return restored, errors.Join(err, restoreErr)
+		case restoreErr != nil:
+			return restoredTopics{topics: stored, entry: entry}, restoreErr
 		}
-		still, err := newerTopics(ctx, d, hold, held, stored)
-		leaving := topicsBeside(stored, still)
-		if err != nil || len(leaving) == 0 {
+		topics := slices.Concat(restored.topics, stored)
+		still, entry, err := newerTopics(ctx, d, hold, held, topics)
+		if err != nil {
 			return restored, err
+		}
+		restored = restoredTopics{topics: still, entry: entry}
+		leaving := topicsBeside(topics, still)
+		if len(leaving) == 0 {
+			return restored, nil
 		}
 		again, err := d.registry.RemoveTopics(ctx, hold.sessionID, leaving, sent)
 		if err != nil {
 			return restored, err
 		}
 		removal.End()
-		removal, restored = again, topicsBeside(restored, leaving)
+		removal = again
 	}
 	return restored, nil
 }
@@ -298,19 +306,19 @@ func topicsBeside(topics, without []string) []string {
 	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return slices.Contains(without, topic) })
 }
 
-func newerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, topics []string) ([]string, error) {
+func newerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, topics []string) ([]string, session.SessionEntry, error) {
 	entry, newer, err := newerEntry(ctx, d, hold, held)
 	if err != nil || newer && !entry.BrokerToken {
-		return topics, err
+		return topics, entry, err
 	}
 	refused := topics
 	if newer {
 		if refused, _, err = (&privateHold{allowed: entry.TokenProjects().Received(), issued: entry.Projects, source: hold.private.source}).refusedTopics(hold.sessionID, topics); err != nil {
-			return topics, err
+			return topics, entry, err
 		}
 	}
 	lanes, err := d.registry.HeldLanes(ctx, hold.sessionID, refused)
-	return append(topicsBeside(topics, refused), lanes...), err
+	return append(topicsBeside(topics, refused), lanes...), entry, err
 }
 
 type recordedAccess struct {

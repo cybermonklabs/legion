@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -345,74 +346,90 @@ func (c *accessCase) requireRowFollowsPriv(t *testing.T, want bool) {
 }
 
 // TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt: a refused registration removes
-// PRIV's topic from the session's row while a newer registration, whose token names both projects, is
-// about to write its record. The newer one completes its record from the row without the topic, and the
+// PRIV's topic from the session's row while a newer registration, whose token names PRIV too, is about
+// to write its record. The newer one completes its record from the row without the topic, and the
 // refused one then stores the topic again. The record names it again, also where the session stops
 // before the refused registration completes the record, since a stopped session sends no heartbeat that
-// would repair it.
+// would repair it, and where another listener stored the newer registration and the stop, and this
+// one's copy of the session's entry shows neither.
 func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	for _, row := range []struct {
-		name  string
-		stops bool
+		name             string
+		stops, elsewhere bool
 	}{
-		{"the session goes on", false},
-		{"the session stops once the topic is stored again", true},
+		{"the session goes on", false, false},
+		{"the session stops once the topic is judged again", true, false},
+		{"the session registers and stops on another listener", true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			newer, projects := c.rig, both
 			var armed, started, reached, removed, newerEnded, restored, stopped atomic.Bool
-			atRecord, release := make(chan struct{}), make(chan struct{})
+			atRecord, held := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(release)
 			ended := make(chan *httptest.ResponseRecorder, 1)
-			var newer *httptest.ResponseRecorder
 			records := &bucketWriteProbe{beforeSend: func(_, key string) error {
 				if key == accessSession && started.Load() && reached.CompareAndSwap(false, true) {
 					close(atRecord)
-					<-release
+					<-held
 				}
 				return nil
 			}}
-			entries := &knownLeaderReads{}
-			const firstReadAfterTheTopicIsJudgedAgain = 2
-			stop := func(_ context.Context, read int) error {
-				if read != firstReadAfterTheTopicIsJudgedAgain {
-					return nil
+			copied, entries := &entryCopy{}, &knownLeaderReads{}
+			stop := func(read int, _ error) {
+				if read != 1 {
+					return
 				}
-				if err := c.rig.deps.sessions.Delete(testwait.Context(t), accessSession); err != nil {
-					t.Fatalf("stop the session: %v", err)
+				requireStatus(t, newer.call(t, http.MethodDelete, c.token(projects...), "/v1/sessions/"+accessSession, ""), http.StatusOK, "the session's stop")
+				if !row.elsewhere {
+					testwait.Eventually(t, "the listener's copy to drop the stopped session's entry", func() bool {
+						_, err := c.rig.deps.sessions.Get(accessSession)
+						return err != nil
+					})
+				} else if entry, err := c.rig.deps.sessions.Get(accessSession); err != nil || slices.Contains(entry.Projects, "PUB") {
+					t.Fatalf("UNKNOWN: the listener's copy of the session's entry names %v (%v), want the earlier registration's projects", entry.Projects, err)
 				}
-				testwait.Eventually(t, "the listener's copy to drop the stopped session's entry", func() bool {
-					_, err := c.rig.deps.sessions.Get(accessSession)
-					return err != nil
-				})
 				stopped.Store(true)
-				return nil
 			}
 			rows := &bucketWriteProbe{beforeUpdate: func(key string) {
 				if key != accessSession || !armed.Load() || !started.CompareAndSwap(false, true) {
 					return
 				}
+				if row.elsewhere {
+					copied.hold(t)
+				}
 				c.rig.harness.sessionClock.Advance(time.Millisecond)
 				go func() {
-					ended <- c.rig.subscribe(t, c.token(both...), accessSession, c.topics(both...)...)
+					ended <- newer.subscribe(t, c.token(projects...), accessSession, c.topics(both...)...)
 				}()
 				testwait.Receive(t, "the newer registration to reach the write of its record", atRecord)
 			}, after: func(write observedBucketWrite) {
 				switch {
 				case write.key != accessSession || !reached.Load():
 				case removed.CompareAndSwap(false, true):
-					close(release)
-					newer = testwait.Receive(t, "the newer registration to end", ended)
+					release()
+					requireStatus(t, testwait.Receive(t, "the newer registration to end", ended), http.StatusOK, "the newer registration")
 					c.requireRecordFollowsPriv(t, false)
 					newerEnded.Store(true)
 				case newerEnded.Load() && restored.CompareAndSwap(false, true) && row.stops:
-					entries.arm(accessSession, stop, nil)
+					entries.arm(accessSession, func(context.Context, int) error { return nil }, stop)
 				}
 			}}
-			c.openBuckets(t, rows.wrap, entries.wrap, records.wrap)
+			c.openBuckets(t, rows.wrap, func(kv bus.KeyValue) bus.KeyValue { return copied.wrap(entries.wrap(kv)) }, records.wrap)
 			entries.openBucket(t, c.rig.url, bus.SessionBucket)
+			if row.elsewhere {
+				sessions, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1))
+				if err != nil {
+					t.Fatalf("open the other listener's session registry: %v", err)
+				}
+				t.Cleanup(sessions.StopWatch)
+				waitForSessions(t, sessions)
+				newer, projects = c.elsewhere(sessions), append(projects, "PUB")
+			}
 			c.registerForProof(t, both...)
 			c.requireRecordFollowsPriv(t, true)
 
@@ -424,7 +441,6 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 				t.Fatalf("UNKNOWN: the refused registration stored the topic again: %t; the session stopped: %t, want %t", restored.Load(), stopped.Load(), row.stops)
 			}
 			requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
-			requireStatus(t, newer, http.StatusOK, "the newer registration")
 			if !row.stops {
 				c.requireStoredProjects(t, both...)
 			}
@@ -434,19 +450,79 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 	}
 }
 
+// TestANewerRegistrationThatReadItsRowWithoutATopicStoredAgainIsSentAgain: a refused registration has
+// removed PRIV's topic from the session's row. A newer registration, whose token names one more project
+// and which does not ask for that topic, stores its row and is about to write its record. The refused
+// one stores the topic again and answers. The newer one then answers the retryable 503, since its
+// record would not name the topic that the row holds, and its retry records it.
+func TestANewerRegistrationThatReadItsRowWithoutATopicStoredAgainIsSentAgain(t *testing.T) {
+	t.Parallel()
+	both, own, more := []string{"INFRA", "PRIV"}, []string{"INFRA"}, []string{"INFRA", "PRIV", "PUB"}
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	var armed, removed, reached atomic.Bool
+	atRecord, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	ended := make(chan *httptest.ResponseRecorder, 1)
+	records := &bucketWriteProbe{beforeSend: func(_, key string) error {
+		if key == accessSession && removed.Load() && reached.CompareAndSwap(false, true) {
+			close(atRecord)
+			<-held
+		}
+		return nil
+	}}
+	register := func() *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token(more...), accessSession, c.topics(own...)...)
+	}
+	rows := &bucketWriteProbe{after: func(write observedBucketWrite) {
+		if write.key != accessSession || !armed.Load() || !removed.CompareAndSwap(false, true) {
+			return
+		}
+		c.rig.harness.sessionClock.Advance(time.Millisecond)
+		go func() { ended <- register() }()
+		testwait.Receive(t, "the newer registration to reach the write of its record", atRecord)
+	}}
+	asOpened := func(kv bus.KeyValue) bus.KeyValue { return kv }
+	c.openBuckets(t, rows.wrap, asOpened, records.wrap)
+	c.registerForProof(t, both...)
+
+	armed.Store(true)
+	c.rig.harness.sessionClock.Advance(time.Millisecond)
+	refused := c.rig.subscribe(t, c.token(own...), accessSession, c.topics(both...)...)
+	if !reached.Load() {
+		t.Fatal("UNKNOWN: the newer registration did not reach the write of its record")
+	}
+	requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
+	c.requireRowFollowsPriv(t, true)
+
+	release()
+	first := testwait.Receive(t, "the newer registration to end", ended)
+	requireStatus(t, first, http.StatusServiceUnavailable, "the newer registration")
+	if first.Header().Get("Retry-After") == "" {
+		t.Error("the newer registration's 503 names no Retry-After")
+	}
+	c.rig.harness.sessionClock.Advance(time.Millisecond)
+	requireStatus(t, register(), http.StatusOK, "the newer registration's retry")
+	c.requireStoredProjects(t, more...)
+	c.requireRowFollowsPriv(t, true)
+	c.requireRecordFollowsPriv(t, true)
+}
+
 // TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow: a refused registration has removed PRIV's
 // topic and cannot read the session's entry, so it stores the topic again, and the row can refuse that
-// write. It answers 503, and the session's record names what the row holds.
+// write. It answers 503. The session's record names what it named before and the row holds: where a
+// newer registration has left PRIV in between, it does not name PRIV's topic.
 func TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	for _, row := range []struct {
-		name             string
-		unread, restores bool
+		name                     string
+		unread, restores, leaves bool
 	}{
-		{"control: every read and write is answered", false, false},
-		{"the topic is stored again", true, true},
-		{"the row refuses the topic", true, false},
+		{"control: every read and write is answered", false, false, false},
+		{"the topic is stored again", true, true, false},
+		{"the row refuses the topic", true, false, false},
+		{"a newer registration has left the project, and the topic is stored again", true, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -461,6 +537,11 @@ func TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow(t *testing.T) {
 			}, after: func(write observedBucketWrite) {
 				if write.key != accessSession || !armed.Load() || !removed.CompareAndSwap(false, true) || !row.unread {
 					return
+				}
+				if row.leaves {
+					c.register(t, http.StatusOK, c.token(own...), c.topics(own...)...)
+					c.requireRowFollowsPriv(t, false)
+					c.requireRecordFollowsPriv(t, false)
 				}
 				entries.arm(accessSession, func(_ context.Context, read int) error {
 					if read > 1 {
@@ -486,7 +567,7 @@ func TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow(t *testing.T) {
 			}
 			requireStatus(t, refused, want, "the registration that asks for a project its token does not name")
 			c.requireRowFollowsPriv(t, row.restores)
-			c.requireRecordFollowsPriv(t, row.restores)
+			c.requireRecordFollowsPriv(t, row.restores && !row.leaves)
 		})
 	}
 }

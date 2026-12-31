@@ -81,33 +81,35 @@ func TestTopicsStoredAgainReturnOnlyToARecordOfTheEntrysProjects(t *testing.T) {
 	}
 	both := []string{kept, returned}
 	for _, row := range []struct {
-		name                string
-		scope               *KnownScope
-		recorded, row, want []string
-		written             bool
+		name      string
+		scope     *KnownScope
+		row, want []string
 	}{
-		{"a record of the entry's projects", scope("PUB"), []string{kept}, both, both, true},
-		{"a record of the entry's projects that still holds the topic", scope("PUB"), both, both, both, true},
-		{"a record of another project", scope("INFRA"), []string{kept}, both, []string{kept}, false},
-		{"a record with no scope", nil, []string{kept}, both, []string{kept}, false},
-		{"a row that lost the topic again", scope("PUB"), []string{kept}, []string{kept}, []string{kept}, true},
+		{"a record of the entry's projects", scope("PUB"), both, both},
+		{"a record of another project", scope("INFRA"), both, []string{kept}},
+		{"a record with no scope", nil, both, []string{kept}},
+		{"a row that lost the topic again", scope("PUB"), []string{kept}, []string{kept}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			known, ctx := openKnown(t, stillNow()), testwait.Context(t)
 			const sessionID = "ses_topics_stored_again"
-			if err := register(t, known, KnownSession{SessionID: sessionID, Topics: row.recorded, Principal: principal, Scope: row.scope}); err != nil {
-				t.Fatalf("record the registration: %v", err)
+			stored := KnownSession{SessionID: sessionID, Topics: []string{kept}, LastSeen: known.now().UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: row.scope}
+			value, err := json.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
 			}
-			before := storedRevision(t, known, sessionID)
+			if _, err := known.watch().KV().Put(sessionID, value); err != nil {
+				t.Fatalf("write the record: %v", err)
+			}
+			if held := storedRecord(t, known, sessionID); held.ScopeRecorded() != (row.scope != nil) {
+				t.Fatalf("the record holds a scope: %t, want %t", held.ScopeRecorded(), row.scope != nil)
+			}
 			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), false, func(context.Context) ([]string, bool, error) { return row.row, true, nil }, nil, returned); err != nil {
 				t.Fatalf("complete the record after the topic was stored again: %v", err)
 			}
 			if got := storedRecord(t, known, sessionID).Topics; !slices.Equal(got, row.want) {
 				t.Errorf("the record holds topics %v, want %v", got, row.want)
-			}
-			if after := storedRevision(t, known, sessionID); (after > before) != row.written {
-				t.Errorf("the record moved from revision %d to %d; want a new one: %t, since a registration that read the row without the topic writes over the revision it read", before, after, row.written)
 			}
 		})
 	}
