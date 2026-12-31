@@ -1905,14 +1905,14 @@ test("the labels' count names every label the line leaves out, at every width of
               ?.getBoundingClientRect();
             return JSON.stringify([labelsBox, counterBox]);
           };
-          let lastFitReading = -1;
+          let watchFit: ((startTime: number) => void) | undefined;
           const readings = new PerformanceObserver((list) => {
             for (const entry of list.getEntries()) {
               if (
                 entry.name === "issue-header-labels" &&
                 (entry as PerformanceMeasure).detail === "reading"
               ) {
-                lastFitReading = entry.startTime;
+                watchFit?.(entry.startTime);
               }
             }
           });
@@ -1920,19 +1920,28 @@ test("the labels' count names every label the line leaves out, at every width of
           try {
             for (let by = 0; by <= 260; by += 1) {
               const resizedAt = performance.now();
+              const confirmed = Promise.withResolvers<"fit">();
+              let checkFrame = 0;
+              watchFit = (startTime) => {
+                if (startTime < resizedAt) return;
+                cancelAnimationFrame(checkFrame);
+                if (readingItsLabels()) return;
+                const fittedLayout = layout();
+                checkFrame = requestAnimationFrame(() => {
+                  if (!readingItsLabels() && layout() === fittedLayout) confirmed.resolve("fit");
+                });
+              };
               line.style.maxWidth = `${full - by}px`;
-              let observedReading = -1;
-              let previousLayout: string | undefined;
               for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
-                const drawn = Promise.withResolvers<void>();
-                requestAnimationFrame(() => drawn.resolve());
-                await drawn.promise;
-                const fitted = lastFitReading >= resizedAt && !readingItsLabels();
-                const currentLayout = fitted ? layout() : undefined;
-                if (previousLayout !== undefined && currentLayout === previousLayout) break;
-                previousLayout = lastFitReading !== observedReading ? currentLayout : undefined;
-                observedReading = lastFitReading;
+                const drawn = Promise.withResolvers<"frame">();
+                const frame = requestAnimationFrame(() => drawn.resolve("frame"));
+                if ((await Promise.race([drawn.promise, confirmed.promise])) === "fit") {
+                  cancelAnimationFrame(frame);
+                  break;
+                }
               }
+              watchFit = undefined;
+              cancelAnimationFrame(checkFrame);
               const { cut, left, whole } = read(line);
               if (whole + left !== labels || cut.length > 0) {
                 wrong.push(
