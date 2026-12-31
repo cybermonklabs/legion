@@ -48,6 +48,7 @@ type fakeRun struct {
 	systems  []string
 	records  []string
 	states   []string
+	refused  map[string]string
 
 	holding     bool
 	held        []shownFrame
@@ -71,6 +72,9 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 		return Read{Status: status, Body: []byte(body)}, nil
 	}
 	r.save(label, path)
+	if why, held := r.refused[path]; held {
+		return Read{Step: r.step, Unread: why}, nil
+	}
 	return Read{Step: r.step, Status: status, Body: []byte(body)}, nil
 }
 
@@ -361,7 +365,7 @@ func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
 		run := ferryRun(written)
 		run.pieces = len("The Planner of FE")
 		run.yes = map[string]bool{aspectWork: true}
-		run.reads["/api/v1/agents"] = `[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}]`
+		run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
 		outcome := ask(t, run, "what is the planner doing on FERRY-7")
 		if outcome.Answer != want {
 			t.Errorf("%q is answered as %q, want %q", written, outcome.Answer, want)
@@ -485,13 +489,15 @@ func TestAnAskListingReadsTheAsksOfTheProjectInPagesTheRouteTakes(t *testing.T) 
 	}
 }
 
-func TestAReadThatIsRefusedEndsTheAnswerAndAReadOfNothingDoesNot(t *testing.T) {
-	refused := ferryRun("unused")
+func TestARefusedReadIsSaidAndTheAnswerGoesOnAndAReadOfNothingIsNotSaid(t *testing.T) {
+	refused := ferryRun("FERRY-7 is about the winter timetable.")
 	refused.reads["/api/v2/projects?limit=200"] = `{"code":"INVALID_LIMIT","error":"limit must be one integer from 1 to 200"}`
 	refused.statuses = map[string]int{"/api/v2/projects?limit=200": 400}
-	_, err := Answer(t.Context(), refused, Request{Words: "what is FERRY-7 about", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)})
-	if err == nil || !strings.Contains(err.Error(), "answered status 400") {
-		t.Errorf("a read refused with 400 gives the error %v, want the answer to end with the refusal", err)
+	if _, err := Answer(t.Context(), refused, Request{Words: "what is FERRY-7 about", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatalf("a read refused with 400 ends the answer with %v, want an answer without it", err)
+	}
+	if facts := factsOf(refused); !strings.Contains(facts, `This read did not answer: "Read the projects", because Dispatch refused it.`) || strings.Contains(facts, "INVALID_LIMIT") {
+		t.Errorf("the writer is told %q, want the refused read named without its body", facts)
 	}
 	gone := ferryRun(NoAnswer + ".")
 	gone.reads["/api/v2/issues/FERRY-9"] = `{"code":"ISSUE_NOT_FOUND"}`

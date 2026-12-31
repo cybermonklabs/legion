@@ -3,7 +3,6 @@ package question
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,8 +15,6 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -209,27 +206,17 @@ func (r *catalogueReader) Known(collection, member string) map[string]string {
 func (r *catalogueReader) get(ctx context.Context, label, target string, operation goingapi.Operation) ([]byte, int, error) {
 	r.used++
 	read, err := r.a.run.Get(ctx, label, target)
-	var failed *agentwire.Error
-	if errors.As(err, &failed) && failed.Code == apicode.AgentCallFailed.FrameName() {
-		r.a.unread(label, "Dispatch could not answer it now")
-		return nil, 0, nil
-	}
 	if err != nil {
 		return nil, 0, err
 	}
-	switch status := read.Status; {
-	case status/100 == 2:
-		r.hold(operation, read.Body)
-		return read.Body, status, nil
-	case status == http.StatusNotFound || status == http.StatusGone:
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		r.a.unread(label, "you may not read it")
-	case status/100 == 4 && status != http.StatusTooManyRequests:
-		r.a.unread(label, "Dispatch could not make it from the question's words")
-	default:
-		r.a.unread(label, fmt.Sprintf("Dispatch answered status %d", status))
+	if why := unreadWhy(read); why != "" {
+		r.a.unread(label, why)
+		return nil, 0, nil
 	}
-	return nil, read.Status, nil
+	if read.Status/100 == 2 {
+		r.hold(operation, read.Body)
+	}
+	return read.Body, read.Status, nil
 }
 
 func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Operation, call goingapi.Call) error {
