@@ -91,6 +91,9 @@ func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model
 
 func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
+	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
+		found, sees, err = core.ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
+	}
 	if err != nil || found && sees {
 		return nil, err
 	}
