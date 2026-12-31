@@ -199,7 +199,6 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
-	members := memberRowsOf(staging.Members)
 	var deadline any
 	if at, ok := ctx.Deadline(); ok {
 		deadline = at

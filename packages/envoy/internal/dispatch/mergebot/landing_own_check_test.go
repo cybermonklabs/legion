@@ -52,9 +52,7 @@ func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 			runs, statuses := passedStagingCommit()
 			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": append(runs, row.runs...)}
 			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
-			for range 3 {
-				r.step(t)
-			}
+			r.landSteps(t, g, 6)
 			failure := landingFailure(t, r)
 			if row.failed != "" {
 				if len(g.merges()) != 0 || !strings.Contains(failure, "the required check "+row.failed+" did not pass") {
