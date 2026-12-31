@@ -263,6 +263,19 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	failedStorePackages := strings.Replace(packages, `"Action":"pass"`, `"Action":"fail"`, 1)
 	historicalBase := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + historicalFailure("d.task_launch") + failedStorePackages
 	historicalMigrated := clone + pass + recordClone + recordPass + progress + failure
+	packageLines := func(kind string, lines ...string) string {
+		var events strings.Builder
+		for _, line := range lines {
+			event, err := json.Marshal(map[string]string{"Package": record, "Action": "output", "Output": line + "\n", "OutputType": kind})
+			if err != nil {
+				t.Fatal(err)
+			}
+			events.Write(event)
+			events.WriteByte('\n')
+		}
+		return events.String()
+	}
+	const noStatement = "sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none"
 	for _, tc := range []struct {
 		name, baseline, migrated, wantError, wantOutput string
 	}{
@@ -278,6 +291,20 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		{"no migrated clone", base, pass + recordPass + failure + packages, "no passing test against a candidate-migrated database", ""},
 		{"empty baseline", packages, good, "UNKNOWN", ""},
 		{"empty migrated run", base, packages, "UNKNOWN", ""},
+		{"a package line that only starts like the trace summary", base + packageLines("", "sqlcheck: 12 statements sent under a tree scope; 1 of them refused"), good + packageLines("", "sqlcheck: 12 statements sent under a tree scope; 2 of them refused"), "package failure changed", ""},
+		{"a package line that only starts like the summary of no statement", base + packageLines("", "sqlcheck: no statement was sent under a tree scope, yet 3 were"), good + packageLines("", "sqlcheck: no statement was sent under a tree scope, yet 4 were"), "package failure changed", ""},
+		{"a package line that differs only in its indent", base + packageLines("", "  testdb: dropped the clone"), good + packageLines("", "testdb: dropped the clone"), "package failure changed", ""},
+		{"a package line that only looks like a report", base + packageLines("", "--- note: lost one"), good + packageLines("", "--- note: lost two"), "package failure changed", ""},
+		{"a package line whose port and duration differ", base + packageLines("", "testdb: dial 127.0.0.1:5432 in 1.2s"), good + packageLines("", "testdb: dial 127.0.0.1:6543 in 3.4s"), "package failure changed", ""},
+		{"a package PASS line without framing", base, good + packageLines("", "PASS"), "package failure changed", ""},
+		{
+			"a package's own framing, summaries and database names differ only in their numbers",
+			base + packageLines("", "rollback replay database legion_record_test_0123456789abcdef", "testdb: migrated template legion_record_test in 1.2s", "testdb: connected to legion_record_test_0123456789abcdef") +
+				packageLines("frame", "FAIL") + traceSummary("12") + packageLines("", noStatement) + packageLines("frame", "FAIL\t"+record+"\t119.873s"),
+			good + packageLines("", "rollback replay database legion_record_test_fedcba9876543210", "testdb: migrated template legion_record_test in 830ms", "rollback replay applied candidate migrations: 2", "testdb: connected to legion_record_test_fedcba9876543210") +
+				packageLines("frame", "FAIL") + traceSummary("16") + packageLines("", noStatement) + packageLines("frame", "FAIL\t"+record+"\t69.087s"),
+			"", "not covered: fails on the untouched v41.11.9 schema",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
@@ -369,7 +396,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		body := append([]string{header}, logged(at, "2")...)
 		body = append(body, lines...)
 		body = append(body, logged(at, "5")...)
-		return output(test, body...) + framed(test, "--- FAIL: "+test+" ("+duration+")") + result(test, "fail")
+		return framed(test, "=== RUN   "+test) + framed(test, "=== PAUSE "+test) + framed(test, "=== CONT  "+test) +
+			output(test, body...) + framed(test, "--- FAIL: "+test+" ("+duration+")") + result(test, "fail")
 	}
 	failed := "--- FAIL: " + test + " (<duration>)"
 	compared := func(lines ...string) string {
@@ -448,9 +476,32 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	database := func(pkg, name, database string) string {
 		return event(pkg, name, "output", "rollback replay database "+database+"\n")
 	}
-	for _, tc := range []struct {
-		name, baseline, migrated, wantError, wantOutput string
-	}{
+	attribute := func(value string) string {
+		line, err := json.Marshal(map[string]string{"Package": record, "Test": test, "Action": "attr", "Key": "observed-schema", "Value": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line) + "\n" + framed(test, "=== ATTR  "+test+" observed-schema "+value)
+	}
+	named := func(untouched, migrated string) (string, string) {
+		return run(false, database(record, "", "outbox_1111111111111111"), measured("01:00:44", "18.93s", strings.ReplaceAll(untouched, "<id>", "1111111111111111"))),
+			run(true, database(store, "TestOldRead", "outbox_2222222222222222"), measured("01:14:17", "8.82s", strings.ReplaceAll(migrated, "<id>", "2222222222222222")))
+	}
+	refusedName := func(line string) string {
+		return changed(test, compared(strings.ReplaceAll(line, "<id>", "1111111111111111")), compared(strings.ReplaceAll(line, "<id>", "2222222222222222")))
+	}
+	acceptedName := func(line string) string {
+		return test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(strings.ReplaceAll(line, "<id>", "2222222222222222")) + "\n"
+	}
+	type comparison struct{ name, baseline, migrated, wantError, wantOutput string }
+	nameCase := func(name, line string, accepted bool) comparison {
+		baseline, migrated := named(line, line)
+		if accepted {
+			return comparison{name: name, baseline: baseline, migrated: migrated, wantOutput: acceptedName(line)}
+		}
+		return comparison{name: name, baseline: baseline, migrated: migrated, wantError: refusedName(line)}
+	}
+	for _, tc := range []comparison{
 		{
 			name:       "only logger lines differ",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured)),
@@ -588,6 +639,31 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, measured("01:00:44", "18.93s", long(giveUp))),
 			migrated:   run(true, measured("01:14:17", "8.82s", long(giveUp))),
 			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(long(giveUp)) + "\n",
+		},
+		nameCase("each run's name after a letter outside ASCII", "    database unavailable: éoutbox_<id>", false),
+		nameCase("each run's name after a hyphen", "    database unavailable: tenant-outbox_<id>", false),
+		nameCase("each run's name inside a quoted identifier after a hyphen", `    relation "tenant-outbox_<id>" does not exist`, false),
+		nameCase("each run's name inside a quoted identifier after a space", `    relation "tenant outbox_<id>" does not exist`, false),
+		nameCase("each run's name before a quoted identifier", `    relation outbox_<id>"tenant" does not exist`, false),
+		nameCase("each run's name as a whole quoted identifier", `    relation "outbox_<id>" does not exist`, true),
+		nameCase("each run's name as the path of a connection string", "    dial postgres:///outbox_<id>?sslmode=disable", true),
+		{
+			name:      "an attribute that differs",
+			baseline:  run(false, attribute("old"), measured("01:00:44", "18.93s", captured)),
+			migrated:  run(true, attribute("new"), measured("01:14:17", "8.82s", captured)),
+			wantError: changed(test, "=== ATTR  "+test+" observed-schema old\n"+compared(captured), "=== ATTR  "+test+" observed-schema new\n"+compared(captured)),
+		},
+		{
+			name:      "a framing line of a kind the check does not know differs",
+			baseline:  run(false, framed(test, "=== STEP  "+test+" one"), measured("01:00:44", "18.93s", captured)),
+			migrated:  run(true, framed(test, "=== STEP  "+test+" two"), measured("01:14:17", "8.82s", captured)),
+			wantError: changed(test, "=== STEP  "+test+" one\n"+compared(captured), "=== STEP  "+test+" two\n"+compared(captured)),
+		},
+		{
+			name:      "a framing line for another test",
+			baseline:  run(false, framed(test, "=== CONT  "+test+"/fixture"), measured("01:00:44", "18.93s", captured)),
+			migrated:  run(true, measured("01:14:17", "8.82s", captured)),
+			wantError: changed(test, "=== CONT  "+test+"/fixture\n"+compared(captured), compared(captured)),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
