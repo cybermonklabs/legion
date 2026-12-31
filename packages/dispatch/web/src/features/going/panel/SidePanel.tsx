@@ -61,6 +61,8 @@ const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const START_FAILED = "Dispatch could not start the question.";
 
+export const PANEL_DOCKED_WIDTH = "26rem";
+
 const PANEL = "z-40 flex flex-col overflow-hidden border-l";
 
 const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[26rem] xl:shrink-0 xl:order-3`;
@@ -82,6 +84,11 @@ function headOf(taking: PanelTakeOver | undefined, title: string | undefined): s
 export function usePanelCovers(): boolean {
   const state = usePanel();
   return state.open && state.width === "wide";
+}
+
+export function usePanelDocks(): boolean {
+  const state = usePanel();
+  return state.open && state.width === "side";
 }
 
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
