@@ -52,7 +52,7 @@ A deployment that sets it also gives the daemon these:
 **The boot.**
 The daemon makes its first trade at boot, before it opens its store, for a token of the session `legion-daemon:<PROJECT>` (`tradeBrokerCredential` and `dispatchCredential`, `packages/daemon/internal/daemon/daemon_credentials.go`).
 Then it reads `GET /api/v1/whoami` with that token.
-After checking the identity in that answer, the daemon checks project access with `GET /api/v1/projects/{key}/legion/daemon`.
+After checking the identity in that answer, the daemon checks project access with `GET /api/v2/projects/{key}/legion/daemon`.
 Dispatch must return JSON `null` if the project has no daemon setting, or a daemon setting that names the requested project.
 It waits out a broker or a Dispatch that does not answer, and no boot budget bounds that wait.
 From then on every Dispatch call of the daemon carries `Authorization: DPoP <token>` and a proof of the call's URL.

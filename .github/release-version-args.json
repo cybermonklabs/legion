@@ -182,6 +182,7 @@
       "packages/envoy/consumernames/",
       "packages/envoy/consumernames/pgstore/",
       "packages/envoy/dispatchbody/",
+      "packages/envoy/dispatchwire/",
       "packages/envoy/dispatchwire/github/",
       "packages/envoy/dispatchwire/report/",
       "packages/envoy/eventline/",

@@ -92,7 +92,7 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 			_ = json.NewEncoder(w).Encode(d.whoami)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			_, _ = io.WriteString(w, "[]")
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/legion/daemon"):
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/legion/daemon"):
 			_, _ = io.WriteString(w, "null")
 		default:
 			_, _ = io.WriteString(w, "{}")
@@ -274,7 +274,7 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 			if err != nil {
 				t.Fatalf("dispatchCredential: %v", err)
 			}
-			client := daemonDispatchClient(cfg, transport, "", quietLogger())
+			client := daemonDispatchClient(cfg, transport, "")
 			if err := client.PostComment(context.Background(), "OTHER-1", "The daemon's notice on an issue of another project.", ""); err != nil {
 				t.Fatalf("post a comment on OTHER-1: %v", err)
 			}
@@ -311,7 +311,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	ctx := context.Background()
 	_, _ = client.VersionBlocks(ctx, "doc-1", 2)
 	_, _ = client.Approval(ctx, "doc-1")
@@ -326,7 +326,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
+	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}
@@ -350,7 +350,7 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	for i, request := range requests {
 		wantRequest := "GET /api/v1/whoami"
 		if i == 1 {
-			wantRequest = "GET /api/v1/projects/EXAMPLE/legion/daemon"
+			wantRequest = "GET /api/v2/projects/EXAMPLE/legion/daemon"
 		}
 		if request.method+" "+request.target != wantRequest {
 			t.Errorf("Dispatch request %d was %s %s, want %s", i, request.method, request.target, wantRequest)

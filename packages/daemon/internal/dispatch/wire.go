@@ -145,18 +145,6 @@ func (c *claimResponse) holder() string {
 	return c.claim().Holder()
 }
 
-type issueEventResponse struct {
-	Seq       int64     `json:"seq"`
-	Type      string    `json:"type"`
-	CreatedAt time.Time `json:"created_at"`
-	Actor     struct {
-		actor
-		Owner  *string `json:"owner,omitempty"`
-		Proven bool    `json:"proven,omitempty"`
-	} `json:"actor"`
-	Payload json.RawMessage `json:"payload"`
-}
-
 type artifactResponse struct {
 	IssueKey *string           `json:"issue_key"`
 	Slug     string            `json:"slug"`
@@ -165,18 +153,8 @@ type artifactResponse struct {
 	Approval *approvalResponse `json:"approval"`
 }
 
-type issueArtifactResponse struct {
-	ID       string `json:"id"`
-	Slug     string `json:"slug"`
-	Kind     string `json:"kind"`
-	Primary  bool   `json:"primary"`
-	Role     string `json:"role"`
-	Versions []struct {
-		Number int `json:"number"`
-	} `json:"versions"`
-}
-
 type reviewResponse struct {
+	ID             string          `json:"id"`
 	Version        int             `json:"version"`
 	State          string          `json:"state"`
 	Kind           json.RawMessage `json:"kind"`
@@ -261,15 +239,13 @@ func DecodeCarriesVersion(raw json.RawMessage) (version *int, known bool, err er
 }
 
 type askReadResponse struct {
-	Ask struct {
-		State  string `json:"state"`
-		Answer *struct {
-			User string `json:"user"`
-		} `json:"answer"`
-		Resolution *struct {
-			Actor actor `json:"actor"`
-		} `json:"resolution"`
-	} `json:"ask"`
+	State  string `json:"state"`
+	Answer *struct {
+		User string `json:"user"`
+	} `json:"answer"`
+	Resolution *struct {
+		Actor actor `json:"actor"`
+	} `json:"resolution"`
 }
 
 type actor struct {

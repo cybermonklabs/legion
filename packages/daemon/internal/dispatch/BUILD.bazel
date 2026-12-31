@@ -18,6 +18,7 @@ go_library(
         "close.go",
         "keyed.go",
         "keyed_generated.go",
+        "lists.go",
         "notice.go",
         "outage.go",
         "read_failure.go",
@@ -37,6 +38,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/github",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/httpoutage",
@@ -68,6 +70,7 @@ go_test(
         "issue_event_test.go",
         "keyed_test.go",
         "links_test.go",
+        "lists_test.go",
         "outage_test.go",
         "priority_test.go",
         "project_event_test.go",
@@ -87,8 +90,8 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/approval-readers/daemon-approval-reads.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v2-artifact.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
     embed = [":dispatch"],

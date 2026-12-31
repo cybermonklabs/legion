@@ -27,10 +27,21 @@ type apiDocument struct {
 }
 
 type apiOperation struct {
+	Description string                     `json:"description"`
 	Parameters  []apiParameter             `json:"parameters"`
 	RequestBody *apiContent                `json:"requestBody"`
 	Responses   map[string]apiContent      `json:"responses"`
 	Refusals    map[string]json.RawMessage `json:"x-refusal-codes"`
+}
+
+func (o *apiOperation) refuses(code string) bool {
+	named := func(name string) bool {
+		return name == code || strings.HasSuffix(code, "_") && strings.HasPrefix(name, code)
+	}
+	if o.Refusals == nil {
+		return slices.ContainsFunc(strings.Fields(o.Description), named)
+	}
+	return slices.ContainsFunc(slices.Collect(maps.Keys(o.Refusals)), named)
 }
 
 type apiParameter struct {
@@ -445,6 +456,7 @@ var (
 type goTypes struct {
 	document *apiDocument
 	named    *namedExceptions
+	query    url.Values
 	write    bool
 	actor    bool
 	fault    func(string, ...any)
@@ -467,7 +479,9 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 			g.compare(value, schema, at+" (raw)", true)
 			return
 		}
-		g.fault("%s is %s in Go, which is not raw: delete it from rawValues", at, t)
+		if t != value {
+			g.fault("%s is %s in Go, which is not raw: delete it from rawValues", at, t)
+		}
 	}
 	if !g.write && s.null && !nullable && !raw && !g.named.has(nullReadsAsZero, at) {
 		g.fault("%s can be null in the document, and the Go type %s cannot", at, t)
@@ -476,6 +490,12 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 		g.fault("%s cannot be null in the document, and the Go type %s sends null", at, t)
 	}
 	if len(s.Type) == 0 && len(s.Enum) == 0 {
+		return
+	}
+	if kinds, ok := g.named.rawKind(at); ok {
+		if !slices.Equal(s.kinds(), kinds) {
+			g.fault("%s reads each of %v in Go, and the document has the type %v", at, kinds, s.kinds())
+		}
 		return
 	}
 	if raw {
@@ -566,8 +586,13 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 			continue
 		}
 		madeFromTheType := exported && field.omitempty
-		if !g.write && !madeFromTheType && !slices.Contains(s.Required, field.name) && !g.named.has(leftOut, at) {
-			g.fault("the document does not require %s: name why it may be absent", at)
+		if !g.write && !madeFromTheType && !slices.Contains(s.Required, field.name) {
+			switch include := g.named.include(at); {
+			case include != "" && !slices.Contains(strings.Split(g.query.Get("include"), ","), include):
+				g.fault("%s comes only with include=%s, and the call does not ask for it", at, include)
+			case include == "" && !g.named.has(leftOut, at):
+				g.fault("the document does not require %s: name why it may be absent", at)
+			}
 		}
 		g.compare(field.typ, property, at, field.omitempty)
 	}

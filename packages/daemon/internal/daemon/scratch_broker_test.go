@@ -337,7 +337,7 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		_ = json.NewEncoder(w).Encode(caller)
 		return true
 	case minted && r.Method == http.MethodGet && len(answer.Projects) == 1 &&
-		r.URL.Path == "/api/v1/projects/"+answer.Projects[0]+"/legion/daemon":
+		r.URL.Path == "/api/v2/projects/"+answer.Projects[0]+"/legion/daemon":
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("null"))
 		return true

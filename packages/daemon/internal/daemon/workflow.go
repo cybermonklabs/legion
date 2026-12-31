@@ -241,7 +241,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
-	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
+	client := daemonDispatchClient(cfg, dispatchTransport, release)
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,

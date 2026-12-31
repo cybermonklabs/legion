@@ -145,11 +145,7 @@ func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo 
 	var todo *intake.IssueHint
 	var replay []intake.IssueHint
 	for i, raw := range events {
-		var head struct {
-			ID   int64  `json:"id"`
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, fmt.Errorf("read event %d of %d of %s for the stops after its todo at %d: %w", i+1, len(events), recorded.Key, move, err)
 		}
@@ -188,10 +184,7 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 	var stoppedBy string
 	var move *intake.DispatchIssue
 	for i, raw := range events {
-		var head struct {
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return false, fmt.Errorf("read event %d of %d of %s for the stops before its todo at %d: %w", i+1, len(events), recorded.Key, seq, err)
 		}
@@ -474,9 +467,7 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
 	for i, raw := range events {
-		var head struct {
-			Seq int64 `json:"seq"`
-		}
+		var head dispatch.Event
 		if json.Unmarshal(raw, &head) == nil && head.Seq > upTo {
 			events = events[:i]
 			break

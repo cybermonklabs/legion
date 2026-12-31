@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -119,24 +120,24 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 					}
 				}
 			}
-			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("after") {
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.URL.Query().Has("after") {
 				if key, ok = strings.CutSuffix(key, "/events"); ok {
 					after, err := strconv.ParseInt(req.URL.Query().Get("after"), 10, 64)
 					later := slices.DeleteFunc(slices.Clone(events), func(event lateFailEvent) bool {
 						return event.IssueKey != key || event.Seq <= after
 					})
 					if err == nil {
-						_ = json.NewEncoder(w).Encode(later)
+						_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), later))
 						return
 					}
 				}
 			}
-			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("ids") {
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.URL.Query().Has("ids") {
 				if key, ok = strings.CutSuffix(key, "/events"); ok {
 					id, err := strconv.ParseInt(req.URL.Query().Get("ids"), 10, 64)
 					for _, event := range events {
 						if err == nil && event.IssueKey == key && event.ID == id {
-							_ = json.NewEncoder(w).Encode([]lateFailEvent{event})
+							_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []lateFailEvent{event}))
 							return
 						}
 					}

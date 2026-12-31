@@ -16,7 +16,7 @@ go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestTheA
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`
 (`packages/daemon/internal/dispatch/approval_readers_test.go`) writes `daemon-approval-reads.json`
-from `v1-artifact.json`: the request the daemon's `HTTPClient.Approval` sends, and what it decodes
+from `v2-artifact.json`: the request the daemon's `HTTPClient.Approval` sends, and what it decodes
 from each answer. Run it from `packages/daemon` with `-update` after the route files, and only
 where the change is this client's own.
 
@@ -45,9 +45,9 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 
 | File | Route | Scenarios |
 | --- | --- | --- |
-| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape: the read `HTTPClient.Approval` makes | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
+| `v1-artifact.json` | `GET /api/v1/artifacts/{id}`, no query and no header that asks for another shape | `stale`, `own`, `carried`, `plan_review`, `changes_requested`, `awaiting`, `draft` |
 | `v1-artifact-trees.json` | the same read with `Dispatch-Trees: 1`, as the dashboard asks | as above |
-| `v2-artifact.json` | `GET /api/v2/artifacts/{id}` | as above |
+| `v2-artifact.json` | `GET /api/v2/artifacts/{id}`: the read `HTTPClient.Approval` makes | as above |
 | `v1-reviews.json` | `GET /api/v1/artifacts/{id}/reviews` | `own`, `carried`, `plan_review`, `changes_requested` |
 | `v1-reviews-trees.json` | the same read with `Dispatch-Trees: 1` | as above |
 | `v2-reviews.json` | `GET /api/v2/artifacts/{id}/reviews`, a page | as above |

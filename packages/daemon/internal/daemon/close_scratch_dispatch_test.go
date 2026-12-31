@@ -56,7 +56,7 @@ func scratchCloses(t *testing.T, baseURL string) *closeAsks {
 	if err != nil {
 		t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
 	}
-	return &closeAsks{ask: daemonDispatchClient(cfg, transport, "", quietLogger()).RequestClose}
+	return &closeAsks{ask: daemonDispatchClient(cfg, transport, "").RequestClose}
 }
 
 func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {

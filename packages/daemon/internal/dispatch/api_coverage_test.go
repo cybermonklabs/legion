@@ -166,6 +166,8 @@ func (s *goSources) refusalCodes(file *ast.File, pkg string) []string {
 		taken := takesCode(decl)
 		ast.Inspect(decl, func(node ast.Node) bool {
 			switch node := node.(type) {
+			case *ast.FuncDecl:
+				return node.Name.Name != "refusedAs"
 			case *ast.BinaryExpr:
 				switch {
 				case node.Op != token.EQL && node.Op != token.NEQ:
@@ -181,7 +183,8 @@ func (s *goSources) refusalCodes(file *ast.File, pkg string) []string {
 					}
 				}
 			case *ast.CallExpr:
-				if isHasPrefix(node.Fun) && isCode(node.Args[0], taken) {
+				called, _ := node.Fun.(*ast.Ident)
+				if called != nil && called.Name == "refusedAs" || isHasPrefix(node.Fun) && isCode(node.Args[0], taken) {
 					read(node.Args[1])
 				}
 			}
@@ -250,49 +253,33 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 }
 
 var callsUnderV1 = map[string][]string{
-	"Approval":              nil,
-	"ApprovedVersionBefore": {dispatch.ArtifactNotFound},
-	"ArtifactChanges":       nil,
-	"Artifacts":             nil,
-	"Ask":                   nil,
-	"AskThread":             nil,
-	"CheckIssueAdmission":   nil,
-	"CheckProjectRead":      {dispatch.ProjectNotFound},
-	"DeliveryRank":          {"NOT_FOUND"},
-	"DocumentVersion":       nil,
-	"EventsAfter":           nil,
-	"EventsPage":            nil,
-	"HandOver":              nil,
-	"IssueEvent":            nil,
-	"ListChildren":          nil,
-	"ListIssues":            nil,
-	"NoticeBodiesSince":     nil,
-	"ParkedLabelled":        nil,
-	"PlanDocument":          {"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
-	"PostComment":           {dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
-	"ProjectDefaultRepo":    nil,
-	"ProjectEvent":          nil,
-	"PutAttestation":        {dispatch.IssueNotFound},
-	"PutDesignGates":        {dispatch.IssueNotFound},
-	"PutGatedSteps":         nil,
-	"PutPlan":               {dispatch.IssueNotFound, steprecord.CodePlanOtherIssue},
-	"PutProjectController":  nil,
-	"PutStep":               {dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
-	"PutStepCommits":        nil,
-	"PutStepExperiment":     nil,
-	"PutStepRating":         nil,
-	"ReleaseClaim":          {dispatch.IssueClaimed, dispatch.ClaimContended},
-	"ReplyInThread":         nil,
-	"ReplyOnAsk":            nil,
-	"ReplyToComment":        nil,
-	"ReplyToMessage":        nil,
-	"Reviews":               {dispatch.ArtifactNotFound},
-	"SetStatusAt":           {"ISSUE_CHANGED", dispatch.ParentContended, "INVALID_JSON"},
-	"SetStatusAtKeyed":      nil,
-	"Thread":                nil,
-	"UploadArtifact":        nil,
-	"VersionBlocks":         {"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
-	"Whoami":                nil,
+	"ArtifactChanges":      nil,
+	"CheckIssueAdmission":  nil,
+	"DeliveryRank":         {"NOT_FOUND"},
+	"HandOver":             nil,
+	"ListChildren":         nil,
+	"ListIssues":           nil,
+	"ParkedLabelled":       nil,
+	"PostComment":          {dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
+	"ProjectDefaultRepo":   nil,
+	"PutAttestation":       {dispatch.IssueNotFound},
+	"PutDesignGates":       {dispatch.IssueNotFound},
+	"PutGatedSteps":        nil,
+	"PutPlan":              {dispatch.IssueNotFound, steprecord.CodePlanOtherIssue},
+	"PutProjectController": nil,
+	"PutStep":              {dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+	"PutStepCommits":       nil,
+	"PutStepExperiment":    nil,
+	"PutStepRating":        nil,
+	"ReleaseClaim":         {dispatch.IssueClaimed, dispatch.ClaimContended},
+	"ReplyInThread":        nil,
+	"ReplyOnAsk":           nil,
+	"ReplyToComment":       nil,
+	"ReplyToMessage":       nil,
+	"SetStatusAt":          {"ISSUE_CHANGED", dispatch.ParentContended, "INVALID_JSON"},
+	"SetStatusAtKeyed":     nil,
+	"UploadArtifact":       nil,
+	"Whoami":               nil,
 }
 
 const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
@@ -317,14 +304,11 @@ func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 		}
 	}
 	for _, name := range slices.Concat(slices.Collect(maps.Keys(documentedCalls)), slices.Collect(maps.Keys(callsUnderV1))) {
+		name, _, _ := strings.Cut(name, " ")
 		if !methods[name] {
 			t.Errorf("the client has no method %s: delete it here", name)
 		}
 	}
-}
-
-var answersUnderV1 = map[string][]string{
-	"PlanDocument": {`{"number": 1, "blocks": []}`, `{}`},
 }
 
 func TestEachCallUnderV1StillGoesThere(t *testing.T) {
@@ -332,15 +316,10 @@ func TestEachCallUnderV1StillGoesThere(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(callsUnderV1)) {
 		t.Run(name, func(t *testing.T) {
 			var sent []string
-			answers := answersUnderV1[name]
 			client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
 				sent = append(sent, r.URL.Path)
 				w := httptest.NewRecorder()
-				if len(sent) > len(answers) {
-					http.NotFound(w, r)
-				} else {
-					_, _ = w.WriteString(answers[len(sent)-1])
-				}
+				http.NotFound(w, r)
 				return w.Result()
 			}))
 			call := reflect.ValueOf(client).MethodByName(name)
@@ -349,7 +328,7 @@ func TestEachCallUnderV1StillGoesThere(t *testing.T) {
 				args = append(args, filled(call.Type().In(i)))
 			}
 			call.Call(args)
-			if len(sent) < max(1, len(answers)) || slices.ContainsFunc(sent, func(path string) bool { return !strings.HasPrefix(path, "/api/v1/") }) {
+			if len(sent) == 0 || slices.ContainsFunc(sent, func(path string) bool { return !strings.HasPrefix(path, "/api/v1/") }) {
 				t.Errorf("%s sends to %v, and not each time to /api/v1: compare it in documentedCalls and delete it from callsUnderV1", name, sent)
 			}
 		})

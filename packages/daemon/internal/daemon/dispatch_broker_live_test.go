@@ -742,7 +742,7 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
+	return daemonDispatchClient(cfg, transport, ""), transport
 }
 
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
@@ -758,7 +758,7 @@ func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Clie
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenFile: sharedTokenFile}
-	return daemonDispatchClient(cfg, dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport), "", quietLogger())
+	return daemonDispatchClient(cfg, dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport), "")
 }
 
 func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
@@ -2441,8 +2441,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.write("k4")
 
 	rankReads := map[string]string{
-		"ProjectEvent":              fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", projectEvent-1),
-		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
+		"ProjectEvent":              fmt.Sprintf("/api/v2/events?after=%d&limit=1", projectEvent-1),
+		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
 	}
 	for _, write := range withP {
 		session := role.session

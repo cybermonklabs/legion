@@ -355,6 +355,26 @@ type Actor struct {
 	ID   string
 }
 
+// Event is what the daemon reads of an event of Dispatch's log. Its type names the shape of its payload.
+type Event struct {
+	ID        int64           `json:"id"`
+	Seq       int64           `json:"seq"`
+	Type      string          `json:"type"`
+	IssueKey  string          `json:"issue_key"`
+	Project   string          `json:"project"`
+	Actor     EventActor      `json:"actor"`
+	Notify    *bool           `json:"notify"`
+	CreatedAt time.Time       `json:"created_at"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+// EventActor is who caused an event, the person that a session acts for, and whether Dispatch proved it.
+type EventActor struct {
+	Actor
+	Owner  *string `json:"owner"`
+	Proven bool    `json:"proven"`
+}
+
 func (a Actor) Person() bool { return a.Kind == "user" }
 
 func ByPerson(actor Actor, kind *string) bool {
@@ -528,12 +548,12 @@ func (r Review) ByPerson() bool {
 }
 
 type Artifact struct {
-	ID            string
-	Slug          string
-	Kind          string
-	Primary       bool
-	Role          string
-	LatestVersion int
+	ID            string `json:"id"`
+	Slug          string `json:"slug"`
+	Kind          string `json:"kind"`
+	Primary       bool   `json:"primary"`
+	Role          string `json:"role"`
+	LatestVersion int    `json:"latest_version"`
 }
 
 func (a Artifact) Document() bool { return a.Kind == "doc" }
@@ -565,7 +585,7 @@ func RequirementIDs(blocks []DocumentBlock) []string {
 	return ids
 }
 
-var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
+var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it did not answer include=blocks")
 
 func WithoutBlocks(err error) (string, bool) {
 	var refusal *Error

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -227,8 +227,8 @@ func (s *shownApprovals) showBody(artifact, body string) {
 }
 
 func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
-	shown := s.body(strings.TrimPrefix(req.URL.Path, "/api/v1/artifacts/"))
-	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") || shown == "" {
+	shown := s.body(strings.TrimPrefix(req.URL.Path, "/api/v2/artifacts/"))
+	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v2/artifacts/") || shown == "" {
 		return false
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -378,12 +378,8 @@ func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWr
 		http.Error(w, "after is no sequence", http.StatusBadRequest)
 		return
 	}
-	limit, err := strconv.Atoi(query.Get("limit"))
-	if err != nil || limit <= 0 {
-		limit = math.MaxInt
-	}
 	b.mu.Lock()
-	page := []json.RawMessage{}
+	var later []json.RawMessage
 	for _, raw := range b.logs[key] {
 		var event struct {
 			Seq int64 `json:"seq"`
@@ -394,14 +390,38 @@ func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWr
 			http.Error(w, "unreadable event", http.StatusInternalServerError)
 			return
 		}
-		if event.Seq > after && len(page) < limit {
-			page = append(page, raw)
+		if event.Seq > after {
+			later = append(later, raw)
 		}
 	}
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(page); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), later)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch event log of %s: %v", key, err)
+	}
+}
+
+func (b *liveDispatch) serveIssueEvents(key string, req *http.Request, w http.ResponseWriter) {
+	after, err := strconv.ParseInt(req.URL.Query().Get("after"), 10, 64)
+	b.mu.Lock()
+	_, held := b.issues[key]
+	held = held || len(b.heldEventsLocked(key)) > 0 || len(b.filled[key]) > 0
+	end, numbered, retained := b.logEndLocked(key), b.numberedIssueHistoryLocked(key), len(b.retained[key]) > 0
+	b.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case !held:
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+	case req.URL.Query().Has("ids"):
+		b.readEvent(key, req, w)
+	case err == nil && after > end:
+		answerRefusal(w, http.StatusBadRequest, dispatch.PositionInvalid, fmt.Sprintf("after is %d, and the log ends at %d", after, end))
+	case numbered:
+		b.logAfter(key, req, w)
+	case retained:
+		b.serveEvents(key, req, w)
+	default:
+		b.serveLog(key, req, w)
 	}
 }
 
@@ -409,27 +429,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if !b.waitHeld(w, req) {
 		return
 	}
-	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
-		if b.servesNumberedIssueHistory(key) {
-			w.Header().Set("Content-Type", "application/json")
-			b.logAfter(key, req, w)
-			return
-		}
-		b.mu.Lock()
-		retained := len(b.retained[key]) > 0
-		b.mu.Unlock()
-		if retained {
-			w.Header().Set("Content-Type", "application/json")
-			b.serveEvents(key, req, w)
-			return
-		}
-		b.serveLog(key, req, w)
-		return
-	}
-	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("ids") {
-		b.readEvent(key, req, w)
+	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/events" &&
+		(req.URL.Query().Has("after") || req.URL.Query().Has("ids")) {
+		b.serveIssueEvents(key, req, w)
 		return
 	}
 	if b.approvals.serve(w, req) {
@@ -456,18 +458,16 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`)
 	case req.Method == http.MethodGet && path == "/healthz":
 		_, _ = io.WriteString(w, `{"status":"ok","commit":null}`)
-	case req.Method == http.MethodGet && path == "/api/v1/events/log":
+	case req.Method == http.MethodGet && path == "/api/v2/events":
 		b.readLog(req, w)
-	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && req.URL.Query().Has("ids"):
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/events" && req.URL.Query().Has("ids"):
 		b.readEvent(key, req, w)
-	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.servesNumberedIssueHistory(key):
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/events" && b.servesNumberedIssueHistory(key):
 		b.logAfter(key, req, w)
-	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events"):
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/events":
 		b.serveEvents(key, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key:
-		b.showIssue(key, "NOT_FOUND", req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
-		b.showIssue(key, dispatch.IssueNotFound, req, w)
+		b.showIssue(key, req, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/comments":
 		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
@@ -508,7 +508,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.takeStatusWrite(key, req, w)
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.blocks != nil:
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") && strings.Contains(path, "/versions/") && b.blocks != nil:
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
 		document := documentOfArtifactPath(path)
 		blocks, named := b.documentBlocks[document]
@@ -516,13 +516,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			blocks = b.blocks
 		}
 		b.showBlocks(document, number, blocks, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/artifacts" && b.documents != "":
 		_, _ = io.WriteString(w, b.documents)
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&
-		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/reviews")) != "":
-		_, _ = io.WriteString(w, b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/reviews")))
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") &&
-		(strings.HasSuffix(path, "/changes") || strings.HasSuffix(path, "/reviews")):
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews") &&
+		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")) != "":
+		_, _ = io.WriteString(w, b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")))
+	case req.Method == http.MethodGet && (strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/changes") ||
+		strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews")):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"artifact not found"}`)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/rating"):
@@ -687,7 +687,7 @@ func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.Respons
 	b.mu.Lock()
 	log := slices.Clone(b.retained[key])
 	b.mu.Unlock()
-	page := []json.RawMessage{}
+	var matching []json.RawMessage
 	if len(log) > 0 {
 		query := req.URL.Query()
 		if query.Has("ids") || query.Has("exclude_types") {
@@ -705,45 +705,45 @@ func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.Respons
 		}
 		after, afterRead := position("after")
 		before, beforeRead := position("before")
-		limit, limitRead := liveEventPage, true
+		limitRead := true
 		if raw := query.Get("limit"); strings.TrimSpace(raw) != "" {
-			parsed, err := strconv.Atoi(raw)
-			limit, limitRead = parsed, err == nil && parsed >= 1 && parsed <= liveEventPage
+			limit, err := strconv.Atoi(raw)
+			limitRead = err == nil && limit >= 1 && limit <= liveEventPage
 		}
-		order := strings.TrimSpace(query.Get("order"))
-		descending := order == "desc" || query.Has("before")
+		sort := query.Get("sort")
+		descending := sort == "-seq" || sort == "" && query.Has("before") && !query.Has("after")
 		switch {
-		case !afterRead || !beforeRead || !limitRead || order != "" && order != "asc" && order != "desc":
-			answerRefusal(w, http.StatusBadRequest, "INVALID_QUERY", "after and before must be integers from 0, limit from 1 to 200, and order asc or desc")
+		case !afterRead || !beforeRead:
+			answerRefusal(w, http.StatusBadRequest, dispatch.PositionInvalid, "after and before must be integers from 0")
 			return
-		case query.Has("after") && descending:
-			answerRefusal(w, http.StatusBadRequest, "INVALID_QUERY", "after cannot be combined with before or order=desc")
+		case !limitRead:
+			answerRefusal(w, http.StatusBadRequest, "INVALID_LIMIT", "limit must be an integer from 1 to 200")
+			return
+		case sort != "" && sort != "seq" && sort != "-seq":
+			answerRefusal(w, http.StatusBadRequest, "INVALID_QUERY", "sort takes one of seq, each ascending, or descending after a -")
 			return
 		}
 		if descending {
 			slices.Reverse(log)
 		}
 		for _, event := range log {
-			if len(page) == limit {
-				break
-			}
-			if descending && query.Has("before") && event.seq >= before || !descending && event.seq <= after {
+			if query.Has("before") && event.seq >= before || query.Has("after") && event.seq <= after {
 				continue
 			}
-			page = append(page, event.raw)
+			matching = append(matching, event.raw)
 		}
 	}
-	if err := json.NewEncoder(w).Encode(page); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), matching)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch event log of %s: %v", key, err)
 	}
 }
 
-func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
+func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.issues[key]; !ok {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)
+		_, _ = io.WriteString(w, `{"code":"`+dispatch.IssueNotFound+`","error":"no such issue"}`)
 		return
 	}
 	if err := json.NewEncoder(w).Encode(b.issueBody(key)); err != nil && !clientGone(req, err) {
@@ -752,7 +752,7 @@ func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http
 }
 
 func documentOfArtifactPath(path string) string {
-	document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/")
+	document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/")
 	return document
 }
 
@@ -1283,6 +1283,7 @@ func (b *liveDispatch) readLog(req *http.Request, w http.ResponseWriter) {
 			all[id] = event
 		}
 	}
+	highest := through
 	if b.logHorizon != nil {
 		through = *b.logHorizon
 	}
@@ -1300,7 +1301,12 @@ func (b *liveDispatch) readLog(req *http.Request, w http.ResponseWriter) {
 	}
 	b.logReads = append(b.logReads, read)
 	b.mu.Unlock()
-	if err := json.NewEncoder(w).Encode(page); err != nil && !clientGone(req, err) {
+	if after > highest {
+		answerRefusal(w, http.StatusBadRequest, dispatch.PositionInvalid, fmt.Sprintf("after is %d, above this log's last id, %d", after, highest))
+		return
+	}
+	answer := map[string]any{"items": page, "total": nil, "limit": limit, "offset": 0}
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the global event log: %v", err)
 	}
 }
@@ -1422,11 +1428,13 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 		stored, ok = b.filledEventLocked(key, id)
 	}
 	b.mu.Unlock()
-	if !ok {
-		_, _ = io.WriteString(w, `[]`)
-		return
+	var found []json.RawMessage
+	if ok {
+		found = append(found, stored)
 	}
-	_, _ = io.WriteString(w, "["+string(stored)+"]")
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), found)); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch event %d of %s: %v", id, key, err)
+	}
 }
 
 func (b *liveDispatch) idReadsOf(id int64) []liveDispatchIDRead {
@@ -1513,7 +1521,7 @@ func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWr
 	for i, entry := range log {
 		events[i] = entry.event
 	}
-	if err := json.NewEncoder(w).Encode(events); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), events)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the event log of %s: %v", key, err)
 	}
 }
@@ -1607,7 +1615,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	if req.Method == http.MethodGet && b.readPaths != nil {
 		b.readPaths[req.URL.Path]++
 	}
-	if document, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/"); ok && req.Method == http.MethodGet && !strings.Contains(document, "/") {
+	if document, ok := strings.CutPrefix(req.URL.Path, "/api/v2/artifacts/"); ok && req.Method == http.MethodGet && !strings.Contains(document, "/") {
 		hold = b.held[document]
 		if arrived := b.heldArrivals[document]; hold != nil && arrived != nil {
 			select {
@@ -1891,6 +1899,14 @@ func (b *liveDispatch) heldEventsLocked(key string) []liveEventHeader {
 	return headers
 }
 
+func (b *liveDispatch) logEndLocked(key string) int64 {
+	end := b.lastSeq(key)
+	for _, event := range b.heldEventsLocked(key) {
+		end = max(end, event.Seq)
+	}
+	return end
+}
+
 // statusSourceOf names the event that set the issue's current status, where the board holds it.
 func statusSourceOf(events []liveEventHeader, status string) any {
 	var source *liveEventHeader
@@ -2117,10 +2133,7 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 		return nil, false
 	}
 	events := b.heldEventsLocked(key)
-	revision := b.lastSeq(key)
-	for _, event := range events {
-		revision = max(revision, event.Seq)
-	}
+	revision := b.logEndLocked(key)
 	open := issue.status != record.DoneStatus
 	blockedBy := []string{}
 	for _, blocker := range issue.blockedBy {

@@ -119,7 +119,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		return nil, nil, nil
 	}
 	transport := cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
-	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
+	daemonDispatch := daemonDispatchClient(cfg, transport, release)
 	var caller dispatch.Caller
 	err := bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
@@ -150,8 +150,8 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 	return transport, daemonDispatch, nil
 }
 
-func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
-	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
+func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string) *dispatch.HTTPClient {
+	options := []dispatch.Option{dispatch.Release(release)}
 	if cfg.DispatchTokenBroker {
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}

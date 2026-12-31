@@ -1,6 +1,7 @@
 package dispatch_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -24,6 +27,7 @@ import (
 type documentedCall struct {
 	send        func(context.Context, *dispatch.HTTPClient, *apiDocument) error
 	answer      map[string]any
+	fullPage    bool
 	dropsAnswer bool
 	refusals    []string
 	routes      []string
@@ -59,13 +63,147 @@ var keyedRefusals = []string{
 	dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted, dispatch.StaleEpochCode,
 }
 
+var eventRefusals = []string{dispatch.PositionInvalid}
+
 var documentedCalls = map[string]documentedCall{
 	"IssueRow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.IssueRow(ctx, callIssue))
 		},
 		refusals: []string{dispatch.IssueNotFound},
-		routes:   []string{"GET /api/v1/issues/ACME-1", "GET /api/v2/issues/{key}"},
+		routes:   []string{"GET /api/v2/issues/{key}"},
+	},
+	"Approval": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.Approval(ctx, callUUID))
+		},
+		answer: map[string]any{"approval.at": "2026-12-31T00:00:00Z"},
+		routes: []string{"GET /api/v2/artifacts/{id}"},
+	},
+	"ApprovedVersionBefore": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			_, _, err := c.ApprovedVersionBefore(ctx, callUUID, 2)
+			return err
+		},
+		refusals: []string{dispatch.ArtifactNotFound},
+		routes:   []string{"GET /api/v2/artifacts/{id}/reviews"},
+	},
+	"Artifacts": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.Artifacts(ctx, callIssue))
+		},
+		routes: []string{"GET /api/v2/issues/{key}/artifacts"},
+	},
+	"Ask": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.Ask(ctx, callUUID))
+		},
+		routes: []string{"GET /api/v2/asks/{id}"},
+	},
+	"AskThread": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.AskThread(ctx, callUUID))
+		},
+		routes: []string{"GET /api/v2/asks/{id}"},
+	},
+	"CheckProjectRead": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.CheckProjectRead(ctx, callProject)
+		},
+		answer:   map[string]any{"project": callProject},
+		refusals: []string{dispatch.ProjectNotFound},
+		routes:   []string{"GET /api/v2/projects/{key}/legion/daemon"},
+	},
+	"DocumentVersion": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.DocumentVersion(ctx, callUUID, 1))
+		},
+		routes: []string{"GET /api/v2/artifacts/{id}/versions/{number}"},
+	},
+	"EventsAfter": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.EventsAfter(ctx, callIssue, 0))
+		},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
+	"EventsPage": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.EventsPage(ctx, callIssue, 0))
+		},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
+	"IssueEvent": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			_, _, err := c.IssueEvent(ctx, callIssue, 1)
+			return err
+		},
+		answer:   map[string]any{"items.issue_key": callIssue},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
+	"NoticeBodiesSince": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
+		},
+		answer:   map[string]any{"items.type": "comment.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/comments/{id}", "GET /api/v2/issues/{key}/events"},
+	},
+	"NoticeBodiesSince of a message": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
+		},
+		answer:   map[string]any{"items.type": "message.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events", "GET /api/v2/messages/{id}"},
+	},
+	"NoticeBodiesSince of a full page": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.NoticeBodiesSince(ctx, callIssue, time.Time{}))
+		},
+		fullPage: true,
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
+	"PlanDocument": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.PlanDocument(ctx, callUUID, 1))
+		},
+		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
+		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
+		routes:   []string{"GET /api/v2/artifacts/{id}", "GET /api/v2/artifacts/{id}/versions/{number}"},
+	},
+	"ProjectEvent": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			_, _, err := c.ProjectEvent(ctx, callProject, 1)
+			return err
+		},
+		answer:   map[string]any{"items.project": callProject},
+		refusals: []string{dispatch.PositionInvalid},
+		routes:   []string{"GET /api/v2/events"},
+	},
+	"Reviews": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.Reviews(ctx, callUUID))
+		},
+		refusals: []string{dispatch.ArtifactNotFound},
+		routes:   []string{"GET /api/v2/artifacts/{id}/reviews"},
+	},
+	"Thread": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.Thread(ctx, callUUID))
+		},
+		routes: []string{"GET /api/v2/comments/{id}"},
+	},
+	"VersionBlocks": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.VersionBlocks(ctx, callUUID, 1))
+		},
+		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
+		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
+		routes:   []string{"GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
 	"WebhookAppInstalled": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -324,17 +462,28 @@ var documentedCalls = map[string]documentedCall{
 }
 
 var rawValues = map[string]reflect.Type{
-	"IssueCloseState.close_request_id": reflect.TypeFor[*string](),
-	"IssueReadV2.created_at":           timeType,
-	"IssueReadV2.resolved_priority":    reflect.TypeFor[*int](),
-	"TaskImportContinuation":           reflect.TypeFor[dispatch.TaskImportContinuation](),
-	"TaskWorkflowImport":               reflect.TypeFor[dispatch.TaskWorkflowImport](),
+	"ArtifactApprovalWithTrees.carries_version": reflect.TypeFor[*int](),
+	"ArtifactApprovalWithTrees.kind":            reflect.TypeFor[string](),
+	"ArtifactReviewRead.carries_version":        reflect.TypeFor[*int](),
+	"ArtifactReviewRead.kind":                   reflect.TypeFor[string](),
+	"LogPageOfEvent.items[]":                    reflect.TypeFor[dispatch.Event](),
+	"PageOfScopedEvent.items[]":                 reflect.TypeFor[dispatch.Event](),
+	"IssueCloseState.close_request_id":          reflect.TypeFor[*string](),
+	"IssueReadV2.created_at":                    timeType,
+	"IssueReadV2.resolved_priority":             reflect.TypeFor[*int](),
+	"TaskImportContinuation":                    reflect.TypeFor[dispatch.TaskImportContinuation](),
+	"TaskWorkflowImport":                        reflect.TypeFor[dispatch.TaskWorkflowImport](),
+}
+
+var rawKinds = map[string][]string{
+	"BlockAttributeValue.value": {"string", "integer"},
 }
 
 type exception string
 
 const (
 	undeclared      exception = "a field of a Go type that the document does not have"
+	brought         exception = "a field that only the include of this name brings"
 	leftOut         exception = "a field that the document does not require"
 	nullReadsAsZero exception = "a field that can be null and that Go reads as a zero value"
 	neverNil        exception = "a member that Go would send as null and that is never nil"
@@ -343,6 +492,7 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
+		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route scope_ended_at",
@@ -352,8 +502,17 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowIssueWaitRead acknowledged ask_id current disposition link resolution task_wait",
 		},
 	},
+	brought: {
+		"blocks": {"ArtifactVersionText blocks"},
+		"thread": {"AskV2 thread"},
+	},
 	leftOut: {
 		"Dispatch leaves out an empty value": {
+			"Actor owner proven",
+			"ArtifactApprovalWithTrees ask_id at by kind reason seq version waiting_on",
+			"ArtifactBlock attributes block_id",
+			"ArtifactV2 approval role",
+			"AskV2 resolution",
 			"AskAnswerWithTrees id",
 			"AttemptLaunch agent_key binding_id placement report_write_route result scope_ended_at session",
 			"AttemptPlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
@@ -386,6 +545,8 @@ var fieldExceptions = map[exception]map[string][]string{
 	nullReadsAsZero: {
 		"no close is refused with an empty code": {"IssueCloseRecord code"},
 		"no disposition is empty":                {"IssueCloseState disposition"},
+		"no issue has an empty key":              {"Event issue_key", "ScopedEvent issue_key"},
+		"no version has the number 0":            {"ArtifactV2 latest_version"},
 	},
 	neverNil: {
 		"the daemon makes the list before it fills it":         {"TaskOpenInput ended"},
@@ -403,9 +564,15 @@ const (
 	untilExported  = "Dispatch does not export its type yet"
 )
 
+var ownReasons = []string{besideActor, untilExported, exportedUnused, holdsActor}
+
 var ownStructs = map[string][]string{
 	holdsActor: {
 		"dispatch.Actor",
+		"dispatch.Artifact",
+		"dispatch.Comment",
+		"dispatch.Event",
+		"dispatch.EventActor",
 		"dispatch.WorkflowAsk",
 		"dispatch.WorkflowAskResolution",
 		"dispatch.WorkflowPeople",
@@ -414,10 +581,26 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowStatus",
 		"dispatch.WorkflowWait",
 		"dispatch.actor",
+		"dispatch.approvalResponse",
+		"dispatch.artifactResponse",
+		"dispatch.askReadResponse",
 		"dispatch.claimResponse",
 		"dispatch.issueResponse",
+		"dispatch.noticePost",
+		"dispatch.reviewResponse",
 		"dispatch.roleHoldersWrite",
+		"dispatch.versionBlocksResponse",
+		"unnamed ArtifactV2",
+		"unnamed ArtifactVersionText",
+		"unnamed AskResolutionWithTrees",
+		"unnamed AskThread",
+		"unnamed AskV2",
+		"unnamed CommentReadV2",
+		"unnamed LegionSetting",
+		"unnamed LogPageOfEvent",
+		"unnamed MessageReadV2",
 		"unnamed NoticeCommentInput",
+		"unnamed PageOfScopedEvent",
 		"unnamed PlanRecordInput",
 		"unnamed WorkflowWait",
 	},
@@ -431,6 +614,9 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowApprovalBasis",
 		"dispatch.WorkflowApprovalInput",
 		"dispatch.WorkflowAskAnswer",
+		"dispatch.versionBlockAnswer",
+		"unnamed AskAnswerWithTrees",
+		"unnamed BlockAttributeValue",
 	},
 	exportedUnused: {
 		"dispatch.PlanAttemptSummary",
@@ -524,6 +710,17 @@ func (n *namedExceptions) has(kind exception, at string) bool {
 	return ok
 }
 
+func (n *namedExceptions) include(at string) string {
+	for include, lines := range fieldExceptions[brought] {
+		for _, line := range lines {
+			if schema, field, _ := strings.Cut(line, " "); schema+"."+field == at && n.has(brought, at) {
+				return include
+			}
+		}
+	}
+	return ""
+}
+
 func (n *namedExceptions) rawValue(at string) (reflect.Type, bool) {
 	value, ok := rawValues[at]
 	if ok {
@@ -532,12 +729,20 @@ func (n *namedExceptions) rawValue(at string) (reflect.Type, bool) {
 	return value, ok
 }
 
+func (n *namedExceptions) rawKind(at string) ([]string, bool) {
+	kinds, ok := rawKinds[at]
+	if ok {
+		n.raw[at] = true
+	}
+	return kinds, ok
+}
+
 func (n *namedExceptions) own(t reflect.Type, schema, reason string) {
 	name := t.String()
 	if t.Name() == "" {
 		name = "unnamed " + schema
 	}
-	if n.owned[name] == "" || reason == untilExported || reason == exportedUnused {
+	if slices.Index(ownReasons, reason) > slices.Index(ownReasons, n.owned[name]) {
 		n.owned[name] = reason
 	}
 }
@@ -549,6 +754,11 @@ func (n *namedExceptions) check(t *testing.T) {
 			if !fields[at] {
 				t.Errorf("fieldExceptions names %s as %s, and no call meets it: delete it", at, kind)
 			}
+		}
+	}
+	for _, at := range slices.Sorted(maps.Keys(rawKinds)) {
+		if !n.raw[at] {
+			t.Errorf("rawKinds names %s, which no call meets: delete it", at)
 		}
 	}
 	for _, at := range slices.Sorted(maps.Keys(rawValues)) {
@@ -594,9 +804,12 @@ type documentedServer struct {
 	declared map[string]bool
 	sent     map[string]bool
 	dropped  bool
+	filled   bool
 	where    string
+	query    url.Values
 	body     reflect.Type
 	answered *apiSchema
+	whole    []byte
 	read     bool
 }
 
@@ -611,6 +824,7 @@ func (s *documentedServer) settle() {
 }
 
 func (s *documentedServer) send(served, refused int) (requests int, err error) {
+	s.filled = false
 	client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
 		requests++
 		s.settle()
@@ -627,9 +841,13 @@ func (s *documentedServer) send(served, refused int) (requests int, err error) {
 		s.body = reflect.TypeOf(sent)
 		return json.Marshal(sent)
 	}, func(raw []byte, into any) error {
-		if s.answered != nil {
+		switch t := reflect.TypeOf(into).Elem(); {
+		case s.answered == nil:
+		case bytes.Equal(raw, s.whole):
 			s.read = true
-			s.compareType("decodes", reflect.TypeOf(into).Elem(), s.answered)
+			s.compareType("decodes", t, s.answered)
+		case !slices.Contains(slices.Collect(maps.Values(rawValues)), t):
+			s.fault("the daemon decodes a part of the answer as %s: name the part and the type in rawValues", t)
 		}
 		return json.Unmarshal(raw, into)
 	})
@@ -659,7 +877,7 @@ func (s *documentedServer) compareType(verb string, t reflect.Type, schema *apiS
 	name := s.document.resolve(schema, "").name
 	s.t.Logf("%s: the daemon %s %s as %s", s.where, verb, name, t)
 	types := goTypes{
-		document: s.document, named: s.named, write: verb == "sends", actor: s.document.holdsActor(schema, map[string]bool{}),
+		document: s.document, named: s.named, query: s.query, write: verb == "sends", actor: s.document.holdsActor(schema, map[string]bool{}),
 		fault: s.fault, seen: map[string]bool{},
 	}
 	types.compare(t, schema, name, true)
@@ -697,14 +915,17 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 		if err != nil {
 			s.fault("the query %q cannot be read: %v", r.URL.RawQuery, err)
 		}
+		s.query = query
 		s.document.checkQuery(operation, query, s.fault)
 		for _, parameter := range operation.Parameters {
 			if parameter.In == "header" && parameter.Required && r.Header.Get(parameter.Name) == "" {
 				s.fault("the request lacks the header %s", parameter.Name)
 			}
 		}
-		for code := range operation.Refusals {
-			s.declared[code] = true
+		for _, code := range s.call.refusals {
+			if operation.refuses(code) {
+				s.declared[code] = true
+			}
 		}
 		s.takeBody(operation, r)
 		status, schema := operation.success()
@@ -720,14 +941,29 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 		for at, member := range s.call.answer {
 			s.placed[at] = put(value, at, member) || s.placed[at]
 		}
+		if s.call.fullPage && !s.filled {
+			s.filled = true
+			fill(s.t, value, query.Get("limit"))
+		}
 		raw, err := json.Marshal(value)
 		if err != nil {
 			s.t.Fatal(err)
 		}
 		s.document.checkValue(decodeNumbers(s.t, raw), schema, "the test's own answer", s.fault)
-		s.answered = schema
+		s.answered, s.whole = schema, raw
 		_, _ = w.Write(raw)
 	}
+}
+
+func fill(t *testing.T, answer any, limit string) {
+	t.Helper()
+	count, err := strconv.Atoi(limit)
+	page, _ := answer.(map[string]any)
+	items, _ := page["items"].([]any)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("the answer %v has no one item to repeat to the limit %q: %v", answer, limit, err)
+	}
+	page["items"] = slices.Repeat(items, count)
 }
 
 func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call documentedCall) {
@@ -756,6 +992,9 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	if requests == 0 {
 		t.Error("the call sent no request")
 	}
+	if call.fullPage && requests < 2 {
+		t.Error("the call does not go on after a full page")
+	}
 	server.sendRefused(requests)
 	for at := range call.answer {
 		if !server.placed[at] {
@@ -763,7 +1002,7 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 		}
 	}
 	for _, code := range call.refusals {
-		if !server.declares(code) {
+		if !server.declared[code] {
 			t.Errorf("no route of this call refuses with %s", code)
 		}
 	}
@@ -776,13 +1015,4 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 	for _, message := range slices.Sorted(maps.Keys(server.faults)) {
 		t.Error(message)
 	}
-}
-
-func (s *documentedServer) declares(code string) bool {
-	for declared := range s.declared {
-		if declared == code || strings.HasSuffix(code, "_") && strings.HasPrefix(declared, code) {
-			return true
-		}
-	}
-	return false
 }
