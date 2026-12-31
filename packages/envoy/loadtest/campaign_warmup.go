@@ -237,6 +237,9 @@ func (c *campaign) recordWarmup(ctx context.Context, j *campaignJob, look campai
 			j.Warmup.Unread = strings.Join(strings.Fields(err.Error()), " ")
 		}
 	}
+	if c.googleLater {
+		c.leaveReading(campaignLeftReading{Job: j.Name, Reading: leftWarmup, Instance: look.Instance, From: look.StartedAt, To: look.EndedAt})
+	}
 	j.Warmup.end(look.EndedAt, look.EndedBy)
 	c.say("the run %s (%s): %s", j.Name, j.what(), j.Warmup.text())
 	return false, c.save()
