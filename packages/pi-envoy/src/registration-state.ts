@@ -355,7 +355,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       } catch (error) {
         throw new Error(
           `role ${role} is still held by session ${left}, which this process left, and could not be handed back: ${messageFor(error)}`,
-          { cause: error }
         );
       }
       holds.forgetHoldsOf(topic);
@@ -388,7 +387,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           retryUnansweredConditionally: options.retryUnansweredConditionally,
           retryState: options.retryState,
         }).catch((error: unknown) => {
-          if (!live() && !stepWasRefused(error)) holds.recordEndedHold(topic, id);
           throw error;
         });
       askedFor.add(askedKey(role, id));
@@ -401,7 +399,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       ) {
         guard();
         await handBackLeftRole(topic, role, result.holder);
-        result = await ask();
+        result = await sendClaim({ sessionID: id, role });
       }
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began while the claim was in flight`

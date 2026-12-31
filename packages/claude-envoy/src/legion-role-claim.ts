@@ -54,7 +54,7 @@ export async function claimLegionRole(deps: {
         `Envoy role ${role} is still claimed under this session by another process after ${waitMs} ms of asking`,
       )
     }
-    if (!waited) {
+    if (waited || !waited) {
       waited = true
       deps.log(
         `Envoy role ${role} is claimed under this session by the process this pane replaced; asking again every ${retryMs} ms for up to ${waitMs} ms, until nobody has answered for that claim inside the listener's live window`,
