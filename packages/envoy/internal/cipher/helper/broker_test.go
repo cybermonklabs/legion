@@ -60,11 +60,12 @@ type fakeBroker struct {
 	lastProof              string
 	lastProofURL           string
 
-	enrollHeldFor     string
-	enrollRestricted  bool
-	enrollBadName     bool
-	enrollUncheckable bool
-	enrollPage        int
+	enrollHeldFor      string
+	enrollRestricted   bool
+	enrollBadName      bool
+	enrollReservedName bool
+	enrollUncheckable  bool
+	enrollPage         int
 
 	lastLoginRequest   string
 	pendingThumbprint  string
@@ -144,6 +145,11 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		if f.enrollBadName {
 			writeJSON(w, 400, map[string]string{"code": "SESSION_INVALID",
 				"error": "an enrolment's session name breaks the broker's rule for one: a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes; and it holds no '.', is not takeover and does not open subagent~, since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"})
+			return
+		}
+		if f.enrollReservedName {
+			writeJSON(w, 400, map[string]string{"code": "SESSION_RESERVED",
+				"error": "a session name opening pod/ is the broker's name for a person's pod, which no enrolment states for itself"})
 			return
 		}
 		if f.enrollUncheckable {

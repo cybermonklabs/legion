@@ -67,8 +67,8 @@ func giveUpDue(delivered uint64, firstFailed, now time.Time, spec ConsumerSpec) 
 	return delivered >= uint64(spec.GiveUpDeliveries) && now.Sub(firstFailed) >= spec.GiveUpAfter
 }
 
-func retentionEnds(stored, next time.Time, maxAge, margin time.Duration) bool {
-	return maxAge > 0 && stored.Add(maxAge-margin).Before(next)
+func retentionEnds(stored, next time.Time, margin time.Duration) bool {
+	return stored.Add(subjectforms.NotificationRetention - margin).Before(next)
 }
 
 func didNotEndError(delivery uint64, recorded string) string {
@@ -132,11 +132,10 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 type consumerRun struct {
 	spec    ConsumerSpec
 	pool    store.TxPool
-	maxAge  time.Duration
-	created time.Time
 	names   *issueNames
 	remade  *remadeFailures
 	applied *appliedEvents
+	placed  *time.Time
 }
 
 func logicalConsumer(metadata *jetstream.MsgMetadata) string {
@@ -145,7 +144,7 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
+		StreamSeq: metadata.Sequence.Stream, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
 		Payload: message.Data(), EventSource: source, EventID: eventID}
 }
 
@@ -245,7 +244,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 	delivered := metadata.NumDelivered
 	now := spec.Clock.Now()
 	wait, _ := retryDelay(delivered, spec, outcome.err)
-	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
+	retention := retentionEnds(metadata.Timestamp, now.Add(wait), spec.RetentionMargin)
 	stopping := ctx.Err() != nil
 	if stopping {
 		if !retention {

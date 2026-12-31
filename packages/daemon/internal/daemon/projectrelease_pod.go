@@ -498,6 +498,7 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 			others = append(others, v.Token)
 		}
 	}
+	r.cutStartsShort(run, held, "the project release leaves its pod: "+kept)
 	var unended []string
 	err := r.inTaskIssueOrder(ctx, pod.sandbox.Issue, func(ctx context.Context) error {
 		var closed closedProjectTasks
@@ -560,7 +561,14 @@ func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, other
 			defer wg.Done()
 			ctx := pg.Worker(ctx, pg.ClassSupervise)
 			if holds {
-				r.stopHeld(ctx, m, token, run.heldRefused)
+				if why := m.UnprovenLaunch(ctx); why != "" {
+					r.log.Warn("project release: does not stop a claim of a Sandbox it leaves, since a process of its launch could run there",
+						"release", run.id, "claim", token, "detail", why)
+					run.heldRefused.set(token, why)
+					add(string(token) + ": " + why)
+				} else {
+					r.stopHeld(ctx, m, token, run.heldRefused)
+				}
 			}
 			if round := m.View().UpdateRound; round != "" {
 				if err := m.Handle(ctx, supervise.PodUpdateEnded{Claim: token, Round: round}); err != nil {
@@ -619,7 +627,7 @@ func readWithMergedHeads(ctx context.Context, st interface {
 		return runtime.WorkspaceWork{}, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
 	}
 	work, err := read(heads)
-	if err == nil {
+	if err == nil && work.MergedHeads == nil {
 		work.MergedHeads = heads
 	}
 	return work, err

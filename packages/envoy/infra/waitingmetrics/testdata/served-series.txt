@@ -1,0 +1,6 @@
+# TYPE envoy_waiting_items_metadata_read_ok gauge
+# TYPE envoy_waiting_items_metadata_present gauge
+# TYPE envoy_waiting_items_messages gauge
+# TYPE envoy_waiting_items_bytes gauge
+# TYPE envoy_waiting_items_limit_bytes gauge
+# TYPE envoy_waiting_items_oldest_age_seconds gauge

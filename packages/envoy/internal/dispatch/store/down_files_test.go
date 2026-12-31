@@ -269,7 +269,7 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 	return results
 }
 
-const downFileRanges = 16
+const downFileRanges = 24
 
 var (
 	downFilePartIndex = flag.Int("down-file-part-index", 0, "zero-based part of the down-file walk")

@@ -20,10 +20,12 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 // ErrUnreadable identifies a frame whose role cannot be read.
 var ErrUnreadable = errors.New("the message's role cannot be read")
 
-// Frame holds raw fields borrowed from its input and the canonical role key.
+// Frame holds raw fields borrowed from its input, the topic and role mark they decode to (empty
+// where a field is absent or is no string), and the canonical role key.
 type Frame struct {
 	Data                 []byte
 	Topic, Mark, EventID json.RawMessage
+	TopicText, MarkText  string
 	Role                 string
 }
 
@@ -46,6 +48,7 @@ func Read(data []byte) (Frame, error) {
 	}
 	topic, topicErr := FieldText("topic", frame.Topic)
 	mark, markErr := FieldText("role", frame.Mark)
+	frame.TopicText, frame.MarkText = topic, mark
 	if role, ok := RoleOfTopic(topic); ok {
 		frame.Role = role
 		return frame, nil
@@ -81,17 +84,14 @@ func TrimBOM(data []byte) []byte {
 // EachTopLevelField visits borrowed key tokens and values and refuses trailing text.
 // It scans ignored values at any depth without validating their contents.
 func EachTopLevelField(data []byte, visit func(key, value []byte)) error {
-	end, err := TopLevelJSONFields(data, visit)
+	end, err := topLevelJSONFields(data, visit)
 	if err != nil {
 		return err
 	}
 	return endOfJSONDocument(data, end)
 }
 
-// TopLevelJSONFields visits borrowed key tokens and values through an object's end.
-// It returns the offset after the object and does not examine trailing text.
-// Ignored values are scanned at any depth without validating their contents.
-func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
+func topLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
 	i := skipJSONSpace(data, 0)
 	if i == len(data) || data[i] != '{' {
 		return 0, errors.New("it does not start with {")

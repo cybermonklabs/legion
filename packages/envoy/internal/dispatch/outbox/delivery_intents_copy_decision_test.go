@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -128,15 +129,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			event := model.Event{
 				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{
-					"id":       comment,
-					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
-					// What the writer records for a mention of the route's own target
-					// (api/comment_create.go): the base's batch leaves the route out on it.
-					"suppress_route":   row.target == roleTarget,
-					"suppressed_route": roleTarget,
-				},
-				Notify: true, CreatedAt: fixtureTime,
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Mentions: []model.Mention{{Target: row.target, Delivery: "steer"}}}, SuppressRoute: row.target == roleTarget, SuppressedRoute: roleTarget},
+				Notify:  true, CreatedAt: fixtureTime,
 			}
 			item, err := envelope(event, "", nil)
 			if err != nil {
@@ -160,7 +154,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			var route *destination
 			for index := range to.list {
-				if to.list[index].subject == contracts.RoleTopicPrefix+role {
+				if to.list[index].subject == subjectnamestest.RoleTopic(role) {
 					route = &to.list[index]
 				}
 			}
@@ -288,7 +282,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			decide := func() (sendState, *chainSend) {
 				t.Helper()
-				send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
+				send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{subject: subjectnamestest.RoleTopic(role), role: role,
 					postIntentComment: comment, postIntentTargets: targets,
 					forward: eventRoleForward(deps, &batchEvent{pendingEvent: pendingEvent{event: event}}, role, roleResolution{resolution: resolution, at: time.Now()})}}
 				state, err := decideIntentCopy(t.Context(), deps, send)

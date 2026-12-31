@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { BlockSchema } from "@legion/contracts";
-import type { Browser } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue } from "./api";
-import { whileKindCreatable } from "./block-schema";
+import { whileStagedElementsAreCreated } from "./block-schema";
 
 export const manifest = JSON.parse(
   readFileSync(
@@ -34,17 +33,13 @@ export const SEEDS: Readonly<Record<string, string>> = Object.fromEntries(
 );
 
 export async function kindIssue(
-  browser: Browser,
   kind: string,
   { project, title }: { readonly project: string; readonly title: string }
 ) {
   const seed = SEEDS[kind];
   if (seed === undefined) throw new Error(`no seed for ${kind}`);
-  if (editorCreates(kind)) return createIssue({ project, spec: seed, title });
-  const probed = await createIssue({ force: true, project, title: `${title}: switch probe` });
-  return whileKindCreatable(browser, probed.primary_artifact_id, kind, () =>
-    createIssue({ project, spec: seed, title })
-  );
+  const create = () => createIssue({ project, spec: seed, title });
+  return editorCreates(kind) ? create() : whileStagedElementsAreCreated(create);
 }
 
 export const PASTED = {

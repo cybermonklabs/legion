@@ -52,17 +52,16 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 	}
 
 	pool := f.database.Pool
-	var namedID string
-	var namedVersion int
+	var payload []byte
 	if err := pool.QueryRow(ctx, `
-		select payload #>> '{artifact,id}', (payload #>> '{artifact,versions,0,number}')::int
-		from events where id = $1 and artifact_id = $2 and type = 'artifact.created'
-	`, eventID, artifact.ID).Scan(&namedID, &namedVersion); err != nil {
+		select payload from events where id = $1 and artifact_id = $2 and type = 'artifact.created'
+	`, eventID, artifact.ID).Scan(&payload); err != nil {
 		t.Fatalf("read the artifact.created payload of event %d: %v", eventID, err)
 	}
-	if namedID != artifact.ID || namedVersion != 1 {
-		t.Errorf("event %d names document %q version %d, want %q version 1", eventID, namedID, namedVersion, artifact.ID)
+	if len(artifact.Versions) != 1 || artifact.Versions[0].Number != 1 {
+		t.Errorf("the created document holds the versions %#v, want version 1 alone", artifact.Versions)
 	}
+	requireStoredPayload(t, payload, map[string]any{"artifact": artifact})
 
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, pool, graphstore.KindArtifact, artifact.RefKey)
 	if err != nil {
