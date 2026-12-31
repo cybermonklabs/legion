@@ -1032,13 +1032,13 @@ func busInRows(t *testing.T) (string, int) {
 // events.bus. Its one insert into events.bus_in of every case's messages reaches events.bus, each
 // row with one written_at, the store's clock at the insert, and reaches every typed table, through
 // views that insert as their definer; the same insert again is each row again, as a delivery the
-// bus made again must be. Every materialized view of events, events.bus_in's, each into a typed
-// table and each further on, is stored as the migrations left it, with the schema login as its
-// definer: a view made with neither DEFINER nor SQL SECURITY is stored with no SQL SECURITY and still
-// passes the insert, under no login's right to insert, so the insert's arrival cannot show the
-// missing clause. The sleep view on events.bus (Store.HoldAcks) still holds the reader's insert, and
-// so its acknowledgement, until the stream delivers the message again, and that second delivery is a
-// row too.
+// bus made again must be. Every materialized view of events, the refreshable ones too, has the schema
+// login as its definer. A view the insert passes through (events.bus_in's, those into the typed
+// tables, those further on) made with neither DEFINER nor SQL SECURITY is stored with no SQL SECURITY
+// and still passes the insert, under no login's right to insert, so the insert's arrival cannot show
+// the missing clause; a refreshable one has its creator as definer. The sleep view on events.bus
+// (Store.HoldAcks) still holds the reader's insert, and so its acknowledgement, until the stream
+// delivers the message again, and that second delivery is a row too.
 // Control: events.bus_in's view given a definer that may not insert into events.bus refuses the
 // same insert (ACCESS_DENIED), so the definer's rights are what carry it. The control sets the
 // view's definer itself, so the stored definers are read before it.
