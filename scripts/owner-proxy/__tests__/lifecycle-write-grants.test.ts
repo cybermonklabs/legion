@@ -54,6 +54,18 @@ for (const [loss, kind, project] of [
       const commands = join(dir, "commands.log");
       const clock = Date.now();
       const at = (offset: number) => new Date(clock + offset).toISOString();
+      const preload = join(dir, "clock.ts");
+      writeFileSync(
+        preload,
+        `const NativeDate = Date;
+globalThis.Date = class extends NativeDate {
+  constructor(...args) {
+    super(args.length ? new NativeDate(...args).getTime() : ${clock});
+  }
+  static now() { return ${clock}; }
+};
+`
+      );
       const initial = {
         grant_id: "write-grant",
         request_id: "write-1",
@@ -105,8 +117,20 @@ for (const [loss, kind, project] of [
           kind: "proxy",
           actor: session,
           session,
-          day: new Date(clock).toISOString().slice(0, 10),
+          day: at(0).slice(0, 10),
+          at: at(0),
           state: "sent",
+        })
+      );
+      await ledger.append(
+        newEntry({
+          type: "daily_review",
+          kind: "proxy",
+          actor: session,
+          session,
+          day: at(0).slice(0, 10),
+          at: at(0),
+          state: "empty",
         })
       );
       writeFileSync(
@@ -146,23 +170,26 @@ for (const [loss, kind, project] of [
         writeFileSync(join(dir, tool), "#!/bin/sh\ncat > /dev/null\n", { mode: 0o700 });
       }
       async function invoke(action: string, phase: string) {
-        const child = Bun.spawn([process.execPath, cli, action, "--config", config], {
-          env: {
-            ...process.env,
-            OMP_SESSION_ID: session,
-            XDG_STATE_HOME: join(dir, "state"),
-            DISPATCH_URL: "http://127.0.0.1:1",
-            PATH: `${dir}:${process.env.PATH}`,
-            FIXTURE_SELF: self,
-            FIXTURE_PHASE: phase,
-            FIXTURE_COMMANDS: commands,
-            FIXTURE_ITEM: item,
-            FIXTURE_LEDGER: ledgerPath,
-            FIXTURE_QUERY_KIND: kind === "approvals" ? "approval" : "ask",
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
+        const child = Bun.spawn(
+          [process.execPath, "--preload", preload, cli, action, "--config", config],
+          {
+            env: {
+              ...process.env,
+              OMP_SESSION_ID: session,
+              XDG_STATE_HOME: join(dir, "state"),
+              DISPATCH_URL: "http://127.0.0.1:1",
+              PATH: `${dir}:${process.env.PATH}`,
+              FIXTURE_SELF: self,
+              FIXTURE_PHASE: phase,
+              FIXTURE_COMMANDS: commands,
+              FIXTURE_ITEM: item,
+              FIXTURE_LEDGER: ledgerPath,
+              FIXTURE_QUERY_KIND: kind === "approvals" ? "approval" : "ask",
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          }
+        );
         const [code, out, err] = await Promise.all([
           child.exited,
           new Response(child.stdout).text(),
