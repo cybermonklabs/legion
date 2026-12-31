@@ -438,6 +438,23 @@ test("a link whose environment names a shorter hold still counts the mod as conn
   })
 })
 
+test("a turn's end answers the held poll at once and keeps the polls of the next second short, so a queued turn starts", async () => {
+  const dir = await directory()
+  const link = await start(dir, "s7")
+  const none = { status: 200, body: { requests: [] } }
+  await onHeldPoll(link, async (poll) => {
+    await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, {
+      events: [{ kind: "turn-complete", turnId: "t1", stopReason: "answer" }],
+    })
+    expect(
+      unwrap(await settledInRealTime("the held poll's answer", poll, connection(link))),
+    ).toEqual(none)
+  })
+  const askedAt = Date.now()
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})).toEqual(none)
+  expect(Date.now() - askedAt).toBeLessThan(MOD_POLL_HOLD_MS)
+})
+
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
   const dir = await directory()
   const link = await start(dir, "s8")

@@ -28,6 +28,7 @@ export type ClaudeStopCapability =
 
 export interface StopQueueMark {
   ids?(): Promise<readonly string[]>
+  noteRefused?(): void
   finish(
     stopped: readonly string[] | undefined,
     withdrawnInputs?: readonly string[] | undefined,
@@ -136,12 +137,6 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   }
 }
 
-function withdrawalOutcome(stop: ModWithdrawal): ClaudeStopOutcome {
-  return stop.error === undefined
-    ? { outcome: "stopped", withdrawn: stop.withdrawn }
-    : { outcome: "cannot_stop", reason: stop.error }
-}
-
 function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmux"]>): ClaudeStop {
   const { mod, pane } = tmux
   const inFlight = new Map<string, Promise<ClaudeStopOutcome>>()
@@ -231,6 +226,11 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     }, TMUX_STOP_MS)
     const remaining = (): number => Math.max(1, deadline - Date.now())
     const completion = Promise.withResolvers<ClaudeStopOutcome>()
+    const withdrawalOutcome = (stop: ModWithdrawal): ClaudeStopOutcome => {
+      if (stop.error === undefined) return { outcome: "stopped", withdrawn: stop.withdrawn }
+      marked.noteRefused?.()
+      return { outcome: "cannot_stop", reason: stop.error }
+    }
     let armRequested = false
     let keyAttempted = false
     let ended = false

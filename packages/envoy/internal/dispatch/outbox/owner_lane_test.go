@@ -410,7 +410,7 @@ func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing
 	deps.Store = tracedStore(t, database, backendPIDTrace{decision})
 	outbox := holding(t, deps)
 	waitingAtGate := make(chan struct{}, 1)
-	outbox.afterGateWait = notify(waitingAtGate)
+	setBeforeGateWait(t, outbox, notify(waitingAtGate))
 	scanCtx, cancelScan := context.WithCancel(ctx)
 	defer cancelScan()
 	ended := make(chan scanEnd, 1)

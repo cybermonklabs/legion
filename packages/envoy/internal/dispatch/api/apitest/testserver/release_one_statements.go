@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -46,7 +46,7 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	if _, err := reviewer.BuildRecord(ctx, rig.Database, subject); err != nil {
 		t.Errorf("the reviewer's record: %v", err)
 	}
-	if err := textversions.FillToHorizon(ctx, rig.Database, events.NewHorizon(rig.Database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(ctx, rig.Database, events.NewHorizon(rig.Database.Pool), versions.HeadForm); err != nil {
 		t.Errorf("the keyword fill: %v", err)
 	}
 	apitest.DrainSearchItems(t, ctx, rig.Database)

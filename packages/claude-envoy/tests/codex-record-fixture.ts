@@ -324,6 +324,7 @@ export interface PersonOptions {
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
   readonly stored?: string
+  readonly editedAt?: string
 }
 
 export interface RecordedAttempt {
@@ -1097,9 +1098,10 @@ exit "$(cat "$call/exit")"
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer", stored = words } = options
+        const { attempt = 1, post = false, mode = "steer", stored = words, editedAt } = options
         const payload = (body: string, isCut: boolean): string => {
-          const eventId = attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`
+          const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
+          const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
           const frame = {
             session: session(),
             eventId,
@@ -1109,7 +1111,11 @@ exit "$(cat "$call/exit")"
             mode,
           }
           return post
-            ? personPostFrame({ ...frame, postId: messageId })
+            ? personPostFrame({
+                ...frame,
+                postId: messageId,
+                ...(editedAt === undefined ? {} : { editedAt, dedupeKey: eventId }),
+              })
             : personSendFrame({ ...frame, messageId })
         }
         dispatch.stores(payload(stored, false))

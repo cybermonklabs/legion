@@ -342,7 +342,7 @@ func writeCommentTwin(t *testing.T, database *store.Store, id, claim, commit str
 // committed first, and a comment-kind intent C, the event's batch relays M, whose event it
 // publishes, and the intent pass relays C, which names no event, and C's relay relays M first
 // (relayFirstOfPair in internal/dispatch/api): both reach M at once. With the first relay of M
-// held after it handed its turn on and before its settle (Deps.afterIntentHandOn), the other's
+// held after it handed its turn on and before its settle (depsHooks.afterIntentHandOn), the other's
 // relay of M makes no send, whichever of the two came first: the listener takes M once under its
 // key and nothing under C's, and C settles with M's outcome, on the pass after M's settle where
 // the pass met M in flight. A relay of the pair's first intent outside Deps.relaying publishes M
@@ -387,14 +387,14 @@ func TestAPairsFirstIntentIsRelayedOnceUnderTheGuard(t *testing.T) {
 			}
 			handedOn, proceed := make(chan struct{}), make(chan struct{})
 			var first sync.Once
-			box.deps.afterIntentHandOn = func(model.DeliveryIntent) {
+			setAfterIntentHandOn(t, &box.deps, func(model.DeliveryIntent) {
 				held := false
 				first.Do(func() { held = true })
 				if held {
 					close(handedOn)
 					<-proceed
 				}
-			}
+			})
 			resume := sync.OnceFunc(func() { close(proceed) })
 			t.Cleanup(resume)
 			batch := func() <-chan error {

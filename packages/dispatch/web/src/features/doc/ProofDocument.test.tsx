@@ -1534,7 +1534,7 @@ function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
 
 test("ProofDocument focuses the whole block a hash names short and replaces the address with it", async () => {
   const originalHash = window.location.hash;
-  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  window.history.replaceState({ idx: 3 }, "", `#b-${SHORT_BLOCK}`);
   const entries = window.history.length;
   const { editors, sync, view } = renderProofDocument({ fake: runtimeWithBlocks([WHOLE_BLOCK]) });
 
@@ -1543,6 +1543,7 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
     expect(window.history.length).toBe(entries);
+    expect(window.history.state, "the router's own record of the entry").toEqual({ idx: 3 });
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();

@@ -106,10 +106,6 @@ func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 	return intent, row.Scan(append(into, extra...)...)
 }
 
-func scanIntentRow(row pgx.CollectableRow) (model.DeliveryIntent, error) {
-	return scanIntent(row)
-}
-
 // newerPendingIntentOf is D2's newest rule over the delivery_intents row named row: a newer
 // pending comment intent of the same (post_id, target) exists, or, for a message or a broadcast
 // copy that a build before release 1 sent, one of the same post_kind and dedupe_id, so this one is
@@ -397,8 +393,6 @@ func (o *Outbox) relayPassIntents(
 	}
 
 	passDeps := o.deps
-	passDeps.afterIntentSend = o.afterIntentSend
-	passDeps.afterIntentSettle = o.afterIntentSettle
 	passDeps.holdDeadline = hold.Deadline
 	workers, stopWorkers := context.WithCancel(ctx)
 	defer stopWorkers()
@@ -804,9 +798,7 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 			}
 			timer = o.clock.NewTimer(wait)
 			elapsed = timer.C()
-			if next.relaying && o.afterIntentPassArmed != nil {
-				o.afterIntentPassArmed(next.relay)
-			}
+			o.runAfterIntentPassArmed(next)
 			continue
 		}
 		select {
@@ -827,13 +819,10 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 // NATS"): the intent pass that publish runs beside it is the whole of this hold's work, so this
 // loop holds the hold and waits for its end - the process stopping, the hold lost or found
 // another's, or the pass's fence refused - and publishes no event. It takes the wakes an event's
-// insert gives, which nothing here reads, so that a reading of the holder at rest
-// (afterServeWait) is not left behind by a wake nobody took.
+// insert gives, which nothing here reads, so that no wake nobody took is left behind.
 func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	for {
-		if o.afterServeWait != nil {
-			o.afterServeWait()
-		}
+		o.runBeforeServeWait()
 		select {
 		case <-ctx.Done():
 			return stopping
