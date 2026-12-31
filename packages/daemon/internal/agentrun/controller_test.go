@@ -359,6 +359,45 @@ func TestCompactionLeavesTheNewTryOfFailedWork(t *testing.T) {
 	}
 }
 
+func TestAPersonsCompactionLeavesTheNewTryOfFailedWork(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"/compact", "/compact Keep the task."} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				failed := false
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch {
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						turn.Compaction("completed")
+						return agentruntest.Outcome{}
+					case !failed:
+						failed = true
+						return agentruntest.Overloaded()
+					default:
+						return turn.Reply("OK")
+					}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				due := r.daemon.ends()[0].NextTry
+				r.turn("m2", command).next()
+				synctest.Wait()
+				pass(time.Until(due) - time.Nanosecond)
+				wantPrompts(t, r, "Do it.", command)
+				pass(time.Nanosecond)
+				wantPrompts(t, r, "Do it.", command, "529 Overloaded")
+				if ends := r.daemon.ends(); len(ends) < 2 || !ends[1].Compaction {
+					t.Fatalf("the daemon got the ends %+v, want the second to be a compaction", ends)
+				}
+			})
+		})
+	}
+}
+
 func TestInterruptedCompactionGivesTheAgentNoWork(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
