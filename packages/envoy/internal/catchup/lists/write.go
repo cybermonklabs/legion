@@ -146,15 +146,15 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 }
 
 func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
-	if err := k.noteLoss(ctx, c, r); err != nil {
-		return err
-	}
-	send, err := k.sending(c, r, true)
-	if err != nil {
-		return err
-	}
 	next, writing := r.Copy, *r.Copy.Writing
-	writing.TakenUp, writing.Above = &c.now, send.Write.Above
+	if Why(writing.Why) != Lost || writing.Noted {
+		send, err := k.sending(c, r, true)
+		if err != nil {
+			return err
+		}
+		writing.Above = send.Write.Above
+	}
+	writing.TakenUp = &c.now
 	next.Writing = &writing
 	return k.copy(ctx, c, r, next)
 }

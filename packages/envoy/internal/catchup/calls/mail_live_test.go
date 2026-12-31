@@ -478,6 +478,44 @@ func (r *rig) listAges(session string, row native.FanoutRow) native.SessionListB
 	return native.SessionListBase{LogID: logIdentity, ListSeq: aged, Write: entry.Write}
 }
 
+func TestALossBehindAStopStaysToldWhenTheComparisonComesSecond(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	copied := s.holds(session, nil)
+	seq, _ := s.entry(session)
+	s.fill(1)
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, seq))
+	s.fanoutPasses(s.lastNumber())
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], recordsBucket+"list."+session)
+	stopped := s.startReplica(relay.URL())
+	relay.PassThenDrop(1, 1000)
+	short, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	require.Error(t, stopped.calls.settings.Keeper.Compare(short, stopped.store, session))
+	require.Len(t, s.gapIDs(session), 1)
+	s.advance(21 * time.Second)
+
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	comparing := s.startReplica(network.URL())
+	held, compared := network.Withhold("", "session."+session), make(chan error, 1)
+	ctx := s.context()
+	go func() { compared <- comparing.calls.settings.Keeper.Compare(ctx, comparing.store, session) }()
+	testwait.Receive(t, "the comparison to ask for the record", held.Held())
+	page := s.mail(session, nil)
+	require.Len(t, page.Gaps, 1)
+	require.Equal(t, s.gapIDs(session), toldIn(page))
+	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Gaps: []native.SessionGapID{{Session: session, GapID: page.Gaps[0].GapID}}})
+	require.NoError(t, err)
+	held.Release()
+	require.NoError(t, testwait.Receive(t, "the comparison of the session", compared))
+	page = s.mail(session, nil)
+	require.Empty(t, page.Gaps, "the page names the loss once more")
+	require.Len(t, page.Copies, 1)
+	require.Equal(t, copied.Seq, page.Copies[0].Seq)
+}
+
 func TestAListThatNobodyHasIsToldOnceHoweverOftenItIsCompared(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)

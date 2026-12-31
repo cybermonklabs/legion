@@ -485,6 +485,63 @@ func TestAStopBetweenTheGapAndTheCopyTellsTheLossOnce(t *testing.T) {
 	}
 }
 
+func TestAStoppedRepairIsTakenUpBeforeItsLossIsNotedAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	kept := r.stores("ses_a", "one")
+	r.others(1)
+	require.NoError(t, r.js.DeleteMsg(bus.Stream, kept.Newest.Number))
+	r.row("ses_a", 0, "")
+	r.places(r.last())
+	settles := func(p service) {
+		t.Helper()
+		_, err := p.Settle(r.short(), p.store, "ses_a", Ask{AllSlices: true})
+		requireAgain(t, err)
+	}
+	settles(r.losing(recordsSubject+"list.ses_a", 1))
+	_, copied := r.copyOf("ses_a")
+	require.Equal(t, string(Lost), copied.Writing.Why)
+	require.False(t, copied.Writing.Noted)
+	_, _, told := r.recordOf("ses_a")
+	require.Len(t, told, 1)
+
+	r.clock.Advance(writerHas)
+	settles(r.losing(recordsSubject+"list.ses_a", 0))
+	_, _, gaps := r.recordOf("ses_a")
+	require.Equal(t, told, gaps, "a call that could not take the repair up has noted its loss")
+
+	r.hearsOnce("the lost list")
+	entries := r.entries("ses_a")
+	require.Len(t, entries, 1)
+	require.Equal(t, kept.Newest.WriteID, entries[0].Write)
+}
+
+func TestARepairThatStopsBeforeItsLossIsNotedLeavesItToTheNextOne(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	kept := r.stores("ses_a", "one")
+	r.others(1)
+	require.NoError(t, r.js.DeleteMsg(bus.Stream, kept.Newest.Number))
+	r.row("ses_a", 0, "")
+	r.places(r.last())
+	for _, takenUp := range []bool{false, true} {
+		stopped := r.losing(recordsSubject+"session.ses_a", 0)
+		_, err := stopped.Settle(r.short(), stopped.store, "ses_a", Ask{AllSlices: true})
+		requireAgain(t, err)
+		_, copied := r.copyOf("ses_a")
+		require.Equal(t, string(Lost), copied.Writing.Why)
+		require.Equal(t, takenUp, copied.Writing.TakenUp != nil)
+		require.False(t, copied.Writing.Noted)
+		_, _, gaps := r.recordOf("ses_a")
+		require.Empty(t, gaps)
+		r.clock.Advance(writerHas)
+	}
+	r.hearsOnce("the lost list")
+	entries := r.entries("ses_a")
+	require.Len(t, entries, 1)
+	require.Equal(t, kept.Newest.WriteID, entries[0].Write)
+}
+
 func TestALaterLossOfAListIsTold(t *testing.T) {
 	t.Parallel()
 	for _, loss := range listLosses() {
