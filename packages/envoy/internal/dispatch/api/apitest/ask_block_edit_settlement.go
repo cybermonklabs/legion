@@ -20,7 +20,7 @@ func SeedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, 
 }, string) {
 	t.Helper()
 	issue := CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
-	written := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	written := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
@@ -55,11 +55,7 @@ func BlockAskID(t *testing.T, handler http.Handler, issueKey, blockID string) st
 
 func DocumentVersions(t *testing.T, handler http.Handler, artifactID string) []model.Version {
 	t.Helper()
-	read := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read artifact: status=%d body=%s", read.Code, read.Body.String())
-	}
-	return DecodeBody[model.Artifact](t, read).Versions
+	return EveryRow[model.Version](t, handler, "/api/v2/artifacts/"+artifactID+"/versions", "alice")
 }
 
 func AwaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID string, number int) {
@@ -84,7 +80,7 @@ func AwaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 
 func SettleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, marker string) {
 	t.Helper()
-	edited := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":       "insert",
 			"after":    "end",

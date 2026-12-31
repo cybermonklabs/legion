@@ -17,11 +17,7 @@ import (
 
 func contentReviews(t *testing.T, handler http.Handler, id string) []core.ArtifactReviewRead {
 	t.Helper()
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id+"/reviews", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("reviews: %d %s", read.Code, read.Body)
-	}
-	return apitest.DecodeBody[[]core.ArtifactReviewRead](t, read)
+	return apitest.EveryRow[core.ArtifactReviewRead](t, handler, "/api/v2/artifacts/"+id+"/reviews", "alice")
 }
 
 func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {

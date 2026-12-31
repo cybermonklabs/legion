@@ -162,14 +162,7 @@ func TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion(t *
 	if got.Approval.State != "approved" || *got.Approval.Version != 2 || got.Approval.AskID != nil {
 		t.Fatalf("approval after header approve = %#v, want approved v2 with no ask", got.Approval)
 	}
-	reviews := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", nil, "alice")
-	var history []struct {
-		Version int    `json:"version"`
-		State   string `json:"state"`
-	}
-	if err := json.NewDecoder(reviews.Body).Decode(&history); err != nil {
-		t.Fatalf("decode reviews: %v", err)
-	}
+	history := apitest.ListReviews(t, handler, issue.PrimaryArtifactID)
 	if len(history) != 2 || history[0].Version != 2 || history[1].Version != 1 {
 		t.Fatalf("review history = %#v, want v2 then v1", history)
 	}
@@ -490,7 +483,7 @@ func TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord(t *testi
 		{state: "approved"},
 		{state: "changes_requested", reason: "Name the rollback path."},
 	} {
-		moved := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.VersionReviewPath(artifactID, "1"), map[string]any{"state": review.state, "reason": review.reason}, "alice")
+		moved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", map[string]any{"state": review.state, "reason": review.reason, "version": 1}, "alice")
 		code, _ := testserver.RefusalOf(t, moved)
 		if moved.Code != http.StatusConflict || code != "REVIEW_VERSION_MOVED" {
 			t.Fatalf("%s naming version 1 of a document at version 2: status=%d body=%s, want 409 REVIEW_VERSION_MOVED naming version 2", review.state, moved.Code, moved.Body.String())
@@ -506,7 +499,7 @@ func TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord(t *testi
 		t.Fatalf("approval after the refusals = %s, want it unchanged from %s", approval, approvalBefore)
 	}
 
-	matched := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.VersionReviewPath(artifactID, "2"), map[string]any{"state": "approved"}, "alice")
+	matched := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", map[string]any{"state": "approved", "version": 2}, "alice")
 	if matched.Code != http.StatusCreated {
 		t.Fatalf("review naming version 2: status=%d body=%s", matched.Code, matched.Body.String())
 	}
@@ -524,8 +517,13 @@ func TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord(t *testi
 	}
 }
 
-// A {number} that is no version of any document, whether zero, a negative number or a word, is
-// refused 400 INVALID_REVIEW before the document is read, and nothing is written.
+var noVersions = []struct {
+	version any
+	code    string
+}{{0, "INVALID_REVIEW"}, {-1, "INVALID_REVIEW"}, {"two", "INVALID_JSON"}}
+
+// A version that is no version of any document, whether zero, a negative number or a word, is
+// refused 400 before the document is read, and nothing is written.
 // If this test fails because it is brittle, delete it.
 func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testing.T) {
 	t.Parallel()
@@ -533,10 +531,10 @@ func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testi
 	approvalBefore := approvalShown(t, handler, artifactID)
 	eventsBefore := len(apitest.IssueEvents(t, handler, issueKey))
 
-	for _, number := range []string{"0", "-1", "two"} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.VersionReviewPath(artifactID, number), map[string]any{"state": "approved"}, "alice")
-		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_REVIEW" {
-			t.Fatalf("review naming version %q: status=%d body=%s, want 400 INVALID_REVIEW", number, refused.Code, refused.Body.String())
+	for _, none := range noVersions {
+		refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", map[string]any{"state": "approved", "version": none.version}, "alice")
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != none.code {
+			t.Fatalf("review naming version %v: status=%d body=%s, want 400 %s", none.version, refused.Code, refused.Body.String(), none.code)
 		}
 	}
 	if reviews := apitest.ListReviews(t, handler, artifactID); len(reviews) != 0 {
@@ -552,15 +550,12 @@ func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testi
 
 // The version a review names is read only once the credential is known to be that of a person who
 // may review (recordArtifactReview), so a caller who may not review is told that, and never that
-// its {number} is no version. A credential without the person scope - a machine's broker token
+// its version is no version. A credential without the person scope - a machine's broker token
 // that names no person, or a personal token holding no scope - and a person's broker token on a
 // machine, which holds the person scope and never approve (brokerTokenActor), are each refused 403
 // OAUTH_SCOPE_REQUIRED by the row's caller gate (gateCallerRule), which runs before the handler.
-// The person's broker token is refused the same on POST /api/v2/artifacts/{id}/reviews, the
-// /api/v2 route that answers this one, with the version in its body, before its decoder reads it.
-// A personal token of the same person holding approve
-// passes that gate and is refused 400 INVALID_REVIEW, so the number check is live for the callers
-// the 403 turned away. None of them writes a review.
+// A personal token of the same person holding approve passes that gate and is refused 400, so the
+// version check is live for the callers the 403 turned away. None of them writes a review.
 func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -586,14 +581,10 @@ func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber
 	artifactID := apitest.DecodeBody[struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, issue).PrimaryArtifactID
-	body := map[string]any{"state": "approved"}
+	path := "/api/v2/artifacts/" + artifactID + "/reviews"
 
-	for _, number := range []string{"0", "two"} {
-		path := apitest.VersionReviewPath(artifactID, number)
-		var version any = number
-		if whole, err := strconv.Atoi(number); err == nil {
-			version = whole
-		}
+	for _, none := range noVersions {
+		body := map[string]any{"state": "approved", "version": none.version}
 		for _, row := range []struct {
 			caller string
 			send   func() *httptest.ResponseRecorder
@@ -604,39 +595,31 @@ func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber
 				send: func() *httptest.ResponseRecorder {
 					return rig.Serve(caller.Presenting(t, http.MethodPost, path, machineToken, body))
 				},
-				code: apicode.OAuthScopeRequired.V1Name(),
+				code: apicode.OAuthScopeRequired.Name(),
 			},
 			{
 				caller: "a personal token holding no scope",
 				send: func() *httptest.ResponseRecorder {
 					return apitest.AgentRequest(t, rig.Handler, http.MethodPost, path, body, unscoped)
 				},
-				code: apicode.OAuthScopeRequired.V1Name(),
+				code: apicode.OAuthScopeRequired.Name(),
 			},
 			{
 				caller: "a person's broker token on a machine, which never holds approve",
 				send: func() *httptest.ResponseRecorder {
 					return rig.Serve(caller.Presenting(t, http.MethodPost, path, personToken, body))
 				},
-				code: apicode.OAuthScopeRequired.V1Name(),
-			},
-			{
-				caller: "a person's broker token on the /api/v2 route that answers this one",
-				send: func() *httptest.ResponseRecorder {
-					return rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", personToken,
-						map[string]any{"state": "approved", "version": version}))
-				},
-				code: apicode.OAuthScopeRequired.V1Name(),
+				code: apicode.OAuthScopeRequired.Name(),
 			},
 		} {
 			refused := row.send()
 			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != row.code {
-				t.Fatalf("%s reviewing version %q: status=%d body=%s, want 403 %s", row.caller, number, refused.Code, refused.Body.String(), row.code)
+				t.Fatalf("%s reviewing version %v: status=%d body=%s, want 403 %s", row.caller, none.version, refused.Code, refused.Body.String(), row.code)
 			}
 		}
 		live := apitest.AgentRequest(t, rig.Handler, http.MethodPost, path, body, reviewer)
-		if code, _ := testserver.RefusalOf(t, live); live.Code != http.StatusBadRequest || code != "INVALID_REVIEW" {
-			t.Fatalf("the person's own personal token holding approve reviewing version %q: status=%d body=%s, want 400 INVALID_REVIEW", number, live.Code, live.Body.String())
+		if code, _ := testserver.RefusalOf(t, live); live.Code != http.StatusBadRequest || code != none.code {
+			t.Fatalf("the person's own personal token holding approve reviewing version %v: status=%d body=%s, want 400 %s", none.version, live.Code, live.Body.String(), none.code)
 		}
 	}
 	if reviews := apitest.ListReviews(t, rig.Handler, artifactID); len(reviews) != 0 {
@@ -680,7 +663,7 @@ func TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames(t *testing.T
 	approvalBefore := approvalShown(t, handler, issue.PrimaryArtifactID)
 	eventsBefore := len(apitest.IssueEvents(t, handler, issue.Key))
 
-	latest := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.VersionReviewPath(issue.PrimaryArtifactID, "2"), map[string]any{"state": "approved"}, "alice")
+	latest := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved", "version": 2}, "alice")
 	code, _ := testserver.RefusalOf(t, latest)
 	if latest.Code != http.StatusConflict || code != "REVIEW_VERSION_MOVED" {
 		t.Fatalf("review naming the latest version under a request for version 1: status=%d body=%s, want 409 REVIEW_VERSION_MOVED naming version 1", latest.Code, latest.Body.String())
@@ -698,7 +681,7 @@ func TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames(t *testing.T
 		t.Fatalf("approval after the refusal = %s, want it unchanged from %s", approval, approvalBefore)
 	}
 
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.VersionReviewPath(issue.PrimaryArtifactID, "1"), map[string]any{"state": "approved"}, "alice")
+	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved", "version": 1}, "alice")
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("review naming the request's version: status=%d body=%s", answered.Code, answered.Body.String())
 	}

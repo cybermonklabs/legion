@@ -4,8 +4,6 @@ package documents_test
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -38,18 +36,20 @@ func downloadRoutes(t *testing.T) (http.Handler, []apitest.DownloadRoute) {
 	readByID := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	bySlug := func(owner string) func(model.Artifact, int) string {
-		return func(artifact model.Artifact, number int) string {
-			return fmt.Sprintf("%s/artifacts/%s/versions/%d", owner, artifact.Slug, number)
-		}
-	}
+	address := func(id string, number int) string { return fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", id, number) }
 	return handler, []apitest.DownloadRoute{
-		{Name: "by id", Owner: "/api/v1/issues/" + readByID, ReadsIssue: true, Version: func(artifact model.Artifact, number int) string {
-			return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifact.ID, number)
+		{Name: "by id", Owner: "/api/v2/issues/" + readByID, ReadsIssue: true, Version: func(artifact model.Artifact, number int) string {
+			return address(artifact.ID, number)
 		}},
-		{Name: "by issue and slug", Owner: "/api/v1/issues/" + readBySlug, ReadsIssue: true, Version: bySlug("/api/v1/issues/" + readBySlug)},
-		{Name: "by project and slug", Owner: "/api/v1/projects/FILES", Version: bySlug("/api/v1/projects/FILES")},
-		{Name: "by conversation and slug", Owner: "/api/v1/agents/" + apitest.AgentSession, Version: bySlug("/api/v1/agents/" + apitest.AgentSession)},
+		{Name: "by issue and slug", Owner: "/api/v2/issues/" + readBySlug, ReadsIssue: true, Version: func(artifact model.Artifact, number int) string {
+			return address(apitest.IssueDocumentID(t, handler, readBySlug, artifact.Slug), number)
+		}},
+		{Name: "by project and slug", Owner: "/api/v2/projects/FILES", Version: func(artifact model.Artifact, number int) string {
+			return address(apitest.ProjectDocumentID(t, handler, "FILES", artifact.Slug), number)
+		}},
+		{Name: "by conversation and slug", Owner: "/api/v2/agents/" + apitest.AgentSession, Version: func(artifact model.Artifact, number int) string {
+			return address(apitest.ConversationFileID(t, handler, apitest.AgentSession, artifact.Slug), number)
+		}},
 	}
 }
 
@@ -79,14 +79,18 @@ func requireFileVersion(t *testing.T, handler http.Handler, read fileVersionRead
 	if !bytes.Equal(response.Body.Bytes(), read.content) {
 		t.Errorf("GET %s: body %q, want the version's bytes %q", read.address, response.Body.String(), read.content)
 	}
-	checksum := sha256.Sum256(read.content)
 	requireHeaders(t, "GET "+read.address, response.Header(), map[string]string{
 		"Cache-Control":          cacheControl,
 		"Content-Disposition":    read.disposition,
 		"Content-Type":           read.contentType,
-		"ETag":                   hex.EncodeToString(checksum[:]),
 		"X-Content-Type-Options": "nosniff",
 	})
+	tag := response.Header().Get("ETag")
+	if !apitest.StrongETag(tag) {
+		t.Errorf("GET %s: ETag %q, want a strong tag", read.address, tag)
+	}
+	again := testserver.ListRead(t, handler, read.address, apitest.ListReadOptions{Etag: `"another"`})
+	apitest.RequireNotModified(t, again, tag, "GET "+read.address+" naming its own tag")
 }
 
 var documentVersionKeys = []string{"authors", "created_at", "markdown", "named", "number", "sha256", "size", "summary"}
@@ -270,9 +274,13 @@ func TestADocumentVersionAnswersItsJSONUnlessDownloadIsExactlyTrue(t *testing.T)
 			for _, number := range []int{1, 2} {
 				address := route.Version(document, number)
 				markdown := documentVersionJSON(t, handler, address)
-				for _, query := range []string{"?download=false", "?download=1", "?download="} {
-					if got := documentVersionJSON(t, handler, address+query); got != markdown {
-						t.Errorf("GET %s%s answers the markdown %q, want %q, the version's own", address, query, got, markdown)
+				if got := documentVersionJSON(t, handler, address+"?download=false"); got != markdown {
+					t.Errorf("GET %s?download=false answers the markdown %q, want %q, the version's own", address, got, markdown)
+				}
+				for _, query := range []string{"?download=1", "?download="} {
+					refused := apitest.DispatchRequest(t, handler, http.MethodGet, address+query, nil, "alice")
+					if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+						t.Errorf("GET %s%s: status=%d body=%s, want 400 INVALID_QUERY", address, query, refused.Code, refused.Body.String())
 					}
 				}
 			}
