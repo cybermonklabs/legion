@@ -1022,8 +1022,19 @@ test("with a touch screen the approval of a project's document leaves every pres
         await page.goto(path);
         const place = page.locator(root);
         await expect(place.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
-        await expect(place.locator(COPY_REF_SELECTOR)).toBeVisible();
+        const copy = place.locator(COPY_REF_SELECTOR);
+        await expect(copy).toBeVisible();
         expect.soft(await coveredPresses(page, root), `${path} at ${width} px`).toEqual([]);
+        const lost = await copy.evaluate((button) => {
+          const { bottom, left, top, width: across } = button.getBoundingClientRect();
+          let rows = 0;
+          for (let y = Math.ceil(top); y < bottom; y += 1) {
+            const hit = document.elementFromPoint(left + across / 2, y);
+            if (!button.contains(hit)) rows += 1;
+          }
+          return rows;
+        });
+        expect.soft(lost, `px of Copy reference lost on ${path} at ${width} px`).toBe(0);
       }
     }
   } finally {

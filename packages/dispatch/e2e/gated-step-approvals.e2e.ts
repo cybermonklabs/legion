@@ -474,7 +474,7 @@ for (const { header, key, query, requests, widths } of [
     widths: [820, 1024, 1280],
   },
 ]) {
-  test(`with a touch screen at ${widths.join(", ")} px each control beside an approval in ${header} has 44 px of its own to press, also on several lines`, async ({
+  test(`with a touch screen at ${widths.join(", ")} px each control of an approval in ${header} has 44 px of its own to press and takes none from the status, the priority or the assignee, also on several lines`, async ({
     browser,
   }) => {
     await createProject({ key, name: "Both steps by touch" });
@@ -505,13 +505,13 @@ for (const { header, key, query, requests, widths } of [
         const nameOf = (control: Element | null | undefined) =>
           control?.getAttribute("aria-label") ?? control?.textContent ?? "nothing";
         const wrong = new Set<string>();
-        const press = (control: Element, away: readonly number[]) => {
+        const press = (control: Element, away: readonly number[], hasOwnArea = true) => {
           const face = control.getBoundingClientRect();
           for (const x of [face.left + face.width * 0.2, face.left + face.width * 0.8]) {
             for (const by of away) {
               const y = face.top + face.height / 2 + by;
               const hit = document.elementFromPoint(x, y)?.closest("button, select, a[href]");
-              if (hit === control) continue;
+              if (hit === control || (hit == null && !hasOwnArea)) continue;
               wrong.add(
                 `${nameOf(hit)} takes a press ${by} px from the middle of ${nameOf(control)}`
               );
@@ -525,7 +525,8 @@ for (const { header, key, query, requests, widths } of [
           /^(Approve|Request changes)\b/.test(nameOf(button))
         );
         const properties = row.querySelectorAll('[role="combobox"], button[aria-labelledby]');
-        for (const control of [...chips, ...reviews, ...properties]) press(control, [-21, 21]);
+        for (const control of [...chips, ...reviews]) press(control, [-21, 21]);
+        for (const control of properties) press(control, [-21, 21], false);
         for (const control of row.querySelectorAll("button, select, a[href]")) {
           const { height } = control.getBoundingClientRect();
           if (height > 0) press(control, [1 - height / 2, height / 2 - 1]);
