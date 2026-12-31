@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Show more in an issue's History keeps the reader's place and the keyboard focus in view when the history was already read before Details was drawn, as on the way back to an issue.
+time: 2026-12-31T07:24:44Z
+custom:
+  Issue: INFRA-6758
