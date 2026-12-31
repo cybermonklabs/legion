@@ -1052,6 +1052,14 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	}, nil)
 }
 
+// OpenSnapshot clones a prepared template on the test server and drops the writable clone
+// after t ends. The caller selects the template that matches the test's inputs.
+func OpenSnapshot(t testing.TB, template string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, template, nil)
+}
+
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
 // database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
 // failing t where it could not be made, and returns a store on a new database cloned from it,

@@ -22,6 +22,20 @@ def _nats_urls(servers):
         "LEGION_TEST_NATS_URLS": ",".join(["nats://127.0.0.1:$${@@//bazel/nats:%s.client}" % server for server in servers]),
     }
 
+def _twobuild_postgres_service(name):
+    label = "//packages/envoy/cmd/dispatch:" + name
+    url = _POSTGRES_URL % label
+    return struct(
+        label = label,
+        env = {
+            "BROKER_TEST_DATABASE_URL": url,
+            "DISPATCH_TEST_DATABASE_URL": url,
+            "DISPATCH_TEST_TWOBUILD_SNAPSHOT": "1",
+            "LEGION_TEST_PG_DSN": url,
+        },
+        data = [],
+    )
+
 SERVICES = {
     "postgres": struct(
         label = "//bazel/postgres:server",
@@ -61,6 +75,8 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_twobuild_previous": _twobuild_postgres_service("postgres_twobuild_previous"),
+    "postgres_dispatch_twobuild_same": _twobuild_postgres_service("postgres_twobuild_same"),
     "postgres_dispatch_client": struct(
         label = "//bazel/postgres:server_dispatch_client",
         env = {

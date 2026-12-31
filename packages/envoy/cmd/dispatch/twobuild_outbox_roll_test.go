@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -161,6 +164,10 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamCo
 
 func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t *testing.T) {
 	t.Parallel()
+	if dump := os.Getenv("DISPATCH_TEST_TWOBUILD_DUMP"); dump != "" {
+		writeTwoBuildSnapshot(t, dump)
+		return
+	}
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	conn := testnats.Connect(t, builds.nats)
@@ -188,4 +195,35 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	waitForEveryEventPublished(t, builds.database)
 	requireStoredOnce(t, js, sentByCurrent)
 	stop(t, previous)
+}
+
+func writeTwoBuildSnapshot(t *testing.T, dump string) {
+	t.Helper()
+	build := openPreviousBuild(t)
+	database := laneDatabaseAfter(t, build, twoBuildCurrentBeside(t, build))
+	requireEarlierBuildFirst(t, database, build.commit)
+	ctx := testwait.Context(t)
+	config := database.Pool.Config()
+	dsn := config.ConnString()
+	command := exec.CommandContext(ctx, "pg_dump", "--restrict-key=twobuild", "--file="+dump, dsn)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("dump the two-build template database: %v\n%s", err, output)
+	}
+	if os.Getenv(twoBuildSnapshotEnv) == "1" {
+		return
+	}
+	testwait.Returns(t, "close the original template clone", database.Pool.Close)
+	if err := storetest.WaitForNoClientSessions(t, dsn); err != nil {
+		t.Fatalf("wait for the original template clone to close: %v", err)
+	}
+	admin, err := pgx.Connect(ctx, os.Getenv(storetest.DatabaseURLEnv))
+	if err != nil {
+		t.Fatalf("open the template builder's admin connection: %v", err)
+	}
+	defer admin.Close(ctx)
+	name := pgx.Identifier{twoBuildSnapshotName}.Sanitize()
+	source := pgx.Identifier{config.ConnConfig.Database}.Sanitize()
+	if _, err := admin.Exec(ctx, "create database "+name+" template "+source+" strategy file_copy allow_connections false"); err != nil {
+		t.Fatalf("copy the original two-build database into the snapshot: %v", err)
+	}
 }

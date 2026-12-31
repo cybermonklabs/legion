@@ -53,3 +53,55 @@ postgres_snapshot = rule(
     },
     toolchains = [_TAR],
 )
+
+def _seed_snapshot_runfile(ctx, file):
+    path = file.short_path
+    return path[3:] if path.startswith("../") else ctx.workspace_name + "/" + path
+
+def _postgres_seeded_snapshot_impl(ctx):
+    tar = ctx.toolchains[_TAR]
+    output = ctx.actions.declare_file(ctx.label.name + ".tar.zst")
+    args = ctx.actions.args()
+    args.add("--fixture")
+    args.add(ctx.file.builder)
+    args.add(output.path)
+    args.add(ctx.executable.test_binary)
+    args.add_all([ctx.expand_location(arg, targets = ctx.attr.inputs) for arg in ctx.attr.args])
+    ctx.actions.run(
+        executable = ctx.attr._pg_schema[DefaultInfo].files_to_run,
+        arguments = [args],
+        tools = [ctx.attr.test_binary[DefaultInfo].files_to_run],
+        inputs = depset(
+            ctx.files.inputs + [ctx.file.builder, ctx.file._host_libc],
+            transitive = [tar.default.files],
+        ),
+        outputs = [output],
+        env = tar.tarinfo.default_env | {
+            "PATH": "/usr/bin:/bin",
+            "PG_SERVER": _seed_snapshot_runfile(ctx, ctx.file._launcher),
+            "POSTGRES": _seed_snapshot_runfile(ctx, ctx.file._postgres),
+            "LOCALE_CTYPE": _seed_snapshot_runfile(ctx, ctx.file._locale_ctype),
+            "PG_FIXTURE_SCHEMA": ctx.executable._pg_schema.path,
+            "PG_FIXTURE_TAR": tar.tarinfo.binary.path,
+        },
+        execution_requirements = {"block-network": "1"},
+        mnemonic = "PostgresSeededSnapshot",
+        progress_message = "Building and verifying the seeded PostgreSQL snapshot %{label}",
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+postgres_seeded_snapshot = rule(
+    implementation = _postgres_seeded_snapshot_impl,
+    attrs = {
+        "builder": attr.label(allow_single_file = [".sh"], mandatory = True),
+        "args": attr.string_list(),
+        "inputs": attr.label_list(allow_files = True),
+        "test_binary": attr.label(cfg = "target", executable = True, mandatory = True),
+        "_host_libc": attr.label(default = Label("@postgres_snapshot_host//:libc-version.txt"), allow_single_file = True),
+        "_launcher": attr.label(default = Label(":pg_server.sh"), allow_single_file = True),
+        "_locale_ctype": attr.label(default = Label(":locale_ctype"), allow_single_file = True),
+        "_pg_schema": attr.label(cfg = "target", default = Label(":pg_schema"), executable = True),
+        "_postgres": attr.label(default = Label(":bin_postgres"), allow_single_file = True),
+    },
+    toolchains = [_TAR],
+)

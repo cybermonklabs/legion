@@ -108,10 +108,18 @@ type twoBuilds struct {
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	if build.variable == previousBuildVariable && os.Getenv(twoBuildSnapshotEnv) == "1" {
+		return storetest.OpenSnapshot(t, twoBuildSnapshotName)
+	}
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
 	return laneDatabaseFromSolo(t, key, earlier, current)
 }
+
+const (
+	twoBuildSnapshotName = "dispatch_twobuild_template"
+	twoBuildSnapshotEnv  = "DISPATCH_TEST_TWOBUILD_SNAPSHOT"
+)
 
 func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
 	t.Helper()

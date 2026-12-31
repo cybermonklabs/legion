@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
+build_fixture=false
+if [[ ${1:-} == --fixture && $# -ge 2 ]]; then
+  build_fixture=true
+  shift
+elif [ "$#" -ne 3 ]; then
   echo "usage: pg_schema.sh MIGRATE DATABASE OUT
-Start pg_server.sh's server, run MIGRATE with its socket directory and DATABASE, and write DATABASE to OUT as the SQL that psql loads into an empty database." >&2
+       pg_schema.sh --fixture BUILDER [ARG ...]
+Start pg_server.sh's server, run MIGRATE with its socket directory and DATABASE, and write DATABASE to OUT as the SQL that psql loads into an empty database.
+With --fixture, run BUILDER with the socket directory and the supplied arguments." >&2
   exit 2
 fi
-migrate=$1 database=$2 out=$3
 export RUNFILES_DIR=${RUNFILES_DIR:-$0.runfiles}
 case $RUNFILES_DIR in /*) ;; *) RUNFILES_DIR=$PWD/$RUNFILES_DIR ;; esac
 work=$(mktemp -d /tmp/pg-schema.XXXXXX)
@@ -36,6 +41,13 @@ until "$(dirname "$RUNFILES_DIR/$POSTGRES")/pg_isready" -q -h "$work" -p 5432; d
   ((SECONDS < end)) || fail "the server did not answer in 120 seconds"
   sleep 0.05
 done
+if "$build_fixture"; then
+  builder=$1
+  shift
+  "$builder" "$work" "$@" || fail "$builder failed"
+  exit 0
+fi
+migrate=$1 database=$2 out=$3
 "$migrate" "$work" "$database" || fail "$migrate failed"
 "$RUNFILES_DIR/$PG_DUMP" -h "$work" -U postgres --no-owner --restrict-key=schema -f "$out" "$database" ||
   fail "pg_dump failed"

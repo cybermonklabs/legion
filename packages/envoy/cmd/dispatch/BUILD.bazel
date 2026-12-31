@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/postgres:defs.bzl", "postgres_server")  # keep
+load("//bazel/postgres:snapshot.bzl", "postgres_seeded_snapshot")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
@@ -1667,6 +1669,53 @@ _TWOBUILD_LONG_CASES = [
     "TestTwoBuildsReadAndEditEachOthersDocuments",
 ]
 
+_TWOBUILD_SNAPSHOT_ARGS = [
+    "$(location :dispatch_twobuild_plain)",
+    "$(location :dispatch_test_current)",
+    _CURRENT_COMMIT,
+]
+
+_TWOBUILD_SNAPSHOT_INPUTS = [
+    ":dispatch_twobuild_plain",
+    ":dispatch_test_current",
+]
+
+# keep
+postgres_seeded_snapshot(
+    name = "dispatch_twobuild_previous_snapshot",
+    testonly = True,
+    args = ["$(location //packages/envoy/scripts:dispatch_previous_release)"] + _TWOBUILD_SNAPSHOT_ARGS,
+    builder = "build-twobuild-snapshot.sh",
+    inputs = ["//packages/envoy/scripts:dispatch_previous_release"] + _TWOBUILD_SNAPSHOT_INPUTS,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    test_binary = ":dispatch_twobuild_inner",
+)
+
+# keep
+postgres_seeded_snapshot(
+    name = "dispatch_twobuild_same_snapshot",
+    testonly = True,
+    args = ["$(location :dispatch_current_build)"] + _TWOBUILD_SNAPSHOT_ARGS,
+    builder = "build-twobuild-snapshot.sh",
+    inputs = [":dispatch_current_build"] + _TWOBUILD_SNAPSHOT_INPUTS,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    test_binary = ":dispatch_twobuild_inner",
+)
+
+# keep
+postgres_server(
+    name = "postgres_twobuild_previous",
+    snapshot = ":dispatch_twobuild_previous_snapshot",
+)
+
+# keep
+postgres_server(
+    name = "postgres_twobuild_same",
+    snapshot = ":dispatch_twobuild_same_snapshot",
+)
+
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -1694,7 +1743,7 @@ dispatch_build_test(
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres"],
+    services = ["postgres_dispatch_twobuild_previous"],
     shard_count = 24,
     tag = "twobuild",
     tags = [
@@ -1785,7 +1834,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres"],
+    services = ["postgres_dispatch_twobuild_same"],
     shard_count = 20,
     tag = "twobuild",
     tags = [
