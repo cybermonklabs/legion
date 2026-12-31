@@ -56,7 +56,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.IssueStatusInvalidRefusal,
-			core.ParentStatusConflictRefusal,
+			core.ParentStatusConflictRefusal, graphMovedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

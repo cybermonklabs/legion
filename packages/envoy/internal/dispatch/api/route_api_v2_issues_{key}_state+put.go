@@ -20,10 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.RouteDescriptionNumbers.Sprintf("A reason longer than the %d-unit event body limit, measured in UTF-16 units, is 400 CAP_EXCEEDED. ",
 				contracts.DispatchEventBodyMax) +
 			"include_children moves open issues below with " +
-			"it; unlink_children makes open direct children roots; expected_sequence fences the write on " +
+			"it; unlink_children makes open direct children roots, at most 1,023 of them in one write, else 400 " +
+			"CAP_EXCEEDED; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
 			"the caller who set it with no relatives moving answers 200 and writes nothing. " +
-			childStatusRightsText +
+			childStatusRightsText + dependencyConflictText +
 			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
@@ -37,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Replay: core.ReplayRecovered(s, (&server{Server: s}).replayIssueState),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, parentLoopRefusal,
-			core.IssueStatusInvalidRefusal, core.ParentStatusConflictRefusal,
+			core.IssueStatusInvalidRefusal, core.ParentStatusConflictRefusal, graphMovedRefusal,
 			core.MessageInvalidRefusal, core.MessageInputRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
