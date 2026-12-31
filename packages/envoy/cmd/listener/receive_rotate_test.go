@@ -8,16 +8,20 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -26,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -665,6 +670,333 @@ func connectReleaseBefore(t *testing.T, uri, consumer string) *releasedBuild {
 	}
 	awaitPushBound(t, before.client, consumer, true, "the release before to receive")
 	return before
+}
+
+func TestADurableKeptAtAnAddressWithoutItsStoresWordMovesWithoutARestart(t *testing.T) {
+	t.Parallel()
+	const held, during = "in hand the whole time", "during the try"
+	for _, row := range []struct {
+		name, machineID string
+		inHand, stays   bool
+	}{
+		{name: "the-other-subscriber-leaves", machineID: "box-kept-leaves"},
+		{name: "one-message-stays-in-hand", machineID: "box-kept-in-hand", inHand: true},
+		{name: "the-other-subscriber-stays", machineID: "box-kept-stays", stays: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			consumer := bus.ListenerDurable(row.machineID)
+			before := connectReleaseBefore(t, uri, consumer)
+			bustest.Close(t, before.client)
+			publisher := connectStreamOwner(t, uri)
+			kept := awaitDurableInfo(t, publisher, consumer, false).Config.DeliverSubject
+			other := testnats.Connect(t, uri)
+			hearsAll, err := other.Subscribe(">", func(*natsgo.Msg) {})
+			if err != nil {
+				t.Fatalf("subscribe to everything: %v", err)
+			}
+			if err := other.Flush(); err != nil {
+				t.Fatalf("flush the subscription to everything: %v", err)
+			}
+			record, received := recordingHandler()
+			holding, release := make(chan struct{}, 8), make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(release) })
+			defer letGo()
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				if string(msg.Data) == held {
+					holding <- struct{}{}
+					<-release
+				}
+				record(ctx, msg)
+			}
+			timing := testReceiveTiming()
+			next := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-new", handle, timing, patientLeaseTiming(),
+				bus.WithStoreReplies(bus.Stream, natslayout.ListenerReplies(row.machineID)))
+			next.awaitState(t, receiveActive, 20*time.Second)
+			term := next.term()
+			look := func(tryDue, lineDue bool) {
+				t.Helper()
+				next.receiver.mu.Lock()
+				if tryDue {
+					term.moveTried = time.Now().Add(-timing.moveAgain)
+				}
+				if lineDue {
+					next.receiver.unnamedAt = time.Now().Add(-timing.unnamedEvery)
+				}
+				next.receiver.mu.Unlock()
+				if err := next.receiver.probe(testwait.Context(t)); err != nil {
+					t.Fatalf("the look at the durable: %v", err)
+				}
+			}
+			requireErrors := func(want int) {
+				t.Helper()
+				lines := linesIn(next.logs.String(), durableUnnamedLine, map[string]any{"level": "ERROR", "deliver_subject": kept, "reason": durableHeardByAnother})
+				if len(lines) != want {
+					t.Fatalf("%d ERROR lines name the address %s, want %d", len(lines), kept, want)
+				}
+			}
+			look(false, true)
+			if got := next.requireReceivesWhereTheDurableDelivers(t); got != kept {
+				t.Fatalf("the durable delivers to %q before a try is due, want %q", got, kept)
+			}
+			requireErrors(1)
+
+			var messages []string
+			if row.inHand {
+				publishDurable(t, publisher, held)
+				messages = append(messages, held)
+				testwait.Receive(t, "the message to be in hand", holding)
+			}
+			var sent []string
+			asked, err := publisher.Connection().Subscribe("$JS.API.CONSUMER.*."+bus.Stream+"."+consumer, func(*natsgo.Msg) {
+				data := fmt.Sprintf("%s %d", during, len(sent)+1)
+				if publisher.Connection().Publish(receiveTestSubject, []byte(data)) == nil {
+					sent = append(sent, data)
+				}
+			})
+			if err == nil {
+				err = publisher.Connection().Flush()
+			}
+			if err == nil && !row.stays {
+				if err = hearsAll.Unsubscribe(); err == nil {
+					err = other.Flush()
+				}
+			}
+			if err != nil {
+				t.Fatalf("set up the try: %v", err)
+			}
+			messages = append(messages, publishNumbered(t, publisher, "before the try")...)
+			longest := "notifications.team." + strings.Repeat("t", contracts.SubjectMaxBytes-len("notifications.team."))
+			var long []string
+			tried, published := make(chan struct{}), make(chan error, 1)
+			go func() {
+				var last uint64
+				for i := range 20 {
+					data := fmt.Sprintf("on the longest subject %d", i+1)
+					sequence, err := next.client.PublishCursorAt(testwait.Context(t), longest, []byte(data), last)
+					if err != nil {
+						published <- err
+						return
+					}
+					last, long = sequence, append(long, data)
+					select {
+					case <-tried:
+						published <- nil
+						return
+					default:
+					}
+				}
+				published <- nil
+			}()
+			look(true, true)
+			close(tried)
+			if err := testwait.Receive(t, "the publishes on the longest subject to be answered", published); err != nil {
+				t.Fatalf("publish on the longest subject during the try: %v", err)
+			}
+			messages = append(messages, long...)
+			ended := make(chan struct{})
+			asked.SetClosedHandler(func(string) { close(ended) })
+			if err := asked.Drain(); err != nil {
+				t.Fatalf("end the messages of the try: %v", err)
+			}
+			testwait.Receive(t, "the last message of the try to be sent", ended)
+			if len(sent) < 3 {
+				t.Fatalf("%d messages were sent during the try, want one at each of its requests, the move included", len(sent))
+			}
+			messages = append(messages, sent...)
+			messages = append(messages, publishNumbered(t, publisher, "after the try")...)
+			subject := next.requireReceivesWhereTheDurableDelivers(t)
+			letGo()
+			requireEachHandledOnceBy(t, "new", nil, received, messages)
+			if row.stays {
+				requireErrors(2)
+				look(true, false)
+				requireErrors(2)
+				look(true, true)
+				requireErrors(3)
+				if again := next.requireReceivesWhereTheDurableDelivers(t); subject != kept || again != kept {
+					t.Fatalf("the durable delivers to %q and then to %q, want the refused moves to leave it at %q", subject, again, kept)
+				}
+			} else {
+				requireErrors(1)
+				if prefix := "_INBOX_envoy.listener." + row.machineID + ".notifications."; !strings.HasPrefix(subject, prefix) {
+					t.Fatalf("the durable delivers to %q, want an address under %s", subject, prefix)
+				}
+			}
+			if next.term() != term {
+				t.Fatal("the pod began another receive term, want the one that it had")
+			}
+		})
+	}
+}
+
+func TestACopyThatComesAfterALostAnswerIsAnsweredAndNotHandled(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, machineID string
+		answer          durableReplyKind
+		end             func(*receiveTerm)
+	}{
+		{name: "acknowledged", machineID: "box-copy-ack", answer: durableAck},
+		{name: "ended-for-good", machineID: "box-copy-give-up", answer: durableGiveUp},
+		{name: "while-the-term-hands-back", machineID: "box-copy-hand-back", answer: durableAck, end: func(term *receiveTerm) { term.handBack(0) }},
+		{name: "after-the-term-closed", machineID: "box-copy-closed", answer: durableAck, end: (*receiveTerm).close},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			consumer := bus.ListenerDurable(row.machineID)
+			holding, release := make(chan struct{}, 8), make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(release) })
+			defer letGo()
+			var handled atomic.Int32
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				handled.Add(1)
+				holding <- struct{}{}
+				<-release
+				msg.Reply = strings.Replace(msg.Reply, "."+consumer+".", ".nobody.", 1)
+				deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.answer(row.answer, 0)
+			}
+			timing := testReceiveTiming()
+			timing.inProgressEvery = time.Hour
+			rig := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-a", handle, timing, patientLeaseTiming())
+			rig.awaitState(t, receiveActive, 20*time.Second)
+			observer := testnats.Connect(t, uri)
+			answers, err := observer.SubscribeSync("$JS.ACK." + bus.Stream + "." + consumer + ".>")
+			if err != nil {
+				t.Fatalf("watch the answers that reach the durable: %v", err)
+			}
+			if err := observer.Flush(); err != nil {
+				t.Fatalf("flush the watch of the answers: %v", err)
+			}
+			publishDurable(t, rig.client, "its answer is lost")
+			testwait.Receive(t, "the message to be in hand", holding)
+			term := rig.term()
+			term.noteInHand()()
+			letGo()
+			waitFor(t, "the handler to have answered", func() bool { return term.unsettledCount() == 0 })
+			if info := awaitDurableInfo(t, rig.client, consumer, true); info.NumAckPending != 1 {
+				t.Fatalf("UNKNOWN: %d messages wait for an answer once the first one was lost, want 1", info.NumAckPending)
+			}
+			if row.end != nil {
+				row.end(term)
+			}
+			testwait.WithinPolling(t, 3*consumerAckWait, testwait.Poll, "the copy of the message to be answered", func() bool {
+				info, err := rig.client.JS().ConsumerInfo(bus.Stream, consumer)
+				return err == nil && info.NumAckPending == 0
+			})
+			if err := observer.Flush(); err != nil {
+				t.Fatalf("flush the answers: %v", err)
+			}
+			var bodies []string
+			for {
+				answer, err := answers.NextMsg(0)
+				if err != nil {
+					break
+				}
+				bodies = append(bodies, string(answer.Data))
+			}
+			if !slices.Equal(bodies, []string{string(durableAckBody)}) || handled.Load() != 1 {
+				t.Fatalf("the durable got the answers %q and the message was handled %d times, want one acknowledgement and one handling", bodies, handled.Load())
+			}
+		})
+	}
+}
+
+func TestAListenerThatCannotHearItsDurablesAddressSaysSoAndMovesItOnceItCan(t *testing.T) {
+	t.Parallel()
+	const machineID = "box-kept-unheard"
+	const prefix = "_INBOX_envoy.listener." + machineID + ".notifications."
+	stores, clients := testnats.StorePlaces(prefix + ">")["in-the-account-of-the-clients"](t)
+	consumer := bus.ListenerDurable(machineID)
+	before := connectReleaseBefore(t, stores, consumer)
+	bustest.Close(t, before.client)
+	publisher := connectStreamOwner(t, stores)
+	kept := awaitDurableInfo(t, publisher, consumer, false).Config.DeliverSubject
+	other := testnats.Connect(t, stores)
+	hearsAll, err := other.Subscribe(">", func(*natsgo.Msg) {})
+	if err != nil {
+		t.Fatalf("subscribe to everything in the stores' account: %v", err)
+	}
+	if err := other.Flush(); err != nil {
+		t.Fatalf("flush the subscription to everything: %v", err)
+	}
+	handle, received := recordingHandler()
+	next := startReceiverRigOnHeldLeaseClock(t, clients, machineID, "pod-new", handle, testReceiveTiming(), patientLeaseTiming(),
+		bus.WithStoreReplies(bus.Stream, natslayout.ListenerReplies(machineID)))
+	deps := openHealthzDeps(t, next.client, next.receiver)
+	subscribeRoleLane(t, next.client)
+	deps.roleLane = next.client
+	var served atomic.Pointer[listenerDeps]
+	served.Store(deps)
+	probes := http.NewServeMux()
+	registerProbeRoutes(probes, &served, nil, nil, newNATSStart(time.Minute), nil)
+	ask := func(path string) *http.Response {
+		recorder := httptest.NewRecorder()
+		probes.ServeHTTP(recorder, httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, path, nil))
+		return recorder.Result()
+	}
+	watched, stopWatching := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	var looks, ends atomic.Int32
+	go func() {
+		defer close(stopped)
+		runSelfHealthMonitor(watched, clock.Real(), next.receiver.logger,
+			func() error {
+				looks.Add(1)
+				return next.receiver.probe(watched)
+			},
+			func(error) bool { return true }, func() bool { return true },
+			func() error { return next.receiver.resubscribe(watched) },
+			func() { ends.Add(1) }, 20*time.Millisecond, 3)
+	}()
+	defer func() {
+		stopWatching()
+		<-stopped
+	}()
+	says := func() int {
+		return len(linesIn(next.logs.String(), durableUnnamedLine, map[string]any{"level": "ERROR", "deliver_subject": kept, "reason": durableUnheard}))
+	}
+	testwait.Until(t, "the listener to say that it cannot hear "+kept, func() (string, bool) { return "it has not said so", says() > 0 })
+	messages := publishNumbered(t, publisher, "while it hears nothing")
+	enough := looks.Load() + 12
+	testwait.Until(t, "four times the looks after which the self-health monitor ends a failing listener", func() (string, bool) {
+		return fmt.Sprintf("%d of %d", looks.Load(), enough), looks.Load() >= enough
+	})
+	report := next.receiver.report()
+	if report.State == receiveActive || report.Failing == 0 || !report.Refused || len(received) > 0 {
+		t.Fatalf("the listener received %d messages at an address of another account and reports %+v, want it to report that it does not receive", len(received), report)
+	}
+	if code, body := firstReadyRead(t, ask("/healthz")); code != http.StatusServiceUnavailable || !strings.Contains(body.Error, kept+", which this listener cannot hear") {
+		t.Fatalf("/healthz of a listener that cannot hear its durable = %d %+v, want 503 with that reason", code, body)
+	}
+	if live := ask("/livez"); live.StatusCode != http.StatusNoContent {
+		t.Fatalf("/livez of a listener that cannot hear its durable = %d, want 204", live.StatusCode)
+	}
+	if lines := linesIn(next.logs.String(), "durable receiving", nil); len(lines) > 0 {
+		t.Fatalf("the listener says that it receives: %v", lines)
+	}
+	if err := hearsAll.Unsubscribe(); err != nil {
+		t.Fatalf("end the subscription to everything: %v", err)
+	}
+	if err := other.Flush(); err != nil {
+		t.Fatalf("flush the end of the subscription to everything: %v", err)
+	}
+	next.awaitState(t, receiveActive, 30*time.Second)
+	if subject := next.requireReceivesWhereTheDurableDelivers(t); !strings.HasPrefix(subject, prefix) {
+		t.Fatalf("the durable delivers to %q, want an address under %s", subject, prefix)
+	}
+	requireEachHandledOnceBy(t, "new", nil, received, messages)
+	if code, body := firstReadyRead(t, ask("/healthz")); code != http.StatusOK || body.Role != listenerwire.RoleActive {
+		t.Fatalf("/healthz after the move = %d %+v, want 200 and active", code, body)
+	}
+	if ended := ends.Load(); ended != 0 {
+		t.Fatalf("the self-health monitor ended the listener %d times, want it to stay up", ended)
+	}
+	if lines := says(); lines != 1 {
+		t.Fatalf("%d ERROR lines say that the listener cannot hear %s, want one in each %s", lines, kept, testReceiveTiming().unnamedEvery)
+	}
 }
 
 func TestADurableAtAnAddressWithoutItsStoresWordMovesAndNoMessageIsLost(t *testing.T) {

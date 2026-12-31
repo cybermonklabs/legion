@@ -1,0 +1,13 @@
+# nats-listener-long-publish-unanswered: a listener's grant lacks the subscribe right on _INBOX.>, where the answer to a publish on a long subject comes.
+# package: ./natsgrant/
+# must fail: TestAListenerHearsTheAnswerToItsLongestPublish
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -62,7 +62,6 @@
+ 	return Permissions{
+ 		Publish: publish,
+ 		Subscribe: []string{
+-			inboxes,
+ 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
+ 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
+ 		},
