@@ -123,8 +123,8 @@ func lockCopyWriter(ctx context.Context, tx pgx.Tx, writer cievents.CILaneWriter
 	return nil
 }
 
-func lockCopyPosition(ctx context.Context, q store.LockWaiter, epoch int64) error {
-	tag, err := store.ExecLockWaitTag(ctx, q, `select 1 from ci_event_positions where durable = $1 and worker = 0
+func lockCopyPosition(ctx context.Context, tx pgx.Tx, epoch int64) error {
+	tag, err := store.ExecLockWaitTag(ctx, tx, `select 1 from ci_event_positions where durable = $1 and worker = 0
 		and stream_epoch = $2 for update`, bus.DispatchCICopiesPosition, epoch)
 	if err == nil && tag.RowsAffected() != 1 {
 		return fmt.Errorf("the CI copy position no longer names stream epoch %d", epoch)
