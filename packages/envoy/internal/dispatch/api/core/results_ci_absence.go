@@ -17,12 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (d Deps) StoredCIEvidence() bool {
-	switch d.CIEvidence.(type) {
-	case nil, cievents.StoreReader, *cievents.StoreReader:
-		return true
+// StoredCIReader returns the reader that can use a capability check's database snapshot.
+func (d Deps) StoredCIReader() (cievents.StoreReader, bool) {
+	switch reader := d.CIEvidence.(type) {
+	case nil:
+		return cievents.StoreReader{}, true
+	case cievents.StoreReader:
+		return reader, true
+	case *cievents.StoreReader:
+		return *reader, true
 	}
-	return false
+	return cievents.StoreReader{}, false
 }
 
 func HasOrdinaryResult(results []displaymodel.CheckResult) bool {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,14 +154,6 @@ func (s *rulesServerEvent) recordRowsOf(t *testing.T, head string) int {
 	return rows
 }
 
-func (s *rulesServerEvent) postRunsAndSuites(t *testing.T, head string, number int, runs []map[string]any) {
-	t.Helper()
-	s.listener.postCheckRuns(t, rulesRepoEvent, head, number, runs...)
-	for _, suite := range rulesSuitesOf(runs) {
-		s.listener.postCheckSuite(t, rulesRepoEvent, head, number, suite)
-	}
-}
-
 func attemptsWorkflowJobWebhook(head string, run rulesWorkflowRunEvent, checkRun map[string]any) map[string]any {
 	return map[string]any{
 		"action": "completed",
@@ -175,12 +168,6 @@ func attemptsWorkflowJobWebhook(head string, run rulesWorkflowRunEvent, checkRun
 		"installation": map[string]any{"id": rulesInstallationsEvent[rulesRepoEvent]},
 		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
-}
-
-func (s *rulesServerEvent) postWorkflowJob(t *testing.T, head string, run rulesWorkflowRunEvent, checkRun map[string]any) {
-	t.Helper()
-	s.listener.postGitHubWebhook(t, "workflow_job", attemptsWorkflowJobWebhook(head, run, checkRun))
-	s.listener.awaitCIApplied(t)
 }
 
 func attemptsCIReads(requests []string) []string {
@@ -237,7 +224,10 @@ func (s *rulesServerEvent) attemptsReadOnlyToken(t *testing.T) string {
 
 func (s *rulesServerEvent) attemptsReadOnlyResults(t *testing.T, token, issue, id string) rulesCheckEvent {
 	t.Helper()
-	answer := s.process.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.Header{"Authorization": {"Bearer " + token}})
+	var answer httpAnswer
+	s.listener.observeResults(t, func() {
+		answer = s.process.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.Header{"Authorization": {"Bearer " + token}})
+	})
 	if answer.status != http.StatusOK {
 		t.Fatalf("the read-only read of %s's results answered %s", issue, answer)
 	}
@@ -391,8 +381,8 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 		server.openPullRequest(t, scannedIssue, rulesRepoEvent, scanned, scannedHead)
 		server.openPullRequest(t, deliveredIssue, rulesRepoEvent, delivered, deliveredHead)
 		server.openPullRequest(t, unheldIssue, rulesRepoEvent, unheld, unheldHead)
-		server.listener.postWholeHead(t, rulesRepoEvent, scannedHead, scanned, []map[string]any{scannedBuild, scannedCodeQL}, scannedSuite)
-		server.listener.postWholeHead(t, rulesRepoEvent, deliveredHead, delivered, []map[string]any{deliveredBuild}, deliveredSuite)
+		server.listener.sendWholeHead(t, rulesRepoEvent, scannedHead, scanned, []map[string]any{scannedBuild, scannedCodeQL}, scannedSuite)
+		server.listener.sendWholeHead(t, rulesRepoEvent, deliveredHead, delivered, []map[string]any{deliveredBuild}, deliveredSuite)
 		server.listener.postWholeHead(t, rulesRepoEvent, unheldHead, unheld, []map[string]any{unheldLint}, unheldLintSuite)
 		server.requireStoredStates(t,
 			rulesStateWantEvent{Issue: scannedIssue, Repo: rulesRepoEvent, Head: scannedHead, Check: "c-build", Want: attemptsPassEvent},
@@ -402,90 +392,12 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 		)
 	})
 
-	t.Run("the head with a run of another App stores what dispatch results reads: its GitHub Actions run's pass, and its other App's check absent", func(t *testing.T) {
-		server.requireStoredAsResults(t, scannedIssue, "c-build", scannedHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunIDEvent(scanned, 1), 10))
-		server.requireStoredAsResults(t, scannedIssue, "c-scan", scannedHead, "no_result", "absent", "")
-	})
-
-	const late = 94
-	lateHead := attemptsHeadEvent(late)
-	lateSuites := []rulesWorkflowRunEvent{
-		attemptsWorkflowRunEvent(late, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00")),
-		attemptsWorkflowRunEvent(late, 2, attemptsCIEvent, "push", 1, attemptsAtEvent("09:10:00")),
-	}
-	lateRuns := []map[string]any{
-		attemptsCheckRunEvent(late, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00")),
-		attemptsCheckRunEvent(late, 2, attemptsBuildEvent, "success", 2, attemptsAtEvent("09:11:00"), attemptsAtEvent("09:16:00")),
-	}
-	var lateIssue string
-
-	t.Run("a head whose workflow_run delivery for one of its two suites comes after its check runs and both suites' completions reads unread", func(t *testing.T) {
-		server.github.setRuns(rulesRepoEvent, lateHead, lateRuns...)
-		server.github.setWorkflowRuns(rulesRepoEvent, lateHead, lateSuites...)
-		lateIssue = server.attemptsIssue(t, "A head whose suite's delivery comes late", attemptsCICheckEvent("c-build", attemptsBuildEvent))
-		server.openPullRequest(t, lateIssue, rulesRepoEvent, late, lateHead)
-		server.listener.postWorkflowRun(t, rulesRepoEvent, lateHead, late, "completed", lateSuites[0])
-		server.postRunsAndSuites(t, lateHead, late, lateRuns)
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: lateIssue, Repo: rulesRepoEvent, Head: lateHead, Check: "c-build", Want: attemptsUnreadEvent})
-	})
-
-	t.Run("once that delivery lands, the stored state follows dispatch results", func(t *testing.T) {
-		server.listener.postWorkflowRun(t, rulesRepoEvent, lateHead, late, "completed", lateSuites[1])
-		server.requireStoredAsResults(t, lateIssue, "c-build", lateHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunIDEvent(late, 2), 10))
-	})
-
-	const withheld = 93
-	withheldHead := attemptsHeadEvent(withheld)
-	withheldSuites := []rulesWorkflowRunEvent{
-		attemptsWorkflowRunEvent(withheld, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00")),
-		attemptsWorkflowRunEvent(withheld, 2, attemptsCIEvent, "push", 1, attemptsAtEvent("09:10:00")),
-	}
-	withheldRuns := []map[string]any{
-		attemptsCheckRunEvent(withheld, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00")),
-		attemptsCheckRunEvent(withheld, 2, attemptsBuildEvent, "success", 2, attemptsAtEvent("09:11:00"), attemptsAtEvent("09:16:00")),
-	}
-
-	t.Run("a head whose workflow_run delivery for one of its two suites the harness withholds reads unread, naming the suite", func(t *testing.T) {
-		server.github.setRuns(rulesRepoEvent, withheldHead, withheldRuns...)
-		server.github.setWorkflowRuns(rulesRepoEvent, withheldHead, withheldSuites...)
-		withheldIssue := server.attemptsIssue(t, "A head whose suite's delivery is withheld", attemptsCICheckEvent("c-build", attemptsBuildEvent))
-		server.openPullRequest(t, withheldIssue, rulesRepoEvent, withheld, withheldHead)
-		server.listener.postWorkflowRun(t, rulesRepoEvent, withheldHead, withheld, "completed", withheldSuites[0])
-		server.postRunsAndSuites(t, withheldHead, withheld, withheldRuns)
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: withheldIssue, Repo: rulesRepoEvent, Head: withheldHead, Check: "c-build", Want: attemptsUnreadEvent})
-		check := server.results(t, withheldIssue, "c-build", "")
-		requireCIEvent(t, check, "unread", "read_failed", withheldHead, "")
-		requireDetailEvent(t, check, fmt.Sprintf("check suite %d", attemptsSuiteEvent(withheld, 2)))
-	})
-
-	const shared = 96
-	sharedHead := attemptsHeadEvent(shared)
-	sharedSuites := []rulesWorkflowRunEvent{
-		attemptsWorkflowRunEvent(shared, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00")),
-		attemptsWorkflowRunEvent(shared, 2, attemptsCIEvent, "push", 1, attemptsAtEvent("09:10:00")),
-	}
-	sharedRuns := []map[string]any{
-		attemptsCheckRunEvent(shared, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00")),
-		attemptsCheckRunEvent(shared, 2, attemptsBuildEvent, "success", 2, attemptsAtEvent("09:11:00"), attemptsAtEvent("09:16:00")),
-		attemptsCheckRunEvent(shared, 3, attemptsLintEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:03:00")),
-	}
-
-	t.Run("where two issues hold one pull request, the issue whose check needs the withheld suite reads unread, and the issue whose check needs only a recorded suite passes and leaves the other unread", func(t *testing.T) {
-		server.github.setRuns(rulesRepoEvent, sharedHead, sharedRuns...)
-		server.github.setWorkflowRuns(rulesRepoEvent, sharedHead, sharedSuites...)
-		needsWithheld := server.attemptsIssue(t, "An issue whose check needs the withheld suite", attemptsCICheckEvent("c-build", attemptsBuildEvent))
-		server.openPullRequest(t, needsWithheld, rulesRepoEvent, shared, sharedHead)
-		server.listener.postWorkflowRun(t, rulesRepoEvent, sharedHead, shared, "completed", sharedSuites[0])
-		server.postRunsAndSuites(t, sharedHead, shared, sharedRuns)
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: needsWithheld, Repo: rulesRepoEvent, Head: sharedHead, Check: "c-build", Want: attemptsUnreadEvent})
-		needsRecorded := server.issue(t, attemptsProjectEvent, "An issue whose check needs a recorded suite", rulesOwnRepoEvent, attemptsCICheckEvent("c-lint", attemptsLintEvent))
-		server.process.call(t, http.MethodPatch, "/api/v1/issues/"+needsRecorded, encodedBody(t, map[string]any{
-			"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", rulesRepoEvent, shared)}},
-		}), http.StatusOK)
-		server.requireStoredStates(t,
-			rulesStateWantEvent{Issue: needsRecorded, Repo: rulesRepoEvent, Head: sharedHead, Check: "c-lint", Want: attemptsPassEvent},
-			rulesStateWantEvent{Issue: needsWithheld, Repo: rulesRepoEvent, Head: sharedHead, Check: "c-build", Want: attemptsUnreadEvent},
-		)
+	var heads sync.WaitGroup
+	heads.Go(func() {
+		t.Run("the head with a run of another App stores what dispatch results reads: its GitHub Actions run's pass, and its other App's check absent", func(t *testing.T) {
+			server.requireStoredAsResults(t, scannedIssue, "c-build", scannedHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunIDEvent(scanned, 1), 10))
+			server.requireStoredAsResults(t, scannedIssue, "c-scan", scannedHead, "no_result", "absent", "")
+		})
 	})
 
 	t.Run("once the push suite's completed check_suite lands at the head whose record holds no run of it, counting one run, a read-only caller's read reads the check unread, as the settler stores it", func(t *testing.T) {
@@ -495,6 +407,7 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 		check := server.attemptsReadOnlyResults(t, token, unheldIssue, "c-build")
 		requireCIEvent(t, check, "unread", "read_failed", unheldHead, "")
 	})
+	heads.Wait()
 
 	t.Run("dispatch results, a writer's read, reads it unread, naming the push suite, and asks GitHub nothing for CI", func(t *testing.T) {
 		before := len(server.github.served())
@@ -509,65 +422,111 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 	})
 
 	t.Run("once the push suite's run and its workflow run land, the head decides in its stored state and in dispatch results alike", func(t *testing.T) {
-		server.listener.postCheckRun(t, rulesRepoEvent, unheldHead, unheld, "completed", unheldBuild)
+		server.listener.sendGitHubWebhook(t, "check_run", rulesCheckRunWebhookEvent(rulesRepoEvent, unheldHead, unheld, "completed", unheldBuild))
 		server.listener.postWorkflowRun(t, rulesRepoEvent, unheldHead, unheld, "completed", unheldPushSuite)
 		server.requireStoredAsResults(t, unheldIssue, "c-build", unheldHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunIDEvent(unheld, 2), 10))
 	})
 
-	const rerunLate = 97
-	rerunHead := attemptsHeadEvent(rerunLate)
-	rerunFirst := attemptsWorkflowRunEvent(rerunLate, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00"))
-	rerunSecond := rerunFirst
-	rerunSecond.RunAttempt, rerunSecond.RunStartedAt = 2, attemptsAtEvent("09:30:00")
-	rerunRuns := []map[string]any{
-		attemptsCheckRunEvent(rerunLate, 1, attemptsBuildEvent, "failure", 1, attemptsAtEvent("09:00:10"), attemptsAtEvent("09:05:00")),
-		attemptsCheckRunEvent(rerunLate, 2, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:30:10"), attemptsAtEvent("09:35:00")),
+	t.Run("GitHub was asked for no check run, check suite, commit status, workflow run, workflow job or CI rollup in the whole test, and the head whose deliveries made its record stays settled from it", func(t *testing.T) {
+		requireAttemptsNoGitHubCIEvent(t, server, deliveredHead)
+		server.requireStoredStates(t, rulesStateWantEvent{Issue: deliveredIssue, Repo: rulesRepoEvent, Head: deliveredHead, Check: "c-build", Want: attemptsPassEvent})
+	})
+}
+
+func TestResultsRulesReadIncompleteWorkflowSuitesInEventMode(t *testing.T) {
+	t.Parallel()
+	server := startRulesServerEvent(t)
+	server.project(t, attemptsProjectEvent, "")
+
+	var heads sync.WaitGroup
+	const late = 94
+	lateHead := attemptsHeadEvent(late)
+	lateSuites := []rulesWorkflowRunEvent{
+		attemptsWorkflowRunEvent(late, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00")),
+		attemptsWorkflowRunEvent(late, 2, attemptsCIEvent, "push", 1, attemptsAtEvent("09:10:00")),
+	}
+	lateRuns := []map[string]any{
+		attemptsCheckRunEvent(late, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00")),
+		attemptsCheckRunEvent(late, 2, attemptsBuildEvent, "success", 2, attemptsAtEvent("09:11:00"), attemptsAtEvent("09:16:00")),
+	}
+	var lateIssue string
+
+	heads.Go(func() {
+		t.Run("a head whose workflow_run delivery for one of its two suites comes after its check runs and both suites' completions reads unread", func(t *testing.T) {
+			server.github.setRuns(rulesRepoEvent, lateHead, lateRuns...)
+			server.github.setWorkflowRuns(rulesRepoEvent, lateHead, lateSuites...)
+			lateIssue = server.attemptsIssue(t, "A head whose suite's delivery comes late", attemptsCICheckEvent("c-build", attemptsBuildEvent))
+			server.openPullRequest(t, lateIssue, rulesRepoEvent, late, lateHead)
+			server.listener.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(rulesRepoEvent, lateHead, late, "completed", lateSuites[0]))
+			server.listener.postWholeHead(t, rulesRepoEvent, lateHead, late, lateRuns)
+			server.requireStoredStates(t, rulesStateWantEvent{Issue: lateIssue, Repo: rulesRepoEvent, Head: lateHead, Check: "c-build", Want: attemptsUnreadEvent})
+		})
+
+		t.Run("once that delivery lands, the stored state follows dispatch results", func(t *testing.T) {
+			server.listener.postWorkflowRun(t, rulesRepoEvent, lateHead, late, "completed", lateSuites[1])
+			server.requireStoredAsResults(t, lateIssue, "c-build", lateHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunIDEvent(late, 2), 10))
+		})
+	})
+
+	const withheld = 93
+	withheldHead := attemptsHeadEvent(withheld)
+	withheldSuites := []rulesWorkflowRunEvent{
+		attemptsWorkflowRunEvent(withheld, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00")),
+		attemptsWorkflowRunEvent(withheld, 2, attemptsCIEvent, "push", 1, attemptsAtEvent("09:10:00")),
+	}
+	withheldRuns := []map[string]any{
+		attemptsCheckRunEvent(withheld, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00")),
+		attemptsCheckRunEvent(withheld, 2, attemptsBuildEvent, "success", 2, attemptsAtEvent("09:11:00"), attemptsAtEvent("09:16:00")),
 	}
 
-	t.Run("a one-job suite whose attempt-2 workflow_run delivery comes after attempt 2's runs completed reads unread, then passes once it lands", func(t *testing.T) {
-		server.github.setRuns(rulesRepoEvent, rerunHead, rerunRuns...)
-		server.github.setWorkflowRuns(rulesRepoEvent, rerunHead, rerunSecond)
-		issue := server.attemptsIssue(t, "A re-run whose attempt's delivery comes late", attemptsCICheckEvent("c-build", attemptsBuildEvent))
-		server.openPullRequest(t, issue, rulesRepoEvent, rerunLate, rerunHead)
-		server.listener.postWorkflowRun(t, rulesRepoEvent, rerunHead, rerunLate, "requested", rerunFirst)
-		server.listener.postWorkflowRun(t, rulesRepoEvent, rerunHead, rerunLate, "completed", rerunFirst)
-		for index, run := range rerunRuns {
-			server.listener.postCheckRun(t, rulesRepoEvent, rerunHead, rerunLate, "completed", run)
-			server.postWorkflowJob(t, rerunHead, []rulesWorkflowRunEvent{rerunFirst, rerunSecond}[index], run)
-		}
-		server.listener.postCheckSuite(t, rulesRepoEvent, rerunHead, rerunLate, rulesCheckSuite{ID: attemptsSuiteEvent(rerunLate, 1), App: rerunRuns[1]["app"], Count: 1})
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: issue, Repo: rulesRepoEvent, Head: rerunHead, Check: "c-build", Want: attemptsUnreadEvent})
-		requireDetailEvent(t, server.results(t, issue, "c-build", ""), "made before the CI lane's latest activation")
-		server.listener.postWorkflowRun(t, rulesRepoEvent, rerunHead, rerunLate, "requested", rerunSecond)
-		server.listener.postWorkflowRun(t, rulesRepoEvent, rerunHead, rerunLate, "completed", rerunSecond)
-		server.requireStoredAsResults(t, issue, "c-build", rerunHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunIDEvent(rerunLate, 2), 10))
+	heads.Go(func() {
+		t.Run("a head whose workflow_run delivery for one of its two suites the harness withholds reads unread, naming the suite", func(t *testing.T) {
+			server.github.setRuns(rulesRepoEvent, withheldHead, withheldRuns...)
+			server.github.setWorkflowRuns(rulesRepoEvent, withheldHead, withheldSuites...)
+			withheldIssue := server.attemptsIssue(t, "A head whose suite's delivery is withheld", attemptsCICheckEvent("c-build", attemptsBuildEvent))
+			server.openPullRequest(t, withheldIssue, rulesRepoEvent, withheld, withheldHead)
+			server.listener.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(rulesRepoEvent, withheldHead, withheld, "completed", withheldSuites[0]))
+			server.listener.postWholeHead(t, rulesRepoEvent, withheldHead, withheld, withheldRuns)
+			server.requireStoredStates(t, rulesStateWantEvent{Issue: withheldIssue, Repo: rulesRepoEvent, Head: withheldHead, Check: "c-build", Want: attemptsUnreadEvent})
+			check := server.results(t, withheldIssue, "c-build", "")
+			requireCIEvent(t, check, "unread", "read_failed", withheldHead, "")
+			requireDetailEvent(t, check, fmt.Sprintf("check suite %d", attemptsSuiteEvent(withheld, 2)))
+		})
 	})
 
-	const dispatched = 98
-	dispatchedHead := attemptsHeadEvent(dispatched)
-	dispatchedSuite := attemptsWorkflowRunEvent(dispatched, 1, attemptsCIEvent, "workflow_dispatch", 1, attemptsAtEvent("09:00:00"))
-	dispatchedRun := attemptsCheckRunEvent(dispatched, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00"))
+	const shared = 96
+	sharedHead := attemptsHeadEvent(shared)
+	sharedSuites := []rulesWorkflowRunEvent{
+		attemptsWorkflowRunEvent(shared, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00")),
+		attemptsWorkflowRunEvent(shared, 2, attemptsCIEvent, "push", 1, attemptsAtEvent("09:10:00")),
+	}
+	sharedRuns := []map[string]any{
+		attemptsCheckRunEvent(shared, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00")),
+		attemptsCheckRunEvent(shared, 2, attemptsBuildEvent, "success", 2, attemptsAtEvent("09:11:00"), attemptsAtEvent("09:16:00")),
+		attemptsCheckRunEvent(shared, 3, attemptsLintEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:03:00")),
+	}
 
-	t.Run("a head whose name's only run is in one workflow_dispatch suite, whose workflow_run delivery comes after its check run and its suite's completion, reads unread, never a pass, then absent once the delivery lands", func(t *testing.T) {
-		server.github.setRuns(rulesRepoEvent, dispatchedHead, dispatchedRun)
-		server.github.setWorkflowRuns(rulesRepoEvent, dispatchedHead, dispatchedSuite)
-		issue := server.attemptsIssue(t, "A head of a dispatched run alone", attemptsCICheckEvent("c-build", attemptsBuildEvent))
-		server.openPullRequest(t, issue, rulesRepoEvent, dispatched, dispatchedHead)
-		server.postRunsAndSuites(t, dispatchedHead, dispatched, []map[string]any{dispatchedRun})
-		server.awaitMarksTaken(t, issue)
-		if stored, found := server.storedState(t, issue, rulesRepoEvent, dispatchedHead, "c-build"); !found || !stored.equal(attemptsUnreadEvent) {
-			t.Errorf("once the settler took every mark of %s, the stored state of c-build at %s is %+v (found %t), want %+v: its run completed and its suite's event is not known",
-				issue, dispatchedHead, stored, found, attemptsUnreadEvent)
-		}
-		server.listener.postWorkflowRun(t, rulesRepoEvent, dispatchedHead, dispatched, "completed", dispatchedSuite)
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: issue, Repo: rulesRepoEvent, Head: dispatchedHead, Check: "c-build", Want: attemptsAbsentEvent})
-		stored := server.attemptsStoredStates(t, issue, dispatchedHead, "c-build")
-		t.Logf("the states the settler stored of c-build at %s, in order: %+v", dispatchedHead, stored)
-		if !slices.ContainsFunc(stored, attemptsUnreadEvent.equal) || !stored[len(stored)-1].equal(attemptsAbsentEvent) ||
-			slices.ContainsFunc(stored, func(state rulesCheckStateEvent) bool { return state.Answer == "yes" }) {
-			t.Errorf("the settler stored %+v of c-build at %s, whose one run is of a workflow_dispatch suite: want unread, absent last, and never a pass", stored, dispatchedHead)
-		}
+	heads.Go(func() {
+		t.Run("where two issues hold one pull request, the issue whose check needs the withheld suite reads unread, and the issue whose check needs only a recorded suite passes and leaves the other unread", func(t *testing.T) {
+			server.github.setRuns(rulesRepoEvent, sharedHead, sharedRuns...)
+			server.github.setWorkflowRuns(rulesRepoEvent, sharedHead, sharedSuites...)
+			needsWithheld := server.attemptsIssue(t, "An issue whose check needs the withheld suite", attemptsCICheckEvent("c-build", attemptsBuildEvent))
+			server.openPullRequest(t, needsWithheld, rulesRepoEvent, shared, sharedHead)
+			server.listener.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(rulesRepoEvent, sharedHead, shared, "completed", sharedSuites[0]))
+			server.listener.postWholeHead(t, rulesRepoEvent, sharedHead, shared, sharedRuns)
+			server.requireStoredStates(t, rulesStateWantEvent{Issue: needsWithheld, Repo: rulesRepoEvent, Head: sharedHead, Check: "c-build", Want: attemptsUnreadEvent})
+			needsRecorded := server.issue(t, attemptsProjectEvent, "An issue whose check needs a recorded suite", rulesOwnRepoEvent, attemptsCICheckEvent("c-lint", attemptsLintEvent))
+			server.process.call(t, http.MethodPatch, "/api/v1/issues/"+needsRecorded, encodedBody(t, map[string]any{
+				"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", rulesRepoEvent, shared)}},
+			}), http.StatusOK)
+			server.requireStoredStates(t,
+				rulesStateWantEvent{Issue: needsRecorded, Repo: rulesRepoEvent, Head: sharedHead, Check: "c-lint", Want: attemptsPassEvent},
+				rulesStateWantEvent{Issue: needsWithheld, Repo: rulesRepoEvent, Head: sharedHead, Check: "c-build", Want: attemptsUnreadEvent},
+			)
+		})
 	})
+
+	heads.Wait()
 
 	const unrecorded = 100
 	unrecordedHead := attemptsHeadEvent(unrecorded)
@@ -591,32 +550,102 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 		server.listener.postWholeHead(t, rulesRepoEvent, unrecordedHead, unrecorded, []map[string]any{unrecordedRun}, unrecordedSuite)
 		requireCIEvent(t, server.results(t, issue, "c-build", ""), "no_result", "absent", unrecordedHead, "")
 	})
+	requireAttemptsNoGitHubCIEvent(t, server, lateHead)
+}
 
-	t.Run("GitHub was asked for no check run, check suite, commit status, workflow run, workflow job or CI rollup in the whole test, and the head whose deliveries made its record stays settled from it", func(t *testing.T) {
-		for _, read := range []string{
-			"GET /repos/" + rulesRepoEvent + "/commits/" + deliveredHead + "/check-runs?per_page=100",
-			"GET /repos/" + rulesRepoEvent + "/commits/" + deliveredHead + "/check-suites",
-			"GET /repos/" + rulesRepoEvent + "/commits/" + deliveredHead + "/status",
-			"GET /repos/" + rulesRepoEvent + "/actions/runs?head_sha=" + deliveredHead,
-			"GET /repos/" + rulesRepoEvent + "/actions/jobs/1",
-			"GET /repos/" + rulesRepoEvent + "/check-runs/1",
-			"POST /graphql",
-		} {
-			if flagged := attemptsCIReads([]string{read}); len(flagged) != 1 {
-				t.Fatalf("attemptsCIReads does not flag %q, a CI read", read)
+func requireAttemptsNoGitHubCIEvent(t *testing.T, server *rulesServerEvent, controlHead string) {
+	t.Helper()
+	for _, read := range []string{
+		"GET /repos/" + rulesRepoEvent + "/commits/" + controlHead + "/check-runs?per_page=100",
+		"GET /repos/" + rulesRepoEvent + "/commits/" + controlHead + "/check-suites",
+		"GET /repos/" + rulesRepoEvent + "/commits/" + controlHead + "/status",
+		"GET /repos/" + rulesRepoEvent + "/actions/runs?head_sha=" + controlHead,
+		"GET /repos/" + rulesRepoEvent + "/actions/jobs/1",
+		"GET /repos/" + rulesRepoEvent + "/check-runs/1",
+		"POST /graphql",
+	} {
+		if flagged := attemptsCIReads([]string{read}); len(flagged) != 1 {
+			t.Fatalf("attemptsCIReads does not flag %q, a CI read", read)
+		}
+	}
+	before := len(server.github.served())
+	server.process.call(t, http.MethodGet, "/api/v1/github/app-installation/acme/bench", "", http.StatusOK)
+	lookup := server.github.served()[before:]
+	if !slices.Contains(lookup, "GET /repos/acme/bench/installation") || len(attemptsCIReads(lookup)) > 0 {
+		t.Fatalf("the App's installation lookup of acme/bench sent GitHub %q, want GET /repos/acme/bench/installation and no CI read", lookup)
+	}
+	served := server.github.served()
+	t.Logf("GitHub was sent %d requests in the test", len(served))
+	if reads := attemptsCIReads(served); len(reads) > 0 {
+		t.Errorf("GitHub was asked %q, want no CI read: every head decides from Dispatch's record of its deliveries", reads)
+	}
+}
+
+func TestResultsRulesReadLateWorkflowAttemptsInEventMode(t *testing.T) {
+	t.Parallel()
+	server := startRulesServerEvent(t)
+	server.project(t, attemptsProjectEvent, "")
+
+	var heads sync.WaitGroup
+	const rerunLate = 97
+	rerunHead := attemptsHeadEvent(rerunLate)
+	rerunFirst := attemptsWorkflowRunEvent(rerunLate, 1, attemptsCIEvent, "pull_request", 1, attemptsAtEvent("09:00:00"))
+	rerunSecond := rerunFirst
+	rerunSecond.RunAttempt, rerunSecond.RunStartedAt = 2, attemptsAtEvent("09:30:00")
+	rerunRuns := []map[string]any{
+		attemptsCheckRunEvent(rerunLate, 1, attemptsBuildEvent, "failure", 1, attemptsAtEvent("09:00:10"), attemptsAtEvent("09:05:00")),
+		attemptsCheckRunEvent(rerunLate, 2, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:30:10"), attemptsAtEvent("09:35:00")),
+	}
+
+	heads.Go(func() {
+		t.Run("a one-job suite whose attempt-2 workflow_run delivery comes after attempt 2's runs completed reads unread, then passes once it lands", func(t *testing.T) {
+			server.github.setRuns(rulesRepoEvent, rerunHead, rerunRuns...)
+			server.github.setWorkflowRuns(rulesRepoEvent, rerunHead, rerunSecond)
+			issue := server.attemptsIssue(t, "A re-run whose attempt's delivery comes late", attemptsCICheckEvent("c-build", attemptsBuildEvent))
+			server.openPullRequest(t, issue, rulesRepoEvent, rerunLate, rerunHead)
+			server.listener.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(rulesRepoEvent, rerunHead, rerunLate, "requested", rerunFirst))
+			server.listener.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(rulesRepoEvent, rerunHead, rerunLate, "completed", rerunFirst))
+			for index, run := range rerunRuns {
+				server.listener.sendGitHubWebhook(t, "check_run", rulesCheckRunWebhookEvent(rulesRepoEvent, rerunHead, rerunLate, "completed", run))
+				server.listener.sendGitHubWebhook(t, "workflow_job", attemptsWorkflowJobWebhook(rerunHead, []rulesWorkflowRunEvent{rerunFirst, rerunSecond}[index], run))
 			}
-		}
-		before := len(server.github.served())
-		server.process.call(t, http.MethodGet, "/api/v1/github/app-installation/acme/bench", "", http.StatusOK)
-		lookup := server.github.served()[before:]
-		if !slices.Contains(lookup, "GET /repos/acme/bench/installation") || len(attemptsCIReads(lookup)) > 0 {
-			t.Fatalf("the App's installation lookup of acme/bench sent GitHub %q, want GET /repos/acme/bench/installation and no CI read", lookup)
-		}
-		served := server.github.served()
-		t.Logf("GitHub was sent %d requests in the test", len(served))
-		if reads := attemptsCIReads(served); len(reads) > 0 {
-			t.Errorf("GitHub was asked %q, want no CI read: every head decides from Dispatch's record of its deliveries", reads)
-		}
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: deliveredIssue, Repo: rulesRepoEvent, Head: deliveredHead, Check: "c-build", Want: attemptsPassEvent})
+			server.listener.sendCheckSuite(t, rulesRepoEvent, rerunHead, rerunLate, rulesCheckSuite{ID: attemptsSuiteEvent(rerunLate, 1), App: rerunRuns[1]["app"], Count: 1})
+			server.listener.awaitCIApplied(t)
+			server.requireStoredStates(t, rulesStateWantEvent{Issue: issue, Repo: rulesRepoEvent, Head: rerunHead, Check: "c-build", Want: attemptsUnreadEvent})
+			requireDetailEvent(t, server.results(t, issue, "c-build", ""), "made before the CI lane's latest activation")
+			server.listener.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhookEvent(rulesRepoEvent, rerunHead, rerunLate, "requested", rerunSecond))
+			server.listener.postWorkflowRun(t, rulesRepoEvent, rerunHead, rerunLate, "completed", rerunSecond)
+			server.requireStoredAsResults(t, issue, "c-build", rerunHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunIDEvent(rerunLate, 2), 10))
+		})
 	})
+
+	const dispatched = 98
+	dispatchedHead := attemptsHeadEvent(dispatched)
+	dispatchedSuite := attemptsWorkflowRunEvent(dispatched, 1, attemptsCIEvent, "workflow_dispatch", 1, attemptsAtEvent("09:00:00"))
+	dispatchedRun := attemptsCheckRunEvent(dispatched, 1, attemptsBuildEvent, "success", 1, attemptsAtEvent("09:01:00"), attemptsAtEvent("09:06:00"))
+
+	heads.Go(func() {
+		t.Run("a head whose name's only run is in one workflow_dispatch suite, whose workflow_run delivery comes after its check run and its suite's completion, reads unread, never a pass, then absent once the delivery lands", func(t *testing.T) {
+			server.github.setRuns(rulesRepoEvent, dispatchedHead, dispatchedRun)
+			server.github.setWorkflowRuns(rulesRepoEvent, dispatchedHead, dispatchedSuite)
+			issue := server.attemptsIssue(t, "A head of a dispatched run alone", attemptsCICheckEvent("c-build", attemptsBuildEvent))
+			server.openPullRequest(t, issue, rulesRepoEvent, dispatched, dispatchedHead)
+			server.listener.postWholeHead(t, rulesRepoEvent, dispatchedHead, dispatched, []map[string]any{dispatchedRun})
+			server.awaitMarksTaken(t, issue)
+			if stored, found := server.storedState(t, issue, rulesRepoEvent, dispatchedHead, "c-build"); !found || !stored.equal(attemptsUnreadEvent) {
+				t.Errorf("once the settler took every mark of %s, the stored state of c-build at %s is %+v (found %t), want %+v: its run completed and its suite's event is not known",
+					issue, dispatchedHead, stored, found, attemptsUnreadEvent)
+			}
+			server.listener.postWorkflowRun(t, rulesRepoEvent, dispatchedHead, dispatched, "completed", dispatchedSuite)
+			server.requireStoredStates(t, rulesStateWantEvent{Issue: issue, Repo: rulesRepoEvent, Head: dispatchedHead, Check: "c-build", Want: attemptsAbsentEvent})
+			stored := server.attemptsStoredStates(t, issue, dispatchedHead, "c-build")
+			t.Logf("the states the settler stored of c-build at %s, in order: %+v", dispatchedHead, stored)
+			if !slices.ContainsFunc(stored, attemptsUnreadEvent.equal) || !stored[len(stored)-1].equal(attemptsAbsentEvent) ||
+				slices.ContainsFunc(stored, func(state rulesCheckStateEvent) bool { return state.Answer == "yes" }) {
+				t.Errorf("the settler stored %+v of c-build at %s, whose one run is of a workflow_dispatch suite: want unread, absent last, and never a pass", stored, dispatchedHead)
+			}
+		})
+	})
+	heads.Wait()
+	requireAttemptsNoGitHubCIEvent(t, server, rerunHead)
 }

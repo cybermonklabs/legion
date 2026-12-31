@@ -81,7 +81,8 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	logOutputOnFailureEvent(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	cieventstest.ServeForTest(t, database.Pool)
-	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
+	listener := startRulesListenerFromEvent(t, database.Pool, natsURL, "", "results-rules")
+	listener.awaitCIReceiptCoverage(t)
 	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)

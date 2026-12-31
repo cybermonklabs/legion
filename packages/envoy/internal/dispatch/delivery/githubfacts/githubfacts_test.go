@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
@@ -19,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const headSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -33,12 +38,19 @@ const (
 type gitHub struct {
 	mu    sync.Mutex
 	reads []string
+	calls []string
 }
 
 func (g *gitHub) seen() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.reads...)
+}
+
+func (g *gitHub) outbound() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.calls...)
 }
 
 func newGitHub(t *testing.T) (*githubapp.Client, *gitHub) {
@@ -68,7 +80,11 @@ func newGitHub(t *testing.T) (*githubapp.Client, *gitHub) {
 		}
 		fmt.Fprint(w, gitHubPull)
 	})
-	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP, Record: func(r *http.Request) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.calls = append(fake.calls, r.Method+" "+r.URL.RequestURI())
+	}})
 	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.facts", PEM: pemText}, base)
 	if err != nil {
@@ -81,7 +97,8 @@ func newGitHub(t *testing.T) (*githubapp.Client, *gitHub) {
 func poll(t *testing.T, client *githubapp.Client, pool *store.Pool, path string) string {
 	t.Helper()
 	response := httptest.NewRecorder()
-	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, githubfacts.Store{DB: pool}, nil)
+	facts := githubfacts.Store{DB: pool, CI: cievents.StoreReader{Queryer: pool}}
+	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, facts, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status %d body %s, want 200", path, response.Code, response.Body.String())
 	}
@@ -203,6 +220,57 @@ func TestAPollOfAHeadWholeInTheCIRecordMakesNoGitHubCall(t *testing.T) {
 	wantGitHubReads(t, fake, 0, "the CI record holds the head whole")
 }
 
+func TestUnavailableBrokerReceiptCoverageDoesNotReachGitHub(t *testing.T) {
+	database := storetest.Open(t)
+	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
+	cieventstest.ServeForTest(t, database.Pool)
+	_, url := testnats.Start(t)
+	broker, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(testnats.SeedOnly("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(broker.Close)
+	take := testnats.WatchJetStreamRequests(t, url)
+	if _, err := broker.CIStreamInfo(t.Context(), cievidence.ReceiptsStream); err == nil {
+		t.Fatal("the fixture unexpectedly has a receipt stream")
+	}
+	if requests := take(); len(requests) != 1 || requests[0].Subject != "$JS.API.STREAM.INFO."+cievidence.ReceiptsStream {
+		t.Fatalf("JetStream request control: %v", requests)
+	}
+
+	control, controlGitHub := newGitHub(t)
+	response := httptest.NewRecorder()
+	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+checksPath, nil), control, nil, nil)
+	controlCalls := controlGitHub.outbound()
+	wantCalls := []string{
+		"GET /repos/acme/web/installation",
+		"POST /app/installations/11/access_tokens",
+		"GET /" + checksPath,
+	}
+	if response.Code != http.StatusOK || !slices.Equal(controlCalls, wantCalls) {
+		t.Fatalf("GitHub request control: status=%d, requests=%v, want 200 and %v", response.Code, controlCalls, wantCalls)
+	}
+	t.Logf("GitHub request control: observed %d requests %q", len(controlCalls), controlCalls)
+
+	client, github := newGitHub(t)
+	facts := githubfacts.Store{DB: database.Pool, CI: cievents.NewServingReader(database.Pool, nil)}
+	for _, path := range []string{checksPath, runsPath} {
+		response := httptest.NewRecorder()
+		githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, facts, nil)
+		const publicError = "{\"code\":\"GITHUB_STORAGE_UNAVAILABLE\",\"error\":\"stored CI evidence is unavailable\"}\n"
+		if response.Code != http.StatusServiceUnavailable || response.Body.String() != publicError {
+			t.Errorf("GET %s: status=%d, body=%s; want 503 GITHUB_STORAGE_UNAVAILABLE", path, response.Code, response.Body.String())
+		}
+	}
+	if requests := take(); len(requests) != 0 {
+		t.Errorf("fixed-head proxy sent %d hub requests, main sends zero: %v", len(requests), requests)
+	}
+	if calls := github.outbound(); len(calls) != 0 {
+		t.Fatalf("missing CI receipt stream sent GitHub requests: %v", calls)
+	}
+	t.Log("missing CI receipt stream: 503 GITHUB_STORAGE_UNAVAILABLE on both routes, 0 outbound GitHub requests")
+}
+
 func TestAHeadNamedInUppercaseIsAnsweredFromTheCIRecord(t *testing.T) {
 	t.Parallel()
 	for format, sha := range map[string]string{"SHA-1": headSHA, "SHA-256": strings.Repeat("0123abcd", 8)} {
@@ -246,7 +314,8 @@ func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
 func TestTheCIRecordAnswersNoPollBeforeTheOperatorServesIt(t *testing.T) {
 	database := storetest.Open(t)
 	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
-	if _, ok, err := (githubfacts.Store{DB: database.Pool}).Head(t.Context(), "acme/web", headSHA); err != nil || ok {
+	facts := githubfacts.Store{DB: database.Pool, CI: cievents.StoreReader{Queryer: database.Pool}}
+	if _, ok, err := facts.Head(t.Context(), "acme/web", headSHA); err != nil || ok {
 		t.Fatalf("Head before ci-lane serve = %t, %v; want no answer", ok, err)
 	}
 	client, fake := newGitHub(t)
@@ -258,7 +327,8 @@ func TestAnAbbreviatedCommitIsNoAnswerOfTheCIRecord(t *testing.T) {
 	database := storetest.Open(t)
 	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
 	cieventstest.ServeForTest(t, database.Pool)
-	if _, ok, err := (githubfacts.Store{DB: database.Pool}).Head(t.Context(), "acme/web", headSHA[:12]); err != nil || ok {
+	facts := githubfacts.Store{DB: database.Pool, CI: cievents.StoreReader{Queryer: database.Pool}}
+	if _, ok, err := facts.Head(t.Context(), "acme/web", headSHA[:12]); err != nil || ok {
 		t.Fatalf("Head(%s) = %t, %v; want no answer: the record keys a head by its full SHA", headSHA[:12], ok, err)
 	}
 	client, fake := newGitHub(t)

@@ -13,6 +13,7 @@ go_library(
         "jobs.go",
         "lanestart.go",
         "owed.go",
+        "receipt_coverage.go",
         "record.go",
         "record_evidence.go",
         "record_statuses.go",

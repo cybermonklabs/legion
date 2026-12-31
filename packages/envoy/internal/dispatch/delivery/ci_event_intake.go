@@ -54,10 +54,16 @@ func CIIntakeDuties() []string {
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
 // hold and position. After ctx ends the returned function joins all three and closes the client.
 func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
-	return startDedicatedCIIntake(ctx, newCIIntakeTuning, connect, pool, leases, met, window)
+	return startDedicatedCIIntake(ctx, func(stream string) *ciIntakeTuning {
+		tuning := newCIIntakeTuning()
+		if stream == cievidence.ReceiptsStream {
+			tuning.fetchWait = cievents.ReceiptFetchWait
+		}
+		return tuning
+	}, connect, pool, leases, met, window)
 }
 
-func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+func startDedicatedCIIntake(ctx context.Context, tuning func(stream string) *ciIntakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -68,7 +74,7 @@ func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, 
 	registry := cievents.Default()
 	var intakes []*CIIntake
 	for _, lane := range dedicatedCILanes {
-		intake := newCILane(tuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
+		intake := newCILane(tuning(lane.stream), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 		if lane.stream != cievidence.ReceiptsStream {
 			intake.window = window
 		}
@@ -240,7 +246,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		return nil
 	}
 	c.gone.Store(false)
-	if err := c.watch(ctx); err != nil {
+	if _, err := c.watch(ctx); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
 		c.releaseNow(hold)
 		return nil
@@ -299,11 +305,13 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		if !state.Exists {
 			return errCIDurableGone
 		}
-		want := cievidence.CopiesSubjects
 		if c.stream == cievidence.ReceiptsStream {
-			want = cievidence.ReceiptsSubjects
+			if !state.IsReceiptConsumer() {
+				return errCIReceiptConsumer
+			}
+			return nil
 		}
-		return requireCIFilter(state.Config, want)
+		return requireCIFilter(state.Config, cievidence.CopiesSubjects)
 	}
 	want := bus.DispatchCIDurableConfig()
 	if c.durable == bus.DispatchCINotificationsDurable {
@@ -431,7 +439,13 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	var lastConsumerSeq uint64
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
-		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
+		var sentAt time.Time
+		if c.stream == cievidence.ReceiptsStream {
+			if err := c.pool.QueryRow(delivering, `select clock_timestamp()`).Scan(&sentAt); err != nil && delivering.Err() == nil {
+				c.tuning.log.Error("dispatch ci intake: read the receipt fetch's start time", "error", err)
+			}
+		}
+		messages, empty, err := c.nats.FetchCIWithEmptyReply(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
 		if hook := c.tuning.afterFetch.Load(); hook != nil {
 			(*hook)(delivering, len(messages), err)
 		}
@@ -448,11 +462,14 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			stale = stale || msg.ConsumerSeq <= lastConsumerSeq
 		}
 		checked := stale || len(messages) > 0
+		var observed ciStreamReading
 		if checked {
 			epoch := c.epoch.Load()
-			if err := c.watch(delivering, messages...); err != nil {
+			var watchErr error
+			observed, watchErr = c.watch(delivering, messages...)
+			if watchErr != nil {
 				if delivering.Err() == nil {
-					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
+					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", watchErr)
 				}
 				c.handBack(messages)
 				c.pause(delivering)
@@ -465,8 +482,9 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				lastConsumerSeq = 0
 			}
 		}
+		applied := true
 		if len(messages) > 0 {
-			c.handle(delivering, messages)
+			applied = c.handle(delivering, messages)
 			lastConsumerSeq = messages[len(messages)-1].ConsumerSeq
 		}
 		if failed {
@@ -474,9 +492,14 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		}
 		if delivering.Err() == nil {
 			if !checked {
-				if err := c.watch(delivering); err != nil && delivering.Err() == nil {
-					c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
+				var watchErr error
+				observed, watchErr = c.watch(delivering)
+				if watchErr != nil && delivering.Err() == nil {
+					c.tuning.log.Error("dispatch ci intake: watch the stream", "error", watchErr)
 				}
+			}
+			if !sentAt.IsZero() {
+				c.recordReceiptFetch(delivering, observed, sentAt, empty, applied && !failed, messages)
 			}
 			c.checkParked(delivering, len(messages) > 0)
 		}
@@ -588,7 +611,7 @@ func (c *CIIntake) publishReplay(ctx context.Context, item contracts.Envelope) e
 	return err
 }
 
-func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
+func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) bool {
 	epoch := c.epoch.Load()
 	var batch, alone []bus.CIMessage
 	newest, oldest := time.Time{}, time.Time{}
@@ -611,7 +634,7 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		}
 	}
 	if newestSeq == 0 {
-		return
+		return false
 	}
 	inFlight := make(map[uint64]time.Time, len(batch)+len(alone))
 	for _, msg := range batch {
@@ -626,14 +649,16 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		c.handBackOpen(batch)
 		c.handBackOpen(alone)
 		c.pause(ctx)
-		return
+		return false
 	}
+	applied := len(batch)+len(alone) == len(messages)
 	if len(batch) > 0 {
-		c.apply(ctx, epoch, batch, false)
+		applied = c.apply(ctx, epoch, batch, false) && applied
 	}
 	for _, msg := range alone {
-		c.apply(ctx, epoch, []bus.CIMessage{msg}, true)
+		applied = c.apply(ctx, epoch, []bus.CIMessage{msg}, true) && applied
 	}
+	return applied
 }
 
 func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
@@ -645,7 +670,7 @@ func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint6
 	return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
 }
 
-func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) {
+func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) bool {
 	began := time.Now()
 	raws := make([]cievents.Raw, len(messages))
 	var newestSeq uint64
@@ -674,14 +699,17 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 		}
 		c.handBackOpen(messages)
 		c.pause(ctx)
-		return
+		return false
 	}
 	c.backoff = 0
 	c.metrics.applySeconds.Observe(time.Since(began).Seconds(), [2]string{"size", ciBatchSize(len(messages))})
+	applied := true
 	for i, result := range results {
 		c.settle(messages[i], result, epoch)
+		applied = applied && result.Outcome == cievents.Acknowledge
 	}
 	c.recordWindow(ctx, results)
+	return applied
 }
 
 func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, error) {

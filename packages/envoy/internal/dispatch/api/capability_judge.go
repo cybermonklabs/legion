@@ -234,6 +234,11 @@ func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request
 		return core.CapabilityStepAnswer{}, fmt.Errorf("the judge of %s %s answered a rule at call and an error: %w", route.Method, route.Pattern, err)
 	case errors.Is(err, core.ErrStepTargetUnreadable):
 		return unreadableTargetStep(), nil
+	case errors.Is(err, errResultReceiptSnapshot):
+		if unread {
+			return unreadableTargetStep(), nil
+		}
+		return core.CapabilityStepAnswer{}, err
 	case err != nil:
 		return refused(err)
 	case unread:

@@ -104,17 +104,18 @@ func (g *CiGate) noteAbsent(check string, ciOK bool) {
 	g.CiOKAbsent[check] = ciOK && (!seen || prior)
 }
 
-func (s *Server) readLineWordsAndCIServing(ctx context.Context) (LineWords, bool, error) {
+func (s *Server) readLineWordsAndCIServing(ctx context.Context) (LineWords, bool, time.Time, error) {
 	if !s.Deps.StagedCI {
 		words, err := s.ReadLineWords(ctx, s.Deps.Store.Pool)
-		return words, true, err
+		return words, true, time.Time{}, err
 	}
 	var keys []string
 	var event bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select array(select key from projects), `+cievents.ServingSelect).Scan(&keys, &event); err != nil {
-		return LineWords{}, false, fmt.Errorf("read the CI serving mode: %w", err)
+	var started time.Time
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select array(select key from projects), clock_timestamp(), `+cievents.ServingSelect).Scan(&keys, &started, &event); err != nil {
+		return LineWords{}, false, time.Time{}, fmt.Errorf("read the CI serving mode: %w", err)
 	}
-	return lineWordsFor(keys, s.Deps.Origins), event, nil
+	return lineWordsFor(keys, s.Deps.Origins), event, started, nil
 }
 
 func (d Deps) EventCIServing(ctx context.Context, q Queryer) (bool, error) {
@@ -204,7 +205,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			}
 		}
 	}
-	words, event, err := s.readLineWordsAndCIServing(ctx)
+	words, event, receiptReadStarted, err := s.readLineWordsAndCIServing(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +217,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	switch {
 	case len(heads) == 0:
 	case event:
-		atHeads, err = s.readCIRecordAt(ctx, reader, issueKey, heads, asked, gate)
+		atHeads, err = s.readCIRecordAt(cievents.WithReceiptReadStart(ctx, receiptReadStarted), reader, issueKey, heads, asked, gate)
 	case gate != nil:
 		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)
 		gate.ListenerHeads = len(heads)

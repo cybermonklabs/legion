@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -229,7 +230,8 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
 	settings := rig.settings(rig.atCanonical)
 	maps.Copy(settings, githubAppEnv(t, fake.URL))
-	server := rig.start(t, settings)
+	_, natsURL := testnats.Start(t)
+	server := rig.startWithNATS(t, settings, natsURL)
 	var session *http.Cookie
 	const title = "Read by the results read and the GitHub proxy"
 
@@ -274,11 +276,13 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Fatalf("connect to the process's database to seed its CI record: %v", err)
 		}
 		defer pool.Close()
-		cieventstest.ServeForTest(t, store.NewPool(pool))
-		cieventstest.New(t, store.NewPool(pool)).Head(cieventstest.Run{
+		record := store.NewPool(pool)
+		cieventstest.ServeForTest(t, record)
+		cieventstest.New(t, record).Head(cieventstest.Run{
 			Repo: "acme/results", SHA: countsHeadSHA, Name: countsCICheck, ID: 9001, SuiteID: 9101, Conclusion: "success",
 			URL: "https://github.com/acme/results/runs/9001", Title: "go-checks passed", Summary: "Every check passed.",
 		})
+		awaitCIReceiptCoverage(t, record)
 	})
 
 	t.Run("dispatch results reads the head's check from Dispatch's CI record and asks GitHub nothing for CI", func(t *testing.T) {

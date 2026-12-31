@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -85,6 +86,7 @@ type startupState struct {
 	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store
+	receiptCoverage           cievents.ReceiptCoverageWake
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time

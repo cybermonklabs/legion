@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -128,7 +129,22 @@ func OneStep(t *testing.T, what string, answer CapabilityAnswerForTest) Capabili
 	return answer.Steps[0]
 }
 
-func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTraceStatement) {
+func RequireCapabilityReadTrace(t *testing.T, command string, statements []RequestTraceStatement) {
+	t.Helper()
+	if command == "dispatch_result" {
+		for i, statement := range statements {
+			if statement.Sql == cievents.ReceiptReadStartSQL && i > 0 &&
+				NormalizedStatement(statements[i-1].Sql) == "rollback" {
+				RequireCapabilityReadOnlyTransaction(t, command, statements[:i])
+				RequireCapabilityReadOnlyTransaction(t, command, statements[i:])
+				return
+			}
+		}
+	}
+	RequireCapabilityReadOnlyTransaction(t, command, statements)
+}
+
+func RequireCapabilityReadOnlyTransaction(t *testing.T, command string, statements []RequestTraceStatement) {
 	t.Helper()
 	begun := CheckBegins(statements)
 	if begun < 0 {
@@ -152,11 +168,9 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 			t.Errorf("the check's wire SQL uses an undecoded Unicode-escaped identifier (transaction status %c -> %c): %q", statement.Before, statement.After, statement.Sql)
 		}
 	}
-	for _, statement := range statements[:begun] {
-		if !statement.CallerResolution || !statement.CallerTransaction && (statement.Before != 'I' || statement.After != 'I') {
-			t.Errorf("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no statement bound to the actual caller's credential rows",
-				statement.Sql, statement.Connection, statement.Before, statement.After)
-		}
+	for _, statement := range CapabilityUnexpectedPrelude(command, statements[:begun]) {
+		t.Errorf("before its transaction the check ran %q (connection %d, transaction status %c -> %c), outside caller resolution and receipt synchronization",
+			statement.Sql, statement.Connection, statement.Before, statement.After)
 	}
 	ended, visible := false, false
 	for _, statement := range statements[begun+1:] {
@@ -195,4 +209,30 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 	if !ended {
 		t.Errorf("the check ended no transaction: %+v", statements)
 	}
+}
+
+// CapabilityUnexpectedPrelude returns statements the capability may not run before its snapshot.
+func CapabilityUnexpectedPrelude(command string, statements []RequestTraceStatement) []RequestTraceStatement {
+	var unexpected []RequestTraceStatement
+	receiptClockRead := false
+	for _, statement := range statements {
+		idle := statement.Before == 'I' && statement.After == 'I'
+		if command == "dispatch_result" && idle {
+			switch statement.Sql {
+			case cievents.ReceiptReadStartSQL:
+				if !receiptClockRead {
+					receiptClockRead = true
+					continue
+				}
+			case cievents.ReceiptFetchOutcomeSQL:
+				if receiptClockRead {
+					continue
+				}
+			}
+		}
+		if !statement.CallerResolution || !statement.CallerTransaction && !idle {
+			unexpected = append(unexpected, statement)
+		}
+	}
+	return unexpected
 }

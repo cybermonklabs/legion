@@ -54,7 +54,7 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	}, consumer, nil
 }
 
-func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
+func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) (ciStreamReading, error) {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
 			(*hook)()
@@ -81,7 +81,7 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 
 func (c *CIIntake) recordPosition(ctx context.Context,
 	read func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error),
-) error {
+) (ciStreamReading, error) {
 	var consumer bus.CIConsumerState
 	var checked ciStreamReading
 	var was ciPosition
@@ -93,12 +93,13 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	}, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
-		return err
+		return ciStreamReading{}, err
 	}
 	if err != nil {
-		return fmt.Errorf("watch the position: %w", err)
+		return ciStreamReading{}, fmt.Errorf("watch the position: %w", err)
 	}
 	c.epoch.Store(finding.position.epoch)
+	checked.newIdentity = finding.first || finding.recreated
 	if checked.wentBack {
 		c.oldEnd.forget()
 	}
@@ -111,7 +112,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 		}
 	}
 	if c.replayer == nil {
-		return nil
+		return checked, nil
 	}
 	if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
 		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, checked.epoch, finding.recoveryFirstSeq, checked.firstSeq-1)
@@ -138,7 +139,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 		oldest = max(0, int64(checked.now.Sub(finding.position.behindSince)/time.Second))
 	}
 	c.metrics.oldestPending.Set(oldest)
-	return nil
+	return checked, nil
 }
 
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
@@ -155,6 +156,9 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 	if !consumer.Exists {
 		return ciStreamReading{}, consumer, errCIDurableGone
 	}
+	if c.stream == cievidence.ReceiptsStream && !consumer.IsReceiptConsumer() {
+		return ciStreamReading{}, consumer, errCIReceiptConsumer
+	}
 	after, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
@@ -166,7 +170,8 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
-		quiet: consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		sameLeader: stream.Leader.Is(after.Leader) && after.LastSeq >= stream.LastSeq,
+		quiet:      consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1
@@ -198,7 +203,7 @@ func (c *CIIntake) settleEnd(ctx context.Context, position ciPosition, stream bu
 }
 
 func (c *CIIntake) recordWentBack(ctx context.Context, position ciPosition, start uint64, stream bus.NotificationStreamState) error {
-	return c.recordPosition(ctx, func(_ context.Context, stored ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
+	_, err := c.recordPosition(ctx, func(_ context.Context, stored ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
 		if stored != position {
 			return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("the position is %d, and the start %d was chosen for %d", stored.fetchedSeq, start, position.fetchedSeq)
 		}
@@ -207,4 +212,5 @@ func (c *CIIntake) recordWentBack(ctx context.Context, position ciPosition, star
 			metadataOnly: true, ackFloor: start - 1, wentBack: true,
 		}, bus.CIConsumerState{}, nil
 	})
+	return err
 }

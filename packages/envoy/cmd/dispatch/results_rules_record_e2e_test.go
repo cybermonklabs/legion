@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -45,13 +46,15 @@ type rulesListenerEvent struct {
 	port     int
 	ci       *envoybustest.Client
 	ciStream string
+	pool     *store.Pool
+	receipts sync.RWMutex
 }
 
-func startRulesListenerFromEvent(t *testing.T, natsURL, binary, machineID string) *rulesListenerEvent {
-	return startRulesListenerOnEvent(t, natsURL, binary, machineID, cievidence.CopiesStream)
+func startRulesListenerFromEvent(t *testing.T, pool *store.Pool, natsURL, binary, machineID string) *rulesListenerEvent {
+	return startRulesListenerOnEvent(t, pool, natsURL, binary, machineID, cievidence.CopiesStream)
 }
 
-func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream string) *rulesListenerEvent {
+func startRulesListenerOnEvent(t *testing.T, pool *store.Pool, natsURL, binary, machineID, stream string) *rulesListenerEvent {
 	t.Helper()
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
@@ -76,7 +79,10 @@ func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream 
 		"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true",
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	listener := &rulesListenerEvent{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream}
+	listener := &rulesListenerEvent{
+		process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream,
+		pool: pool,
+	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the output of the listener:\n%s", listener.process.Output.String())
@@ -139,12 +145,68 @@ func (l *rulesListenerEvent) sendGitHubWebhook(t *testing.T, event string, paylo
 	}
 }
 
-func (l *rulesListenerEvent) awaitCIApplied(t *testing.T) {
+func (l *rulesListenerEvent) awaitCIApplied(t testing.TB) {
 	t.Helper()
-	testnats.AwaitConsumed(t, l.ci.JS(), l.ciStream, envoybustest.DispatchCIDurable, "Dispatch's CI intake to apply every CI copy the stream holds")
+	js := l.ci.JS()
+	testnats.AwaitConsumed(t, js, l.ciStream, envoybustest.DispatchCIDurable, "Dispatch's CI intake to apply every CI copy the stream holds")
+	l.awaitPublishedReceiptCoverage(t)
+}
+
+func (l *rulesListenerEvent) awaitPublishedReceiptCoverage(t testing.TB) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := l.ci.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	if err != nil {
+		t.Fatalf("read the receipt stream position: %v", err)
+	}
+	testwait.Until(t, "the receipt checkpoint to cover the published deliveries", func() (string, bool) {
+		var covered bool
+		err := l.pool.QueryRow(ctx, `select exists (select from ci_event_positions where durable = $1
+			and worker = 0 and stream_epoch = $2 and covered_at is not null and covered_through_seq >= $3)`,
+			cievidence.ReceiptsDurable, stream.Epoch, int64(stream.LastSeq)).Scan(&covered)
+		return fmt.Sprintf("receipt coverage=%t, err=%v", covered, err), covered && err == nil
+	})
+}
+
+func (l *rulesListenerEvent) observeResults(t testing.TB, read func()) {
+	t.Helper()
+	l.receipts.RLock()
+	defer l.receipts.RUnlock()
+	l.awaitCIApplied(t)
+	read()
+}
+
+func (l *rulesListenerEvent) awaitCIReceiptCoverage(t testing.TB) {
+	t.Helper()
+	awaitCIReceiptCoverage(t, l.pool)
+}
+
+func awaitCIReceiptCoverage(t testing.TB, pool *store.Pool) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var started time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
+		t.Fatalf("read the start of the receipt wait: %v", err)
+	}
+	awaitCIReceiptCoverageSince(t, pool, started)
+}
+
+func awaitCIReceiptCoverageSince(t testing.TB, pool *store.Pool, started time.Time) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "Dispatch's CI intake to apply every CI receipt and record its checkpoint", func() (string, bool) {
+		var covered bool
+		err := pool.QueryRow(ctx, `select exists (select from ci_event_positions
+			where durable = $1 and worker = 0 and covered_at >= $2)`, cievidence.ReceiptsDurable, started).Scan(&covered)
+		return fmt.Sprintf("receipt coverage=%t, err=%v", covered, err), covered && err == nil
+	})
 }
 
 func (l *rulesListenerEvent) send(ctx context.Context, event string, payload any) (int, []byte, error) {
+	if slices.Contains(rulesCIEvents, event) {
+		l.receipts.Lock()
+		defer l.receipts.Unlock()
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, nil, fmt.Errorf("encode the %s delivery: %w", event, err)
@@ -380,12 +442,17 @@ func rulesSuitesOf(runs []map[string]any) []rulesCheckSuite {
 
 func (l *rulesListenerEvent) postWholeHead(t *testing.T, repo, head string, number int, runs []map[string]any, attempts ...rulesWorkflowRunEvent) {
 	t.Helper()
+	l.sendWholeHead(t, repo, head, number, runs, attempts...)
+	l.awaitCIApplied(t)
+}
+
+func (l *rulesListenerEvent) sendWholeHead(t *testing.T, repo, head string, number int, runs []map[string]any, attempts ...rulesWorkflowRunEvent) {
+	t.Helper()
 	l.sendCheckRuns(t, repo, head, number, runs...)
 	l.sendWorkflowRuns(t, repo, head, number, attempts...)
 	for _, suite := range rulesSuitesOf(runs) {
 		l.sendCheckSuite(t, repo, head, number, suite)
 	}
-	l.awaitCIApplied(t)
 }
 
 func rulesCountedSuiteEvent(number int) rulesWorkflowRunEvent {
@@ -445,9 +512,14 @@ func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, hea
 
 func (s *rulesServerEvent) awaitMarksTaken(t *testing.T, issue string) {
 	t.Helper()
+	wake := s.checkStateRetryWake(t)
+	ctx := testwait.Context(t)
 	testwait.Until(t, "the check states settler to take every mark of "+issue, func() (string, bool) {
 		var marks int
-		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
+		err := s.database.Pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
+		if err == nil && marks != 0 {
+			wake(issue)
+		}
 		return fmt.Sprintf("check_states_owed holds %d marks of %s (%v)", marks, issue, err), err == nil && marks == 0
 	})
 }
@@ -458,6 +530,12 @@ func ambiguousSuiteOf(run map[string]any) string {
 }
 
 func ambiguousPostHead(t *testing.T, server *rulesServerEvent, repo, head string, number int, runs []map[string]any, placed map[string]int, attempts ...rulesWorkflowRunEvent) {
+	t.Helper()
+	ambiguousSendHead(t, server, repo, head, number, runs, placed, attempts...)
+	server.listener.awaitCIApplied(t)
+}
+
+func ambiguousSendHead(t *testing.T, server *rulesServerEvent, repo, head string, number int, runs []map[string]any, placed map[string]int, attempts ...rulesWorkflowRunEvent) {
 	t.Helper()
 	listener := server.listener
 	listener.sendCheckRuns(t, repo, head, number, runs...)
@@ -485,7 +563,6 @@ func ambiguousPostHead(t *testing.T, server *rulesServerEvent, repo, head string
 		}
 		listener.sendCheckSuite(t, repo, head, number, suite)
 	}
-	listener.awaitCIApplied(t)
 }
 
 func ambiguousNewestOfEachName(t *testing.T, runs []map[string]any, attempts []rulesWorkflowRunEvent) map[string]int {

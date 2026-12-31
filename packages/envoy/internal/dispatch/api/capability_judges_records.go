@@ -130,11 +130,12 @@ func (s *server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 				}
 			}
 		}
-		if !event || !s.Deps.StoredCIEvidence() {
+		reader, stored := s.Deps.StoredCIReader()
+		if !event || !stored {
 			return core.RuleAtCallOf(apicode.CheckProvedByCI,
 				"the call verifies the CI job's absence through the listener's CI record or the configured external CI reader"), nil
 		}
-		if err := s.requireStoredCIAbsence(ctx, q, check, tested); err != nil {
+		if err := s.requireStoredCIAbsence(ctx, q, reader, check, tested); err != nil {
 			return nil, err
 		}
 		if err := apiissues.RefuseSupersededCIResult(ctx, q, check, tested.Repo, input.Commit); err != nil {

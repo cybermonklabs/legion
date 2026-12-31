@@ -364,7 +364,8 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	}
 	caller.markSessionUse(statements, sentStatements)
 	caller.markSessionTie(statements, sentStatements)
-	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
+	command, _ := body["command"].(string)
+	apitest.RequireCapabilityReadTrace(t, command, statements)
 	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
 		return apitest.NormalizedStatement(statement.Sql) == apitest.CallerSessionStatement && statement.CallerResolution
 	}) {
