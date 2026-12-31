@@ -170,22 +170,19 @@ func hasOpenWait(snapshot dispatch.WorkflowSnapshot, row store.SavedTaskLaunch) 
 }
 
 func (n *taskwayNotices) askOnce(ctx context.Context, row store.SavedTaskLaunch) error {
-	return n.say(ctx, row, "report-missing", "legion-task-report/"+row.Issue+"/"+row.Attempt,
-		fmt.Sprintf("You are idle, and your task %s of %s (attempt %s, launch %d) has no report and no declared wait.\n"+
-			"If the work is done, run `dispatch start-task` first, and then report as the end of that text says. "+
-			"If you wait for something, declare the wait as your role's instructions say. Otherwise go on with the work.\n"+
-			"Legion asks this once. When you are idle again without a report or a declared wait, the architect of %s hears of it.",
-			row.Task, row.Issue, row.Attempt, row.Launch, row.Issue))
-}
-
-func (n *taskwayNotices) say(ctx context.Context, row store.SavedTaskLaunch, kind, key, text string) error {
 	if n.send == nil {
-		return fmt.Errorf("the daemon cannot send %s a message without a session sender", row.Session)
+		return fmt.Errorf("the daemon cannot ask %s for its report without a session sender", row.Session)
 	}
-	payload, err := json.Marshal(taskWaitingNotice{Kind: kind, Issue: row.Issue, Task: row.Task, Attempt: row.Attempt, Launch: row.Launch})
+	payload, err := json.Marshal(taskWaitingNotice{Kind: "report-missing", Issue: row.Issue, Task: row.Task,
+		Attempt: row.Attempt, Launch: row.Launch})
 	if err != nil {
 		return err
 	}
 	return n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project), Payload: string(payload),
-		IdempotencyKey: key, LiveOnly: true, Text: text})
+		IdempotencyKey: "legion-task-report/" + row.Issue + "/" + row.Attempt, LiveOnly: true,
+		Text: fmt.Sprintf("You are idle, and your task %s of %s (attempt %s, launch %d) has no report and no declared wait.\n"+
+			"If the work is done, run `dispatch start-task` first, and then report as the end of that text says. "+
+			"If you wait for something, declare the wait as your role's instructions say. Otherwise go on with the work.\n"+
+			"Legion asks this once. When you are idle again without a report or a declared wait, the architect of %s hears of it.",
+			row.Task, row.Issue, row.Attempt, row.Launch, row.Issue)})
 }
