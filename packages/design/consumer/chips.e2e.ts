@@ -96,6 +96,12 @@ for (const scheme of SCHEMES) {
         ],
         ["Changes requested", "12px 500", `solid ${roles[danger]}`, NO_FILL, roles[danger]],
       ]);
+      const text = page
+        .getByRole("region", { exact: true, name: set })
+        .locator('[data-row="text"] > span');
+      const [owner] = await looks(row(page, set, "stated").nth(1));
+      expect(owner).toBeDefined();
+      expect(await looks(text)).toEqual([owner]);
       const value = row(page, set, "choices").nth(1).getByText("1", { exact: true });
       await expect(value).toHaveCSS("font-size", "12px");
       await expect(value).toHaveCSS("font-weight", "500");
@@ -121,6 +127,12 @@ for (const [width, height] of [
     expect(await heights("choices")).toEqual([height, height, height]);
     expect(await heights("stated")).toEqual([height, height, height, height]);
     expect(await heights("states")).toEqual([height, height, height]);
+    const [button, text] = await Promise.all(
+      [row(page, "page", "stated").nth(1), page.locator('[data-row="text"] > span').first()].map(
+        (chip) => chip.boundingBox()
+      )
+    );
+    expect(text).toMatchObject({ height, width: button?.width });
     const [wrapped, cut] = await row(page, "page", "narrow").evaluateAll((faces) =>
       faces.map((face) => {
         const words = document.createRange();

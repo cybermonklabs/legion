@@ -200,20 +200,22 @@ export function BroadcastComposer({
           const words = text.sessionText(sessionID, agent?.title);
           return (
             <AgentName
-              className="flex min-w-0 max-w-full items-center narrow-or-short:max-w-40"
+              className="flex min-w-0 max-w-full items-center"
               control={() => (
-                <Chip
-                  {...heldPress(held, () => onDeselect(sessionID))}
-                  data-control={CONTROL.chip}
-                  label={`${words}${noteText}`}
-                  removable={{
-                    title: `Remove ${words} from this ${isBroadcast ? "broadcast" : "comment"}`,
-                  }}
-                  size="page"
-                  title={chipOnOneLine ? `${words}${noteText}` : undefined}
-                  tone={left === undefined ? "muted" : "danger"}
-                  wrap={!chipOnOneLine}
-                />
+                <span className="flex min-w-0 narrow-or-short:max-w-40">
+                  <Chip
+                    {...heldPress(held, () => onDeselect(sessionID))}
+                    data-control={CONTROL.chip}
+                    label={`${words}${noteText}`}
+                    removable={{
+                      title: `Remove ${words} from this ${isBroadcast ? "broadcast" : "comment"}`,
+                    }}
+                    size="page"
+                    title={chipOnOneLine ? `${words}${noteText}` : undefined}
+                    tone={left === undefined ? "muted" : "danger"}
+                    wrap={!chipOnOneLine}
+                  />
+                </span>
               )}
               key={sessionID}
               kind="control"

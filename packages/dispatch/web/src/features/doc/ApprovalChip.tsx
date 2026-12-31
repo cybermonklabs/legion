@@ -1,5 +1,11 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Chip, PaletteScope, type StatedTone } from "@legion/design/ui";
+import {
+  Button,
+  Chip,
+  CLEARANCE_FOR_28,
+  PaletteScope,
+  type StatedTone,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -628,7 +634,7 @@ export function ApprovalChip({
       className={
         layout === "contents"
           ? "contents"
-          : "inline-flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-4"
+          : `inline-flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`
       }
       ref={chipRef}
     >

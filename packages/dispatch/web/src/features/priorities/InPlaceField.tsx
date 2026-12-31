@@ -316,6 +316,7 @@ export function InPlaceField({
   }
 
   const listId = options === undefined ? undefined : `${label.replace(/\W+/g, "-")}-options`;
+  const shown = draft === "" ? placeholder : draft;
   const field = (
     <Field describedBy={describedBy} label={label} labelHidden>
       <Input
@@ -343,7 +344,7 @@ export function InPlaceField({
           onClick={() => setOpened(true)}
           ref={focusClosed}
           size="page"
-          value={draft === "" ? placeholder : draft}
+          value={shown === undefined ? undefined : { value: shown }}
           wrap
         />
       )}

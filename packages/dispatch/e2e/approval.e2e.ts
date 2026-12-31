@@ -35,6 +35,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { bodyOf } from "./bodies";
+import { coveredPresses } from "./design-audits";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
@@ -992,6 +993,39 @@ test("an open approval ask's document link reaches the issue's Conversation, and
     const docMarginCard = needsYouCards(page).getByTestId(`ask-${docApproval.ask.id}`);
     await expect(docMarginCard).toBeVisible();
     await expect(docMarginCard.getByRole("link", { name: /runbook\.md, version/ })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("with a touch screen the approval of a project's document leaves every press on the controls round it to them, in the list and in the document's header", async ({
+  browser,
+}) => {
+  await createProject({ key: "GATE", name: "Gate" });
+  const doc = await createProjectDocument(
+    "GATE",
+    { content: "# Runbook\n", name: "runbook.md" },
+    session
+  );
+  await requestApproval(doc.artifact.id, {}, session);
+  const places = [
+    ["/projects/GATE/documents", 'main li[aria-label="runbook.md"]'],
+    [`/projects/GATE/documents/${doc.artifact.slug}`, '[data-testid="artifact-header"]'],
+  ] as const;
+
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    for (const width of [390, 1024, 1280, 1440]) {
+      await page.setViewportSize({ height: 900, width });
+      for (const [path, root] of places) {
+        await page.goto(path);
+        const place = page.locator(root);
+        await expect(place.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
+        await expect(place.locator(COPY_REF_SELECTOR)).toBeVisible();
+        expect.soft(await coveredPresses(page, root), `${path} at ${width} px`).toEqual([]);
+      }
+    }
   } finally {
     await alice.close();
   }

@@ -692,7 +692,10 @@ function Chips({
               onClick={() => onPress(selected ? undefined : state)}
               selected={selected}
               size="page"
-              value={<span {...authorText}>{state === undefined ? total : counts[state]}</span>}
+              value={{
+                marks: authorText,
+                value: String(state === undefined ? total : counts[state]),
+              }}
             />
           );
         })}

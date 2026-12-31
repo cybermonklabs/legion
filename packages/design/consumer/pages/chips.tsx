@@ -1,6 +1,7 @@
 import {
   type BarSize,
   Chip,
+  ChipText,
   type ChipTone,
   CONTROL_ROW,
   CONTROL_WRAP,
@@ -53,13 +54,20 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
             onClick={() => setChoice(label)}
             selected={choice === label}
             size="page"
-            value={index === 0 ? undefined : index}
+            value={index === 0 ? undefined : { value: String(index) }}
           />
         ))}
       </div>
       <div className={CONTROL_WRAP} data-row="stated">
         <Chip label="3 new replies" onClick={onPress} size="page" />
-        <Chip label="Owner" onClick={onPress} size="page" value="Ada" wrap />
+        <Chip
+          label="Owner"
+          onClick={onPress}
+          size="page"
+          title="Change the owner"
+          value={{ value: "Ada" }}
+          wrap
+        />
         <Chip
           label="Planner"
           onClick={onPress}
@@ -78,11 +86,22 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       </div>
       <div className={CONTROL_WRAP} data-row="states">
         {STATES.map(([label, tone]) => (
-          <Chip key={tone} label={label} onClick={onPress} size="page" tone={tone} wrap />
+          <Chip
+            key={tone}
+            label={label}
+            onClick={onPress}
+            size="page"
+            title={`Reviews: ${label}`}
+            tone={tone}
+            wrap
+          />
         ))}
       </div>
+      <div className={CONTROL_WRAP} data-row="text">
+        <ChipText label="Owner" value={{ value: "Ada" }} wrap />
+      </div>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
-        <Chip label="Owner" onClick={onPress} size="page" value={LONG_NAME} wrap />
+        <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
         <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />
       </div>
     </section>

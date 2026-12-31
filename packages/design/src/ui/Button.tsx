@@ -3,6 +3,7 @@ import { buttonLook, isStandard, type StandardButtonVariant } from "./button-loo
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
+import type { MarkedValue } from "./marked-value";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
@@ -207,14 +208,9 @@ export function PressButton(all: PressButtonProps) {
   );
 }
 
-interface CountFace {
-  readonly value: string;
-  readonly marks?: Readonly<Record<`data-${string}`, string>>;
-}
-
 type ButtonCount =
-  | (CountFace & { readonly place?: "after"; readonly unit: string })
-  | (CountFace & { readonly place: "before" });
+  | (MarkedValue & { readonly place?: "after"; readonly unit: string })
+  | (MarkedValue & { readonly place: "before" });
 
 function CountWords({ count, label }: { readonly count: ButtonCount; readonly label: string }) {
   const [before, after] =

@@ -66,8 +66,9 @@ export function IssuePropertiesRow({
   const approval = documentArtifact?.approval;
 
   return (
+    // biome-ignore lint/plugin/literal-style: the inset is the one that every row of this header has, so this row starts under the title
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 xl:any-pointer-coarse:gap-y-4 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] xl:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 border-b px-3.5 pt-1 pb-2 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}

@@ -1,4 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -9,14 +10,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
-import { surfaceMutedStrongBg } from "../../theme/classes";
-import {
-  card,
-  linkHoverText,
-  linkText,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
   type AdvancesListing,
   type ListingRead,
@@ -40,8 +34,6 @@ import { PRIORITIES_PATH } from "./priority-routes";
 import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
 const WORK_PREFIX = "w";
-
-const OWNER_READ_ONLY = `inline-flex min-h-9 max-w-full items-center gap-1 rounded-full px-2 py-1 text-xs font-medium wrap-anywhere md:min-h-7 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
 
 const WORK_LAYOUT = {
   key: "priority-page-work",
@@ -195,11 +187,10 @@ const PriorityShown = memo(function PriorityShown({
                 placeholder="Who holds it"
                 value={owner}
               />
+            ) : owner.trim() === "" ? (
+              <ChipText label={ownerOf(item)} wrap />
             ) : (
-              <span className={OWNER_READ_ONLY}>
-                {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
-                <span>{ownerOf(item)}</span>
-              </span>
+              <ChipText label="Owner" value={{ value: ownerOf(item) }} wrap />
             )}
           </div>
           <div className="empty:hidden" ref={setOwnerNoticeAt} />

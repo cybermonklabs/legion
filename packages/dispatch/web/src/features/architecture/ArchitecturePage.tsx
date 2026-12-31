@@ -1,4 +1,4 @@
-import { Button, COMPACT_CLEARANCE } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -394,7 +394,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${COMPACT_CLEARANCE} ${textSecondaryOnCanvas}`}
+        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine
@@ -406,7 +406,7 @@ function ArchitectureTreeView({
           />
         ))}
         <p
-          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${COMPACT_CLEARANCE}`}
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
           data-testid="architecture-scope"
         >
           <span>

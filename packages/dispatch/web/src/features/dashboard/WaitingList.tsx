@@ -1,3 +1,4 @@
+import { CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,
   type ReactNode,
@@ -104,7 +105,7 @@ function StaleItem({
   issue: IssueDetails;
 }): ReactNode {
   return (
-    <div className="flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-4">
+    <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`}>
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>

@@ -1,4 +1,4 @@
-import { COMPACT_CLEARANCE, GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, GrowingTextarea, PaletteScope } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -123,7 +123,7 @@ export function RewriteInstructionsBox({
           value={text}
         />
       </PaletteScope>
-      <div className={`flex flex-wrap items-center gap-2 ${COMPACT_CLEARANCE}`}>
+      <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
             hooks={{ "data-rewrite-instructions-choice": choice.id }}

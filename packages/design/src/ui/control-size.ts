@@ -24,7 +24,9 @@ export const CONTROL_ROW = `flex flex-nowrap items-center ${CONTROL_GAP}`;
 
 export const CONTROL_CLEARANCE = "any-pointer-coarse:gap-y-6";
 
-export const COMPACT_CLEARANCE = "xl:any-pointer-coarse:gap-y-3";
+export const CLEARANCE_FOR_28 = "xl:any-pointer-coarse:gap-y-4";
+
+export const CLEARANCE_FOR_32 = "xl:any-pointer-coarse:gap-y-3";
 
 export const CONTROL_WRAP = `flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-x-4 ${CONTROL_CLEARANCE}`;
 

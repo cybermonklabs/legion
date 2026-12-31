@@ -160,7 +160,7 @@ export function ArtifactHeader({
             <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
           </div>
           {artifact.approval === undefined ? null : (
-            <div className="mt-1">
+            <div className="mt-1 xl:any-pointer-coarse:mt-4">
               {}
               <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
             </div>

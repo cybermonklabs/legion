@@ -106,3 +106,26 @@ test("fine pointer with touch finds the tooltip of a cut chip, and presses over 
     }
   }
 });
+
+test("fine pointer with touch finds the tooltip of a chip whose words may take more lines", async ({
+  page,
+}) => {
+  await openPage(page, { hash: "chips", heading: "Chips", scheme: "light", width: 1440 });
+  await expectMouseBesideTouch(page);
+  const own = page.getByRole("region", { exact: true, name: "page" });
+  const chips = [
+    ["Approved", "Reviews: Approved"],
+    ["Awaiting approval", "Reviews: Awaiting approval"],
+    ["Owner Ada", "Change the owner"],
+  ] as const;
+  for (const [name, tooltip] of chips) {
+    const chip = own.getByRole("button", { exact: true, name });
+    await chip.scrollIntoViewIfNeeded();
+    const found = await chip.evaluate((button) => {
+      const { height, left, top, width } = button.getBoundingClientRect();
+      const met = document.elementFromPoint(left + width / 2, top + height / 2);
+      return met?.closest<HTMLElement>("[title]")?.title;
+    });
+    expect.soft(found, `${name}: the title under the mouse`).toBe(tooltip);
+  }
+});

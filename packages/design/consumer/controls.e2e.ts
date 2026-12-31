@@ -1030,12 +1030,17 @@ for (const scheme of SCHEMES) {
 }
 
 const THEME = ":root {}";
-const ISSUE_PAGE = ":root { --color-success: #15803d; --color-surface-hover: #efedea; }";
+const ISSUE_PAGE = {
+  light:
+    ":root { --color-success: #15803d; --color-danger: #b91c1c; --color-surface-hover: #efedea; }",
+  dark: ":root { --color-success: #05df72; --color-danger: #ff6467; --color-surface-hover: #1d293d; }",
+} as const;
 
 for (const [colours, sheet, scheme] of [
   ["the theme's colours", THEME, "light"],
   ["the theme's colours", THEME, "dark"],
-  ["the issue page's colours", ISSUE_PAGE, "light"],
+  ["the issue page's colours", ISSUE_PAGE.light, "light"],
+  ["the issue page's colours", ISSUE_PAGE.dark, "dark"],
 ] as const) {
   test(`a green and a red button are readable under the pointer in ${colours} in ${scheme}`, async ({
     page,

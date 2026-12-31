@@ -1,6 +1,7 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import type { ComponentPropsWithRef } from "react";
 import { BAR_FACE, type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
+import type { MarkedValue } from "./marked-value";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
@@ -27,6 +28,7 @@ const PAGE_STATED: Readonly<Record<StatedTone, string>> = {
   waiting: "border-warning-line bg-attention-tint text-attention-text",
 };
 
+const SHAPE = "inline-flex max-w-full items-center gap-1 rounded-full border";
 const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPED = "min-h-9 min-w-0 py-1 text-left wrap-anywhere md:min-h-7";
 
@@ -47,6 +49,46 @@ function lookOf({ selected, size, tone, wrap }: Look): string {
   return `${face} px-3 text-sm font-semibold ${edge} ${selected ? PAGE_SELECTED : PAGE_RESTING}`;
 }
 
+interface WordsProps {
+  readonly label: string;
+  readonly title?: string | undefined;
+  readonly value?: MarkedValue | undefined;
+  readonly wrap: boolean;
+}
+
+function Words({ label, title, value, wrap }: WordsProps) {
+  const lines = value === undefined ? "min-w-0" : "flex min-w-0 items-center gap-1";
+  return (
+    <span className={`relative ${wrap ? lines : "truncate"}`} title={title}>
+      {wrap && value !== undefined ? <span className="shrink-0 font-normal">{label}</span> : label}
+      {value === undefined ? null : (
+        <>
+          {" "}
+          <span {...value.marks} className="min-w-0 text-xs font-medium tabular-nums">
+            {value.value}
+          </span>
+        </>
+      )}
+    </span>
+  );
+}
+
+export interface ChipTextProps {
+  readonly label: string;
+  readonly tone?: StatedTone;
+  readonly value?: MarkedValue | undefined;
+  readonly wrap?: boolean;
+}
+
+export function ChipText({ label, tone = "neutral", value, wrap = false }: ChipTextProps) {
+  const look = lookOf({ selected: undefined, size: "page", tone, wrap });
+  return (
+    <span {...usePaletteMark()} className={`${SHAPE} ${look}`}>
+      <Words label={label} value={value} wrap={wrap} />
+    </span>
+  );
+}
+
 export type ChipProps = Omit<
   ComponentPropsWithRef<"button">,
   | "aria-disabled"
@@ -60,9 +102,9 @@ export type ChipProps = Omit<
 > & {
   readonly "aria-disabled"?: boolean;
   readonly label: string;
-  readonly removable?: boolean | { readonly title: string };
 } & (
     | {
+        readonly removable?: boolean;
         readonly selected?: boolean;
         readonly size?: BarSize;
         readonly tone?: ChipTone;
@@ -70,19 +112,22 @@ export type ChipProps = Omit<
         readonly wrap?: never;
       }
     | {
+        readonly removable?: never;
         readonly selected: boolean;
         readonly size: "page";
         readonly tone?: never;
-        readonly value?: ReactNode;
+        readonly value?: MarkedValue | undefined;
         readonly wrap?: never;
       }
-    | {
+    | ({
         readonly selected?: never;
         readonly size: "page";
         readonly tone?: StatedTone;
-        readonly value?: ReactNode;
         readonly wrap?: boolean;
-      }
+      } & (
+        | { readonly removable?: never; readonly value?: MarkedValue | undefined }
+        | { readonly removable: { readonly title: string }; readonly value?: never }
+      ))
   );
 
 export function Chip({
@@ -101,15 +146,7 @@ export function Chip({
 }: ChipProps) {
   const palette = usePaletteMark();
   const tooltips = useTooltipsOn();
-  const hover = tooltips ? title : undefined;
   const press = typeof removable === "object" ? removable.title : undefined;
-  const stated =
-    value === undefined ? null : (
-      <>
-        {" "}
-        <span className="min-w-0 text-xs font-medium tabular-nums">{value}</span>
-      </>
-    );
   return (
     <button
       {...props}
@@ -117,26 +154,14 @@ export function Chip({
       aria-description={press ?? props["aria-description"]}
       aria-disabled={held}
       aria-pressed={selected}
-      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, tone, wrap })}`}
+      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, tone, wrap })}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}
       title={tooltips ? press : undefined}
       type="button"
     >
-      {wrap ? (
-        <>
-          <span className={value === undefined ? "min-w-0" : "shrink-0 font-normal"} title={hover}>
-            {label}
-          </span>
-          {stated}
-        </>
-      ) : (
-        <span className="relative truncate" title={hover}>
-          {label}
-          {stated}
-        </span>
-      )}
+      <Words label={label} title={tooltips ? title : undefined} value={value} wrap={wrap} />
       {press !== undefined ? <Icon name="close" /> : null}
       {removable === true ? <span aria-hidden="true">×</span> : null}
     </button>

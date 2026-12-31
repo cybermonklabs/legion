@@ -1,3 +1,4 @@
+import { CLEARANCE_FOR_28 } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Ask } from "../../api/types";
@@ -220,8 +221,8 @@ export function ApprovalSteps({
           contents
             ? "contents"
             : size === "compact"
-              ? "flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 xl:any-pointer-coarse:gap-y-4"
-              : "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 xl:any-pointer-coarse:gap-y-4"
+              ? `flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 ${CLEARANCE_FOR_28}`
+              : `flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 ${CLEARANCE_FOR_28}`
         }
         data-testid={testId}
       >
@@ -230,7 +231,7 @@ export function ApprovalSteps({
             className={
               contents
                 ? "contents"
-                : "flex min-w-0 flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-4"
+                : `flex min-w-0 flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`
             }
             data-approval-step={entry.step}
             key={entry.step}
