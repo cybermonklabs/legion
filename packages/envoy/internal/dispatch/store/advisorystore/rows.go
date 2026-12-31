@@ -254,7 +254,7 @@ const (
 	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
 	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
-	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
+	deliveryChangeLogTry     = `pg_try_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
@@ -591,14 +591,16 @@ var (
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
-	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
-	// the registry times that take alone, not the functions'.
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go:
+	// ahead of a session-group write (delivery's queueLockChanges), and for a move of the waiting
+	// changes, which waits for the key (delivery.DrainPending) or tries it (delivery.ChangeMover).
+	// The registry times the session-group write's take alone.
 	DeliveryChangeLog = Row{
-		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
-		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		Statements: []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}},
+		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:            "The order of delivery change sequence numbers as seen by a reader's watermark.",
+		Why:               "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
+		Statements:        []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}, {Tried, Transaction, deliveryChangeLogTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "6a84389c867c"}},
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
