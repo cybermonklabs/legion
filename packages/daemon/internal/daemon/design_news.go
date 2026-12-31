@@ -315,7 +315,7 @@ func taskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, e
 
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
-	if err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var queued []record.OwedHolder
 		raised := 0
 		root, err := r.records.Issue(ctx, tx, tree)

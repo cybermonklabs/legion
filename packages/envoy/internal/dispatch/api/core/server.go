@@ -157,15 +157,19 @@ type Deps struct {
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves), each closing at the first check that refuses the caller, and how long
-	// after its caller last resolved a write's body asks again as more of it comes (lateBodyAsk),
-	// the write refused where the caller no longer resolves. The check
-	// reads the identity cache (IdentityCache) and a broker token's kept answer
+	// (whileCallerResolves). Each closes at the first check that refuses the caller.
+	//
+	// It is also how old a write's last credential resolution may be when more of its body comes
+	// (lateBodyAsk), before its first storing write takes a connection after a GitHub read or
+	// archive check, or, on a broker token, before that write commits (withWriteCredentialCheck). A
+	// credential that no longer resolves refuses the write.
+	//
+	// The check reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
-	// and no introspection, but for the read of its session's move (session_moves) that a late
-	// body on a person's pod's token makes each time (callerResolvesAgain). How soon a revoked credential's sockets close at
-	// defaultCredentialCheck is said there for a broker token, and at defaultSocketCheckBound for a
-	// sign-in and a personal token.
+	// and no introspection. A late body on a person's pod's token still reads its session's move
+	// (session_moves) each time (callerResolvesAgain). How soon a revoked credential's sockets
+	// close is said at defaultCredentialCheck for a broker token, and at defaultSocketCheckBound
+	// for a sign-in and a personal token.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -426,7 +430,7 @@ type Queryer interface {
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
 // reads add nothing to that request's time.
 func DetachedFrom(ctx context.Context) context.Context {
-	return WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx)))
+	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
@@ -633,6 +637,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	defer func() {
 		if err == nil {
 			HoldCaller(r.Context(), actor, human)
+			s.CredentialResolved(r)
 		}
 	}()
 	timed := AuthTimeOf(r.Context())
@@ -678,7 +683,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	return signedInPerson(login), true, nil
 }
 
-// credentialKind is the credential a request presents, as presentedCredential names it.
+// credentialKind is the credential a request presents, as PresentedCredential names it.
 type credentialKind int
 
 const (
@@ -700,7 +705,7 @@ const (
 	credentialPersonalToken
 )
 
-// presentedCredential names the credential r presents to a server of deps, with the bearer token it
+// PresentedCredential names the credential r presents to a server of deps, with the bearer token it
 // carries where optionalActor reads one, in the order optionalActor resolves them, on r's timer. It
 // is the one place that order is written: optionalActor resolves a request by it, the read-only gate
 // resolves a personal token before the route does by it (resolvePersonalToken), and a refusal of a
@@ -960,8 +965,8 @@ func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, s
 }
 
 func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string, session string) error {
-	if authority, ok := q.(interface{ sessionAuthorityQueryer() Queryer }); ok {
-		q = authority.sessionAuthorityQueryer()
+	if refused, ok := q.(RefusedQueryer); ok && refused.Authority != nil {
+		q = refused.Authority
 	}
 	if person == nil {
 		return nil
@@ -987,10 +992,6 @@ func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor
 		return nil
 	}
 	return refuseSessionOfAnotherPerson(ctx, q, &acting.ID, session)
-}
-
-func (s *Server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return PathSessionPersonRefusal(ctx, s.Database(), person, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -1137,7 +1138,7 @@ func LimitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages l
 func LimitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, publisherRefusal, method string, values PathValues) error {
 	if isDispatchJudge(actor) && (!hasDispatchJudgeShape(actor.Credential) ||
 		(!facts.introspection && !judgeAdmits(facts.judge, method, values))) {
-		return &apicode.Refused{Code: apicode.Unauthorized, Message: "invalid bearer token"}
+		return judgeRefusal()
 	}
 	if LegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
 		(!facts.introspection && (method != http.MethodGet || facts.escapedPath || !facts.publisherReads))) {
@@ -1254,7 +1255,7 @@ func CutText(cut time.Time) string {
 // resolvePersonalToken is r with its personal token resolved through optionalActor and carried on
 // its context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet,
 // the server has a store, and r presents a personal token as optionalActor reads it
-// (presentedCredential); any other r is answered as it is. optionalActor answers a later call with what
+// (PresentedCredential); any other r is answered as it is. optionalActor answers a later call with what
 // this carried, so the token is looked up once a request, as a DPoP proof is presented once. A
 // server with no store holds no personal token, so it resolves none here, and a row that takes no
 // credential answers as it did before the gate rather than reach for a store it lacks.
@@ -1387,7 +1388,7 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, mayNameSessionIn(s.Database()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -1747,23 +1748,9 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 func (s *Server) Database() Queryer {
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return refusedQueryer{err}
+		return RefusedQueryer{Err: err}
 	}
 	return pool
-}
-
-type refusedQueryer struct{ err error }
-
-func (q refusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
-	return RefusedRow{Err: q.err}
-}
-
-func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, q.err
-}
-
-func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
-	return RefusedBatch{Err: q.err}
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the
@@ -1883,4 +1870,18 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 		return "", false, nil
 	}
 	return stored.Text, err == nil, err
+}
+
+func (s *Server) SettingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.CallerHoldsScope(r, model.ScopePerson) {
+		return s.ActingPerson(w, r)
+	}
+	if !ActorNamesWriter(supplied) {
+		sent := RequestSessionSent(r)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.RequireActor(w, r, supplied)
 }

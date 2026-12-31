@@ -31,6 +31,13 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 	return recordPerson(r.Context(), i.People, i.Cache, email)
 }
 
+// Stands reports whether the assertion that r carries still names a person of the sign-in rule. It
+// reads no database and records no request.
+func (i IAPIdentity) Stands(r *http.Request) error {
+	_, _, err := i.verify(r)
+	return err
+}
+
 func (i IAPIdentity) verify(r *http.Request) (string, oidc.Claims, error) {
 	raw := r.Header.Get(IAPAssertionHeader)
 	if raw == "" {
