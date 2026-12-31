@@ -219,8 +219,33 @@ func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 	wake <- struct{}{}
 	writer.listWait = 200 * time.Millisecond
 	require.ErrorIs(t, writer.AwaitListed(t.Context(), "PUB"), context.DeadlineExceeded, "NATS has no bucket")
+	writer.listWait = time.Minute
+	go func() { listed <- writer.AwaitListed(t.Context(), "PUB") }()
+	if err, ended := testwait.Within(listed, 200*time.Millisecond); ended {
+		t.Fatalf("the wait ended with no bucket and the project private: %v", err)
+	}
 	r.setVisibility(t, "PUB", "public")
-	require.NoError(t, writer.AwaitListed(t.Context(), "PUB"), "a public project is on no list")
+	require.NoError(t, testwait.Receive(t, "the wait to end with no pass, once the project is public", listed))
+}
+
+// With the timed pass an hour away, only the pass that follows a lost write at once can tell the wait
+// that the key stands.
+func TestAPassThatAnotherProcessOvertookRunsAgainAtOnce(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	proxy := testnats.StartProxy(t, r.server)
+	held := proxy.Withhold("$KV."+topology.PrivateProjectsBucket+".PRIV", "")
+	behind := *r
+	behind.server = proxy.URL()
+	writer := r.writer(time.Hour, nil)
+	writer.Bucket = behind.connect(t, "overtaken")
+	writer.listenersRead = time.Millisecond
+	start(t, writer)
+	testwait.Receive(t, "the pass to send its key", held.Held())
+	r.writer(time.Hour, nil).pass(t.Context())
+	r.awaitKeys(t, "PRIV")
+	held.Release()
+	require.NoError(t, writer.AwaitListed(t.Context(), "PRIV"))
 }
 
 // A deleted bucket stays missing until the provisioner creates it again.

@@ -73,6 +73,7 @@ type UnexplainedProject struct {
 
 type PrivateProjectsSync struct {
 	Compared     bool
+	Overtaken    bool
 	Put, Deleted []string
 	Unexplained  []UnexplainedProject
 }
@@ -185,6 +186,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			}
 		}
 		if IsCASConflict(err) {
+			pass.Overtaken = true
 			complete = false
 			continue
 		}

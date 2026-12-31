@@ -641,7 +641,7 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			held.Release()
 			got := <-answered
 			require.NoError(t, got.err)
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, got.synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true}, got.synced)
 			var left []string
 			for _, key := range hub.keys(t) {
 				left = append(left, key+" "+hub.value(t, key))
