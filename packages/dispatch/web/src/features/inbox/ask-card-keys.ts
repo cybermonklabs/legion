@@ -91,7 +91,9 @@ export function useAskCardKeys(
     const focus = document.activeElement;
     if (held === null || focus === null || !held.contains(focus)) return false;
     if (focus.matches(PANE_SCROLLER_SELECTOR)) return false;
-    const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
+    const outside = focus.closest(
+      "[data-ask-documents], [data-ask-card-head], [data-approval-document-line]"
+    );
     return outside === null || !held.contains(outside);
   };
   useKeymap(scope, [

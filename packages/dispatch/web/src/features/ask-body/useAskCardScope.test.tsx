@@ -43,6 +43,9 @@ function Card({
           {`${id} option`}
         </button>
         <textarea aria-label={`${id} answer`} data-ask-answer="" />
+        <div data-approval-document-line="">
+          <a href={`#${id}-document`}>{`${id} document`}</a>
+        </div>
         <div data-ask-documents="">{children}</div>
       </section>
     </article>
@@ -140,6 +143,21 @@ test("Ctrl+Enter from a button in the question's document sends no answer, and f
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect({ nested, outer }).toEqual({ nested: [], outer: [] });
     screen.getByRole("button", { name: "outer option" }).focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect({ nested, outer }).toEqual({ nested: [], outer: ["send"] });
+  } finally {
+    unmount();
+  }
+});
+
+test("Ctrl+Enter from the link on the question's document line sends no answer, and from the question's own answer sends it", async () => {
+  const user = userEvent.setup();
+  const { nested, outer, unmount } = drawOuterThenNested();
+  try {
+    screen.getByRole("link", { name: "outer document" }).focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect({ nested, outer }).toEqual({ nested: [], outer: [] });
+    screen.getByRole("textbox", { name: "outer answer" }).focus();
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect({ nested, outer }).toEqual({ nested: [], outer: ["send"] });
   } finally {
