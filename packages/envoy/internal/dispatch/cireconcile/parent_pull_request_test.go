@@ -845,3 +845,132 @@ func TestAnExpiredCIRecordDropsTheWaitOfTheRepositoryTheOwnReadLists(t *testing.
 		})
 	}
 }
+
+// A row read through the fork (read_via) was one row on main, with one wait, so its reads of the
+// parent and of the fork wait as one, and the pass reads it once. Each case counts the check-run
+// listings of each repository in each pass over one or two backoff windows (verifyRetryAfter) and
+// wants no more than main's one wait allows:
+//   - the parent's own read fails, and a whole read through the fork is asked before the parent's
+//     retry: main held the row until that retry, then listed the fork; GitHub fails the fork too,
+//     and main's one wait doubled before the fork's next listing;
+//   - a whole read through the fork fails, then read_via clears before its retry: main held the
+//     row, and then read the parent, until that retry;
+//   - the parent's own read fails beside a scoped read of the fork: main read the row once a pass
+//     and held it in its one wait, so the fork is not listed while the parent fails. Main read the
+//     fork first (its whole read), then the parent twice; the branch reads the parent twice and
+//     leaves the fork for a pass out of the wait, no more listings of either.
+//
+// The control is the expected schedule of main's one wait; the row is stored as main stored it.
+// Mutants: the fork's read keyed by its own repository (waitKey without read_via, 6f16f8c2),
+// which lists the fork inside the parent's wait; the own read's SQL wait by the repository it
+// lists (ownWaitRepo as ownReadRepo); a scoped read's SQL wait by its key (scopedWaitRepo as
+// e.key); the scoped read of the fork in the pass the own read failed (no once-a-pass skip).
+func TestACIReconcileHoldsAReadViaRowsForkReadInTheParentsWait(t *testing.T) {
+	t.Parallel()
+	const parent, parentID = "acme-upstream/widgets", 4343
+	if verifyRetryAfter(1)+time.Second >= verifyRetryAfter(2) {
+		t.Fatalf("control: the first retry %v and the second %v leave no pass between them", verifyRetryAfter(1), verifyRetryAfter(2))
+	}
+	type step struct {
+		name    string
+		advance time.Duration
+		before  func()
+		want    map[string]int
+	}
+	type rig struct {
+		h        *harness
+		pull     fakePull
+		runsPath func(repository string) string
+	}
+	askWhole := func(t *testing.T, r rig) {
+		if err := delivery.RequestCIWholeReads(r.h.ctx, r.h.pool, []delivery.CIWholeRead{{Repo: parent, Number: int(r.pull.number), SHA: r.pull.sha}}); err != nil {
+			t.Fatalf("ask the whole read of %s#%d through the fork: %v", parent, r.pull.number, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		steps func(t *testing.T, r rig) []step
+	}{
+		{name: "a whole read through the fork starts inside the parent's wait", steps: func(t *testing.T, r rig) []step {
+			return []step{
+				{name: "the parent's own read fails", before: func() {
+					r.h.github.answerStatus(r.runsPath(parent), http.StatusInternalServerError)
+				}, want: map[string]int{parent: 1, gitHubRepository: 0}},
+				{name: "a whole read through the fork starts inside the parent's wait", advance: time.Second, before: func() {
+					r.h.github.answerStatus(r.runsPath(parent), 0)
+					r.h.github.answerStatus(r.runsPath(gitHubRepository), http.StatusInternalServerError)
+					askWhole(t, r)
+				}, want: map[string]int{parent: 0, gitHubRepository: 0}},
+				{name: "past the parent's retry, the fork's read fails", advance: verifyRetryAfter(1), want: map[string]int{parent: 0, gitHubRepository: 1}},
+				{name: "one minute later, inside the doubled wait", advance: verifyRetryAfter(1), want: map[string]int{parent: 0, gitHubRepository: 0}},
+				{name: "past the doubled wait", advance: verifyRetryAfter(2) - verifyRetryAfter(1) + time.Second, before: func() {
+					r.h.github.answerStatus(r.runsPath(gitHubRepository), 0)
+				}, want: map[string]int{parent: 0, gitHubRepository: 1}},
+			}
+		}},
+		{name: "read_via clears inside the fork's wait", steps: func(t *testing.T, r rig) []step {
+			return []step{
+				{name: "a whole read through the fork fails", before: func() {
+					r.h.github.answerStatus(r.runsPath(gitHubRepository), http.StatusInternalServerError)
+					askWhole(t, r)
+				}, want: map[string]int{parent: 0, gitHubRepository: 1}},
+				{name: "read_via clears inside the fork's wait", advance: time.Second, before: func() {
+					r.h.exec(`update pull_request_heads set read_via = null where repo = $1 and number = $2`, parent, r.pull.number)
+				}, want: map[string]int{parent: 0, gitHubRepository: 0}},
+				{name: "past the fork's retry, the parent's read", advance: verifyRetryAfter(1), want: map[string]int{parent: 1, gitHubRepository: 0}},
+			}
+		}},
+		{name: "the parent's own read fails beside a scoped read of the fork", steps: func(t *testing.T, r rig) []step {
+			return []step{
+				{name: "the parent's own read fails", before: func() {
+					r.h.github.answerStatus(r.runsPath(parent), http.StatusInternalServerError)
+					if err := delivery.RequestScopedCIWholeReads(r.h.ctx, r.h.pool, []delivery.ScopedCIWholeRead{{
+						CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: int(r.pull.number), SHA: r.pull.sha},
+						RecordRepo:  gitHubRepository, WebhookAt: 1,
+					}}); err != nil {
+						t.Fatalf("ask the scoped read of %s#%d in the fork: %v", parent, r.pull.number, err)
+					}
+					var asked bool
+					if err := r.h.pool.QueryRow(r.h.ctx, `select ci_read_whole_scoped ? lower($3::text) from pull_request_heads where repo = $1 and number = $2`,
+						parent, r.pull.number, gitHubRepository).Scan(&asked); err != nil || !asked {
+						t.Fatalf("control: the row holds no scoped read of the fork (%v, %v)", asked, err)
+					}
+				}, want: map[string]int{parent: 1, gitHubRepository: 0}},
+				{name: "inside the parent's wait", advance: time.Second, want: map[string]int{parent: 0, gitHubRepository: 0}},
+				{name: "past the parent's retry, it fails again", advance: verifyRetryAfter(1), want: map[string]int{parent: 1, gitHubRepository: 0}},
+				{name: "one minute later, inside the doubled wait", advance: verifyRetryAfter(1), want: map[string]int{parent: 0, gitHubRepository: 0}},
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pull := fakePull{number: 22426, sha: fmt.Sprintf("%040x", 22426)}
+			r := rig{h: newHarness(t, verdictAppID), pull: pull, runsPath: func(repository string) string {
+				return "/repos/" + repository + "/commits/" + pull.sha + "/check-runs"
+			}}
+			h := r.h
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			h.github.setRepository(parent, parent, parentID)
+			h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(1, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+			h.github.setCheckRuns(parent, pull.sha, atHead(parent, pull.sha, checkRun(2, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+			h.seedHead(parent, pull.number, pull.sha, "open", h.databaseTime(time.Hour))
+			h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4, read_via = $3 where repo = $1 and number = $2`,
+				parent, pull.number, gitHubRepository, repositoryID)
+			for index, s := range tc.steps(t, r) {
+				if s.before != nil {
+					s.before()
+				}
+				h.ciClock.Advance(s.advance)
+				from := h.github.count()
+				h.pass()
+				got := map[string]int{
+					parent:           len(h.github.sincePath(from, r.runsPath(parent))),
+					gitHubRepository: len(h.github.sincePath(from, r.runsPath(gitHubRepository))),
+				}
+				if !reflect.DeepEqual(got, s.want) {
+					t.Errorf("pass %d (%s): the branch listed check runs %v, main's one wait %v", index+1, s.name, got, s.want)
+				}
+			}
+		})
+	}
+}

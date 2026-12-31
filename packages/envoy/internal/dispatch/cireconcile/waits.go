@@ -33,7 +33,10 @@ func (h unreadHead) key() headKey {
 // another repository waits apart, as main held one wait on each row it read a repository as.
 // Example: a parent's pull request whose own read listed the fork while only the fork's CI was
 // repaired, and failed, keeps the fork's wait; once the parent's own read lists the parent, that
-// read is not held by the fork's wait, and a scoped read of the fork is.
+// read is not held by the fork's wait, and a scoped read of the fork is. A row read through
+// read_via was one row on main, with one wait: its own read, and a scoped read of read_via, keep
+// the wait of the row's own repository (ownWaitRepo, scopedWaitRepo), so a read of the fork waits
+// for the parent's retry and a failure counts on from the parent's.
 type waitKey struct {
 	repo   string
 	number int
@@ -43,8 +46,13 @@ type waitKey struct {
 
 func (h unreadHead) waitKey() waitKey {
 	read := h.scopedKey
-	if read == "" {
+	switch {
+	case read == "" && h.readVia != "":
+		read = strings.ToLower(h.repo)
+	case read == "":
 		read = strings.ToLower(cmp.Or(h.via, h.ordinaryRecordRepo()))
+	case h.readVia != "" && read == strings.ToLower(h.readVia):
+		read = strings.ToLower(h.repo)
 	}
 	return waitKey{repo: h.repo, number: h.number, sha: h.sha, read: read}
 }
