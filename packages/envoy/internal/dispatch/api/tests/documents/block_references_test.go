@@ -997,8 +997,8 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 		t.Fatalf("the node's pin = %#v, want version 1's stored text %q, which calls no note, with its text_tree", pin, stored)
 	}
 	got := apitest.SameShape(t, json.RawMessage(pin.TextTree))
-	alone := apitest.SameShape(t, pmdoc.DisplayJSON(pin.Text, pmdoc.DisplayLatest))
-	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSON(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest))
+	alone := apitest.SameShape(t, pmdoc.DisplayJSONWithout(pin.Text, pmdoc.DisplayLatest, nil))
+	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSONWithout(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, alone) {
 		t.Errorf("the pin's text_tree, the seventeenth document's, is\n\t%s\nwant the tree of its stored text %q alone, as a block whose containers the block index does not record\n\t%s",
 			got, pin.Text, alone)

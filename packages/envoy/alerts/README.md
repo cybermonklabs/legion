@@ -1,6 +1,7 @@
 # Alert rules
 
 `delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on the metadata of the waiting items.
+`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -141,6 +142,8 @@ While the alert fires, a missing or old presence of a session of the native path
 It can fire although the service is up, where a NATS server hangs with all replicas on it: they need up to 15 seconds to find that, and attend for 41 seconds on another server before they write again.
 A slow store fires it too: while heartbeats find no place, no replica writes the record.
 After 90 seconds of that the record counts anew, so every absence stays unknown until 300 seconds after the store has recovered.
+With `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS=on` it also fires while the service is up and no session's heartbeat arrives.
+With that setting and one agent beside the probe, the record can look up to 88 seconds old while nothing is wrong, so a slow write of the agent's presence can be enough to fire it.
 Look at `/readyz` of each replica, and in its log for `catch-up does not write its own record`, which names the reason (`cmd/catchup/README.md`).
 
 ### envoy_catchup_heartbeats_refused

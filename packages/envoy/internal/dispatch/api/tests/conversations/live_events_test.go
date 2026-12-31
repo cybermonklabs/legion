@@ -182,7 +182,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
 			issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 			since := apitest.EventHead(t, rig.Database)
-			if posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			if posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 				"body": "**Replay** every byte of this.",
 			}, "alice"); posted.Code != http.StatusCreated {
 				t.Fatalf("post the comment: status=%d body=%s", posted.Code, posted.Body.String())
@@ -823,7 +823,7 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	if !held {
 		t.Fatalf("the frame carries trees %v, want one at payload.body", carried.Trees)
 	}
-	want := pmdoc.DisplayJSON(apitest.LiveFixtureEventBody, pmdoc.DisplayLatest)
+	want := pmdoc.DisplayJSONWithout(apitest.LiveFixtureEventBody, pmdoc.DisplayLatest, nil)
 	if !bytes.Equal(tree, want) {
 		t.Errorf("payload.body tree\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
 	}

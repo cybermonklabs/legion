@@ -37,7 +37,7 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
+	tree := pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil)
 	want := newNode()
 	want.TextTree = displaymodel.DisplayTree(tree)
 	want.AttributeTrees = map[string]displaymodel.DisplayTree{}
@@ -107,7 +107,7 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 			(*core.BlockTreeSourcePieceForTest(&source)) = true
 			markdown := pmdoc.PieceMarkdown(test.markdown)
 			augmented := pmdoc.WithStandInDefinitions(markdown, core.BlockTreeSourceLabelsForTest(&source))
-			want, stripped := core.WithoutStandInDefinitionsForTest(pmdoc.DisplayJSON(augmented, pmdoc.DisplayLatest), len(core.BlockTreeSourceLabelsForTest(&source)))
+			want, stripped := core.WithoutStandInDefinitionsForTest(pmdoc.DisplayJSONWithout(augmented, pmdoc.DisplayLatest, nil), len(core.BlockTreeSourceLabelsForTest(&source)))
 			if !stripped {
 				t.Fatal("the existing reading did not remove its trailing stand-ins")
 			}
@@ -128,11 +128,11 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		const markdown = "An open fence keeps the synthetic definitions inside its code.\n\n```"
 		source := *core.NewBlockTreeSourceForTest(core.BlockTreeSourceFieldsForTest{Labels: []string{"a]b"}, Piece: true})
 		piece := pmdoc.PieceMarkdown(markdown)
-		augmented := pmdoc.DisplayJSON(pmdoc.WithStandInDefinitions(piece, core.BlockTreeSourceLabelsForTest(&source)), pmdoc.DisplayLatest)
+		augmented := pmdoc.DisplayJSONWithout(pmdoc.WithStandInDefinitions(piece, core.BlockTreeSourceLabelsForTest(&source)), pmdoc.DisplayLatest, nil)
 		if _, stripped := core.WithoutStandInDefinitionsForTest(augmented, len(core.BlockTreeSourceLabelsForTest(&source))); stripped {
 			t.Fatal("the open fence unexpectedly exposed trailing synthetic definition nodes")
 		}
-		want := pmdoc.DisplayJSON(piece, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(piece, pmdoc.DisplayLatest, nil)
 		got, fits := issues.BoundedBlockTreeUnderForTest(t.Context(), pmdoc.DisplayLatest, markdown, source, len(want))
 		if !fits || !bytes.Equal(got, want) {
 			t.Fatalf("fallback exact fit = %s, fits %v; want unchanged %s", got, fits, want)

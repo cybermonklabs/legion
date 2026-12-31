@@ -241,6 +241,125 @@ func TestARebuildAcrossAnInstallStoresTheServedSchemasWholeRender(t *testing.T) 
 	}
 }
 
+// A rebuild from the stored updates leaves its version to the settlement it owes, and a rebuild from
+// markdown stores its own.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARebuildAcrossAnInstallLeavesAVersionThatNamesTheServedSchema(t *testing.T) {
+	markdown := calloutsDocument
+	for _, test := range []struct {
+		name     string
+		markdown *string
+		from     RebuildFrom
+		version  int
+	}{
+		{"from the stored updates", nil, FromStoredUpdates, 1},
+		{"from markdown", &markdown, FromMarkdown, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Outside paragraph.\n")
+			base := newProofHistory(t, 1).write("Outside paragraph.\n")
+			appendUpdates(t, NewPgVersioned(database), artifactID, base, newProofHistory(t, 2, base).write(calloutsDocument))
+			service, held, _ := newUnloadableService(t, database)
+			held.broken.Store(true)
+			before := pmdoc.ServedSchema().Digest()
+			installAtFirstWriteCheck(t, service)
+
+			report, _, err := rebuildDocument(t, service, artifactID, test.markdown)
+			if err != nil {
+				t.Fatalf("a rebuild an install overtook answered %v, want it taken", err)
+			}
+			requireSource(t, report, test.from, test.version)
+			settleCurrentGeneration(t, service, artifactID)
+
+			served := pmdoc.ServedSchema().Digest()
+			var named string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select form.schema_digest from artifact_versions version
+				join artifact_version_forms form on form.version_id = version.id
+				where version.artifact_id = $1 order by version.number desc limit 1
+			`, artifactID).Scan(&named); err != nil {
+				t.Fatalf("read the schema the latest version names: %v", err)
+			}
+			if named != served || served == before {
+				t.Errorf("the latest version names the schema %s, want the installed %s (%s before the install)", named, served, before)
+			}
+			if stored := latestVersionMarkdown(t, service, artifactID); strings.Count(stored, calloutKindDefault) != 2 {
+				t.Errorf("the latest version holds %q, want both callouts in the installed schema's spelling", stored)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARebuildAcrossAnInstallStillResolvesAClosedIssuesAsk(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	before := pmdoc.ServedSchema()
+	requireRebuildResolvesAClosedIssuesAsk(t, func(service *Service) { installAtFirstWriteCheck(t, service) })
+	if pmdoc.ServedSchema() == before {
+		t.Fatal("no install overtook the rebuild")
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARebuildAcrossAnInstallTakesTheHeldBackEditThatTheInstalledSchemaAdmits(t *testing.T) {
+	const saved = ":::callout{#c1}\nInside.\n:::\n\nOutside paragraph.\n"
+	const edited = ":::callout{#c1}\nInside.\n:::\n\nOutside paragraph, edited.\n"
+	const listed = ":::callout{#c1}\nInside.\n\n- A held-back item.\n:::\n\nOutside paragraph, edited.\n"
+	for _, test := range []struct {
+		name             string
+		before, after    pmdoc.BlockContentRule
+		heldBackEditTook int
+	}{
+		{"an install that admits a list in a callout", pmdoc.BlockContentParagraphs, pmdoc.BlockContentBlocks, 1},
+		{"an install that refuses a list in a callout", pmdoc.BlockContentBlocks, pmdoc.BlockContentParagraphs, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, saved)
+			base := newProofHistory(t, 1).write(saved)
+			edit := newProofHistory(t, 2, base).write(edited)
+			heldBack := newProofHistory(t, 3, base, edit).write(listed)
+			persist := NewPgVersioned(database)
+			appendUpdates(t, persist, artifactID, base, edit)
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, heldBack); err != nil {
+				t.Fatalf("append the edit that the server holds back: %v", err)
+			}
+			service, held, _ := newUnloadableService(t, database)
+			held.broken.Store(true)
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutContentSchema(t, test.before))
+			installed := false
+			service.OnWriteSchemaCheckForTest(func() {
+				if !installed {
+					installed = true
+					if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, test.after)); err != nil {
+						t.Errorf("install the schema that overtakes the rebuild: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+
+			report, _, err := rebuildDocument(t, service, artifactID, nil)
+			if err != nil || !installed {
+				t.Fatalf("the rebuild answered %v, installed %t; want it taken under the installed schema", err, installed)
+			}
+			requireSource(t, report, FromStoredUpdates, 1)
+			text, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the rebuilt document: %v", err)
+			}
+			if strings.Count(text, "Outside paragraph, edited.") != 1 {
+				t.Errorf("the rebuilt document reads %q, want the edit of the paragraph once", text)
+			}
+			if took := strings.Count(text, "A held-back item."); took != test.heldBackEditTook {
+				t.Errorf("the rebuilt document reads %q, which holds the held-back edit %d times, want %d", text, took, test.heldBackEditTook)
+			}
+		})
+	}
+}
+
 // A seed that an install changing which block types wait overtakes before its commit records the
 // authors of the ask blocks the seed was made with.
 //

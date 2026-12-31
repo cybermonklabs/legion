@@ -260,12 +260,14 @@ var NoTextAtPath = map[string]map[string]string{
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
 	},
-	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/issues/{key}/messages":        {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/message-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/messages/{id}":                {"message.reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v2/messages/{id}":                {"reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v1/issues/{key}/comments":        {"threads.[].comment.reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/comment-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -382,7 +384,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 	if place.Piece {
 		markdown, as = pmdoc.PieceMarkdown(place.Text), "a piece"
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, place.Mode))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, place.Mode, nil))
 	if snippetFields[reflect.TypeOf(path.Entry.Row)] == path.Entry.Field {
 		want = SameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.Text), MarkStart, MarkEnd, place.Mode))
 	}

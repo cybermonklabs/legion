@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // AdvisoryLock is a transaction's advisory lock on something that is no owner, which a write takes
@@ -221,6 +223,8 @@ func (p *Pool) beginInTurn(ctx context.Context, w turnWriter) (pgx.Tx, error) {
 	watchInTurn(p)
 	w.pool, w.queue, w.request, w.limits, w.repeat = p, p.turns, turnRequestOf(ctx), p.TurnLimits(), turnRepeatOf(ctx)
 	w.limits.Wait = w.request.waitWithin(w.limits.Wait)
+	w.onLine = accesslog.EditOf(ctx)
+	w.onLine.AwaitTurn()()
 	return w.begin(ctx)
 }
 
@@ -246,6 +250,7 @@ type turnWriter struct {
 	opening func(ctx context.Context, tx pgx.Tx) error
 	turn    *turn
 	started time.Time
+	onLine  accesslog.Edit
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
@@ -304,6 +309,7 @@ func turnOutcome(granted bool, err error) string {
 }
 
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
+	defer w.onLine.AwaitTurn()()
 	if lock, admitted := w.queue.admit(w.turn); !admitted {
 		return false, &TurnRefusedError{Owner: lock.owner, Full: true, Limit: w.limits}
 	}
@@ -374,6 +380,12 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	if w.load != nil && len(known) == 1 && !inLine {
 		known = nil
 	}
+	answered := w.onLine.AwaitLock()
+	defer func() {
+		if !errors.Is(err, errTurnBusy) {
+			answered(granted)
+		}
+	}()
 	opened, err := w.pool.conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, turnLock{}, err
@@ -576,15 +588,16 @@ func (t *turnTx) Rollback(ctx context.Context) error {
 }
 
 func (t *turnTx) leave(stored bool) {
-	switch {
-	case t.left:
+	if t.left {
 		return
-	case stored:
-		t.writer.queue.end(t.writer.turn)
-	default:
-		t.writer.leave()
 	}
 	t.left = true
+	t.writer.onLine.ReleaseLock()
+	if stored {
+		t.writer.queue.end(t.writer.turn)
+	} else {
+		t.writer.leave()
+	}
 }
 
 func turnOf(tx any) *turnTx {

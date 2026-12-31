@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -86,7 +84,16 @@ func (s *Server) prepareIssueDecisions(ctx context.Context, who model.Actor, key
 }
 
 func (s *Server) prepareSpecMarkDecisions(ctx context.Context, who model.Actor, key string, trees bool) (issueDecisions, error) {
-	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}}
+	reader := s.ReadDisplayTrees(ctx, trees)
+	entries, _, err := s.SpecMarkDecisions(ctx, who, key, reader)
+	if err != nil {
+		return issueDecisions{}, err
+	}
+	reader.Resolve()
+	return issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}}, nil
+}
+
+func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
 	var refKey string
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select a.ref_key from artifacts a
@@ -94,29 +101,12 @@ func (s *Server) prepareSpecMarkDecisions(ctx context.Context, who model.Actor, 
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	`, key).Scan(&refKey)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return answer, nil
+		return []decisionEntry{}, []displaymodel.Decision{}, nil
 	}
 	if err != nil {
-		return issueDecisions{}, err
+		return nil, nil, fmt.Errorf("read the address of the spec of %s: %w", key, err)
 	}
-	reader := s.ReadDisplayTrees(ctx, trees)
-	entries, _, err := s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
-	if err != nil {
-		return issueDecisions{}, err
-	}
-	reader.Resolve()
-	prefix := refKey + "#"
-	for _, entry := range entries {
-		if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != "answered") {
-			continue
-		}
-		if slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
-			return strings.HasPrefix(link.To.ID, prefix)
-		}) {
-			answer.Entries = append(answer.Entries, entry)
-		}
-	}
-	return answer, nil
+	return s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
 }
 
 // kept for one release: compat-objects

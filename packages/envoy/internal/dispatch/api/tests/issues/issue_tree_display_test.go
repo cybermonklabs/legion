@@ -85,7 +85,7 @@ func TestIssueTreeReadsEachSourcesDisplayModeOnlyUnderTheHeader(t *testing.T) {
 					if node.Kind == "block" {
 						markdown = pmdoc.PieceMarkdown(markdown)
 					}
-					want := pmdoc.DisplayJSON(markdown, texttrees.ModeOfKind(node.Kind))
+					want := pmdoc.DisplayJSONWithout(markdown, texttrees.ModeOfKind(node.Kind), nil)
 					if !bytes.Equal(apitest.SameShape(t, json.RawMessage(node.TextTree)), apitest.SameShape(t, want)) {
 						t.Errorf("%s %s tree = %s, want %s", node.Kind, node.ID, node.TextTree, want)
 					}

@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/lockwaittest"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -273,7 +271,7 @@ func requireCommentBodyTrees(t *testing.T, step string, response *httptest.Respo
 			t.Errorf("%s: the answer carries no tree of %q", step, text)
 			continue
 		}
-		if got, want := apitest.SameShape(t, trees[index]), apitest.SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayBody)); !bytes.Equal(got, want) {
+		if got, want := apitest.SameShape(t, trees[index]), apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayBody, nil)); !bytes.Equal(got, want) {
 			t.Errorf("%s: the tree of %q is\n\t%s\nwant\n\t%s", step, text, got, want)
 		}
 	}

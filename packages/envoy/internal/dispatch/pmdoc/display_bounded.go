@@ -55,7 +55,7 @@ func DisplayJSONBoundedUnder(schema Schema, sum [32]byte, markdown string, mode 
 		}
 		return tree, true
 	}
-	displayTreeBuilds.Add(1)
+	countDisplayTreeBuild()
 	return ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
 }
 

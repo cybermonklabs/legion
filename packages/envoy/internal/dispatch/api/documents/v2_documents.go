@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -32,6 +34,24 @@ const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that s
 
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
 	"another's slug or documents share a file name."
+
+const typelessVersionAtACut = ", a newest version at the cut that stores no markdown, no bytes and no hash is refused as " +
+	"GET /api/v2/artifacts/{id}/versions/{number} refuses it: 500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured. " +
+	"A read that asks for neither text nor blocks reads no version's text, and answers 200."
+
+const documentAtACut = "At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, " +
+	"and a document's approval at the cut. include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
+	"With include=text or include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentAtACut
+
+const documentListAtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
+	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
+	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
+
+func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return core.DocumentRefusals(append(more,
+		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
+		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
+}
 
 const fileUploadPreconditionText = core.FileReplacementText + " " + core.UploadPreconditionRefusalText
 
@@ -71,10 +91,12 @@ const artifactChangesText = "both versions read " +
 	"order."
 
 type artifactReadV2Query struct {
-	Include []string `query:"include,comma" enum:"text,blocks"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"text,blocks"`
 }
 
 type artifactListV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Slug           string   `query:"slug"`
 	IncludeDeleted bool     `query:"include_deleted"`
@@ -82,6 +104,7 @@ type artifactListV2Query struct {
 }
 
 type projectArtifactsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Issue          core.QueryFilter[string] `query:"issue"`
 	Slug           string                   `query:"slug"`
@@ -115,12 +138,25 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var list core.ArtifactList
 	list.Where("session_id = " + list.Argument(session))
+	if !reads {
+		list.Where("false")
+	}
 	if query.Slug != "" {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
 	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
+}
+
+func refuseListTextAtCut(ctx context.Context, include []string) error {
+	return apiform.RefuseFormAtCut(ctx, slices.Contains(include, "text"), "include=text",
+		"a list at a past time answers no document's text, and GET /api/v2/artifacts/{id} answers one document's")
 }
 
 func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +167,9 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include)) {
+		return
+	}
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
@@ -157,6 +196,13 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include),
+		apiform.RefuseFormAtCut(r.Context(), query.Issue.Set && !query.Issue.None, "issue=<key>",
+			"a project's list at a past time keeps no one issue's documents, and GET /api/v2/issues/{key}/artifacts lists them"),
+		apiform.RefuseFormAtCut(r.Context(), query.Reference != nil, "reference",
+			"a project's list at a past time looks no reference up, and slug finds a document by its slug or its file name")) {
+		return
+	}
 	key := r.PathValue("key")
 	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -204,12 +250,12 @@ func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, core.ArtifactIncludeOf(include))
+	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, core.ArtifactIncludeOf(include))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows[0])
+	core.WriteJSON(w, http.StatusOK, row)
 }
 
 func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -227,12 +273,12 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.ArtifactRowsV2(r.Context(), r, []model.Artifact{renamed}, heads, core.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, core.ArtifactV2Include{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows[0])
+	core.WriteJSON(w, http.StatusOK, row)
 }
 
 type ApprovalRequestV2 struct {
@@ -292,40 +338,27 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
-	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
-		return s.readArtifactCommentsV2Response(r.WithContext(ctx), who, artifact.ID, owner, query, schema)
+	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, func(r *http.Request, schema pmdoc.Schema) (core.CommentListV2, error) {
+		return s.artifactCommentListV2(r, who, artifact.ID, owner, query, schema)
 	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WritePreparedListAnswer(w, answer)
 }
 
-func (s *Server) readArtifactCommentsV2Response(r *http.Request, who model.Actor, artifactID string, owner core.Owner, query core.PageQuery, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+func (s *Server) artifactCommentListV2(r *http.Request, who model.Actor, artifactID string, owner core.Owner, query core.PageQuery, schema pmdoc.Schema) (core.CommentListV2, error) {
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
-		return core.PreparedListAnswer{}, err
+		return core.CommentListV2{}, err
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.artifactCommentsV2ETag(who, artifactID, basis, query, trees, schema)
-	answer, held := s.PrepareListAnswer(r, core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifactID, etag))
-	if held {
-		return answer, nil
-	}
-	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
-	if err != nil {
-		return core.PreparedListAnswer{}, err
-	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := texttrees.ShapedComments(listed.Items, reader)
-	reader.Resolve()
-	if err := texttrees.DisplayError(r.Context()); err != nil {
-		return core.PreparedListAnswer{}, err
-	}
-	answer.Body, err = core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
-	answer.Keep = basis.Keeps()
-	return answer, err
+	return core.CommentListV2{Etag: s.artifactCommentsV2ETag(who, artifactID, basis, query, trees, schema), Basis: basis, Read: func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
+		if err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query), nil
+	}}, nil
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -482,8 +515,8 @@ type artifactSubscribersV2Query struct {
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactSubscribersV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := core.V2Query[artifactSubscribersV2Query](r).Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -495,7 +528,7 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {

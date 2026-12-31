@@ -531,7 +531,7 @@ func (p *stallingPublisher) Request(string, contracts.Envelope, envoybustest.Req
 	return p.PublishAsync(contracts.Envelope{})
 }
 
-func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
@@ -1486,6 +1486,18 @@ type lazyText func() string
 
 func (text lazyText) String() string { return text() }
 
+func untilWithin[T any](t *testing.T, within, poll time.Duration, what string, read func() (T, bool)) {
+	t.Helper()
+	began := time.Now()
+	testwait.UntilPolling(t, poll, what, func() (T, bool) {
+		value, reached := read()
+		if took := time.Since(began); took > within {
+			t.Fatalf("waited %v for %s, want at most %v; the last read, which reached it %t: %v", took, what, within, reached, value)
+		}
+		return value, reached
+	})
+}
+
 type answerError struct{ error }
 
 func (e answerError) Unwrap() error { return e.error }
@@ -1528,34 +1540,15 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
 }
 
-const previousReleaseSettleOpener = "internal/dispatch/docs.(*Service).settleRoomWithin"
-
-// movedOpener is what a move to another package leaves of an opener: its receiver's type and its own
-// name, in lower case. The process may be a release's, which names the packages of its own tree. The
-// tests that open a database in this process compare whole names (storetest).
-func movedOpener(opener string) string {
-	_, name, _ := strings.Cut(opener[strings.LastIndex(opener, "/")+1:], ".")
-	return strings.ToLower(name)
-}
-
-func movedOpeners(openers []string) map[string]bool {
-	moved := map[string]bool{}
-	for _, opener := range openers {
-		moved[movedOpener(opener)] = true
-	}
-	return moved
-}
-
 func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	t.Helper()
-	outsideTurn, outsideFence := movedOpeners(storetest.OutsideTurn()), movedOpeners(storetest.OutsideFence())
-	outsideTurn[movedOpener(previousReleaseSettleOpener)] = true
+	outsideTurn, outsideFence := storetest.OutsideTurn(), storetest.OutsideFence()
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
 		switch {
-		case line.Message == outsideTurnLine && !outsideTurn[movedOpener(opener)]:
+		case line.Message == outsideTurnLine && !slices.Contains(outsideTurn, opener):
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
-		case line.Message == outsideFenceLine && !outsideFence[movedOpener(opener)]:
+		case line.Message == outsideFenceLine && !slices.Contains(outsideFence, opener):
 			t.Errorf("a server process of the test committed a transaction of %s in a step of docs.UnderTransactionSchema without its fence: open it through docs.FenceTransactionSchema, or name it in outside_fence.txt", opener)
 		}
 	}
@@ -1668,7 +1661,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
-		if process != nil {
+		if process != nil && !options.EarlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
 	})

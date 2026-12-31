@@ -156,7 +156,7 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 	}
 	query := replacedPersonNodesQuery("", "", "")
 	if !access.SeesEveryRow(*reader.Viewer) {
-		query = replacedPersonNodesQuery(" and "+access.ItemClause("c", "$6"), " and "+access.StoreNodeClause("n.project_key", "n.parties", "$6"),
+		query = replacedPersonNodesQuery(" and "+access.ItemClause("c", "$6"), " and "+access.StoreNodeClause("n", "$6"),
 			" and "+access.IssueProjectClause("standing.issue_key", "$6"))
 	}
 	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, query, login, seen, limit, offset, projects, viewer)

@@ -271,7 +271,7 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 	if candidate.Kind == "comment" || candidate.Kind == "message" {
 		mode = pmdoc.DisplayBody
 	}
-	want := apitest.SameShape(t, pmdoc.DisplayJSON(candidate.FirstLine, mode))
+	want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(candidate.FirstLine, mode, nil))
 	if got := apitest.SameShape(t, json.RawMessage(candidate.FirstLineTree)); !bytes.Equal(got, want) {
 		t.Errorf("%s candidate %s: first_line_tree is\n\t%s\nwant the tree of %q\n\t%s", candidate.Kind, candidate.ID, got, candidate.FirstLine, want)
 	}

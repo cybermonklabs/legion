@@ -62,6 +62,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -73,6 +74,7 @@ import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
   capabilitiesForTarget,
   RoleTarget,
+  TargetedMessage,
   TargetedMessageCard,
 } from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
@@ -120,7 +122,13 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
-import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
+import {
+  AGENT_LIST_SELECTOR,
+  AGENT_ROW_SELECTOR,
+  foldToggleOf,
+  leaveAgentComposer,
+  useAgentsKeymap,
+} from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
@@ -219,7 +227,8 @@ function AgentExchangeReply({
                 "message",
                 parent.id,
                 parent.issue_key,
-                parent.question_document
+                parent.question_document,
+                parent.author.kind
               ),
               ...(parent.issue_key === null
                 ? {}
@@ -243,7 +252,13 @@ function AgentExchangeReply({
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
-            source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
+            source={textSourceOf(
+              "message",
+              reply.id,
+              reply.issue_key,
+              reply.question_document,
+              reply.author.kind
+            )}
             surface="agents-row-reply"
             tree={reply.body_tree}
             wholeText
@@ -267,78 +282,74 @@ function AgentTargetedMessage({
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
-    <TargetedMessageCard
-      answeredBy={answer?.author}
-      body={
-        <>
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
-            <AgentName actor={read.message.author} className="font-semibold" inline />
-            <RoleTarget target={read.message.target} />
-            <span>
-              <Timestamp at={read.message.created_at} />
-              <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
-            </span>
-          </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(read.message) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
-            }
-          >
-            <div className={textPrimaryOnCanvas}>
-              <PostBody
-                taskComments={WHOLE_TEXT}
-                deleted={postDeletion(read.message)}
-                markdown={read.message.body}
-                source={textSourceOf(
-                  "message",
-                  read.message.id,
-                  read.message.issue_key,
-                  read.message.question_document
-                )}
-                surface="agents-row-message"
-                tree={read.message.body_tree}
-                wholeText
-              />
-            </div>
-          </QuotableText>
-        </>
-      }
-      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
-      deleted={postDeletion(read.message)}
-      deliveries={deliveryAttempts(
-        read.message.deliveries ?? [],
-        rowTarget(agent),
-        read.message.target
+    <TargetedMessageCard turnID={`message:${read.message.id}`}>
+      <TargetedMessage
+        answeredBy={answer?.author}
+        capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
+        deleted={postDeletion(read.message)}
+        deliveries={deliveryAttempts(
+          read.message.deliveries ?? [],
+          rowTarget(agent),
+          read.message.target
+        )}
+        onReply={() => onReply(agentReplyTo(agent, read, read.message))}
+        onRetry={retry.mutate}
+        replyDisabled={replyDisabled}
+        retrying={retry.isPending}
+        targetName={rowTarget(agent)}
+      >
+        <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
+          <AgentName actor={read.message.author} className="font-semibold" inline />
+          <RoleTarget target={read.message.target} />
+          <span>
+            <Timestamp at={read.message.created_at} />
+            <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+          </span>
+        </p>
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(read.message) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+          }
+        >
+          <div className={textPrimaryOnCanvas}>
+            <PostBody
+              taskComments={WHOLE_TEXT}
+              deleted={postDeletion(read.message)}
+              markdown={read.message.body}
+              source={textSourceOf(
+                "message",
+                read.message.id,
+                read.message.issue_key,
+                read.message.question_document,
+                read.message.author.kind
+              )}
+              surface="agents-row-message"
+              tree={read.message.body_tree}
+              wholeText
+            />
+          </div>
+        </QuotableText>
+      </TargetedMessage>
+      {replies.length === 0 ? null : (
+        <ThreadReplies>
+          {replies.map((reply) => (
+            <AgentExchangeReply
+              agent={agent}
+              holdThroughRead={holdThroughRead}
+              key={reply.id}
+              liveAgents={liveAgents}
+              onQuoteReply={onQuoteReply}
+              onReply={onReply}
+              read={read}
+              reply={reply}
+              replyDisabled={replyDisabled}
+            />
+          ))}
+        </ThreadReplies>
       )}
-      header={null}
-      onReply={() => onReply(agentReplyTo(agent, read, read.message))}
-      onRetry={retry.mutate}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={rowTarget(agent)}
-      thread={
-        replies.length === 0 ? null : (
-          <ThreadReplies>
-            {replies.map((reply) => (
-              <AgentExchangeReply
-                agent={agent}
-                holdThroughRead={holdThroughRead}
-                key={reply.id}
-                liveAgents={liveAgents}
-                onQuoteReply={onQuoteReply}
-                onReply={onReply}
-                read={read}
-                reply={reply}
-                replyDisabled={replyDisabled}
-              />
-            ))}
-          </ThreadReplies>
-        )
-      }
-      turnID={`message:${read.message.id}`}
-    />
+    </TargetedMessageCard>
   );
 }
 
@@ -671,7 +682,10 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+      <div
+        // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
+      >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <input
             aria-label={`Select ${label} for broadcast`}
@@ -1908,7 +1922,7 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <KeptSelection within="[data-agents-list]">
+          <KeptSelection within={AGENT_LIST_SELECTOR}>
             <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
           </KeptSelection>
         </>

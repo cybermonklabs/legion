@@ -174,7 +174,7 @@ func TestSeparateProcessesKeepTheDeploymentsTreesAndNoLaterSchemaReadsAStaleOne(
 	}
 	legacy := map[pmdoc.DisplayMode][]byte{}
 	for _, mode := range treeModes {
-		legacy[mode] = pmdoc.DisplayJSON(schemaCallout, mode)
+		legacy[mode] = pmdoc.DisplayJSONWithout(schemaCallout, mode, nil)
 		sum := pmdoc.TextSum(schemaCallout)
 		if _, err := database.Pool.Exec(t.Context(), `insert into text_trees (sum, mode, version, tree)
 			values ($1, $2, $3, $4)`, sum[:], int16(mode), pmdoc.DisplayTreeVersionNow(), legacy[mode]); err != nil {
@@ -272,7 +272,7 @@ func TestADeploymentKeepsLegacyTreesAndLaterSchemasUseDistinctDurableKeys(t *tes
 	table := texttrees.New(database.Pool)
 	before := make(map[pmdoc.DisplayMode]json.RawMessage)
 	for _, mode := range []pmdoc.DisplayMode{pmdoc.DisplayLatest, pmdoc.DisplayVersion, pmdoc.DisplayBody} {
-		before[mode] = pmdoc.DisplayJSON(schemaCallout, mode)
+		before[mode] = pmdoc.DisplayJSONWithout(schemaCallout, mode, nil)
 		sum := pmdoc.TextSum(schemaCallout)
 		if _, err := database.Pool.Exec(t.Context(), `insert into text_trees (sum, mode, version, tree)
 			values ($1, $2, $3, $4) on conflict do nothing`, sum[:], int16(mode), pmdoc.DisplayTreeVersionNow(), []byte(before[mode])); err != nil {
@@ -302,7 +302,7 @@ func TestADeploymentKeepsLegacyTreesAndLaterSchemasUseDistinctDurableKeys(t *tes
 		if err != nil || len(stored) != 0 {
 			t.Fatalf("mode %d read the previous schema's tree: %s (%v)", mode, stored[key], err)
 		}
-		want := pmdoc.DisplayJSON(schemaCallout, mode)
+		want := pmdoc.DisplayJSONWithout(schemaCallout, mode, nil)
 		if bytes.Equal(want, stale) || !bytes.Contains(want, []byte(`"kind":"warning"`)) {
 			t.Fatalf("mode %d did not change under the installed schema: %s", mode, want)
 		}

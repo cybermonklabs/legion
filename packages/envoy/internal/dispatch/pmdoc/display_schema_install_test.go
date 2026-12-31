@@ -21,7 +21,7 @@ func TestADisplayReadAfterASchemaInstallAnswersTheInstalledSchemasTree(t *testin
 	installCalloutKindCreatableSince(t, BuiltSchemaVersion()+1)
 	before := map[DisplayMode]json.RawMessage{}
 	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
-		before[mode] = DisplayJSON(calloutWithoutKind, mode)
+		before[mode] = DisplayJSONWithout(calloutWithoutKind, mode, nil)
 	}
 	installCalloutKindCreatableSince(t, 1)
 	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
@@ -29,7 +29,7 @@ func TestADisplayReadAfterASchemaInstallAnswersTheInstalledSchemasTree(t *testin
 		if bytes.Equal(before[mode], want) || !bytes.Contains(want, []byte(`"kind":"note"`)) {
 			t.Fatalf("mode %d: the installed schema did not add the callout kind: %s", mode, want)
 		}
-		if got := DisplayJSON(calloutWithoutKind, mode); !bytes.Equal(got, want) {
+		if got := DisplayJSONWithout(calloutWithoutKind, mode, nil); !bytes.Equal(got, want) {
 			t.Errorf("mode %d: after the install answered %s, want %s", mode, got, want)
 		}
 	}
@@ -39,11 +39,11 @@ func TestADisplayReadAfterASchemaInstallAnswersTheInstalledSchemasTree(t *testin
 func TestAnUnchangedSchemaInstallReusesEveryDisplayMode(t *testing.T) {
 	installCalloutKindCreatableSince(t, 1)
 	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
-		before := DisplayJSON(calloutWithoutKind, mode)
+		before := DisplayJSONWithout(calloutWithoutKind, mode, nil)
 		if err := Install(servedValueWithCalloutKindCreatableSince(t, 1)); err != nil {
 			t.Fatal(err)
 		}
-		after := DisplayJSON(calloutWithoutKind, mode)
+		after := DisplayJSONWithout(calloutWithoutKind, mode, nil)
 		if len(after) == 0 || &before[0] != &after[0] {
 			t.Errorf("mode %d: an unchanged install rebuilt the cached tree", mode)
 		}

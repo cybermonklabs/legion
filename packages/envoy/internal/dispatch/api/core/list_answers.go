@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const listAnswerEntryBytes = 256
@@ -46,8 +47,8 @@ type PreparedListAnswer struct {
 }
 
 func (s *Server) PrepareListAnswer(r *http.Request, key ListAnswerKey) (PreparedListAnswer, bool) {
-	answer := PreparedListAnswer{key: key, Etag: key.Etag}
-	if RequestETagMatches(r, key.Etag) {
+	answer := PreparedListAnswer{key: key, Etag: SightedTag(r.Context(), key.Etag)}
+	if RequestETagMatches(r, answer.Etag) {
 		answer.NotModified = true
 		return answer, true
 	}
@@ -126,6 +127,49 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBy
 	}
 }
 
+// CommentListV2 is a list of comments read under one block schema: the tag that names it, the basis
+// that says whether its answer may be kept, and the read of its rows. Read reads for the request's
+// own viewer, whose sight Etag names: a list for a later one would be kept under a sight that is not
+// its own.
+type CommentListV2 struct {
+	Etag  string              `json:"-" dispatch:"private"`
+	Basis CommentListBasis    `json:"-" dispatch:"private"`
+	Read  func() (any, error) `json:"-" dispatch:"private"`
+}
+
+// AnswerCommentListV2 answers the list that list names: with 304 to a request that holds it, else with
+// the answer kept for it, else with the rows it reads, which are kept where its basis allows it. route
+// and owner are the kept answer's. list and its read run again for each block schema that is installed
+// while they draw the rows' trees.
+func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, route, owner string, list func(r *http.Request, schema pmdoc.Schema) (CommentListV2, error)) {
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (PreparedListAnswer, error) {
+		r := r.WithContext(ctx)
+		named, err := list(r, schema)
+		if err != nil {
+			return PreparedListAnswer{}, err
+		}
+		answer, held := s.PrepareListAnswer(r, ListAnswerKeyFor(r, route, owner, named.Etag))
+		if held {
+			return answer, nil
+		}
+		rows, err := named.Read()
+		if err != nil {
+			return PreparedListAnswer{}, err
+		}
+		if err := texttrees.DisplayError(ctx); err != nil {
+			return PreparedListAnswer{}, err
+		}
+		answer.Body, err = EncodeListAnswer(rows)
+		answer.Keep = named.Basis.Keeps()
+		return answer, err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WritePreparedListAnswer(w, answer)
+}
+
 func (s *Server) writeListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
 	body, gzipped := encoded, false
 	if key.gzip && len(encoded) >= CompressibleMinimum {
@@ -175,13 +219,17 @@ func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
 	return compressed.Bytes(), nil
 }
 
+// ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
+// hidden is kept and written plain, since the route's layers still take the origins of hidden
+// agents out of it.
 func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
+	sight := listAnswerSight(r.Context())
 	return ListAnswerKey{
 		route: route,
 		owner: owner,
 		Etag:  etag,
-		Sight: listAnswerSight(r.Context()),
-		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
+		Sight: sight,
+		gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
 }
 
@@ -201,6 +249,16 @@ func listAnswerSight(ctx context.Context) string {
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
+// SightedTag is etag for a reader who sees every row, and for any other reader a tag that also names what they see, so
+// that an answer from before something was hidden from them is sent again.
+func SightedTag(ctx context.Context, etag string) string {
+	if !ViewerHidesRows(ctx) {
+		return etag
+	}
+	sum := sha256.Sum256([]byte(etag + listAnswerSight(ctx)))
+	return QuotedTag(sum[:])
+}
+
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {
 	return s.ListETagUnder(hash, trees, pmdoc.ServedSchema())
 }
@@ -212,6 +270,12 @@ func (s *Server) ListETagUnder(hash hash.Hash, trees bool, schema pmdoc.Schema) 
 }
 
 func AnswerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
+	return AnswerTagNotModified(w, r, SightedTag(r.Context(), etag))
+}
+
+// AnswerTagNotModified is AnswerNotModified for a tag that a write takes back in If-Match, so that
+// each reader is sent the tag itself.
+func AnswerTagNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
 	if !RequestETagMatches(r, etag) {
 		return false

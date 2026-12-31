@@ -328,7 +328,7 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 			}
 			for _, field := range fields {
 				if text := apitest.MemberString(attributes, field); text != "" {
-					want[field] = apitest.SameShape(t, pmdoc.DisplayJSON(text, mode))
+					want[field] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
 				}
 			}
 			trees := apitest.TreesIn(t, holder[path.TreeMember()])
@@ -367,7 +367,7 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	payload, _ := event["payload"].(map[string]any)
 	add := func(object map[string]any, prefix, field string, mode pmdoc.DisplayMode) {
 		if text, ok := object[field].(string); ok && text != "" {
-			want[prefix+"."+field] = apitest.SameShape(t, pmdoc.DisplayJSON(text, mode))
+			want[prefix+"."+field] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
 		}
 	}
 	child := func(object map[string]any, name string) map[string]any {
@@ -387,13 +387,13 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		labels, _ := object["selected"].([]any)
 		for index, raw := range labels {
 			if text, ok := raw.(string); ok && text != "" {
-				want[prefix+".selected."+strconv.Itoa(index)] = apitest.SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+				want[prefix+".selected."+strconv.Itoa(index)] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 			}
 		}
 	}
 	piece := func(object map[string]any, at, field string, mode pmdoc.DisplayMode) {
 		if text := apitest.MemberString(object, field); text != "" {
-			want[at+"."+field] = apitest.SameShape(t, pmdoc.DisplayJSON(pmdoc.PieceMarkdown(text), mode))
+			want[at+"."+field] = apitest.SameShape(t, pmdoc.DisplayJSONWithout(pmdoc.PieceMarkdown(text), mode, nil))
 		}
 	}
 	replyBlock := func() {
@@ -458,7 +458,9 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 
 func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[string]json.RawMessage {
 	t.Helper()
-	tree := func(text string) json.RawMessage { return apitest.SameShape(t, pmdoc.DisplayJSON(text, mode)) }
+	tree := func(text string) json.RawMessage {
+		return apitest.SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
 		return map[string]json.RawMessage{"": tree(body)}

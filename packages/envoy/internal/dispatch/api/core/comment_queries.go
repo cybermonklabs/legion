@@ -89,12 +89,13 @@ func (s *Server) readCommentListResponse(r *http.Request, who model.Actor, owner
 			return commentListResponse{}, err
 		}
 		answer.keep = basis.Keeps()
-		answer.etag = s.commentListETag(who, owner, artifactFilter, basis, trees, page, schema)
+		tag := s.commentListETag(who, owner, artifactFilter, basis, trees, page, schema)
+		answer.etag = SightedTag(ctx, tag)
 		if RequestETagMatches(r, answer.etag) {
 			answer.notModified = true
 			return answer, nil
 		}
-		answer.key = ListAnswerKeyFor(r, commentListRoute, name, answer.etag)
+		answer.key = ListAnswerKeyFor(r, commentListRoute, name, tag)
 		if s.ListAnswers != nil {
 			if cached, held := s.ListAnswers.Get(answer.key); held {
 				answer.cached = cached
@@ -131,7 +132,7 @@ func (s *Server) readCommentListResponse(r *http.Request, who model.Actor, owner
 	var err error
 	answer.encoded, err = EncodeListAnswer(reads)
 	if err == nil && atCut {
-		answer.etag = s.PastListETag(cut, answer.encoded, trees, schema)
+		answer.etag = SightedTag(ctx, s.PastListETag(cut, answer.encoded, trees, schema))
 		answer.notModified = RequestETagMatches(r, answer.etag)
 	}
 	return answer, err

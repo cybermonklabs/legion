@@ -71,7 +71,7 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 					t.Fatalf("GET %s%s with trees: %s %s named %q carries no name_tree", target, query, node[0], node[1], row.Name)
 				}
 				got := apitest.SameShape(t, json.RawMessage(row.NameTree))
-				wantTree := apitest.SameShape(t, pmdoc.DisplayJSON(row.Name, pmdoc.DisplayLatest))
+				wantTree := apitest.SameShape(t, pmdoc.DisplayJSONWithout(row.Name, pmdoc.DisplayLatest, nil))
 				if !bytes.Equal(got, wantTree) {
 					t.Errorf("GET %s%s with trees: %s %s name_tree is\n\t%s\nwant the tree of %q\n\t%s",
 						target, query, node[0], node[1], got, row.Name, wantTree)

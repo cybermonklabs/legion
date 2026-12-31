@@ -86,7 +86,7 @@ func (s *Server) readIssueEventsResponse(r *http.Request, who model.Actor, key s
 	}
 	answer.Body, err = core.EncodeListAnswer(core.ScopedEvents(events))
 	if err == nil && atCut && !limited {
-		answer.Etag = s.PastListETag(cut, answer.Body, trees, schema)
+		answer.Etag = core.SightedTag(ctx, s.PastListETag(cut, answer.Body, trees, schema))
 		answer.NotModified = core.RequestETagMatches(r, answer.Etag)
 	}
 	return answer, err
