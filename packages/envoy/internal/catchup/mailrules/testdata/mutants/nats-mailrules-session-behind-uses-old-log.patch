@@ -1,0 +1,10 @@
+# nats-mailrules-session-behind-uses-old-log: a behind mark from another log exposes incomparable sequence and lag.
+# package: ./internal/catchup/mailrules/
+# must fail: TestSessionBehindNumbersNeedTheCurrentLogIdentity/another_log
+--- a/packages/envoy/internal/catchup/mailrules/report.go
++++ b/packages/envoy/internal/catchup/mailrules/report.go
+@@ -156,3 +156,3 @@
+-		if f.LogID != "" && f.SessionLogID == f.LogID {
++		if true {
+ 			v, lag := f.SessionFrom, f.SessionLagMS
+ 			reason.LogSeq, reason.LagMS = &v, &lag

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 
@@ -98,7 +99,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			return err
 		})
 	} else {
-		checkMovedTree := c.State == supervise.StateFailed || (c.State == supervise.StateQueued && c.Launched())
+		checkMovedTree := supervise.IsGone(c.State) || (c.State == supervise.StateQueued && c.Launched())
 		bind := func(ctx context.Context, tx pgx.Tx) error {
 			if checkMovedTree {
 				var tree string
@@ -350,8 +351,27 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
+		if planned, ok := s.plannedAgents.Load(issue); ok {
+			for name, role := range planned.(map[claim.Agent]claim.Role) {
+				if _, held := agents[name]; !held && !pods.ClaimNameReserved(name, role) {
+					agents[name] = role
+				}
+			}
+		}
 		return agents, nil
 	})
+}
+
+// ExpectPlanAgents records the slots that the issue's own team runs the open tasks of its selected plan in, as
+// the issue's Dispatch snapshot names them. PlanAgents adds them, so the issue's next pod carries the slot of
+// every planned task, and a task of the plan does not need a pod replacement of its own when it starts. They are
+// kept in memory only: each read of the issue's snapshot records them again, also after a restart.
+func (s *Store) ExpectPlanAgents(issue string, agents map[claim.Agent]claim.Role) {
+	if len(agents) == 0 {
+		s.plannedAgents.Delete(issue)
+		return
+	}
+	s.plannedAgents.Store(issue, maps.Clone(agents))
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {

@@ -543,7 +543,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		{"project PA", "/api/v2/projects/" + corpus.PublicProject + "/issues", func(m apitest.StoredIssueMeta) bool { return m.Project == corpus.PublicProject }},
 	}
 
-	run, wait := sideBySide(t)
+	run, wait := apitest.SideBySide(t)
 	for _, route := range routes {
 		run("advances-through-a-hidden-issue/"+route.name+"/"+reader.name, func(t *testing.T) {
 			for _, row := range []struct {
@@ -895,22 +895,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 	})
 }
 
-// sideBySide returns a t.Run that starts each subtest beside the others, four at a time, and a
-// function that waits for them all. A subtest that calls t.Parallel waits behind every parallel
-// test of the binary that is ready to run, and the time of the test above it counts that wait.
-func sideBySide(t *testing.T) (run func(name string, test func(*testing.T)), wait func()) {
-	t.Helper()
-	var running sync.WaitGroup
-	slots := make(chan struct{}, 4)
-	return func(name string, test func(*testing.T)) {
-		slots <- struct{}{}
-		running.Go(func() {
-			defer func() { <-slots }()
-			t.Run(name, test)
-		})
-	}, running.Wait
-}
-
 // TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames verifies `key=`, repeated, on both
 // /api/v2 issue-list routes over issuelistseed.AccessTree: readable subset in list order, deduplication,
 // 250-key bound (250 accepted, 251 distinct and 251 duplicate refused 400 INVALID_QUERY naming 250),
@@ -1131,7 +1115,7 @@ func openPlainAccessTree(t *testing.T) (*store.Store, issuelistseed.Corpus) {
 // is measured with sequential scans off, so the bounds of a root's chain, of the chain of an issue
 // three below its root and of a key= of a root with three blockers are measured again on Production,
 // under its default planner, by TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction: a scale test,
-// which api_norace_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
+// which issue_list_scale_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
 // (requireIssueListScaleTests). AccessTree's subtest holds the same chains and key= to the same
 // bounds. The plain list's `parent=` arm fails the same measurement.
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
@@ -1313,7 +1297,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		rig := newV2IssueScanRig(t, database, testserver.TestServerOptions{
 			EnvoyURL: newFakeListenerServer(t, roster), Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 		}, false)
-		rig.handler = underTheSharedWaitCounted(t, "a changed_after read", rig.handler)
+		rig.handler = apitest.UnderTheSharedWait(t, "a changed_after read", rig.handler)
 		measure := func(target string) (v2ChangedAfterTestPage, issueScanReport) {
 			t.Helper()
 			resp, rep := rig.measureRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, corpus.Owner))
@@ -2265,7 +2249,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
 				}
 			}()
-			run, wait := sideBySide(t)
+			run, wait := apitest.SideBySide(t)
 			defer wait()
 			for _, cred := range creds {
 				if !cred.sight && !row.everyCred {
@@ -2699,11 +2683,6 @@ func requireChangedItems(t *testing.T, label string, got []apitest.V2IssueListTe
 			t.Fatalf("%s: item[%d] = %s at %d, want %s at %d", label, i, item.Key, *item.LastEventID, want[i].Key, *want[i].LastEventID)
 		}
 	}
-}
-
-func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) http.Handler {
-	t.Helper()
-	return apitest.UnderTheSharedWait(t, what, handler, apitest.CountedRead{})
 }
 
 func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
@@ -3172,7 +3151,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		EnvoyURL: listenerURL, Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
-	rig := &v2IssueScanRig{database: database, handler: underTheSharedWaitCounted(t, "a changed_after read", handler), sent: sent, trace: trace}
+	rig := &v2IssueScanRig{database: database, handler: apitest.UnderTheSharedWait(t, "a changed_after read", handler), sent: sent, trace: trace}
 	owner, outsider, member := corpus.Owner, corpus.Outsider, corpus.Member
 
 	read := func(t *testing.T, login, target string) v2ChangedAfterTestPage {

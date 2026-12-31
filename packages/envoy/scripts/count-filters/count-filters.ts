@@ -494,7 +494,7 @@ async function readsOf(person: Person) {
       person,
       routeUrl("/api/v1/me/replies", {}, { kind: threadKinds, limit: 1 })
     ),
-    waitingCount: await read(person, routeUrl("/api/v1/me/asks/waiting-count", {})),
+    waitingCount: await read(person, routeUrl("/api/v2/me/asks/waiting-count", {})),
   };
 }
 
@@ -535,7 +535,7 @@ function bodyOf<T>(answer: Read, step: string, what: string): T {
 }
 
 type InboxAnswer = Result<"/api/v1/inbox", "get">;
-type CountAnswer = Result<"/api/v1/me/asks/waiting-count", "get">;
+type CountAnswer = Result<"/api/v2/me/asks/waiting-count", "get">;
 type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
 type RepliesAnswer = Result<"/api/v1/me/replies", "get">;
 

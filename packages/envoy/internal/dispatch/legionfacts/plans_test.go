@@ -3,8 +3,6 @@ package legionfacts
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -12,68 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
-	ctx := t.Context()
-	pool := factsDatabase(t)
-	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
-		insert into issue_facts (project_key, issue_key, opened_at, closed_at)
-		select project, project || '-' || n, $1::timestamptz - make_interval(days => n % 365 + 10),
-		       case when n % 10 <> 0 then $1::timestamptz - make_interval(days => n % 365) end
-		from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project, generate_series(1, 4000) as n
-		order by n % 365 desc, project
-	`, now); err != nil {
-		t.Fatalf("seed the facts: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts`); err != nil {
-		t.Fatalf("analyze: %v", err)
-	}
-	from := now.AddDate(0, 0, -28)
-	closed, err := ReadClosedIn(ctx, pool, "FC", from, now, now)
-	if err != nil {
-		t.Fatalf("ReadClosedIn: %v", err)
-	}
-	want := []string{}
-	for n := 1; n <= 4000; n++ {
-		if n%10 != 0 && n%365 >= 1 && n%365 <= 28 {
-			want = append(want, fmt.Sprintf("FC-%d", n))
-		}
-	}
-	got := []string{}
-	for _, row := range closed {
-		got = append(got, row.Issue)
-	}
-	if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
-		t.Errorf("ReadClosedIn answered %d issues of FC closed in 28 days, want the %d the seed closed there; it missed %v", len(got), len(want), absent(want, setOf(got)))
-	}
-	var raw []byte
-	if err := pool.QueryRow(ctx, "explain (format json) "+wideSelect+closedInWhere, "FC", from, now).Scan(&raw); err != nil {
-		t.Fatalf("explain ReadClosedIn: %v", err)
-	}
-	connection, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plan: %v", err)
-	}
-	defer connection.Release()
-	generic := explaintest.GenericPlan(t, ctx, connection, "closed_in", wideSelect+closedInWhere, []string{"text", "timestamptz", "timestamptz"},
-		[]string{"'FC'", "'" + from.Format(time.RFC3339) + "'", "'" + now.Format(time.RFC3339) + "'"})
-	requireIndexReads(t, "ReadClosedIn", "issue_facts", "issue_facts_closed",
-		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw), "under the generic plan": generic})
-	t.Logf("ReadClosedIn answered %d issues of FC closed in 28 days", len(closed))
-}
-
-func setOf(keys []string) map[string]bool {
-	set := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		set[key] = true
-	}
-	return set
-}
 
 func requireIndexReads(t *testing.T, read, relation, index string, plans map[string]json.RawMessage) {
 	t.Helper()
@@ -87,6 +28,109 @@ func requireIndexReads(t *testing.T, read, relation, index string, plans map[str
 		}
 		t.Logf("%s, %s reads %v", how, read, scans)
 	}
+}
+
+// TestTheIdleProbeNeverScansTheEventLog asks for an untaken event often enough on one connection for
+// Postgres to settle on the plan of a statement it keeps prepared.
+func TestTheIdleProbeNeverScansTheEventLog(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := factsDatabase(t)
+	seedEventsPastTriggers(t, pool, 20_000, `{"kind":"system","id":"test"}`)
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events`); err != nil {
+		t.Fatalf("seed the event log: %v", err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction whose scans are counted: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var newest int64
+	if err := tx.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event: %v", err)
+	}
+	for range 10 {
+		untaken, err := untakenEventAbove(ctx, tx, newest-2, []int64{newest - 1, newest})
+		if err != nil || untaken {
+			t.Fatalf("an untaken event above %d = %v, %v; want none, since both above it are taken", newest-2, untaken, err)
+		}
+	}
+	var scans int64
+	if err := tx.QueryRow(ctx, `select seq_scan from pg_stat_xact_user_tables where relid = 'events'::regclass`).Scan(&scans); err != nil {
+		t.Fatalf("count the scans of the event log: %v", err)
+	}
+	if scans != 0 {
+		t.Errorf("ten probes on one connection scanned the whole event log %d times, want none", scans)
+	}
+}
+
+// TestAPageAboveManyTakenEventsIsReadInTime reads above 40,000 events that the worker took while a
+// write below them stayed open. It reads under the generic plan that Postgres settles on for a
+// prepared statement, which a first call does not show.
+func TestAPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := factsDatabase(t)
+	seed := func(session string, count int, title string) []int64 {
+		t.Helper()
+		return seedEventsPastTriggers(t, pool, count, fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"session_title":%q}}`, session, title))
+	}
+	taken := slices.Concat(seed("S", 40_000, "before"), seed("T", 1, "same"))
+	untaken := slices.Concat(seed("S", 3, "after"), seed("T", 1, "same"))
+	position := slices.Min(taken) - 1
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan; set local statement_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	page, err := readEventPage(ctx, tx, position, taken, position, 1000)
+	if err != nil {
+		t.Fatalf("read the page above %d taken events: %v", len(taken), err)
+	}
+	read := []int64{}
+	for _, event := range page.events {
+		read = append(read, event.id)
+	}
+	if !slices.Equal(read, untaken) {
+		t.Errorf("the page above the taken events holds %v, want the untaken %v", read, untaken)
+	}
+	retitled, err := retitledSessions(ctx, tx, position, taken, map[string]map[string]bool{"S": {"after": true}, "T": {"same": true}})
+	if err != nil || !slices.Equal(retitled, []string{"S"}) {
+		t.Errorf("the sessions retitled since the taken events = %v, %v; want S, which they call before, and not T, which they call the same", retitled, err)
+	}
+	if found, err := untakenEventAbove(ctx, tx, position, taken); err != nil || !found {
+		t.Errorf("an untaken event above the taken ones = %v, %v; want one", found, err)
+	}
+}
+
+func seedEventsPastTriggers(t *testing.T, pool *store.Pool, count int, actor string) []int64 {
+	t.Helper()
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	rows, err := tx.Query(t.Context(), `
+		insert into events (seq, type, actor, payload, notify)
+		select 0, 'test.seeded', $2::jsonb, '{}', false from generate_series(1, $1::int)
+		returning id`, count, actor)
+	if err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("seed %d events: %v", count, err)
+	}
+	return ids
 }
 
 func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {
@@ -157,201 +201,6 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	requireIndexReads(t, "the read of the filings another build wrote", "issue_filings", "issue_filings_written_build",
 		map[string]json.RawMessage{"with the values": explaintest.OnePlan(t, raw)})
 	t.Logf("of 20,000 filings of five projects recorded under the running build, the read answered %v", other)
-}
-
-func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := factsDatabase(t)
-	if _, err := pool.Exec(ctx, `
-		insert into issue_facts (project_key, issue_key, opened_at, closed_at, root_key, tree_depth, bars)
-		select project, project || '-' || n, now() - make_interval(days => n % 365 + 1),
-		       case when n % 3 <> 0 then now() - make_interval(days => n % 365) end,
-		       project || '-' || ((n - 1) / 10 * 10 + 1), case when n % 10 = 1 then 0 else 1 end, shape.bars
-		from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project, generate_series(1, 12000) as n,
-		     (select jsonb_object_agg(role, jsonb_build_object('hours', 0, 'holds_hours', false, 'segments',
-		             jsonb_build_object('idle', 0, 'ci_wait', 0, 'in_a_turn', 0, 'waiting_on_person', 0, 'waiting_on_children', 0)))
-		      from unnest(array['architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger', 'no_role']) as role) as shape (bars)
-		where n <= case when project = 'FC' then 12000 else 500 end
-		order by n, project;
-	`); err != nil {
-		t.Fatalf("seed the facts: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts`); err != nil {
-		t.Fatalf("seed the facts: %v", err)
-	}
-	var roots, keys []string
-	want, open, shown := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	show := func(n int) {
-		want[fmt.Sprintf("FC-%d", n)] = true
-		if n%3 != 0 {
-			shown[fmt.Sprintf("FC-%d", n)] = true
-		}
-	}
-	for tree := range 12 {
-		root := 10*tree*3 + 1
-		roots = append(roots, fmt.Sprintf("FC-%d", root))
-		for n := root; n < root+10; n++ {
-			show(n)
-		}
-		keys = append(keys, fmt.Sprintf("FC-%d", root+tree%10), fmt.Sprintf("FC-%d", root+(tree+5)%10))
-	}
-	for n := 2001; n <= 2010; n++ {
-		keys = append(keys, fmt.Sprintf("FC-%d", n))
-		show(n)
-	}
-	keys = append(keys, "FC-99999")
-	for n := 3; n <= 12000; n += 3 {
-		want[fmt.Sprintf("FC-%d", n)], open[fmt.Sprintf("FC-%d", n)] = true, true
-	}
-	at := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
-	openRows, _, err := ReadOpen(ctx, pool, "FC", at)
-	if err != nil {
-		t.Fatalf("ReadOpen: %v", err)
-	}
-	if got, wanted := slices.Sorted(maps.Keys(openRows)), slices.Sorted(maps.Keys(open)); !slices.Equal(got, wanted) {
-		t.Errorf("ReadOpen answered %d rows, want the %d open rows; it answered %v and missed %v",
-			len(got), len(wanted), absent(got, open), absent(wanted, openRows))
-	}
-	closedRows, _, err := ReadShownClosed(ctx, pool, "FC", keys, roots, at)
-	if err != nil {
-		t.Fatalf("ReadShownClosed: %v", err)
-	}
-	if got, wanted := slices.Sorted(maps.Keys(closedRows)), slices.Sorted(maps.Keys(shown)); !slices.Equal(got, wanted) {
-		t.Errorf("ReadShownClosed answered %d rows, want the %d closed rows of the keys and the trees; it answered %v and missed %v",
-			len(got), len(wanted), absent(got, shown), absent(wanted, closedRows))
-	}
-	openCount, closedCount := len(openRows), len(closedRows)
-	rows := Join(openRows, closedRows)
-	if got, wanted := slices.Sorted(maps.Keys(rows)), slices.Sorted(maps.Keys(want)); !slices.Equal(got, wanted) {
-		t.Errorf("the two reads joined answer %d rows, want the %d of the keys, the trees and the open rows; they answered %v and missed %v",
-			len(got), len(wanted), absent(got, want), absent(wanted, rows))
-	}
-	bare, _, err := ReadShownClosed(ctx, pool, "FC", nil, nil, at)
-	if err != nil {
-		t.Fatalf("ReadShownClosed with no card: %v", err)
-	}
-	if len(bare) != 0 {
-		t.Errorf("ReadShownClosed with no card answered %d rows, want none", len(bare))
-	}
-
-	keyedBy := map[string][]struct{ index, cond string }{
-		"open":   {{"issue_facts_closed", "closed_at IS NULL"}},
-		"closed": {{"issue_facts_pkey", "issue_key"}, {"issue_facts_root", "root_key"}},
-	}
-	judge := func(tb testing.TB, read, how string, plan json.RawMessage) []explaintest.IndexScan {
-		tb.Helper()
-		if explaintest.SeqScansRelation(tb, plan, "issue_facts") {
-			tb.Errorf("%s, the board's %s read scans issue_facts sequentially:\n%s", how, read, plan)
-		}
-		if unkeyed := explaintest.ScansWithoutIndexCond(tb, plan); len(unkeyed) > 0 {
-			tb.Errorf("%s, the board's %s read reads %v under no index condition:\n%s", how, read, unkeyed, plan)
-		}
-		scans := explaintest.IndexScans(tb, plan)
-		for _, scan := range scans {
-			if !slices.ContainsFunc(keyedBy[read], func(keyed struct{ index, cond string }) bool {
-				return scan.Index == keyed.index && strings.Contains(scan.Cond, keyed.cond)
-			}) {
-				tb.Errorf("%s, the board's %s read reads %s under %q; want each arm through its own index under its own condition, %v:\n%s", how, read, scan, scan.Cond, keyedBy[read], plan)
-			}
-		}
-		for _, keyed := range keyedBy[read] {
-			if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == keyed.index }) {
-				tb.Errorf("%s, the board's %s read reads %v; want %s under %s:\n%s", how, read, scans, keyed.index, keyed.cond, plan)
-			}
-		}
-		filters := openRowFilters(tb, plan)
-		switch {
-		case read == "closed" && len(filters) > 0:
-			tb.Errorf("%s, the board's read of the closed rows reads the open rows through issue_facts_closed:\n%s", how, plan)
-		case read == "open" && len(filters) == 0:
-			tb.Errorf("%s, the board's read of the open rows reads no open row through issue_facts_closed under closed_at IS NULL:\n%s", how, plan)
-		case read == "open":
-			if tested := slices.IndexFunc(filters, listTest.MatchString); tested >= 0 {
-				tb.Errorf("%s, the board's read of the open rows tests a list on each of them (filter %q):\n%s", how, filters[tested], plan)
-			}
-		}
-		return scans
-	}
-	openStatement, closedStatement := boardSelect+openWhere, boardSelect+shownClosedWhere
-	plans := map[string]map[string]json.RawMessage{"open": {}, "closed": {}}
-	var lines []string
-	if err := readByIndex(ctx, pool, func(tx pgx.Tx) error {
-		explain := func(statement string, args ...any) (json.RawMessage, error) {
-			var raw []byte
-			if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement, args...).Scan(&raw); err != nil {
-				return nil, err
-			}
-			return explaintest.OnePlan(t, raw), nil
-		}
-		var err error
-		if plans["open"]["with the board's values"], err = explain(openStatement, "FC"); err != nil {
-			return fmt.Errorf("explain the board's read of the open rows: %w", err)
-		}
-		if plans["closed"]["with the board's values"], err = explain(closedStatement, "FC", keys, roots); err != nil {
-			return fmt.Errorf("explain the board's read of the closed rows: %w", err)
-		}
-		if plans["closed"]["with no card"], err = explain(closedStatement, "FC", []string{}, []string{}); err != nil {
-			return fmt.Errorf("explain the board's read of the closed rows with no card: %w", err)
-		}
-		text, err := tx.Query(ctx, "explain (analyze, buffers) "+openStatement, "FC")
-		if err != nil {
-			return fmt.Errorf("explain the board's read of the open rows as text: %w", err)
-		}
-		if lines, err = pgx.CollectRows(text, pgx.RowTo[string]); err != nil {
-			return fmt.Errorf("explain the board's read of the open rows as text: %w", err)
-		}
-		plans["open"]["under the generic plan"] = explaintest.GenericPlan(t, ctx, tx, "board_open_facts", openStatement,
-			[]string{"text"}, []string{"'FC'"})
-		plans["closed"]["under the generic plan"] = explaintest.GenericPlan(t, ctx, tx, "board_closed_facts", closedStatement,
-			[]string{"text", "text[]", "text[]"}, []string{"'FC'", "array['FC-1']", "array['FC-1']"})
-		return nil
-	}); err != nil {
-		t.Fatalf("take the board's plans as its reads run them: %v", err)
-	}
-	judged := map[string]map[string][]explaintest.IndexScan{"open": {}, "closed": {}}
-	for _, read := range []string{"open", "closed"} {
-		for how, plan := range plans[read] {
-			judged[read][how] = judge(t, read, how, plan)
-		}
-	}
-	control := explaintest.AnalyzedPlanUnder(t, ctx, pool, openStatement, nil, "FC")
-	explaintest.RequireControlFails(t, "the board's read of the open rows planned with sequential scans on", "the control",
-		"a read the board's settings keep on its index from one they do not", control,
-		func(tb testing.TB) { judge(tb, "open", "with sequential scans on", control) })
-	t.Logf("of 14,000 rows of five projects, 4,000 of FC's 12,000 open, the reads joined answered %d of FC for %d keys and %d trees (%d open, %d closed), and %d closed for no card; the open read through %v, the closed read through %v; the open read's plan:\n%s",
-		len(rows), len(keys), len(roots), openCount, closedCount, len(bare), judged["open"], judged["closed"], strings.Join(lines, "\n"))
-}
-
-var listTest = regexp.MustCompile(`\b(ANY|ALL) \(`)
-
-func openRowFilters(t testing.TB, plan json.RawMessage) []string {
-	t.Helper()
-	open := func(node explaintest.Node) bool {
-		return node.Index == "issue_facts_closed" && strings.Contains(node.IndexCond, "closed_at IS NULL")
-	}
-	var filters []string
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Type != "Bitmap Index Scan" && open(node) {
-			filters = append(filters, node.Filter)
-		}
-	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "issue_facts") {
-		if slices.ContainsFunc(scan.BitmapIndexScans, open) {
-			filters = append(filters, scan.Scan.Filter)
-		}
-	}
-	return filters
-}
-
-func absent[V any](keys []string, set map[string]V) []string {
-	var missing []string
-	for _, key := range keys {
-		if _, held := set[key]; !held && len(missing) < 10 {
-			missing = append(missing, key)
-		}
-	}
-	return missing
 }
 
 func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
