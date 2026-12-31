@@ -88,8 +88,10 @@ func walkUnderADocumentFault(t *testing.T, shared *testserver.RouteTour, fault d
 					fault.put(t, tour, document)
 				}
 			}
-			tour.DocumentsDown.Store(fault.serviceDown)
-			defer tour.DocumentsDown.Store(false)
+			if down := tour.DocumentsDown; down != nil {
+				down.Store(fault.serviceDown)
+				defer down.Store(false)
+			}
 			response := tour.Send(t, route, request, "")
 			if response.Code < http.StatusBadRequest {
 				return
