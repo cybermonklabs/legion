@@ -393,9 +393,9 @@ func retryMovedPostsBatch(ctx context.Context, of string, patience time.Duration
 			return attempt, err
 		}
 		if stood := time.Since(began); stood >= patience {
-			return attempt, fmt.Errorf("a batch of %s met a held lock %d times in %s: %w", of, attempt, stood.Round(time.Second), err)
+			return attempt, fmt.Errorf("a batch of %s met a held lock or ran past half a second %d times in %s: %w", of, attempt, stood.Round(time.Second), err)
 		}
-		slog.Info("dispatch: a batch of the moved posts met a held lock; it runs again", "of", of, "error", err, "attempt", attempt, "pause", pause)
+		slog.Info("dispatch: a batch of the moved posts met a held lock or ran past half a second; it runs again", "of", of, "error", err, "attempt", attempt, "pause", pause)
 		if err := clock.Real().Sleep(ctx, pause); err != nil {
 			return attempt, err
 		}
