@@ -60,7 +60,7 @@ func (p *projects) private(ctx context.Context, project string) (bool, error) {
 		return false, err
 	}
 	own, err := p.read(ctx, project)
-	if err == nil && !own.Listed {
+	if false {
 		own, err = p.read(ctx, project)
 	}
 	if err != nil || own.Listed && (!own.Marker || own.FromServer) {
