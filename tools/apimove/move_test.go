@@ -414,7 +414,7 @@ func (s *server) limit() int { return limitCount + s.Base() }
 	p.dir = root
 	p.collect()
 	// A file built only without the test tag follows its twin, here to core. Its blank and dot
-	// imports stay, since no selector names them.
+	// imports stay, since no selector names them, and so does the one whose path ends in a version.
 	const leftOut = `//go:build !testhooks
 
 package api
@@ -424,9 +424,10 @@ import (
 	_ "example.com/fixture/register"
 
 	"example.com/fixture/internal/dispatch/api/core"
+	"example.com/fixture/rows/v5"
 )
 
-func (s *server) bump() int { return core.Zero }
+func (s *server) bump() int { return core.Zero + rows.None }
 `
 	if err := os.WriteFile(filepath.Join(root, "fixture_nohooks.go"), []byte(leftOut), 0o644); err != nil {
 		t.Fatal(err)
@@ -497,7 +498,7 @@ func (s *server) limit() int {
 		"core/fixture.go":               {"func (s *Server) Bump() int", "return s.Count + 1"},
 		"fixture.go":                    {"documents.Of((&server{Server: c}).Server).Twice()", "(&server{Server: c}).spec()"},
 		"documents/server_embedding.go": {"type Server struct"},
-		"core/fixture_nohooks.go": {"//go:build !testhooks", "package core", "func (s *Server) Bump() int { return Zero }",
+		"core/fixture_nohooks.go": {"//go:build !testhooks", "package core", "func (s *Server) Bump() int { return Zero + rows.None }", `"example.com/fixture/rows/v5"`,
 			`_ "example.com/fixture/register"`, `. "example.com/fixture/shared"`},
 		"issues/limit_nohooks.go": {"//go:build !testhooks", "package issues", "(s *Server) ",
 			"if limitCount := s.Base(); limitCount > 0 {\n\t\treturn limitCount\n\t}", "\treturn " + limitCount + "\n}",

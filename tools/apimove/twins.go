@@ -192,8 +192,24 @@ func (t *twinRewrite) qualified(pkg, name string) string {
 	if pkg == t.dest {
 		return name
 	}
-	t.imports[pkg] = t.rw.packagePath(pkg)
-	return pkg + "." + name
+	alias := packageName(pkg)
+	t.imports[alias] = t.rw.packagePath(pkg)
+	return alias + "." + name
+}
+
+// importedName gives the name of the package of path. The last part of a path is not always that
+// name: github.com/jackc/pgx/v5 is package pgx.
+func (rw *rewriter) importedName(path string) string {
+	for _, pkg := range rw.p.types.Imports() {
+		if pkg.Path() == path {
+			return pkg.Name()
+		}
+	}
+	dir, base := filepath.Split(path)
+	if number, ok := strings.CutPrefix(base, "v"); ok && dir != "" && strings.Trim(number, "0123456789") == "" {
+		return filepath.Base(dir)
+	}
+	return base
 }
 
 func (t *twinRewrite) rewrite() error {
@@ -205,7 +221,7 @@ func (t *twinRewrite) rewrite() error {
 			t.kept = append(t.kept, spec.Name.Name+" "+strconv.Quote(path))
 			continue
 		}
-		alias := filepath.Base(path)
+		alias := t.rw.importedName(path)
 		text := strconv.Quote(path)
 		if spec.Name != nil {
 			alias = spec.Name.Name
