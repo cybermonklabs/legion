@@ -105,6 +105,17 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 	return held
 }
 
+func migrationKeyHolderDrains(t *testing.T, store *Store) bool {
+	t.Helper()
+	var drains bool
+	if err := store.Pool.QueryRow(context.Background(), `select exists (select 1 from pg_stat_activity
+		where state = 'idle in transaction' and query = $2 and pid in (select pid `+migrationKeyRows+` and granted))`,
+		migrationLockKey, ownerLockGateCallersQuery).Scan(&drains); err != nil {
+		t.Fatalf("read whether the migration key's holder waits for older transactions: %v", err)
+	}
+	return drains
+}
+
 func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("no session of this database to hold the migration key %d", migrationLockKey), func() (string, bool) {
