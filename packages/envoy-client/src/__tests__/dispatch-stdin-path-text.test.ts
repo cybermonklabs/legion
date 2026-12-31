@@ -65,7 +65,11 @@ function population(): { readonly rule: Pair[]; readonly others: string[][] } {
       if (texts.has(flag) && flags.includes(twin) && !local) rule.push({ words, flag, twin });
       else others.push([...words, flag]);
     }
-    for (const filler of [[], ["a"], ["a", "b"]]) others.push([...words, ...filler]);
+    for (const filler of [[], ["a"], ["a", "b"]]) {
+      const nextWordIsTheWholeQuery = command === "search" && filler.length === 0;
+      if (nextWordIsTheWholeQuery) continue;
+      others.push([...words, ...filler]);
+    }
   }
   return { rule, others };
 }
@@ -122,6 +126,15 @@ describe("a text flag whose whole value is a stdin path", () => {
           expect(problemsNaming(parsed, path, `${pair.twin} -`), argv.join(" ")).toEqual(problems);
         }
       }
+    }
+  });
+
+  test("a stdin path as the only word of search is refused as its --query is", () => {
+    for (const path of STDIN_SPELLINGS) {
+      const parsed = parseCommand(["search", path], noFiles);
+      expect(parsed).toMatchObject({ kind: "refused", aboutAFlag: false });
+      expect(problemsNaming(parsed, path, "--query-file -")).toHaveLength(1);
+      expect(parsed).toEqual(parseCommand(["search", "--query", path], noFiles));
     }
   });
 

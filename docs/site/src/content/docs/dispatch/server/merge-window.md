@@ -54,6 +54,7 @@ GitHub's push time has whole seconds, so a force push, or a push that creates or
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 The branch's saved file lists stay where it does, and are dropped where it does not or where GitHub proves that it no longer holds the stored commit.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
+A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile or repair pass invalidates the branch's saved file lists for it; each pass tries that before it reads GitHub and again after those reads, so a failed queue read or comparison does not leave the old lists in use.
 After invalidation, Dispatch can restore a complete list from the open pull request scan when the returned head matches the held head.
 The conflict worker checks its cached Git history for an ancestor base and the same unique merge base with the pull request head.
 When the worker cannot prove the history, the list stays on the capped REST path.
@@ -237,6 +238,8 @@ A fact of the bot's that the pass cannot read, an issue's results or design gate
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.
 Where the bot's facts as a whole cannot be read, the pass does not complete, and it is due again after the same waits.
 No other unread fact sets a retry of its own, though the retry of another issue's read reads it again too.
+GitHub drops its `mergeable` answer for many pull requests at each push to the default branch.
+Until it answers again, the bot's answer is unread only for a pull request that nothing else keeps out: one that its checks, its own CI, its design gate or its issue's results keep out holds nothing meanwhile.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 

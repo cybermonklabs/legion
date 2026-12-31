@@ -193,7 +193,8 @@ function ResultOption({
     textSourceKind(result.kind),
     result.id,
     result.owner.kind === "issue" ? result.owner.key : undefined,
-    result.question_document
+    result.question_document,
+    result.author?.kind
   );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);

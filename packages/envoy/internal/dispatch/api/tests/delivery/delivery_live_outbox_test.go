@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 // TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains: a Legion facts write killed
@@ -33,15 +34,24 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	conn.Snapshot(t, "b")
 	rig.Settle(t)
 
-	mark := rig.Mark()
+	mark, read := rig.Mark(), rig.ChangeCursor()
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', 'HUB', 'HUB-1')
 	`); err != nil {
 		t.Fatalf("leave a pending change as a crash between commit and drain leaves it: %v", err)
 	}
-	time.Sleep(4 * core.ViewQuietForTest)
-	if woken := rig.Count(mark, recomputeOfView(t, frame)); woken != 0 {
-		t.Fatalf("the Legion board was recomputed %d times before any drain, so this test cannot tell what woke it", woken)
+	for _, later := range []string{"OTHER", "ANOTHER"} {
+		if _, err := rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, legion.StateChannel, later); err != nil {
+			t.Fatalf("notify the hub's listener of project %s, which has no view: %v", later, err)
+		}
+		rig.WaitFor(t, mark, "the hub hearing of project "+later+" after the pending change's commit", func(note core.DeliveryHubNoteForTest) bool {
+			return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel &&
+				core.DeliveryHubNotePayloadForTest(&note) == later
+		})
+	}
+	passed, woken, owed := rig.ChangeCursor()-read, rig.Count(mark, recomputeOfView(t, frame)), rig.OwesView(keyOfView(t, frame))
+	if passed != 0 || woken != 0 || owed != "" {
+		t.Fatalf("before any drain, once the hub had finished with a later notification, it had read %d changes, recomputed the Legion board %d times and owed it %q, so this test cannot tell what woke it", passed, woken, owed)
 	}
 
 	drained := time.Now()

@@ -183,13 +183,10 @@ func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	apitest.RequireAdmitted(t, "the checked admission after the lock's release", response, sequence)
 }
 
-// TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission is the race the dependency lock of
-// a reopen guards. The checked admission of X reads its blocker B as done (checkIssueAdmission);
-// before the admission commits, B's reopen is sent. Nothing else orders the two under READ
-// COMMITTED: each locks its own issue's owner and row. A reopen that took no dependency lock would
-// commit first, and the admission would then commit X in_progress on a blocker no longer met.
-// Taking the dependency locks the admission holds, the reopen queues behind the admission's backend
-// (pg_locks) and lands after it.
+// TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission sends the reopen of a blocker after
+// the checked admission read that blocker as done and before the admission commits. The admission holds
+// the owner lock of each blocker, so the reopen queues behind it and lands after it. A reopen that
+// committed first would leave the issue in_progress on a blocker no longer met.
 func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key

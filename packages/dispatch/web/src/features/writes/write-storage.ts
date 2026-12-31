@@ -252,6 +252,19 @@ export class WriteStorage {
     this.#confirm(key, true);
   }
 
+  holds(key: string): boolean {
+    return this.#storage !== undefined && readEntry(this.#storage, `${ENTRY_PREFIX}${key}`) != null;
+  }
+
+  forgetWritesOf(gone: (login: string) => boolean): void {
+    const storage = this.#storage;
+    if (storage === undefined) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const entry = readEntry(storage, name);
+      if (keptEntryShape(entry) && gone(entry.login)) this.forget(entry.key);
+    }
+  }
+
   holdsUnconfirmed(): boolean {
     return this.#unconfirmed.size > 0;
   }

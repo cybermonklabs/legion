@@ -133,6 +133,7 @@ type openAPIEmitter struct {
 	rawFragments  map[rawFieldKeyOf]map[string]any
 	rawFieldsSeen map[rawFieldKeyOf]bool
 	requestBodies map[reflect.Type]bool
+	leftOutAtACut map[rawFieldKeyOf]bool
 	writeAnswers  map[string]bool
 	failures      []string
 }
@@ -146,6 +147,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 		rawFragments:  map[rawFieldKeyOf]map[string]any{},
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
+		leftOutAtACut: membersLeftOutAtACut(routes),
 		schemas:       map[reflect.Type]map[string]any{},
 		declared:      map[string]bool{},
 		declaredAs:    map[reflect.Type]string{},
@@ -163,6 +165,43 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 			jsonschema.InterceptSchema(emitter.closeObject))
 	}
 	return emitter, bothDirections
+}
+
+func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
+	members := map[rawFieldKeyOf]bool{}
+	for _, route := range routes {
+		if !route.Decoded() || route.Read.AsOf != core.AsOfAnswersForAPI {
+			continue
+		}
+		for _, field := range route.AbsentFields {
+			if field.StillRequired != "" {
+				continue
+			}
+			holder := reflect.TypeOf(route.Shape.Response)
+			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
+			for _, segment := range segments[:len(segments)-1] {
+				if segment != "*" {
+					holder = openAPIMemberType(openAPIStructOf(holder), segment)
+				}
+			}
+			if holder = openAPIStructOf(holder); holder != nil {
+				members[rawFieldKeyOf{Owner: holder, Field: segments[len(segments)-1]}] = true
+			}
+		}
+	}
+	return members
+}
+
+func openAPIMemberType(holder reflect.Type, name string) reflect.Type {
+	if holder == nil {
+		return nil
+	}
+	for key, field := range openAPIObjectFields(holder) {
+		if key.Field == name {
+			return field.Type
+		}
+	}
+	return nil
 }
 
 func (e *openAPIEmitter) fail(format string, args ...any) {
@@ -395,7 +434,8 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) {
 		parent := openAPIStructOf(p.ParentSchema.ReflectType)
 		throughPointer := e.version == core.ApiV2 && openAPIThroughPointer(parent, p.Field)
-		if !e.requestBodies[parent] && !throughPointer && !slices.Contains(p.ParentSchema.Required, p.Name) {
+		leftOut := e.leftOutAtACut[rawFieldKeyOf{Owner: parent, Field: p.Name}]
+		if !e.requestBodies[parent] && !throughPointer && !leftOut && !slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
@@ -887,6 +927,9 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		}
 		if p.Read.Writes == core.ReadWritesNothing && p.Read.AsOf == core.AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
+		if p.Read.AsOf == core.AsOfAnswers {
+			codes = append(codes, apicode.InvalidAsOf)
 		}
 		if !core.AdmitsDelegation(p, facts.Method) || p.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)

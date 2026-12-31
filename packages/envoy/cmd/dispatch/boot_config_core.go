@@ -92,6 +92,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	}
 	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
 	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
+	_, err = bus.LoadMessageIDKey(env.lookup)
+	problems.invalid(bus.MessageIDKeyFileEnvVar, err)
 	if problems.stop() {
 		return boot
 	}

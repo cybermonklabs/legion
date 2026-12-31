@@ -8,7 +8,15 @@ import {
 import type { z } from "zod";
 import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
-import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
+import {
+  answerErrors,
+  answersOf,
+  type DeclaredAnswer,
+  type Extent,
+  instance,
+  onRoute,
+  routeAnswer,
+} from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import {
   DISPATCH_ANSWER_LOST,
@@ -38,6 +46,7 @@ interface WriteRowCase {
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
   readonly noRouteFirst?: string;
   readonly variant?: string;
+  readonly always?: Readonly<Record<string, unknown>>;
 }
 
 const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
@@ -69,7 +78,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "dryRunResult",
-    route: "POST /api/v1/issues/{key}/results/dry-run",
+    route: "POST /api/v2/issues/{key}/results/dry-run",
     call: (client) =>
       client.dryRunResult("ACME-1", {
         check: "k1",
@@ -81,7 +90,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "dryRunCarryResult",
-    route: "POST /api/v1/issues/{key}/result-carries/dry-run",
+    route: "POST /api/v2/issues/{key}/result-carries/dry-run",
     call: (client) => client.dryRunCarryResult("ACME-1", carry),
   },
   {
@@ -161,7 +170,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "recordDeploy",
-    route: "POST /api/v1/deploys",
+    route: "POST /api/v2/deploys",
     call: (client) =>
       client.recordDeploy({
         repo: "acme/widgets",
@@ -177,7 +186,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "recordResult",
-    route: "POST /api/v1/issues/{key}/results",
+    route: "POST /api/v2/issues/{key}/results",
     call: (client) =>
       client.recordResult("ACME-1", {
         actor,
@@ -189,12 +198,13 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "carryResult",
-    route: "POST /api/v1/issues/{key}/result-carries",
+    route: "POST /api/v2/issues/{key}/result-carries",
     call: (client) => client.carryResult("ACME-1", carry),
   },
   {
     method: "retractResult",
-    route: "POST /api/v1/results/{id}/retract",
+    route: "PUT /api/v2/results/{id}/state",
+    always: { retracted: { reason: "wrong commit", actor, created_at: "2026-11-17T01:00:00Z" } },
     call: (client) => client.retractResult("result-1", { actor, reason: "wrong commit" }),
   },
   {
@@ -344,7 +354,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "writeHandoff",
-    route: "POST /api/v1/issues/{key}/handoffs/{phase}",
+    route: "POST /api/v2/issues/{key}/handoffs",
     call: (client) => client.writeHandoff("ACME-1", "implement", { actor, body: "{}" }),
   },
   {
@@ -519,6 +529,11 @@ function noAnswer(
 ): { landed?: DispatchLandedCode; unknown?: boolean; missing?: string } {
   if (!rowStores(WRITE_ROWS[row.method])) return { missing: DISPATCH_ANSWER_LOST };
   return echo === "this" ? { landed: DISPATCH_ANSWER_LOST } : { unknown: true };
+}
+
+function answerOf(row: WriteRowCase, { schema, held }: DeclaredAnswer, extent: Extent): unknown {
+  const declared = instance(schema, extent, 0, held);
+  return row.always === undefined ? declared : { ...(declared as object), ...row.always };
 }
 
 function strictPaths(schema: z.core.$ZodType, at: string): string[] {
@@ -743,7 +758,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const answered = answerOf(row, answer, extent);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
@@ -768,7 +783,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const first = answers[0];
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
-    const least = instance(first.schema, "least");
+    const least = answerOf(row, first, "least");
     test(`${label}: the least ${status} answer naming no key back is not the call's answer`, async () => {
       const got = await outcome(row, status, "application/json", JSON.stringify(least), "none");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({

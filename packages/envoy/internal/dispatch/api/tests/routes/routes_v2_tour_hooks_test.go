@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -30,8 +31,25 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 
 func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	t.Helper()
-	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
+	apitest.InstallDependencyWitness(t, tour.Database)
 	return tour
+}
+
+const tourWalkGroups = 2
+
+func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []testserver.TourStep)) {
+	t.Helper()
+	steps := testserver.TourSteps()
+	for group := range tourWalkGroups {
+		t.Run(fmt.Sprintf("group %d of %d", group+1, tourWalkGroups), func(t *testing.T) {
+			t.Parallel()
+			var dealt []testserver.TourStep
+			for index := group; index < len(steps); index += tourWalkGroups {
+				dealt = append(dealt, steps[index])
+			}
+			walk(t, group, dealt)
+		})
+	}
 }
 
 // TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
@@ -65,74 +83,76 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-		tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
-		steps := testserver.TourSteps()
-		contract := testserver.NewTourContract(t)
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
-		for _, step := range steps {
-			t.Run(step.NameMethod(), func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
-				gates.Taken()
-				response := tour.Send(t, route, request, "")
-				visits.Add(route)
-				for sender, sql := range gates.UntimedQuestions() {
-					t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
-				}
-				if response.Code != step.Status {
-					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-				}
-				contract.Hold(t, route, response)
-			})
-		}
+		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
+			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
+			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
+			contract := testserver.NewTourContract(t)
+			for _, step := range steps {
+				t.Run(step.NameMethod(), func(t *testing.T) {
+					route := tour.StepRoute(t, step)
+					tour, request := step.SetupMethod(t, tour)
+					gates.Taken()
+					response := tour.Send(t, route, request, "")
+					visits.Add(route)
+					for sender, sql := range gates.UntimedQuestions() {
+						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
+					}
+					if response.Code != step.Status {
+						t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+					}
+					contract.Hold(t, route, response)
+				})
+			}
+		})
 	})
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
-		testserver.EnsureRelayBeside(t, tour.Database)
-		steps := testserver.TourSteps()
-		for _, step := range steps {
-			t.Run(step.NameMethod(), func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
-				write := route.Method != http.MethodGet
-				request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-				sending := tour.Request(t, route, request, "")
-				proof, carried := apitest.DpopProofOf(t, sending)
-				var before map[string]string
-				var proofsBefore map[apitest.DpopProof]bool
-				var ownersBefore map[string]bool
-				var sessionsBefore map[string]string
-				if write {
-					testserver.AwaitBackgroundWrites(t, tour.Served)
-					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-					if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
-						t.Fatalf("stamp the personal tokens' last use: %v", err)
+		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
+			tour := witnessedTour(t).Walking(table)
+			testserver.EnsureRelayBeside(t, tour.Database)
+			for _, step := range steps {
+				t.Run(step.NameMethod(), func(t *testing.T) {
+					route := tour.StepRoute(t, step)
+					tour, request := step.SetupMethod(t, tour)
+					write := route.Method != http.MethodGet
+					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
+					sending := tour.Request(t, route, request, "")
+					proof, carried := apitest.DpopProofOf(t, sending)
+					var before map[string]string
+					var proofsBefore map[apitest.DpopProof]bool
+					var ownersBefore map[string]bool
+					var sessionsBefore map[string]string
+					if write {
+						testserver.AwaitBackgroundWrites(t, tour.Served)
+						testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+						if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+							t.Fatalf("stamp the personal tokens' last use: %v", err)
+						}
+						before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+						sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 					}
-					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
-					sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
-				}
-				response := tour.Serve(sending)
-				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
-				if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
-					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
-					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
-				}
-				if write {
-					testserver.AwaitBackgroundWrites(t, tour.Served)
-					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-					after := apitest.DatabaseFingerprint(t, tour.Database)
-					apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
-					for _, problem := range apitest.RefusedWriteProblems(before, after,
-						proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
-						tour.ExpectedTie(request.As.Token)) {
-						t.Errorf("%s with an undeclared key %s", step.NameMethod(), problem)
+					response := tour.Serve(sending)
+					refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+					if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+						refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
+						t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 					}
-				}
-			})
-		}
+					if write {
+						testserver.AwaitBackgroundWrites(t, tour.Served)
+						testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+						after := apitest.DatabaseFingerprint(t, tour.Database)
+						apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
+						for _, problem := range apitest.RefusedWriteProblems(before, after,
+							proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
+							tour.ExpectedTie(request.As.Token)) {
+							t.Errorf("%s with an undeclared key %s", step.NameMethod(), problem)
+						}
+					}
+				})
+			}
+		})
 	})
 
 	t.Run("undeclared-members", func(t *testing.T) {

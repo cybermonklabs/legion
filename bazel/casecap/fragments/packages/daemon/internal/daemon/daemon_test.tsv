@@ -792,7 +792,6 @@
 ["TestRunExitsAtOnceWhenPostgresRefusesThePassword"]	120
 ["TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine"]	120
 ["TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven"]	120
-["TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect"]	120
 ["TestRunReadoptsEveryClaimWithALiveLocatorOnRestart"]	120
 ["TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword"]	120
 ["TestRunRefusesToBootWithoutTheNotificationStream"]	120

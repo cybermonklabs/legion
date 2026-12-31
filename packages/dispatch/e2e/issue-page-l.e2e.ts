@@ -28,7 +28,7 @@ import {
   patchIssue,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { updateBanner } from "./foot-floats";
+import { serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { seedReplyNesting } from "./issue-layout-seed";
@@ -1014,11 +1014,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     for (const size of [DESKTOP, PHONE]) {
       const at = `${size.width}x${size.height}`;
       const phone = size.width <= PHONE_FORM_MAX;
@@ -1965,11 +1961,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   const context = await asUser(browser, READER);
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.setViewportSize(DESKTOP);
     await page.goto(`/issues/${key}/conversation`);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));

@@ -63,6 +63,14 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 
+- The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
+  The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
+  A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
+  `components/EarlyList.tsx` does the same for a list.
+
+- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `features/shell/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
+  It tells the dialogs of its part, which leave the screen with it, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
+
 - Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
 
@@ -84,10 +92,13 @@ Each concern goes through one module (paths under `web/src/`):
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
   The hold is about that field, so an answer box that goes holds the keys although its document stays.
+  A writing box anywhere in the Inbox's reading pane counts as a box of the document that the pane draws, because the pane takes it away when it can no longer draw the document, or for another person's act; in a pane that draws no document nothing is held.
+  The boxes in the pane's foot stay while the document is only away, as after a closed connection: the answer box of the selected question stands outside the document, and `features/doc/AnchoredThread.tsx` keeps the thread that is drawn at its block, so its reply goes on and nothing is held.
+  The boxes of the other questions in the pane's document stand in it and go with it.
   What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
-  An Enter counts as sent until the field says otherwise with an `input` or an `invalid` event, as the link address box does for an address that it refuses.
   Escape and Tab excuse alone what happens to the cursor in the same task, since they can lead out of a text.
   The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.
+  A page that goes back in the history by itself says so first (`holdThroughOwnBack`), as the Inbox in one column does when somebody else answers the open question, since that step looks like the person's own Back.
   The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Control+M and then Tab, opens another page or presses the pointer outside the document.
   A press into the document ends it only once its text takes keys, also where the text is gone and the press lands where it stood, or on a button or a link, which takes the focus.
   A focus set by script on a control or in another field ends nothing.
@@ -98,6 +109,13 @@ Each concern goes through one module (paths under `web/src/`):
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
   `main.tsx` imports it before every other module but `first-route.ts`, which adds no listener, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
+
+- What counts as sent: `sendMade` in `features/shell/typing-hold.ts`.
+  An Enter in a writing box is a send only if a write was made while that key was handled, so no form has to say that it refused or swallowed one.
+  Three Enters excuse the loss without a write, because the person was done there: one that closes its box at once, one in the link address box that shows no `invalid` event, and one in a box that is only read while its answer is out, as after a click on Send.
+  `features/writes/useKeyedWrite.ts` and `features/conversation/useComposerSend.ts` ask for it as they make a write, before any wait, and give what it answers to the write (`refused` in `features/writes/write-store.ts`), which calls it once the write is refused; a write that the page keeps to send again is not refused.
+  A refusal that comes after its box has gone holds the keys only where the person has pressed nothing and the same document stands at the same address since, so it takes no newer field and no other page.
+  While that answer is out the hold keeps no element of the text that has gone, since a page can stand open for long after a send.
 
 - The line that the first held key shows: `features/doc/HeldKeysLine.tsx`, where the cursor was, or in view where that is not.
   It says whether the text comes back, waits for a click, stays closed or needs a reload, and how the keyboard gets out.
@@ -127,6 +145,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+
+- Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
+
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
   A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
@@ -141,6 +163,15 @@ Each concern goes through one module (paths under `web/src/`):
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the three places that the next item names.
   A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
+
+- A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
+  For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
+  Its button is not held meanwhile, unlike a control that cannot act: a press more than 24 px away works at once.
+  For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
+  An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
+  Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
+  In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
+  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   In the issue page's facts, the focus on a failed action's line goes to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`).

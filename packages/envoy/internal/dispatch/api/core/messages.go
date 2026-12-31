@@ -467,6 +467,8 @@ func WithdrawnMessageRefusal(deleted bool) error {
 	return nil
 }
 
+var ErrReplyParentOutsideConversation = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+
 func LoadMessageReplyParent(
 	ctx context.Context, q Queryer, issueKey, target, inReplyTo *string,
 ) (MessageReplyParent, error) {
@@ -475,7 +477,7 @@ func LoadMessageReplyParent(
 	}
 	invalid := Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
 	if issueKey == nil {
-		invalid = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+		invalid = ErrReplyParentOutsideConversation
 	}
 	if strings.TrimSpace(*inReplyTo) == "" {
 		return MessageReplyParent{}, invalid

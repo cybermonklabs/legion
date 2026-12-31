@@ -24,10 +24,16 @@ function FirstLine({
 }): ReactNode {
   const ask = record.kind === "ask" ? record.root : undefined;
   const post = record.kind === "ask" ? undefined : record.root;
-  const { line, reads } = useNodeLine(
+  const { reads, rendered } = useNodeLine(
     {
       id: record.id,
-      source: textSourceOf(record.kind, record.root.id, issueKey, record.root.question_document),
+      source: textSourceOf(
+        record.kind,
+        record.root.id,
+        issueKey,
+        record.root.question_document,
+        record.root.author.kind
+      ),
       text: ask?.question ?? post?.body ?? "",
       tree: ask?.question_tree ?? post?.body_tree,
       type: record.kind,
@@ -41,7 +47,7 @@ function FirstLine({
       {...authorText}
     >
       {reads}
-      {line ?? ""}
+      {rendered}
     </span>
   );
 }

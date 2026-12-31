@@ -322,6 +322,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		Metrics:                  input.Metrics,
+		TreeLocks:                registerTreeLockSeries(input.Metrics),
 		Shares:                   input.Shares,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
@@ -629,7 +630,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
-	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
@@ -884,6 +884,7 @@ func routeLayerTable() []routeLayer {
 		// (withinSeenTarget).
 		{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
 		{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
+		{applies: everyRoute, wrap: (*server).hideAgentOrigins, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.refuseUnstorableParameters(route.Pattern, next)
 		}, judge: (*server).judgesNothing},
@@ -1414,6 +1415,19 @@ func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	return message + callerIntrospectionRefusalSuffix(routes)
 }
 
+func withoutAsOf(r *http.Request) *http.Request {
+	pairs := slices.DeleteFunc(strings.Split(r.URL.RawQuery, "&"), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(name)
+		return err == nil && key == core.AsOfParameter
+	})
+	target := *r.URL
+	target.RawQuery = strings.Join(pairs, "&")
+	r = r.WithContext(r.Context())
+	r.URL = &target
+	return r
+}
+
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
@@ -1434,6 +1448,9 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		}
 		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {
+				if queryDecoded {
+					r = withoutAsOf(r)
+				}
 				serveAtCut(w, r, name, absent, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return
 			}
@@ -1441,8 +1458,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
-		// the gate reads as_of only where the row answers it and its query declares it
-		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		// the gate reads as_of only where the row answers it.
 		if queryDecoded && !answers {
 			next(w, r)
 			return

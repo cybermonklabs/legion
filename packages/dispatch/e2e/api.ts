@@ -395,7 +395,7 @@ function postHook<P extends HookPathsOf<"post">>(
 }
 
 export function getDashboardBuilds(options: ApiOptions = {}) {
-  return get("/api/v1/dashboard/builds", {}, options);
+  return get("/api/v2/dashboard-builds", {}, options);
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
@@ -1415,7 +1415,7 @@ export async function syncArchitectureSource(
 }
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {
-  return get("/api/v1/projects/{key}/architecture", { params: { key: project } }, options);
+  return get("/api/v2/projects/{key}/architecture", { params: { key: project } }, options);
 }
 
 export function retryCommentDelivery(

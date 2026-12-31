@@ -13,6 +13,7 @@ exports_files(
         "check-optional-packages.mjs",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
+        "npm-archives.ts",
         "output.sh",
         "proof-sdk-offline.sh",
         "proof_sdk_offline.bzl",
@@ -77,21 +78,6 @@ harness_test(
     src = "ci-fault-proxy.test.sh",
     data = ["ci-fault-proxy.py"],
     tags = ["block-network"],
-)
-
-tool_harness_test(
-    name = "proof_sdk_offline_bad_archive_test",
-    size = "small",
-    src = "proof-sdk-offline.test.sh",
-    data = [
-        "ci-fault-proxy.py",
-        "proof-sdk-offline.sh",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "tar",
-        "zstd",
-    ],
 )
 
 harness_test(

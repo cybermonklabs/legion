@@ -869,6 +869,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			epoch, streamID = directSendReceiver(ctx, d, target, item, send, request.ConnectedOnly)
 		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if item.Role != "" {
+				if err := roleCopyAdmissionTooLarge(d.client, item.Role, item, keep); err != nil {
+					return bus.StoredAck{}, err
+				}
+			}
 			if epoch != "" {
 				var err error
 				original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
@@ -1127,7 +1132,7 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, native.SessionListPrefix, native.ProgramTopicPrefix, bus.RefusedMessageEndSubjectPrefix}
+var publisherLanes = []string{listenerLanePrefix, bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, native.ProgramTopicPrefix}
 
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
@@ -1220,16 +1225,6 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 			w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
 		}
 		record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
-		return
-	}
-	if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
-		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-			"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")
-		return
-	}
-	if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" {
-		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-			"cannot publish to "+lane+" topics; that lane carries the secrets broker's wake or a notice to the session its subject names, and only that lane's writer stores one", "topic")
 		return
 	}
 	if !strings.HasPrefix(request.Topic, bus.NotificationTopicPrefix) {

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,17 +56,18 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted, connectedOnly bool
+	var deleted, connectedOnly, anyPrivate bool
 	var heldUntil *time.Time
 	attempt, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
 		select `+core.MessageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
-		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`
+		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
+		       `+access.AnyPrivateProjectSQL+`
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil)
+	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -101,7 +103,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
-		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery),
+		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate,
 	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
@@ -140,6 +142,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
+	pending.anyPrivate = state.anyPrivate
 	m.Message, m.pending = pending.message, pending
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.Message.IssueKey == nil && m.Message.BroadcastID == nil &&
@@ -154,6 +157,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, checked: strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix),
+		anyPrivate: state.anyPrivate,
 	}, nil, nil
 }
 

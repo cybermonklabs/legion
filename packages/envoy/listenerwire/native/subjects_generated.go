@@ -237,14 +237,22 @@ const ContextOwnerMaxBytes = 64
 
 var contextOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
-// The words of other contracts the builders read: the Legion lane's prefix
-// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
-// (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
-// (SUBJECT_SEGMENT_REPLACED).
+// The words of other contracts the builders and FollowRefusal read: the prefixes of the session
+// names (AGENT_TOPIC_PREFIX), the role lanes (ROLE_TOPIC_PREFIX), the GitHub topics
+// (GITHUB_TOPIC_PREFIX) and the Legion lane (LEGION_NOTICE_TOPIC_PREFIX), the project-less token
+// (NO_PROJECT), a project key (PROJECT_KEY_PATTERN) and the characters a subject segment writes
+// as _ (SUBJECT_SEGMENT_REPLACED).
 const (
+	agentTopicPrefix       = "notifications.agent."
+	roleTopicPrefix        = "notifications.role."
+	githubTopicPrefix      = "notifications.github."
 	legionTopicPrefix      = "notifications.legion."
 	noProject              = "_"
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+
+func dispatchAgentSubject(project, sid string) string {
+	return "notifications.dispatch.agent." + project + "." + sid
+}

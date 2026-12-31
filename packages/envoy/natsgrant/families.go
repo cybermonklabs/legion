@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -151,16 +150,15 @@ func subscribes(p Permissions, subject string) bool {
 // Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake and RoleStorage,
 // so that a family's writer keeps its name when its kind gets a grant. It lacks the protected-consumer denies
 // (ProtectedConsumers.Deny), which come from a deployment's own lists. Each phase of Operator is an
-// entry of its own, and so are each consumer of DaemonGenerationGrant and each grant that a builder
-// makes of another builder's grant, such as HeldAPI(Measure).
+// entry of its own, and so is each grant that a builder makes of another builder's grant,
+// such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
 }
 
 func Builders() []Builder {
-	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"},
-		"system:serviceaccount:fixture:daemon", strings.Repeat("0", consumernames.FreshSuffixLength))
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"}, "system:serviceaccount:fixture:daemon")
 	if err != nil {
 		panic("natsgrant: Builders' own input is refused: " + err.Error())
 	}
@@ -171,9 +169,6 @@ func Builders() []Builder {
 			name += "(" + built + ")"
 		} else if name == "Operator" {
 			name += "(" + arguments
-		} else if name == "DaemonGenerationGrant" {
-			consumer, _, _ := strings.Cut(arguments[strings.LastIndex(arguments, " ")+1:], "/")
-			name += "(" + consumer + ")"
 		} else if name == "BrokerWake" {
 			name = writerBrokerWake
 		} else if name == "RoleStorage" {

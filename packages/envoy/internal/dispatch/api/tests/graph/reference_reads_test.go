@@ -266,7 +266,7 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	callers := rig.Callers(t)

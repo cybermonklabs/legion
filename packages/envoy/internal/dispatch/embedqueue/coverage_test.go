@@ -100,7 +100,7 @@ func withTablesTriggersOff(t *testing.T, database *store.Store, tables []string,
 	}
 }
 
-func mustExec(t *testing.T, q querier, sql string, args ...any) {
+func mustExec(t testing.TB, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
@@ -245,7 +245,7 @@ func cover(t *testing.T, deps Deps) {
 	}
 }
 
-func coverage(t *testing.T, database *store.Store, identity string) (items, current, lacking, failed int64, oldest *int64) {
+func coverage(t testing.TB, database *store.Store, identity string) (items, current, lacking, failed int64, oldest *int64) {
 	t.Helper()
 	report, err := Coverage(context.Background(), database, identity)
 	if err != nil {

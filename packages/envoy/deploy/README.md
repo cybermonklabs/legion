@@ -8,6 +8,8 @@ with Google directly, and the native Dispatch API.
 
 [Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
 
+[Session move](session-move.md) gives the operator's command that moves a session to the native path, each way it can end and what to do then.
+
 ## Host configuration lives in `compose/.env`
 
 Docker Compose reads `compose/.env` next to the compose files on every
@@ -203,6 +205,7 @@ Before you deploy a listener that uses the store, take these steps in this order
 | `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach NATS on another host. Otherwise the listener refuses a non-loopback entry in `NATS_URLS` and names its position. `compose/listener.compose.yml` sets it. Point it only at the intended deployment, because a stream-owning listener can reconcile shared topology. |
 | `NATS_NKEY_SEED_FILE` | no | Path to a file holding the NATS user seed. The listener trims its contents and uses it instead of `NATS_NKEY_SEED`. An empty path, an unreadable file or contents that are not a user seed refuses startup. An unreadable file is reported without its path; the listener never logs the seed. With `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE` set, the listener uses that identity instead, and it refuses startup when a seed setting stands beside it. With none of the four set, it connects without a credential. Startup waits up to 180 seconds for NATS to accept a refused credential, measured from the first attempt. A credential still refused at the end of that wait stops the listener. A connection that gets in but lacks a required grant is a separate case; see [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out). |
 | `NATS_NKEY_SEED` | no | The NATS nkey user seed itself, when `NATS_NKEY_SEED_FILE` is unset. |
+| `ENVOY_MESSAGE_ID_KEY_FILE` | no | Path to the shared message id key file, containing exactly 64 lowercase hexadecimal characters and no newline. An empty path or a malformed key ends the start before anything is published. While the file cannot be read, the listener does not connect to NATS and publishes nothing: it logs `NATS connect failed; retrying` with this setting's name every 2 s, and starts once it can read the file. Dispatch refuses to start in each of these cases. Each NATS client reads it once and logs availability and the first 12 hexadecimal digits of SHA-256 over the file bytes, never the contents or path. Unset, derived storage ids keep their existing form. See [Keyed message ids](#keyed-message-ids) for the reader-first rollout. |
 | `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, never takes the expiry walk (it may not read where a session's consumer stands, so mail that the session has read would count as unread), holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It holds no broker token to the private projects, so it may take none. It reads their list, unless it connects as a static NATS user, to keep what is private from a Legion daemon. Its lists, role and session reads, claims, publishes and sends require `ENVOY_DISPATCH_PRINCIPAL`'s verified identity; the shared bearer is no fallback. It raises no followed-topic wake. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
 | `ENVOY_LISTENER_PORT` | no | Defaults to `9020`. |
 | `ENVOY_LISTEN_HOST` | no | Defaults to `127.0.0.1`. |
@@ -316,6 +319,41 @@ A webhook listener logs the WARN line `CI copy stream identity: a read answered 
    ```
 
 The fence, the list and the clear match no row when Dispatch holds no position for `dispatch-ci-copies` or `dispatch-ci-receipts`, or when a position's `stream_epoch` is not the live epoch that you set. The clear changes only debts that step 5 listed, that are still open and that name the retired epoch, never a debt of the live stream. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+
+### Keyed message ids
+
+The listener and Dispatch use the same `ENVOY_MESSAGE_ID_KEY_FILE` to derive storage ids.
+Keep the key away from sessions, agent pods and programs that run beside sessions; those programs retain their own stable random publication ids.
+The file contains exactly 64 lowercase hexadecimal characters representing 32 random bytes, without whitespace or a trailing newline.
+The deployment supplies the file and its read-only mount; the Compose examples do not mount it or pass the setting automatically.
+
+Deploy a reader-capable listener and Dispatch everywhere before mounting the file, including each machine listener until its login ends.
+The reader-capable release reads both clear and keyed storage ids without needing the key.
+Once the file is mounted, removing it returns to clear writes but does not permit a release older than that reader-capable floor.
+Compare the startup fingerprint across the writers without printing the key.
+Replacing the file does not change an existing client's key; a new client reads it at startup.
+An invalid configured file refuses Dispatch startup, `config check`, `migrate` and `migrate wait`, even with `DISPATCH_NATS_DISABLED=1`.
+Give migration containers the same configuration and file mount as the server.
+
+Only keyed writes add compatibility metadata on role kept lanes; clear writes retain their size boundary and their existing headers, except that a withdrawal mark carries no receipt headers.
+Keep and receipt headers are read only on listener-owned lanes, unqualified agent subjects and Dispatch's own form for a session.
+The listener reserves predictable future-copy room only at keyed listener admission, while the original sender awaits acceptance, including when no live session holds the role.
+Delivery of accepted mail checks the actual copy's complete headers and body against `max_payload`, and its headers against JetStream's 65,535-byte header-block limit.
+Required kept-copy metadata that alone exceeds either bound gets the typed metadata size refusal; a body already too large keeps its ordinary size refusal.
+Terminal-report paths send a sender notice or finish with a log-only disposition; a failed required report leaves the copy pending for retry.
+
+During mixed modes and for 72 hours afterward, a message can be stored twice.
+A host drops the second copy when both carry the same event id, but an HTTP resend can carry a fresh event id and reach the session twice.
+A clear and keyed role keep can each use one of the three tries, so an unclaimed role message can end after two hours rather than three.
+Dispatch tells the sender when the tries are used up.
+A copy with no sender produces no sender notice.
+While listeners with and without the key run together, two more things can happen:
+
+- A listener with the key can accept a kept role message whose caller key has tens of thousands of characters, and a listener without the key cannot copy it for the role's next holder.
+  The message ends, and its sender is told.
+
+- A role message that the stream stores 55 minutes or more after its holder was looked up, and whose role changes hands at that moment, can be delivered although its sender was told that it was not.
+  The listener's log line `listener role send's forward was stored past its fence` names each message that this can concern.
 
 ## Recreating a listener's durable
 

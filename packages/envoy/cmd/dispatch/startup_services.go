@@ -176,6 +176,7 @@ func (startup *startupState) configureRuntime() {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
+	built.AwaitPrivateListed = startup.awaitPrivateListed
 	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
 		slog.Error("dispatch: build the test models", "error", err)
 		startup.exitBoot()
@@ -270,6 +271,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
 	built.PrivacyStores = boot.PrivacyStores
+	built.PrivateSwitch = boot.PrivateSwitch
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins

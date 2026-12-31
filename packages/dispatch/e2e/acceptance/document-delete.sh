@@ -1105,7 +1105,6 @@ live_reads() {
       "v2-issue-references|kept|agent|/api/v2/issues/$key/references"
       "comment|same|agent|/api/v1/comments/$comment"
       "v2-comment|same|agent|/api/v2/comments/$comment"
-      "people-nodes|kept|person|/api/v1/people/$person/nodes"
       "v2-nodes|kept|person|/api/v2/nodes?person=$person"
     )
   fi

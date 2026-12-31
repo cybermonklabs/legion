@@ -379,7 +379,7 @@ On the graphs of `meaning_vectors`, a search of either time makes that check for
 A search at a past time that reads `embeddings` needs no such check, because it walks no graph of `embeddings`.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
-Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh` ([Measuring search on a corpus database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#measuring-search-on-a-corpus-database)).
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh`.
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
@@ -480,6 +480,7 @@ Keep a nudge out of `title_matches`: released clients describe that member as a 
 A forced create whose check does not answer records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
 A create that goes in because its refusal could not be recorded writes its row under the refusal's id, because that refusal's row can have committed unseen.
 Changes to the words that `pickRelatedTerms` picks for the near-copy check, to their weights, or to the scoring statement, require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore`: both came from a replay of the history that `packages/envoy/scripts/near-copy-replay.sh` exports, and no test repeats it.
+What that script and `packages/envoy/scripts/related-recall.sh` export is production data: it is written with mode 600 and never committed.
 The lexemes of the project's own issue keys are left out of the scored terms so a spec is not refused for citing an issue it ruled out.
 The check reads an item that the search items worker has not taken yet from the item's own text, so it names every issue committed before it while the worker lags or is stopped.
 Plan its scoring statement for its values on every run: a prepared statement's generic plan knows neither the project nor how many terms were picked.
@@ -500,6 +501,7 @@ The `missing` message remains beside `outcome` so older clients can still distin
 The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
 A write's check gives its meaning stage `relatedWriteSearchBudget`, counted with the near-copy check's time, so that a slow model service does not hold the write's response; past it the first stage to answer decides, and the meaning answer wins where both are there.
 So the embedding starts as soon as the create's request is read, and a create that is refused after that still costs the call.
+The `dispatch` command knows a meaning stage that ran out by the words `search_note` opens with, `meaning search did not answer within `, and then asks the related route once, so a change of those words ends that second check.
 When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
 The wait for the keyword stage has no such second read.
 With `DISPATCH_MEANING_VECTOR_ARMS` on, a check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.

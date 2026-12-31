@@ -93,9 +93,11 @@ func unreadableStart(t *testing.T, rig *e2eRig, binary, databaseURL string, sett
 	if !hooks {
 		without = append(without, "DISPATCH_TEST_HOOKS")
 	}
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: binary, EarlierBuild: binary != openAPILiveBinary(t, liveHeadBinEnv), Env: settings, Without: without,
-	})
+	earlier := false
+	if os.Getenv(liveBaseBinEnv) != "" {
+		earlier = binary == openAPILiveBinary(t, liveBaseBinEnv) && binary != openAPILiveBinary(t, liveHeadBinEnv)
+	}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, EarlierBuild: earlier, Env: settings, Without: without})
 	process.waitHealthy(t)
 	server := &e2eServer{rig: rig, process: process, issues: map[string]string{}}
 	backend, err := url.Parse(process.url(""))

@@ -35,12 +35,13 @@ import {
   sentRuns,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { RUN_SAVE_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexCardNotifier } from "../src/codex/codex-server"
-import type { CodexTakes } from "../src/codex/codex-takes"
+import { type CodexTakes, codexAdds } from "../src/codex/codex-takes"
 import { hostFileSteps } from "../src/host-file-records"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { blockedPaths } from "./blocked-paths"
-import { codexDelivery, takesOf } from "./codex-delivery-options"
+import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
 import { QUEUE_FULL, queueAppServer, queuedCalls } from "./codex-queue-standin"
 import {
   codexConversations,
@@ -303,6 +304,63 @@ test.each(["held", "run", "outcome"] as const)(
       f.rollout.append(...inputRows(item.content, Bun.randomUUIDv7("hex", at), at))
       expect((await f.records.findRow(binding, item.identity)).kind).toBe("absent")
     } finally {
+      await f.close()
+    }
+  },
+)
+
+test.each(["Codex refuses it", "its delivery stops in the next save"] as const)(
+  "where a hand-over's save takes 10 seconds and %s, the message is given again at once, as a new one",
+  async (end) => {
+    const f = fixture()
+    const item = card("first")
+    const executable = join(f.home, "full-codex")
+    writeFileSync(executable, `#!/bin/sh\necho '${QUEUE_FULL}' >&2\nexit 1\n`, { mode: 0o700 })
+    const wall = Date.now.bind(Date)
+    let ahead = 0
+    const clock = spyOn(Date, "now").mockImplementation(() => wall() + ahead)
+    const stopping = new AbortController()
+    const adds = codexAdds()
+    let saves = 0
+    let meanwhile: unknown
+    const takes = (used: typeof f.command, signal: AbortSignal) =>
+      takesOf({
+        stateDirectory: f.home,
+        adds,
+        command: () => used,
+        of: () => ({
+          ...f.records,
+          async recordHeld(...args) {
+            if (saves === 1) meanwhile = await nextAnswer()
+            const saved = await f.records.recordHeld(...args)
+            saves += 1
+            if (saves === 1) ahead = RUN_SAVE_MAX_MS
+            else if (end === "its delivery stops in the next save") stopping.abort()
+            return saved
+          },
+        }),
+        signal,
+      })
+    const nextAnswer = async (): Promise<unknown> => {
+      const waits = Promise.withResolvers<"waits for a run">()
+      const settled = takes(f.command, f.stopping.signal).settle(THREAD, item, {
+        ...settleAlone,
+        waits: () => waits.resolve("waits for a run"),
+      })
+      settled.catch(() => undefined)
+      return await Promise.race([settled, waits.promise])
+    }
+    try {
+      const handedOver = takes({ ...f.command, executable }, stopping.signal).queue(THREAD, item)
+      const [{ status }] = await Promise.allSettled([handedOver])
+      expect({ status, saves, meanwhile }).toEqual({
+        status: "rejected",
+        saves: 2,
+        meanwhile: "waits for a run",
+      })
+      expect(await nextAnswer()).toEqual({ kind: "give", wasGiven: false })
+    } finally {
+      clock.mockRestore()
       await f.close()
     }
   },

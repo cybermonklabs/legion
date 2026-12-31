@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -131,7 +132,11 @@ func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 
 func TestAPublishersOwnMarkOfACallersKeyIsNotBelieved(t *testing.T) {
 	t.Parallel()
-	rig := newPassRig(t)
+	withAndWithoutAMessageIDKey(t, testAPublishersOwnMarkOfACallersKeyIsNotBelieved)
+}
+
+func testAPublishersOwnMarkOfACallersKeyIsNotBelieved(t *testing.T, options ...bus.ConnectOption) {
+	rig := newPassRig(t, options...)
 	requireStatus(t, rig.subscribe(t, rig.namedToken(passOther, "INFRA"), passOther), http.StatusOK, "the registration of an agent without the role")
 	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that names itself keyed")
 	message := &natsgo.Msg{Subject: contracts.LegacyAgentSubject(passOther), Data: marshalListenerEnvelope(t, item),
@@ -811,13 +816,50 @@ func TestAKeptMessageReachesTheHolderWhoseCopyWasWithdrawn(t *testing.T) {
 	}
 }
 
+func TestATakenCopyWithInvalidCoordinatesHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+	client := rig.harness.client
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	message := func(words string) contracts.Envelope {
+		return passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), words)
+	}
+	first, later := message("a message whose takeover copy is damaged"), message("a message behind it")
+	frame := roleForward{item: first, sessionID: passHolder}.forwarded()
+	frame.DedupeKey = callersForwardKey(first)
+	keep := bus.ForwardKeep(frame.Topic, bus.Keep{})
+	frame, late := plantLateFrame(t, client, passHolder, frame, bus.KeyedMsgID(frame, contracts.LegacyAgentSubject(passHolder)), keep)
+	taken := buildTakenRoleCopy(passRole, frame, late, keep)
+	rig.plants(t, taken.subject, marshalListenerEnvelope(t, taken.item), plantedID(t, client, taken.keep.WriterCopy.LogicalID()))
+	keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
+	keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
+	rig.drainsItsLane(t)
+	requireInOrder(t, "the holder, past the frame stored late,", rig.forwards(t, passHolder), first, first, later)
+}
+
+func TestARepeatOfAMessageWhoseKeptCopyHasInvalidCoordinatesIsKeptAnew(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message whose kept copy is damaged")
+	lane, identity := bus.KeptRoleSubject(passRole), keptRoleIdentity(passRole, item)
+	damaged := rig.plants(t, lane, marshalListenerEnvelope(t, item), plantedID(t, rig.harness.client, identity.LogicalID()))
+	rig.sendsItsOwn(t, &item, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	if kept := rig.stored(t, lane); len(kept) != 2 || kept[1].Keep.Copy == nil || kept[1].Keep.Copy.After != damaged {
+		t.Errorf("the lane holds %+v, want the damaged copy and one stored after it", kept)
+	}
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.awaitLaneDrained(t)
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), item)
+}
+
 func TestAKeptMessageThatDoesNotFitUnderItsCallersKeyReachesTheHolder(t *testing.T) {
 	t.Parallel()
 	const role, holder = "long-key-role", "ses_long_key_holder"
 	rig := newSizedRig(t)
 	item := listenerCopy(role, sizedSender, "a message under a long key")
 	item.DedupeKey = "own-key-" + strings.Repeat("k", 1000)
-	kept := &natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: {keptRoleMsgID(role, item)}, bus.KeptKeyedHeader: {"true"}}}
+	kept := &natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: {keptRoleIdentity(role, item).LogicalID()}, bus.KeptKeyedHeader: {"true"}}}
 	item.Payload = "m"
 	item.Payload = sizedPayload(sizedCap + 1 - len(marshalListenerEnvelope(t, item)) - bus.MessageBytes(kept))
 	if _, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{Keyed: true}); err != nil {
@@ -842,8 +884,12 @@ func TestAKeptMessageThatDoesNotFitUnderItsCallersKeyReachesTheHolder(t *testing
 
 func TestAKeptMessageAtTheSizeLimitIsNotLostWhenRetried(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testAKeptMessageAtTheSizeLimitIsNotLostWhenRetried)
+}
+
+func testAKeptMessageAtTheSizeLimitIsNotLostWhenRetried(t *testing.T, options ...bus.ConnectOption) {
 	role := "sized-repeat-" + strings.Repeat("r", 180)
-	client, url := recordSizeBus(t, 0, answeredRequests(t), answeredPublishes(t))
+	client, url := recordSizeBus(t, 0, append(options, answeredRequests(t), answeredPublishes(t))...)
 	limit := int(client.Conn.MaxPayload())
 	sessionClock := clocktest.New(time.Now())
 	open := func(client *bus.Client) *sizedRig {
@@ -886,16 +932,27 @@ func TestAKeptMessageAtTheSizeLimitIsNotLostWhenRetried(t *testing.T) {
 	}
 	item := calibration
 	item.DedupeKey, item.Payload = key(), sizedPayload(room)
+	keyed := client.UsesKeyedMessageIDs()
+	if keyed {
+		refused, size := publish(deps, item, "a message whose copy for a takeover would not fit", http.StatusRequestEntityTooLarge), 0
+		if _, err := fmt.Sscanf(refused.body, `{"error":"too large to publish whole: a message of %d bytes`, &size); err != nil || size <= limit {
+			t.Fatalf("the refusal %s names %d bytes (%v), want more than the server's %d", refused.body, size, err, limit)
+		}
+		room -= size - limit
+		item.Payload = sizedPayload(room + 1)
+		publish(deps, item, "one byte more than the listener accepts", http.StatusRequestEntityTooLarge)
+		item.Payload = sizedPayload(room)
+	}
 	kept := publish(deps, item, "the full message for the silent holder", http.StatusAccepted)
 	raw = rawCopy(t, client, lane, kept.taken.EventID)
 	payloadOf(raw, item.Payload)
-	if size := storedBytes(raw.Header, raw.Data); size != limit {
+	if size := storedBytes(raw.Header, raw.Data); !keyed && size != limit {
 		t.Fatalf("the kept frame occupies %d bytes, want the server's %d-byte limit", size, limit)
 	}
-	if raw.Header.Get(bus.KeptKeyedHeader) != "" {
-		t.Fatalf("the kept frame carries its keyed mark, want the size-limited frame without it")
+	if marked := raw.Header.Get(bus.KeptKeyedHeader) != ""; marked != keyed {
+		t.Fatalf("the kept frame carries its keyed mark: %t, want it only where the listener left room for more", marked)
 	}
-	if got, want := raw.Header.Get(natsgo.MsgIdHdr), keptRoleMsgID(role, kept.taken.Envelope); got != want {
+	if got, want := raw.Header.Get(natsgo.MsgIdHdr), plantedID(t, client, keptRoleIdentity(role, kept.taken.Envelope).LogicalID()); got != want {
 		t.Fatalf("the kept frame has id %q, want the existing storage id %q", got, want)
 	}
 	subject := contracts.LegacyAgentSubject(sizedHolder)
@@ -912,7 +969,7 @@ func TestAKeptMessageAtTheSizeLimitIsNotLostWhenRetried(t *testing.T) {
 	awaitKeptHandoversIdle(t, deps.delivery, role)
 	client.Close()
 
-	cold := open(setupPublishTestClientOn(t, url))
+	cold := open(setupPublishTestClientOn(t, url, options...))
 	claimRoleFor(t, cold.harness.registry, cold.harness.sessions, sizedHolder, role, nil)
 	if err := drainKeptRole(testwait.Context(t), cold.cfg, role, time.Now); err != nil {
 		t.Fatalf("the cold listener's drain: %v", err)
@@ -925,7 +982,7 @@ func TestAKeptMessageAtTheSizeLimitIsNotLostWhenRetried(t *testing.T) {
 	}
 	cold.harness.client.Close()
 
-	restarted := open(setupPublishTestClientOn(t, url))
+	restarted := open(setupPublishTestClientOn(t, url, options...))
 	retried := publish(restarted.harness.publishDeps(t), item, "the same-holder retry after restart", http.StatusOK)
 	named := false
 	for _, held := range storedEnvelopes(t, restarted.harness.client, subject) {

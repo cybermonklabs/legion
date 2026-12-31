@@ -540,6 +540,10 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 		{name: "text from one ask into a callout nested in a list item", quote: "one? Lead. Ship", replaceWith: "x",
 			spec: ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n\n- Lead.\n\n  :::callout{#c2}\n  Ship it?\n  :::\n",
 			code: "INVALID_OP", reason: `field \"anchor\"`},
+		{name: "words with a picture between them", spec: "Intro.\n\nA blue ![x](https://example.com/a.png) sky.\n", quote: "blue  sky", replaceWith: "green",
+			code: "INVALID_OP", reason: `such as other words or a picture`},
+		{name: "words with a picture between them, deleted", spec: "Intro.\n\nA blue ![x](https://example.com/a.png) sky.\n", quote: "blue  sky", replaceWith: "",
+			code: "INVALID_OP", reason: `such as other words or a picture`},
 		{name: "a code block over a table cell's whole text", spec: "| head |\n| :--- |\n| a target c |\n", quote: "a target c",
 			replaceWith: "```\ncode\n```\n", code: "INVALID_OP", reason: `field \"replace_with\"`},
 	} {

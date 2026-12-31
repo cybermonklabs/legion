@@ -2,6 +2,7 @@ import { DEAD_LETTER_FORMS } from "../src/envoy-native-dead-letter";
 import {
   ENVOY_CAPABILITY_PATTERN,
   ENVOY_LEGACY_POSITION_TOKEN,
+  ENVOY_LISTED_TOPICS_MAX_BYTES,
   ENVOY_NATIVE_POSITION_KEY_TOKEN,
   ENVOY_POSITION_KEY_TAG,
   ENVOY_POSITION_OUTCOMES,
@@ -11,17 +12,12 @@ import {
   ENVOY_PRESENCE_LIMITS,
   ENVOY_PRESENCE_MISSING_INSTANCE,
   ENVOY_PRESENCE_PROTOCOL,
-  ENVOY_TRANSFER_ACTIVATED_MAX_BYTES,
-  ENVOY_TRANSFER_COMMITTED_MAX_BYTES,
   ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS,
-  ENVOY_TRANSFER_KEY_TAG,
-  ENVOY_TRANSFER_MAX_TOPICS,
-  ENVOY_TRANSFER_OPEN_MAX_BYTES,
-  ENVOY_TRANSFER_PROFILES,
-  ENVOY_TRANSFER_REASON_PREFIX,
-  ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
+  ENVOY_TRANSFER_MAX_BYTES,
+  ENVOY_TRANSFER_SIDES,
+  ENVOY_TRANSFER_START_SOURCES,
   ENVOY_TRANSFER_STATES,
-  ENVOY_TRANSFER_TOPIC_KEY_TOKEN,
+  ENVOY_TRANSFER_STEPS,
   ENVOY_TRANSFER_VERSION,
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
@@ -108,7 +104,7 @@ type DeadLetterSenderRouting struct {
 }
 
 // The protocol version a presence, a position and a role push carry, and the version a transfer
-// state carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
+// record carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
 // ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = ${ENVOY_PRESENCE_PROTOCOL}
@@ -143,35 +139,38 @@ type PositionOutcome string
 
 ${goWordList("Outcome", "positionOutcomes", "outcome", "ENVOY_POSITION_OUTCOMES", ENVOY_POSITION_OUTCOMES, "PositionOutcome")}
 
-// TransferState is the state of a session's transfer key. Generated from ENVOY_TRANSFER_STATES.
+// TransferState is the state of a session's transfer record. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string
 
 ${goWordList("Transfer", "transferStates", "state", "ENVOY_TRANSFER_STATES", ENVOY_TRANSFER_STATES, "TransferState")}
 
-// TransferReasonPrefix opens the reason of the Cipher transition a move appends, before the
-// transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
-const TransferReasonPrefix = ${JSON.stringify(ENVOY_TRANSFER_REASON_PREFIX)}
+// Side is the path that a session receives on: the listener's consumer, or the native mailbox.
+// Generated from ENVOY_TRANSFER_SIDES.
+type Side string
 
-// The name of a transfer's target profile. Generated from ENVOY_TRANSFER_PROFILES.
-${goWordList("TransferProfile", "transferProfiles", "profile name", "ENVOY_TRANSFER_PROFILES", ENVOY_TRANSFER_PROFILES)}
+${goWordList("Side", "sides", "side", "ENVOY_TRANSFER_SIDES", ENVOY_TRANSFER_SIDES, "Side")}
 
-// FloorUnknownReason is why a committed transfer's start is the source stream's retained start
-// rather than the legacy consumer's acknowledgement floor. Generated from
-// ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, whose comment says what each word names.
+// TransferStep is what an open transfer works at. Generated from ENVOY_TRANSFER_STEPS.
+type TransferStep string
+
+${goWordList("TransferStep", "transferSteps", "step", "ENVOY_TRANSFER_STEPS", ENVOY_TRANSFER_STEPS, "TransferStep")}
+
+// StartSource is where a start place was read: the server's consumer, the end of the log since
+// nothing waited, the listener's note of the deleted consumer, or nowhere, so that the place is the
+// number before the first message that the log still keeps. Generated from
+// ENVOY_TRANSFER_START_SOURCES.
+type StartSource string
+
+${goWordList("StartSource", "startSources", "source", "ENVOY_TRANSFER_START_SOURCES", ENVOY_TRANSFER_START_SOURCES, "StartSource")}
+
+// FloorUnknownReason is why no read gives the legacy consumer's acknowledgement floor, so that a
+// start place comes from StartSourceNone. Generated from ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.
 type FloorUnknownReason string
 
 ${goWordList("FloorUnknown", "floorUnknownReasons", "reason", "ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, "FloorUnknownReason")}
 
-// TransferTopicKeyToken opens a transfer's topic key, t.<tkey>.<topic>, whose tkey is a digest of
-// domain tag TransferKeyTag. Generated from ENVOY_TRANSFER_TOPIC_KEY_TOKEN and
-// ENVOY_TRANSFER_KEY_TAG.
-const (
-	TransferTopicKeyToken = ${JSON.stringify(ENVOY_TRANSFER_TOPIC_KEY_TOKEN)}
-	TransferKeyTag = ${JSON.stringify(ENVOY_TRANSFER_KEY_TAG)}
-)
-
-// capabilityPattern is one capability word a session advertises, and visibleASCII a role-side
-// cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
+// capabilityPattern is one capability word a session advertises, and visibleASCII an
+// identity without blanks. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = ${goRegexp(ENVOY_CAPABILITY_PATTERN)}
 	visibleASCII = ${goRegexp(ENVOY_VISIBLE_ASCII_PATTERN)}
@@ -182,17 +181,11 @@ const (
 ${limits(PRESENCE_LIMIT_NAMES, ENVOY_PRESENCE_LIMITS)}
 )
 
-// The bounds of a transfer: the most followed subjects a committed state names, the longest
-// role-side cut, and the encoded maximum of a committed, an open and an activated state.
-// Generated from ENVOY_TRANSFER_MAX_TOPICS, ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
-// ENVOY_TRANSFER_COMMITTED_MAX_BYTES, ENVOY_TRANSFER_OPEN_MAX_BYTES and
-// ENVOY_TRANSFER_ACTIVATED_MAX_BYTES, whose comment gives the derivation.
+// The encoded maximum of a transfer record, and the most bytes of the topics it lists, which
+// ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.
 const (
-	TransferMaxTopics = ${ENVOY_TRANSFER_MAX_TOPICS}
-	TransferRoleCutMaxBytes = ${ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES}
-	TransferCommittedMaxBytes = ${ENVOY_TRANSFER_COMMITTED_MAX_BYTES}
-	TransferOpenMaxBytes = ${ENVOY_TRANSFER_OPEN_MAX_BYTES}
-	TransferActivatedMaxBytes = ${ENVOY_TRANSFER_ACTIVATED_MAX_BYTES}
+	TransferMaxBytes = ${ENVOY_TRANSFER_MAX_BYTES}
+	ListedTopicsMaxBytes = ${ENVOY_LISTED_TOPICS_MAX_BYTES}
 )
 `;
 }

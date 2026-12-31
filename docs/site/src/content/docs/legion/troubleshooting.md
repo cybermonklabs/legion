@@ -1363,8 +1363,9 @@ worth and what it has left is `.claimsToRefresh` of the same body.
 legion state --config legion.yaml --json | jq '.claimsToRefresh'
 ```
 
-That is how many sessions are still on an earlier plugin and waiting for the lane to relaunch
-them, one paced wake each.
+That is how many sessions are still on an earlier plugin and owe a task their process has not
+taken, each waiting for the lane to relaunch it, one paced wake each. A session on an earlier
+plugin that owes no task is not in the count: a new release alone restarts no agent.
 It falls to 0 as the wave drains.
 A number that stands still over several minutes while no `plugin-refresh` wake waits is most often
 a stale claim whose relaunch waits for a turn to end: the lane cuts no turn, so such a claim keeps
@@ -3011,8 +3012,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
-  with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
-  consumers was gone when the daemon opened it, for example after the stream was recreated,
+  with `consumer` and `start`).
+  One of the daemon's durable consumers was gone when the daemon opened it, for example after the stream was recreated,
   and the daemon created it again starting at the
   stream time of the last message it applied, so the messages published while it was missing are
   delivered; the one at `start`, applied already, is dropped as a duplicate. The stream keeps 72
@@ -3024,69 +3025,6 @@ A person can end the repeated line with an edit or move that writes the issue's 
   no line. The two readers of the project's own wakes, `legion-go-<project>-wake-project` and
   `-private-wake`, start at the beginning of their subject instead, with no line: the daemon
   acknowledges the wakes it applied and those somebody discarded, and applies none of them again.
-  On fresh names (`consumer_names: fresh`) every other missing consumer is made again under a
-  new name at the start its `intake_consumers` row proves, never by time, with no line.
-- **`intake: a durable consumer's physical name could not be settled`** (an error line with
-  `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers but the two readers of the project's own wakes, that is
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
-  four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and
-  `-private-project`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
-  `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
-  daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
-  refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
-  create another boot left open or a convert's replace of the fixed name, `update` is the boot's
-  update of the selected consumer,
-  `connect` and `info` are the dial of one name's own connection and a read on it, and
-  `last_floor` records its floor. At the boot every step but `last_floor`, whose record only
-  narrows a later restart, stops the boot. The same line from a later step does not stop the
-  daemon: a repositories change is tried again, the state route's lag says the consumer is
-  unavailable, and the poll of a held release reads again. The `error` says why:
-  - `consumer names: the cutover has not run`: the project's sentinel row
-    (`envoy.sentinel/daemon/<project>`) does not say `done`, or says `rolled_back`. Each project's
-    daemon reads only its own sentinel, so another project's cutover changes nothing here. The
-    operator's `envoy-infra consumer-names convert` writes it in the maintenance window; until
-    then run the daemon with the fixed names (`consumer_names: fixed`, the default).
-  - `the selection store is missing` or `the selection store's sentinel is missing`: the table or
-    its sentinel row is gone. The daemon never falls back to the fixed names; the operator restores
-    the row.
-  - `intake_consumers' sentinel records no stream identity (stream_id)`: the cutover is marked done
-    but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
-    the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
-    identity, and stops at its boot until it is written.
-  - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
-    position for the logical name and `intake_consumers` no row, so the record was lost; a new
-    consumer at the next message would skip what the daemon had not applied. The operator gives it
-    a start with `envoy-infra consumer-names replay`.
-  - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
-    start for one made again (no saved start, no floor read from that consumer on this stream).
-    The daemon never creates it by time or at the next message; the operator's `replay` gives it
-    a start.
-  - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
-    a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
-    and that connection was not admitted. The connection presents the daemon's own credential and
-    takes the daemon's whole grant, as the daemon's own connection does, which reaches every
-    consumer of `ENVOY_NOTIFICATIONS` except the protected consumers that a daemon does not own.
-    Nothing was deleted, and the next boot settles the step it left.
-  - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
-    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
-    fixed name did not land, so the replace is still open and the stream still holds the fixed
-    consumer. The daemon reads the fixed name on its own connection and closes the replace once the
-    stream no longer holds it, but its grant has no consumer delete. The operator's credential is
-    denied the fixed name's delete too. No grant authorizes deleting a daemon's fixed name, so
-    fixed-name recovery cannot close this replace until an authorized recovery grant is available.
-
-  A name the daemon retired after a create nobody answered stays on the server, since the daemon's
-  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
-  it.
-- **`intake_consumers says this database's durable consumers were converted to fresh names (cutover
-  done), and legion.yaml's consumer_names is fixed: …`** (the daemon stopped). The operator's
-  consumer-names cutover converted the daemon's durable consumers to fresh names, and the daemon
-  runs with `consumer_names: fixed`, or with no `consumer_names`: creating the fixed names again
-  would run the race the cutover removed. The daemon reads the marker at its start and again after
-  each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
-  that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
-  cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
 
 - **`agent-secrets: the token login failed; retrying`** (an error line with the `service` the login
   asked for, the cause, the class it was sorted into and the retry schedule that class takes).

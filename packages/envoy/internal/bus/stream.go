@@ -118,6 +118,8 @@ const (
 	// Dispatch's database, which only Dispatch reads: a listener reads the keys alone, to hold each
 	// session to the projects its token names. A key leaves only when a person makes its project
 	// public or cancels its switch, never because the database does not call the project private.
+	// An entry that Dispatch did not write (ForeignEntry) counts as private at a listener until
+	// Dispatch's next pass, which puts what the database says in its place.
 	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
 	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
 	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
@@ -408,14 +410,12 @@ func IsLegionReportSubject(topic string) bool {
 }
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
-// every GitHub notification (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
+// every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
 // DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
 // deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
-// no process holds it. It is the family table's (consumernames.DispatchJobDurable), the other key
-// of Dispatch's selection store.
+// no process holds it.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
@@ -423,7 +423,8 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
-// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+// DispatchMergeBotRunnerDurable is the stream's durable consumer of a merge bot runner's run events.
+// This build binds it nowhere; Dispatch's grant and its reserved durables name it (package natsgrant).
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
@@ -639,7 +640,7 @@ const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 // The role name is written into the segment as contracts.RoleTopicPrefix writes it,
 // unsanitized, so a role's kept subject follows from its role topic.
 func KeptRoleSubject(role string) string {
-	return KeptRoleSubjectPrefix + role
+	return contracts.KeptRoleSubject(role)
 }
 
 // KeptCursorPrefix begins every default kept lane's drain cursor (KeptRoleCursorSubject).
@@ -761,32 +762,22 @@ const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
 // (`notifications.envoy.kept.`) rather than the `>` pattern the stream carries it as. That is the
-// shape a caller names a lane in and builds a topic of one with: the publish route's refusal
-// names the lane it refused, and the row that tests that refusal is the lanes themselves
-// (cmd/listener), so a lane the stream gains is named and covered with nothing written out a
-// second time. A caller judging one topic asks ListenerOwnLaneOf instead, which reads the same
-// list.
+// shape a caller builds a topic of one with. A caller judging one topic asks ListenerOwnLaneOf
+// instead, which reads the same list.
 func ListenerOwnLanes() []string {
 	return lanePrefixes(listenerOwnStreamLanes)
 }
 
 // ListenerOwnLaneOf is the lane of the listener's own that topic lies under, spelled as
 // ListenerOwnLanes spells it, and "" for a topic under none. It is the one test a caller makes
-// of such a topic, and the name it puts in a refusal: the publish route refuses one, since a
-// session writing a drain cursor or a resume floor would take over a role's lane or move
-// another session's delivery (cmd/listener/api.go). So a lane added to listenerOwnStreamLanes
-// is covered wherever the question is asked, and no caller lists a lane of its own.
+// of such a topic, so a lane added to listenerOwnStreamLanes is covered wherever the question is
+// asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
 	return laneOf(listenerOwnStreamLanes, topic)
 }
 
-// StreamFilterLanes reports streamFilterLanes, each spelled as ListenerOwnLanes spells a lane.
-func StreamFilterLanes() []string {
-	return lanePrefixes(streamFilterLanes)
-}
-
-// StreamFilterLaneOf is the envoy lane topic lies under, spelled as StreamFilterLanes spells it,
-// and "" for a topic under neither.
+// StreamFilterLaneOf is the lane of streamFilterLanes that topic lies under, spelled as
+// ListenerOwnLanes spells a lane, and "" for a topic under neither.
 func StreamFilterLaneOf(topic string) string {
 	return laneOf(streamFilterLanes, topic)
 }

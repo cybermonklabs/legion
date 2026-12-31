@@ -21,6 +21,7 @@ var (
 	ErrTaskExecutionConflict  = errors.New("the launch already holds a different execution observation")
 	ErrTaskScopeInput         = errors.New("scope evidence requires a stopped generation or a launch that never started")
 	ErrTaskScopeConflict      = errors.New("the launch already holds different scope evidence")
+	ErrTaskIssueClosed        = errors.New("the issue is closed, so its closed task stays closed")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
@@ -572,6 +573,10 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	if slot.Cancelled || slot.ReleaseID != releaseID {
 		return result, false, ErrTaskStale
 	}
+	if slot.ClosedAt != nil && !w.Open {
+		// The issue closed after the caller read it: closed work needs no open task.
+		return result, false, ErrTaskIssueClosed
+	}
 	if slot.ClosedAt == nil {
 		return result, false, nil
 	}
@@ -620,8 +625,10 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		return result, false, err
 	}
 	kept := w.byTaskKey[slot.Key].resultAttempt
-	// The releasing team's view of dependencies cannot erase an accepted result.
-	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered) {
+	// The releasing team's view of dependencies cannot erase an accepted result, nor a passing review
+	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
+	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil &&
+		(w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered || w.reviewAwaitsChecks(a)) {
 		kept = a.ID
 	}
 	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid

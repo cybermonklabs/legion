@@ -330,7 +330,7 @@ func TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts(
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held(), Clock: clocktest.Held()}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 	other := testserver.CreatePlainIssue(t, rig.Handler, "OTHER")
-	if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+other+"/messages", map[string]any{
+	if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+other+"/messages", map[string]any{
 		"body": "See dispatch://" + issue, "actor": apitest.SessionActor(),
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("create the mentioning message: status=%d body=%s", response.Code, response.Body.String())

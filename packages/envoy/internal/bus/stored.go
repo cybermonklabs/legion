@@ -987,18 +987,14 @@ func (message *storedAnswer) stored() StoredMessage {
 		Data:        message.Data,
 		HeaderBlock: message.Header,
 	}
-	var header nats.Header
-	if len(message.Header) > 0 {
-		if decoded, err := nats.DecodeHeadersMsg(message.Header); err == nil {
-			header = decoded
-			stored.MsgID = header.Get(nats.MsgIdHdr)
-			stored.TTL = header.Get(nats.MsgTTLHdr)
-			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
-				stored.serverWritten = serverWroteHeaders(header)
-			}
-		}
+	header, servers := readStoredHeaders(message.Header)
+	stored.MsgID = header.Get(nats.MsgIdHdr)
+	stored.TTL = header.Get(nats.MsgTTLHdr)
+	if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
+		stored.serverWritten = servers
 	}
 	stored.Keep = KeepOf(message.Subject, header)
+	recoverOmittedKeepKey(&stored, header)
 	return stored
 }
 

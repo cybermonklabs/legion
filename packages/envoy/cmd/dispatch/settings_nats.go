@@ -32,7 +32,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
 				fmt.Sprintf("The hub ends each NATS login at most %g minutes after it began, and no later than the token's expiry; a hub that draws the length of each login can end one as soon as %g minutes after it began, or sooner on a token with less than %g minutes left. ",
 					natscred.LoginLife.Minutes(), natscred.ShortestCalloutLife(natscred.LoginLife).Minutes(), natscred.LoginLife.Minutes()) +
-				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest. From then it rereads the file until the file holds a token that the hub admits and that expires no sooner than the token it logged in with; a read that begins %g minutes or less before that token expires takes only a later token. Dispatch then reconnects, and the reconnect reads the file again. ",
+				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest, and an attempt that begins in the last %g minutes of the token it presented probes only a later token. Dispatch reconnects once the hub admits the probe, and the reconnect reads the file again. ",
 					natscred.ServiceLoginRenewBefore.Minutes(), natscred.ServiceRenewBefore.Minutes()) +
 				"Dispatch refuses any other NATS credential variable set with this file and names both variables; this variable or a seed variable set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
@@ -41,6 +41,10 @@ var natsSettings = declareSettingGroup(settingGroup{
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it." +
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
+		{Name: "ENVOY_MESSAGE_ID_KEY_FILE", Required: "no",
+			Description: "Path to the optional shared message ID key file. It must contain exactly 64 lowercase ASCII hexadecimal bytes, representing 32 random bytes, with no whitespace or newline. An empty path, unreadable file or malformed key refuses startup even without a NATS credential or with DISPATCH_NATS_DISABLED=1." +
+				" Each NATS client reads the key once and retains it across retries and reconnects. Its startup INFO line reports availability and, when present, the first 12 lowercase hexadecimal digits of SHA-256 over the file's raw bytes, never the key or path." +
+				" Unset, Dispatch keeps the existing storage ID form. Mount the key only after every reader supports keyed storage IDs; removing it still requires reader-compatible releases."},
 		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
 			Integer:     natsReplicasRule,
 			Description: "The replica count of the webhook redelivery bucket, a whole number from 1 to 5. Unless `ENVOY_STREAMS_OPERATOR_MADE=1`, a redelivery sweep creates its bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},

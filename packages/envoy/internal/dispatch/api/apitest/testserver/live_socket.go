@@ -295,12 +295,6 @@ func (c *SocketClient) Event(t *testing.T, sub string) core.LiveEventFrame {
 	return event
 }
 
-func (c *SocketClient) Quiet(t *testing.T, within time.Duration, why, what string) {
-	t.Helper()
-	testwait.Span(t, within, why)
-	c.SentNothingUnread(t, what)
-}
-
 func (c *SocketClient) SentNothingUnread(t *testing.T, what string) {
 	t.Helper()
 	for {

@@ -3158,7 +3158,7 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 // the relay and the socket withholds it.
 func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	t.Parallel()
-	binary := heldRequestWaitListenerBinary(t)
+	binary := relayFixtureListenerBinary(t)
 	uri := testnats.URL(t)
 	shared := startListenerProcess(t, binary, uri, "outcome-socket-shared")
 	shared.waitHealthy(t)
@@ -3185,8 +3185,8 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
 	signed := caller.Signed(t, http.MethodGet, origin+relaySocketPath(sessionID), socketToken)
 	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second}
-	conn, response, err := dialer.Dial("ws://127.0.0.1:"+strconv.Itoa(edge.port)+relaySocketPath(sessionID), header)
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
+	conn, response, err := dialer.DialContext(testwait.Context(t), "ws://127.0.0.1:"+strconv.Itoa(edge.port)+relaySocketPath(sessionID), header)
 	if err != nil {
 		t.Fatalf("open the relay socket of %s: %v (%s)", sessionID, err, describeUpgrade(response))
 	}

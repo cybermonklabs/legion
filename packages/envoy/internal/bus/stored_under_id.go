@@ -12,9 +12,9 @@ const storedUnderIDRollup = "envoy-lookup"
 
 const jsErrCodeStreamRollupFailed nats.ErrorCode = 10111
 
-// StoredUnderID asks the stream whether it stored a message under msgID, its Nats-Msg-Id, and
+// StoredUnderID asks the stream whether it stored a message under msgID, its logical id, and
 // answers that message's stream sequence. It asks with a publish on subject, which the stream
-// captures: msgID, no body, and a Nats-Rollup value no server takes (storedUnderIDRollup). The
+// captures: msgID's storage id, no body, and a Nats-Rollup value no server takes (storedUnderIDRollup). The
 // server answers a held id as a duplicate naming the sequence of the message stored under it
 // (found), and refuses the rollup otherwise, storing nothing and recording no id, so a later
 // publish under msgID is stored. Only that refusal answers not found; every other answer is the
@@ -34,7 +34,7 @@ const jsErrCodeStreamRollupFailed nats.ErrorCode = 10111
 // of ids.
 func (c *Client) StoredUnderID(ctx context.Context, subject, msgID string) (seq uint64, found bool, err error) {
 	ack, err := c.publishStoredRaw(ctx, subject, nil, nats.Header{
-		nats.MsgIdHdr:  []string{msgID},
+		nats.MsgIdHdr:  []string{string(c.storageID(messageStorageKind, msgID))},
 		nats.MsgRollup: []string{storedUnderIDRollup},
 	})
 	var refused *nats.APIError

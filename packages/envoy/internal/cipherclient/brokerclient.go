@@ -959,6 +959,8 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
 }
 
+func isPathPlace(place *int64) bool { return place == nil || *place >= 0 }
+
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
 	switch {
@@ -968,6 +970,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		return nil, fmt.Errorf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType))
 	case answer.RefreshToken != "":
 		return nil, fmt.Errorf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
+	case !isPathPlace(answer.PathPlace):
+		return nil, fmt.Errorf("the broker at %s answered an %s that is no count (%d)", shown, oauthwire.ExtraPathPlace, *answer.PathPlace)
 	}
 	seconds, err := answer.ExpiresIn.Int64()
 	if err != nil || seconds <= 0 {

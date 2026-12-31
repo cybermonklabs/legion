@@ -93,6 +93,7 @@ go_test(
         "workflow_historical_defect_boundary_test.go",
         "workflow_joined_input_ancestry_test.go",
         "workflow_joined_merger_test.go",
+        "workflow_merge_task_dependents_test.go",
         "workflow_merged_through_default_branch_test.go",
         "workflow_merger_return_test.go",
         "workflow_open_round_regression_test.go",
@@ -109,6 +110,7 @@ go_test(
         "workflow_standing_release_test.go",
         "workflow_task_acceptance_return_test.go",
         "workflow_task_approval_commit_test.go",
+        "workflow_task_checker_ci_test.go",
         "workflow_task_ci_test.go",
         "workflow_task_closed_round_test.go",
         "workflow_task_confirmation_v34_test.go",
@@ -127,8 +129,10 @@ go_test(
         "workflow_task_spec_launch_approval_test.go",
         "workflow_task_stop_after_binding_test.go",
         "workflow_task_tester_report_test.go",
+        "workflow_task_tester_wait_notice_test.go",
         "workflow_task_text_test.go",
         "workflow_tasks_test.go",
+        "workflow_tested_delivery_production_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv",  # keep

@@ -23,7 +23,11 @@ ci_bazel_prepare() {
   unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE BUILD_SERVICE_TAILNET
   ((status == 0)) || return "$status"
   ci_bazel_remote=()
-  if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
+  if [[ -n $remote ]]; then
+    mapfile -t ci_bazel_remote <<< "$remote"
+    printf '%s\n' 'startup --host_jvm_args=-Xmx6g' >> "$HOME/.bazelrc" ||
+      echo '::warning::Bazel keeps its heap: the home rc could not take the build service heap.' >&2
+  fi
 }
 
 ci_bazel_said() {

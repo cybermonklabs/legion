@@ -375,7 +375,7 @@ func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
 	if n := apitest.CountRows(t, f.Database, `select count(*) from ask_followers where ask_id = $1 and session_id = 'TT.victim'`, ask); n != 0 {
 		t.Errorf("DELETE left %d invalid followers, want none", n)
 	}
-	f.Answer(t, ask, nil, "PostgreSQL.", nil)
+	apitest.AnswerAskV2(t, f.Handler, ask, "alice", map[string]any{"text": "PostgreSQL."})
 	f.PublishOutbox(t)
 	if got := f.Destinations(t, "ask.answered", ask); !slices.Contains(got, "notifications.agent.run-holds/example") {
 		t.Errorf("answer destinations %v lack the slash-ID follower's subject", got)

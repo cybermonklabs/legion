@@ -20,10 +20,6 @@ var (
 
 func (r Route) String() string { return r.path }
 
-func Sources() []string {
-	return []string{V1Search.String(), V1SearchResults.String(), V2SearchResults.String(), AnswererSource}
-}
-
 type Origin struct {
 	source        string
 	callerKind    string

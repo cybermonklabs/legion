@@ -194,11 +194,10 @@ func TestAnIssueLinkCommitsWhileAHeadWriteHoldsThePullRequestsRow(t *testing.T) 
 		x.handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	committed := func() bool { return linkedFrom(t, x.h, linkURL(401)) == x.low && windowLinkReadOwed(t, x.h, 401) }
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, committed) {
-		t.Fatalf("while a head write holds #401's row: the link is from %q (want %s) and the window owes a read of #401: %t (want true)",
-			linkedFrom(t, x.h, linkURL(401)), x.low, windowLinkReadOwed(t, x.h, 401))
-	}
+	testwait.Until(t, fmt.Sprintf("the link of #401 to be from %s and the window to owe a read of #401 while a head write holds its row", x.low), func() (string, bool) {
+		from, owed := linkedFrom(t, x.h, linkURL(401)), windowLinkReadOwed(t, x.h, 401)
+		return fmt.Sprintf("the link is from %q, a read owed: %t", from, owed), from == x.low && owed
+	})
 	release()
 	if response := testwait.Receive(t, "the PATCH once the head write let the row go", answered); response.Code != http.StatusOK {
 		t.Fatalf("link #401 from %s: status=%d body=%s", x.low, response.Code, response.Body.String())

@@ -298,7 +298,7 @@ func (c *Branches) branchOf(
 			answer, read = named, RepositoryReadable
 			if carry == nil && write != nil && write.Pool != nil && write.Broker != nil {
 				if err := recordRepositoryBranch(ctx, write.Pool, write.Broker, repoFull, answer.DefaultBranch, readAt); err != nil {
-					slog.Warn("dispatch: save repository default branch", "error", err)
+					slog.Warn("dispatch: save repository default branch", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 			}

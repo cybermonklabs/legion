@@ -35,7 +35,5 @@ func (r Route) HandlerKey() HandlerKey { return r.Route.HandlerKey }
 func (route ApiRoute) Policy() Policy {
 	policy := route.RouteRow.policy()
 	policy.ResultsScope = route.ResultsScope
-	policy.ApproveOnly, policy.ApproveApprovalAsks = route.ApproveOnly, route.ApproveApprovalAsks
-	policy.Delegation, policy.DelegationState = route.Delegation, route.DelegationState
 	return policy
 }

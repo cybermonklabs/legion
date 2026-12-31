@@ -71,6 +71,7 @@ type tasksRig struct {
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
 	done            bool
+	tune            func(*overrides)
 }
 
 type toldCopy struct {
@@ -131,6 +132,9 @@ func (r *tasksRig) boot() {
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -203,6 +207,7 @@ type tasksPod struct {
 	copies         map[string]podCopy
 	runs           []string
 	refusedResumes []string
+	hold           func(ctx context.Context, method string, token claim.Token) error
 }
 
 type tasksPodLaunch struct {
@@ -216,13 +221,44 @@ type podCopy struct {
 }
 
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.held(ctx, "Spawn", spec.Claim); err != nil {
+		return runtime.Locator{}, err
+	}
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
 	return p.launch("Spawn", spec)
 }
 
+func (p *tasksPod) Stop(ctx context.Context, loc runtime.Locator) error {
+	if err := p.held(ctx, "Stop", loc.Claim); err != nil {
+		return err
+	}
+	return p.Runtime.Stop(ctx, loc)
+}
+
+// holdEffects runs hold before a process start or stop reaches the runtime. An error from hold is
+// the runtime's answer, so that effect does not happen.
+func (p *tasksPod) holdEffects(hold func(ctx context.Context, method string, token claim.Token) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hold = hold
+}
+
+func (p *tasksPod) held(ctx context.Context, method string, token claim.Token) error {
+	p.mu.Lock()
+	hold := p.hold
+	p.mu.Unlock()
+	if hold == nil {
+		return nil
+	}
+	return hold(ctx, method, token)
+}
+
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.held(ctx, "Resume", spec.Claim); err != nil {
+		return runtime.Locator{}, err
+	}
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
 			p.mu.Lock()

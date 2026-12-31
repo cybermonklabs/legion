@@ -104,3 +104,65 @@ func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testin
 		})
 	}
 }
+
+func TestTheWaitingLineShowsOnlyCurrentNativeTaskReadiness(t *testing.T) {
+	t.Parallel()
+	const current, stale, stopped = "LEGION-10", "LEGION-11", "LEGION-12"
+	ready := treeRoot(current, "in_progress", phase.Testing)
+	updated := treeRoot(stale, "in_progress", phase.Testing)
+	stoppedRoot := treeRoot(stopped, "in_progress", phase.Testing)
+	ready.LastDispatchSeq, updated.LastDispatchSeq, stoppedRoot.LastDispatchSeq = 4, 5, 4
+	stoppedRoot.StoppedBy = "LEGION-20"
+	observed := record.VisibleBlockers{Revision: 4, ReadyTaskWork: true}
+	store := projectionStore{
+		issues:     []record.Issue{ready, updated, stoppedRoot},
+		lifecycles: []string{current, stale, stopped},
+		visible:    map[string]record.VisibleBlockers{current: observed, stale: observed, stopped: observed},
+	}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("project the native returning line: %v", err)
+	}
+	if !reflect.DeepEqual(state.Admission.Waiting, []string{current}) {
+		t.Fatalf("waiting line = %v, want only %s", state.Admission.Waiting, current)
+	}
+	if line := state.Issues[current].WaitingLine; line == nil || line.Kind != "returning" {
+		t.Fatalf("waiting line of %s = %+v, want a returning place", current, line)
+	}
+}
+
+func TestTheWaitingLineExplainsReadyTasksInDispatchRank(t *testing.T) {
+	t.Parallel()
+	const task, fresh = "LEGION-10", "LEGION-20"
+	ready := treeRoot(task, "in_progress", phase.Testing)
+	ready.LastDispatchSeq = 4
+	store := projectionStore{
+		issues:     []record.Issue{ready, treeRoot(fresh, "todo", phase.Admitted)},
+		lifecycles: []string{task},
+		visible:    map[string]record.VisibleBlockers{task: {Revision: 4, ReadyTaskWork: true}},
+		rank: record.RankState{Decision: &record.RankDecision{
+			Project: "LEGION", Setting: record.BoardRankAlone, ReadAt: projectedAt,
+			Committed: &record.CommittedOrder{Revision: 1, Keys: []string{fresh, task}},
+		}},
+	}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("project the ranked line: %v", err)
+	}
+	for _, want := range []struct {
+		key    string
+		place  int
+		reason string
+	}{
+		{fresh, 1, "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank."},
+		{task, 2, "Its task is ready. It is 2nd of 2 issues on the waiting line from Dispatch's delivery rank."},
+	} {
+		line := state.Issues[want.key].WaitingLine
+		if line == nil || line.Place != want.place || line.Length != 2 {
+			t.Fatalf("%s waiting line = %+v, want place %d of 2", want.key, line, want.place)
+		}
+		if line.Reason != want.reason {
+			t.Errorf("%s waiting line explains %q, want %q", want.key, line.Reason, want.reason)
+		}
+	}
+}

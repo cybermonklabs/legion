@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -219,6 +220,62 @@ func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	}
 }
 
+// TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection holds Dispatch's
+// half of the stale write: an earlier version answers the newer empty selection unchanged, and the
+// daemon refuses that mismatch with 409 (TestRegisterPlanNamesTheTasksItsVersionAdds).
+func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySelection(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n", "No task is left.\n")
+	testserver.ActivateTaskTeam(t, rig)
+	read := func(label string) core.IssueWorkflowSnapshotForTest {
+		t.Helper()
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, label,
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	custody := read("read the holder's plan attempt").PlanCustody
+	if custody == nil || custody.Attempt == "" {
+		t.Fatalf("fixture must hold a plan attempt: %+v", custody)
+	}
+	const holder, reason = "session-architect", "The guard is no longer needed."
+	plan := uuid.NewString()
+	work := map[string]any{"id": "work", "role": "implementer"}
+	relay := func(session string, version int, tasks []any, cancellations any) map[string]any {
+		body := map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": version,
+			"plan_attempt": custody.Attempt, "architect_session": session, "tasks": tasks}
+		if cancellations != nil {
+			body["cancellations"] = cancellations
+		}
+		return body
+	}
+	apitest.WantStatus(t, "the holder selects the one authored task", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
+		relay(holder, 1, []any{work}, nil)), http.StatusOK)
+	selected := read("read the selected task")
+	cancellation := []map[string]string{{"task": "work", "reason": reason}}
+	refused := rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, relay("session-implementer", 2, []any{}, cancellation))
+	apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+	if after := read("read after the nonholder's cancellation"); after.Plan == nil || after.Plan.ID != plan || len(after.Plan.Tasks) != 1 ||
+		apitest.TaskSlotIn(t, *after.TaskWorkflow, "work").Cancelled || after.Plan.Generation != selected.Plan.Generation {
+		t.Fatalf("the nonholder's cancellation changed the selection: %+v", after.Plan)
+	}
+	apitest.WantStatus(t, "the holder cancels the last task", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon,
+		relay(holder, 2, []any{}, cancellation)), http.StatusOK)
+	cancelled := read("read the empty selection")
+	if cancelled.Plan == nil || len(cancelled.Plan.Tasks) != 0 || !apitest.TaskSlotIn(t, *cancelled.TaskWorkflow, "work").Cancelled {
+		t.Fatalf("the holder's cancellation did not select the empty version: %+v", cancelled.Plan)
+	}
+	stale := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "relay the earlier version",
+		rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, relay(holder, 1, []any{work}, nil)), http.StatusOK))
+	if stale.Version == nil || *stale.Version != 2 || len(stale.Tasks) != 0 {
+		t.Fatalf("the earlier version answered %+v, want the selected version 2 with no tasks", stale)
+	}
+	if after := read("read after the earlier version"); after.Plan == nil || len(after.Plan.Tasks) != 0 ||
+		!apitest.TaskSlotIn(t, *after.TaskWorkflow, "work").Cancelled || after.Plan.Version == nil || *after.Plan.Version != 2 {
+		t.Fatalf("the earlier version replaced the empty selection: %+v", after.Plan)
+	}
+}
+
 func TestCancelAllTaskPlanAllowsVerifiedCloseWithAnAgreedPass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLCAP")
@@ -306,5 +363,54 @@ func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
 	if len(snapshot.Attempts) != 1 || snapshot.Attempts[0].Task != "delivered" || len(snapshot.PullRequests) != 1 ||
 		snapshot.PullRequests[0].Number != 70 || !snapshot.PullRequests[0].Protected {
 		t.Fatalf("cancel-all changed prior delivery or added work: attempts %+v, pull requests %+v", snapshot.Attempts, snapshot.PullRequests)
+	}
+}
+
+func TestAPlanVersionStartsItsAddedAndChangedTasksAndLeavesRunningAttemptsAlone(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	task := func(id, model string) map[string]any {
+		return map[string]any{"id": id, "role": "implementer", "model": model}
+	}
+	rig.SetPlan(t, task("a", "model-one"), task("unrelated", "model-one"), task("g", "model-one"), task("k", "model-one"))
+	team := uuid.NewString()
+	running := map[string]testserver.TourCaller{}
+	attempts := map[string]string{}
+	for _, id := range []string{"a", "unrelated"} {
+		attempts[id] = rig.Take(t, id, team)
+		running[id] = rig.Worker(t, "session-running-"+id)
+		rig.Confirm(t, attempts[id], team, running[id])
+	}
+	before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the first version",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	apitest.WantStatus(t, "select the version that adds f, changes g and removes k", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
+		map[string]any{"source": "default", "generation": 2, "tasks": []any{
+			task("a", "model-one"), task("unrelated", "model-one"), task("g", "model-two"), task("f", "model-one"),
+		}}), http.StatusOK)
+	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the second version",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	for _, id := range []string{"a", "unrelated"} {
+		was, is := apitest.TaskAttemptIn(t, *before.TaskWorkflow, attempts[id]), apitest.TaskAttemptIn(t, *after.TaskWorkflow, attempts[id])
+		if !is.Current || !reflect.DeepEqual(is.Launches, was.Launches) || !reflect.DeepEqual(is.Definition, was.Definition) {
+			t.Fatalf("running %s = %+v, want its attempt as before %+v", id, is, was)
+		}
+	}
+	if slices.ContainsFunc(after.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.ID == "k" && !slot.Cancelled }) {
+		t.Fatal("the removed unstarted task k is still selected")
+	}
+	apitest.WantStatus(t, "take the removed task k", rig.Call(t, http.MethodPost, "/tasks/k/take", rig.Daemon,
+		apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, "f"))), http.StatusNotFound)
+	for _, id := range []string{"f", "g"} {
+		attempt := rig.Take(t, id, team)
+		granted := apitest.TaskAttemptIn(t, apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the started "+id,
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)), attempt)
+		if want := map[string]string{"f": "model-one", "g": "model-two"}[id]; granted.Definition.Model != want {
+			t.Fatalf("task %s started with %+v, want model %s", id, granted.Definition, want)
+		}
+	}
+	var notices int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where target = any($1)`,
+		[]string{"session:" + running["a"].Token, "session:" + running["unrelated"].Token}).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("the running workers received %d messages (%v), want none", notices, err)
 	}
 }

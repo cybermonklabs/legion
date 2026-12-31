@@ -48,7 +48,7 @@ func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
 }
 
-func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no stored publish (to %q)", subject))
 }
 
@@ -92,11 +92,11 @@ func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts en
 	return w.Sender.Request(subject, item, opts)
 }
 
-func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if w.passed() {
 		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
@@ -2051,7 +2051,7 @@ func runDeps(t *testing.T, deps Deps) func() {
 	return runOn(t, New(deps))
 }
 
-func runOn(t *testing.T, outbox *Outbox) func() {
+func runOn(t testing.TB, outbox *Outbox) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -2231,7 +2231,7 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-func waitFor(t *testing.T, what string, condition func() bool) {
+func waitFor(t testing.TB, what string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (struct{}, bool) { return struct{}{}, condition() })
 }

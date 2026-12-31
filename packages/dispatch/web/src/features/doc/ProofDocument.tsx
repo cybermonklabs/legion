@@ -23,7 +23,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import {
   api,
@@ -97,6 +96,7 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
@@ -1513,7 +1513,7 @@ export function ProofDocument({
             surface="document-open-decision"
             tree={openDecision.question_tree}
           >
-            {(question) => (
+            {(question, label) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
                 href={blockFragment(openDecision.block_id ?? "")}
@@ -1526,7 +1526,7 @@ export function ProofDocument({
                   window.location.hash = blockFragment(blockID);
                   focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
                 }}
-                title={tooltips ? (question ?? openDecision.question) : undefined}
+                title={tooltips ? (label ?? openDecision.question) : undefined}
               >
                 {tooltips ? (
                   <TruncatedText>{question ?? openDecision.question}</TruncatedText>
@@ -1577,9 +1577,11 @@ export function ProofDocument({
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
-        {anchoredThread === undefined || anchoredHost === undefined
-          ? null
-          : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {anchoredThread === undefined ? null : (
+          <AnchoredThread key={anchoredThread.blockId} slot={anchoredHost?.slot}>
+            {anchoredThread.children}
+          </AnchoredThread>
+        )}
         {version === undefined && requirementCoverage !== undefined ? (
           <RequirementMarks
             hosts={requirementHosts}

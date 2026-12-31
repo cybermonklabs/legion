@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type {
+  DecisionBlockCheck,
   DocumentWriteAdvice,
   MovedApprovalRequest,
+  RelatedCheckInput,
   SearchAsk,
   Suggestions,
   SupersededApprovalGate,
@@ -9,6 +11,8 @@ import type {
   WriteSuggestion,
 } from "@legion/contracts";
 import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
+import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
+import { until } from "@legion/test-fixtures/wait";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -77,18 +81,36 @@ const earlierAnswers: Record<
   a9: { user: "sami", selected: [], text: "Back off exponentially.", at: "2026-09-09T00:00:00Z" },
 };
 
+interface RelatedStandIn {
+  readonly asked: RelatedCheckInput[];
+  readonly answer: (
+    body: RelatedCheckInput,
+    signal: AbortSignal | undefined
+  ) => Response | Promise<Response>;
+  readonly onWritten?: (line: string) => void;
+}
+
 async function executeWrite(
   tool: string,
   args: Record<string, unknown>,
   advice?: AdviceFixture,
   requestPaths?: string[],
-  chain: Record<string, ChainIssue | "refused"> = {}
+  chain: Record<string, ChainIssue | "refused"> = {},
+  check?: RelatedStandIn
 ) {
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const target = new URL(String(url));
     requestPaths?.push(target.pathname);
     const method = init?.method ?? "GET";
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+    if (
+      check !== undefined &&
+      target.pathname === "/api/v1/projects/DSP/related" &&
+      method === "POST"
+    ) {
+      check.asked.push(body);
+      return check.answer(body, init?.signal ?? undefined);
+    }
     const text = textRead(target, method);
     if (text !== undefined) return text;
 
@@ -237,6 +259,20 @@ async function executeWrite(
         )
       );
     }
+    if (target.pathname === "/api/v1/artifacts/artifact-42/asks" && method === "POST") {
+      return response(
+        withAdvice(
+          {
+            id: "ask-new",
+            issue_key: null,
+            artifact_id: "artifact-42",
+            question: body.question,
+            urgency: body.urgency ?? "med",
+          },
+          advice
+        )
+      );
+    }
     if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
       return response({
         key: "DSP-42",
@@ -326,6 +362,7 @@ async function executeWrite(
     exec: repoExec(),
     fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
     subscriptions: async () => [],
+    ...(check?.onWritten === undefined ? {} : { onWritten: check.onWritten }),
   });
 }
 
@@ -2259,5 +2296,407 @@ describe("the answered questions of other projects", () => {
         followsLine,
       ].join("\n")
     );
+  });
+});
+
+const meaningTimedOut = {
+  search: "keywords_only",
+  search_note: "meaning search did not answer within the write's 200ms search budget",
+} as const;
+
+const wordsHeader = `Related items (searched by keywords only: ${meaningTimedOut.search_note}):`;
+const meaningHeader = "Related items (searched by meaning and keywords):";
+
+const byWords: Suggestions = {
+  outcome: "found",
+  ...meaningTimedOut,
+  related: [issueItem("DSP-7", "Found by its words")],
+};
+
+function byMeaning(related: WriteSuggestion[], more: Partial<Suggestions> = {}): Suggestions {
+  return { outcome: "found", search: "meaning_and_keywords", related, ...more };
+}
+
+function documentItem(id: string, artifact: string): WriteSuggestion {
+  return {
+    kind: "ask",
+    owner: {
+      kind: "document",
+      artifact_id: artifact,
+      project: "DSP",
+      slug: artifact,
+      name: `${artifact}.md`,
+    },
+    id,
+    snippet: "Should the billing service retry?",
+    href: `/projects/DSP/documents/${artifact}#ask-${id}`,
+    ask: { state: "open" },
+  };
+}
+
+function standIn(
+  answer: Suggestions | RelatedStandIn["answer"],
+  onWritten?: (line: string) => void
+): RelatedStandIn {
+  return {
+    asked: [],
+    answer: typeof answer === "function" ? answer : () => response(answer),
+    ...(onWritten === undefined ? {} : { onWritten }),
+  };
+}
+
+const question = "Should the billing service retry?";
+const issueArgs = { project: "DSP", title: "Created issue", spec: "Bills are sent twice." };
+const askArgs = { issue: "DSP-42", question };
+const editArgs = {
+  issue: "DSP-42",
+  artifact: "spec",
+  ops: [{ op: "insert", after: "end", markdown: `:::ask{urgency="med"}\n${question}\n:::\n` }],
+};
+const onDocument = { project: "DSP", artifact: "spec" };
+
+function blockCheck(suggestions: Suggestions, place = 1): DecisionBlockCheck {
+  return { block_id: `ask-block-${place}`, question: `${question} ${place}`, suggestions };
+}
+
+function blockAdvice(...checks: Suggestions[]): WriteAdvice {
+  return advice({
+    decision_blocks_added: checks.length,
+    decision_block_checks: checks.map((suggestions, index) => blockCheck(suggestions, index + 1)),
+  });
+}
+
+function checkedWrites(
+  first: Suggestions
+): readonly (readonly [string, Record<string, unknown>, WriteAdvice])[] {
+  return [
+    ["dispatch_issue", issueArgs, advice({ suggestions: first })],
+    ["dispatch_ask", askArgs, advice({ suggestions: first })],
+    ["dispatch_doc_edit", editArgs, blockAdvice(first)],
+  ];
+}
+
+describe("the check asked again by meaning", () => {
+  const found = byMeaning([issueItem("DSP-9", "Says it in other words")], {
+    other_projects: [otherProjectAsk("OPS-9", "a9", "OPS")],
+  });
+  const meaningLines = [
+    meaningHeader,
+    "- DSP-9 [backlog] Says it in other words → http://dispatch.test/issues/DSP-9",
+    "Answered questions in other projects:",
+    "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
+  ];
+
+  test("its answer by meaning is the one list, right under the line of the new item", async () => {
+    const issue = standIn(found);
+    const created = await executeWrite(
+      "dispatch_issue",
+      issueArgs,
+      advice({ suggestions: byWords }),
+      undefined,
+      {},
+      issue
+    );
+    expect(created.text.split("\n").slice(0, 7)).toEqual([
+      createdLine,
+      ...meaningLines,
+      "  Answered. Open the link to read the answer.",
+      decisionSupportLine,
+    ]);
+    expect(created.text).not.toContain("DSP-7");
+    expect(created.details.advice).toEqual(advice({ suggestions: found }));
+    expect(issue.asked).toEqual([
+      { title: "Created issue", text: "Bills are sent twice.", exclude_issue: "DSP-42" },
+    ]);
+
+    const ask = standIn(found);
+    const asked = await executeWrite(
+      "dispatch_ask",
+      askArgs,
+      advice({ suggestions: byWords }),
+      undefined,
+      {},
+      ask
+    );
+    expect(asked.text.split("\n").slice(0, 8)).toEqual([
+      askedLine,
+      ...meaningLines,
+      "  Answered by sami at 2026-09-09T00:00:00Z · options chosen: none",
+      "  Answer text: Back off exponentially.",
+      decisionSupportLine,
+    ]);
+    expect(asked.text).not.toContain("DSP-7");
+    expect(asked.details.advice).toEqual(advice({ suggestions: found }));
+    expect(ask.asked).toEqual([{ text: question, exclude_issue: "DSP-42" }]);
+  });
+
+  test("an edit asks again for each new question whose meaning half ran out, and for no other", async () => {
+    const check = standIn((body) =>
+      response(byMeaning([issueItem(body.text?.endsWith("1") ? "DSP-91" : "DSP-93", "Same ask")]))
+    );
+    const second = byMeaning([issueItem("DSP-5", "Compared at once")]);
+    const result = await executeWrite(
+      "dispatch_doc_edit",
+      editArgs,
+      blockAdvice(byWords, second, byWords),
+      undefined,
+      {},
+      check
+    );
+
+    expect(result.text.split("\n").slice(0, 10)).toEqual([
+      `Applied 1 ops (no new version) ${issueSuffix}`,
+      "Ask block ask-block-1:",
+      meaningHeader,
+      "- DSP-91 [backlog] Same ask → http://dispatch.test/issues/DSP-91",
+      "Ask block ask-block-2:",
+      meaningHeader,
+      "- DSP-5 [backlog] Compared at once → http://dispatch.test/issues/DSP-5",
+      "Ask block ask-block-3:",
+      meaningHeader,
+      "- DSP-93 [backlog] Same ask → http://dispatch.test/issues/DSP-93",
+    ]);
+    expect(check.asked).toEqual([
+      { text: `${question} 1`, exclude_issue: "DSP-42" },
+      { text: `${question} 3`, exclude_issue: "DSP-42" },
+    ]);
+    expect(result.details.advice).toEqual(
+      blockAdvice(
+        byMeaning([issueItem("DSP-91", "Same ask")]),
+        second,
+        byMeaning([issueItem("DSP-93", "Same ask")])
+      )
+    );
+  });
+
+  test.each<[string, RelatedStandIn["answer"]]>([
+    ["is refused", () => response({ code: "INTERNAL", error: "internal error" }, 500)],
+    ["finds no route", () => response({ code: "NOT_FOUND", error: "no route for POST" }, 404)],
+    ["loses its connection", () => Promise.reject(new TypeError("fetch failed"))],
+    ["is not JSON", () => new Response("<html>", { status: 200 })],
+    [
+      "is by words again",
+      () =>
+        response({
+          outcome: "found",
+          search: "keywords_only",
+          search_note: "meaning search did not answer within 3s",
+          related: [issueItem("DSP-8", "Another by words")],
+        }),
+    ],
+    [
+      "is a check not made",
+      () => response({ outcome: "not_made", related: [], missing: "the search behind it failed" }),
+    ],
+  ])("the list by words stands where the second answer %s", async (_, answer) => {
+    for (const [tool, args, first] of checkedWrites(byWords)) {
+      const check = standIn(answer);
+      const result = await executeWrite(tool, args, first, undefined, {}, check);
+
+      expect(result.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n`
+      );
+      expect(result.text.match(/Related items/g), tool).toHaveLength(1);
+      expect(result.details.advice, tool).toEqual(first);
+      expect(result.refused, tool).toBeUndefined();
+      expect(check.asked, tool).toHaveLength(1);
+    }
+  });
+
+  test("a second answer that does not come is given up after five seconds", async () => {
+    for (const [tool, args, first] of checkedWrites(byWords)) {
+      const deadlines = holdDeadlines(5_000);
+      try {
+        const check = standIn(
+          (_, signal) =>
+            new Promise((_resolve, reject) => {
+              signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+            })
+        );
+        const written = executeWrite(tool, args, first, undefined, {}, check);
+        await until(`${tool} asks again`, () => check.asked.length === 1);
+        deadlines.end();
+        const result = await written;
+
+        expect(result.text, tool).toContain(`\n${wordsHeader}\n- DSP-7 `);
+        expect(check.asked, tool).toHaveLength(1);
+      } finally {
+        deadlines.restore();
+      }
+    }
+  });
+
+  test.each<[string, Suggestions]>([
+    ["compared by meaning", byMeaning([issueItem("DSP-7", "Existing issue")])],
+    ["found nothing by meaning", { outcome: "none", search: "meaning_and_keywords", related: [] }],
+    ...[
+      "meaning search is off on this server",
+      "the text could not be embedded for meaning search",
+      "meaning search failed",
+      "keywords only was asked for",
+    ].map((note): [string, Suggestions] => [
+      `searched by words because ${note}`,
+      { ...byWords, search_note: note },
+    ]),
+    ["was not made", { outcome: "not_made", related: [], missing: "the search behind it failed" }],
+    ["names no reason", { outcome: "found", search: "keywords_only", related: byWords.related }],
+    ["is an older server's", { outcome: "found", related: byWords.related }],
+  ])("nothing is asked again where the first answer %s", async (_, first) => {
+    for (const [tool, args, given] of checkedWrites(first)) {
+      const check = standIn(found, () => {
+        throw new Error("nothing is written early");
+      });
+      const result = await executeWrite(tool, args, given, undefined, {}, check);
+
+      expect(check.asked, tool).toEqual([]);
+      expect(result.details.advice, tool).toEqual(given);
+    }
+  });
+
+  test("no other write asks again", async () => {
+    for (const [tool, args] of [
+      ["dispatch_artifact", { issue: "DSP-42", name: "notes.md", content: "Hello\n" }],
+      ["dispatch_comment", { issue: "DSP-42", body: "Hello" }],
+      ["dispatch_message", { issue: "DSP-42", body: "Hello" }],
+      ["dispatch_issue_update", { issue: "DSP-42", title: "Another title" }],
+    ] as const) {
+      const check = standIn(found);
+      await executeWrite(
+        tool,
+        args,
+        { ...blockAdvice(byWords), suggestions: byWords },
+        undefined,
+        {},
+        check
+      );
+      expect(check.asked, tool).toEqual([]);
+    }
+  });
+
+  test("a question on a project document leaves out what that document holds, and nothing else", async () => {
+    const own = documentItem("ask-new", "artifact-42");
+    const other = documentItem("a4", "artifact-7");
+    const otherLine =
+      "- artifact-7.md (DSP/artifact-7) → http://dispatch.test/projects/DSP/documents/artifact-7#ask-a4";
+    for (const [tool, args, first] of [
+      ["dispatch_ask", { ...onDocument, question }, advice({ suggestions: byWords })],
+      ["dispatch_doc_edit", { ...onDocument, ops: editArgs.ops }, blockAdvice(byWords)],
+    ] as const) {
+      const check = standIn(byMeaning([own, other]));
+      const result = await executeWrite(tool, args, first, undefined, {}, check);
+      expect(check.asked[0], tool).not.toHaveProperty("exclude_issue");
+      expect(result.text, tool).toContain(`\n${meaningHeader}\n${otherLine}\n`);
+      expect(result.text, tool).not.toContain("artifact-42.md");
+
+      const alone = await executeWrite(tool, args, first, undefined, {}, standIn(byMeaning([own])));
+      expect(alone.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n`
+      );
+      expect(alone.details.advice, tool).toEqual(first);
+
+      const elsewhere = await executeWrite(
+        tool,
+        args,
+        first,
+        undefined,
+        {},
+        standIn({
+          ...byMeaning([own]),
+          other_projects: [otherProjectAsk("OPS-9", "a9", "OPS")],
+        })
+      );
+      expect(elsewhere.text, tool).toContain(
+        `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n` +
+          "Answered questions in other projects:\n- OPS: OPS-9 ["
+      );
+
+      const nothing: Suggestions = { ...byMeaning([]), outcome: "none" };
+      const none = await executeWrite(tool, args, first, undefined, {}, standIn(nothing));
+      expect(none.text, tool).toContain(
+        "\nRelated-item check searched (meaning and keywords) and found nothing.\n"
+      );
+    }
+  });
+
+  test.each<[string, unknown]>([
+    ["one entry is null", [null]],
+    ["an entry beside a readable one is null", [blockCheck(byWords), null]],
+    ["they are no list", { block_id: "ask-block-1" }],
+  ])("a saved edit is told as saved where %s in its checks", async (_, checks) => {
+    const given = { ...blockAdvice(), decision_block_checks: checks } as WriteAdvice;
+    const check = standIn(found);
+    const result = await executeWrite("dispatch_doc_edit", editArgs, given, undefined, {}, check);
+
+    expect(result.text).toStartWith(`Applied 1 ops (no new version) ${issueSuffix}\n`);
+    expect(result.text).toContain("this client could not read the ask blocks' checks (");
+    expect(result.details.advice).toEqual(given);
+    expect(result.refused).toBeUndefined();
+    expect(check.asked).toEqual([]);
+  });
+
+  test("a check that holds no suggestions is told as not made, and the one beside it is asked again", async () => {
+    const bare = { block_id: "ask-block-1", question };
+    const given = {
+      ...blockAdvice(),
+      decision_block_checks: [bare, blockCheck(byWords, 2)],
+    } as WriteAdvice;
+    const check = standIn(found);
+    const result = await executeWrite("dispatch_doc_edit", editArgs, given, undefined, {}, check);
+
+    expect(result.text).toContain("the server sent no check result");
+    expect(result.text).toContain(`\nAsk block ask-block-2:\n${meaningLines.join("\n")}\n`);
+    expect(check.asked).toEqual([{ text: `${question} 2`, exclude_issue: "DSP-42" }]);
+  });
+
+  test("what the create alone looked for stays under the second answer", async () => {
+    const forced = {
+      key: "DSP-3",
+      title: "Created issues",
+      status: "todo",
+      snippet: "Created issues",
+      shared_terms: 2,
+      href: "/issues/DSP-3",
+    } as const;
+    const result = await executeWrite(
+      "dispatch_issue",
+      issueArgs,
+      advice({
+        suggestions: {
+          ...byWords,
+          likely_duplicate: forced,
+          near_copy_check: "its text could not be compared",
+          title_matches: [forced],
+        },
+      }),
+      undefined,
+      {},
+      standIn(byMeaning([issueItem("DSP-9", "Says it in other words")]))
+    );
+
+    expect(result.text.split("\n").slice(1, 7)).toEqual([
+      ...meaningLines.slice(0, 2),
+      "Likely duplicate: DSP-3 [todo] Created issues → http://dispatch.test/issues/DSP-3",
+      "Read it. If it is the same work, fold this issue into it by the duplicate rule of skill://using-dispatch.",
+      "No near-copy check was made: its text could not be compared.",
+      "Near copy you forced past: DSP-3 [todo] Created issues → http://dispatch.test/issues/DSP-3",
+    ]);
+  });
+
+  test("the line of the new item is told before the second question is asked, once, as the result prints it", async () => {
+    for (const [tool, args, first] of checkedWrites(byWords)) {
+      const told: string[] = [];
+      let toldBefore = 0;
+      const check = standIn(
+        () => {
+          toldBefore = told.length;
+          return response(found);
+        },
+        (line) => told.push(line)
+      );
+      const result = await executeWrite(tool, args, first, undefined, {}, check);
+
+      expect(toldBefore, tool).toBe(1);
+      expect(told, tool).toEqual([result.text.split("\n")[0] ?? ""]);
+    }
   });
 });

@@ -47,9 +47,9 @@ type passRig struct {
 	sends    *clocktest.Fake
 }
 
-func newPassRig(t *testing.T) *passRig {
+func newPassRig(t *testing.T, options ...bus.ConnectOption) *passRig {
 	t.Helper()
-	return newPassRigOf(t, rolePassMaxInFlight)
+	return newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{connect: options})
 }
 
 func newPassRigOf(t *testing.T, slots int) *passRig {

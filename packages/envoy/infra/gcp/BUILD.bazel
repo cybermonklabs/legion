@@ -7,6 +7,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 go_library(
     name = "gcp",
     srcs = [
+        "bucket_provisioning.go",
         "cloudconfig.go",
         "clusteredhub.go",
         "clusteredhub_autopilot.go",
@@ -60,7 +61,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
@@ -104,6 +104,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "cloudconfig_test.go",
+        "clusteredhub_buckets_test.go",
         "clusteredhub_callout_live_test.go",
         "clusteredhub_closed_limit_live_test.go",
         "clusteredhub_config_test.go",
@@ -210,19 +211,30 @@ go_test(
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
+        "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-        }],
-        "command": "envoy-dispatch",
-    })},  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+            "command": "envoy-dispatch",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+            }],
+            "command": "envoy-infra",
+        },
+    ])},  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
     deps = [
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/hubfile",
@@ -240,6 +252,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",

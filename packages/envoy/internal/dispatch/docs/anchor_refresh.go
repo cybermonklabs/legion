@@ -430,9 +430,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments"})
 	}
-	if s.afterAnchorRefresh != nil {
-		s.afterAnchorRefresh(artifactID, len(changed))
-	}
+	s.serviceSeams.runAfterAnchorRefresh(artifactID, len(changed))
 	ledger := queueFor(ctx, tx)
 	written := make([]changedAnchor, 0, len(changed))
 	for _, anchor := range changed {

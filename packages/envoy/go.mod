@@ -1,6 +1,6 @@
 module github.com/sjawhar/envoy
 
-go 1.27.3
+go 1.27.5
 
 require (
 	authelia.com/provider/oauth2 v0.3.3

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -1968,7 +1969,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 		for attribute, want := range map[string]string{
 			"visibility": graphstore.VisibilityProject, "state": graphstore.StateLive,
 		} {
-			value, held, err := graphstore.CurrentValue(ctx, database.Pool, author[0], author[1], attribute)
+			value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, author[0], author[1], attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s:%s: %v", attribute, author[0], author[1], err)
 			}

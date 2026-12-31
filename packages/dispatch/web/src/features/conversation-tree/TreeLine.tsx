@@ -51,6 +51,7 @@ const LINE_FILL: Record<LineKind, string> = {
 
 export interface LineHands {
   type(key: string, text: string): void;
+  holdDatePicker(key: string, open: boolean): void;
   typeNegative(key: string, text: string): void;
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
@@ -161,6 +162,7 @@ function TreeLineView({
             look={LINE_LOOK}
             onBlur={leaveSoon}
             onChange={(change) => hands.type(line.key, change.body)}
+            onDatePickerOpenChange={(open) => hands.holdDatePicker(line.key, open)}
             onFocus={stay}
             onKeyDown={(event) => {
               const down = event.key === "ArrowDown";

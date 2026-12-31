@@ -197,6 +197,8 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 		variable = "LEGION_TEST_BUILD_LISTENER"
 	case "./cmd/dev-oidc-issuer":
 		variable = "LEGION_TEST_BUILD_OIDC_ISSUER"
+	case "./cmd/merge-window":
+		variable = "LEGION_TEST_BUILD_MERGE_WINDOW"
 	case "./internal/testnats/cmd/natsd":
 		variable = "LEGION_TEST_BUILD_NATSD"
 	case "./internal/testnats/cmd/fixturebuckets":

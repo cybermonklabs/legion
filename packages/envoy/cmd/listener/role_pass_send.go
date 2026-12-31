@@ -207,7 +207,8 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
-	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
+	identity := bus.KeptCopyIdentity{Key: s.item.DedupeKey, Role: s.role, Attempt: s.vouched.attempt}
+	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, identity, retention)
 }
 
 func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
@@ -242,7 +243,7 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 			if err != nil {
 				continue
 			}
-			if held := frame.Envelope(); held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
+			if held := frame.Envelope(); held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) && !bus.InvalidKeptIdentity(stored, held, s.role) {
 				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
 			}
 		}

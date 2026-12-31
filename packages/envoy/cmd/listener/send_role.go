@@ -176,12 +176,17 @@ func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.Response
 		record.refuseBusUnavailable(w, refusal)
 		return nil
 	}
-	charge.woke()
 	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
 	return nil
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
+	if err := keptRoleAdmissionTooLarge(d.client, item.Role, *item, keep); err != nil {
+		charge.keepFailed(err)
+		record.refuseBusUnavailable(w, err)
+		return
+	}
+	charge.woke()
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {

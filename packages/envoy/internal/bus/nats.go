@@ -67,6 +67,7 @@ type connectOpts struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	environment                 func(string) (string, bool)
+	messageIDKey                *MessageIDKey
 	streamSubjectsRefresh       time.Duration
 	background                  bool
 	firstRound                  firstRound
@@ -378,6 +379,7 @@ type Client struct {
 	urls                        []string
 	name                        string
 	logger                      *slog.Logger
+	messageIDKey                *MessageIDKey
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
@@ -625,6 +627,11 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
+	opts.messageIDKey, err = LoadMessageIDKey(opts.environment)
+	if err != nil {
+		return nil, err
+	}
+	reportMessageIDKey(opts.logger, opts.messageIDKey)
 	settings := opts.connectionSettings(credential)
 	if opts.background {
 		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
@@ -727,6 +734,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		stopCh:                      make(chan struct{}),
 		operatorMade:                operatorMade,
 		logger:                      opts.logger,
+		messageIDKey:                opts.messageIDKey,
 	}
 	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
@@ -2221,30 +2229,33 @@ type StoredAck struct {
 }
 
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
+	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil, nil)
 }
 
 // PublishSessionCopy stores item on subject, a subject of one session's own, under msgID, and reports
 // whether the stream already held it. It refuses a copy that leaves less than native.OriginHeaderRoomBytes
 // free under the server's max payload.
 func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (duplicate bool, err error) {
-	if err := c.sessionCopyTooLarge(item, msgIDHeader(msgID)); err != nil {
+	if err := c.sessionCopyTooLarge(item, msgID, nil); err != nil {
 		return false, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return false, subjectNotDeployed(subject)
 	}
-	ack, err := c.publishStoredEnvelope(ctx, subject, item, msgID, nil, nil, native.OriginHeaderRoomBytes)
+	ack, err := c.publishStoredEnvelope(ctx, subject, item, msgID, nil, nil, nil, native.OriginHeaderRoomBytes)
 	return ack.Duplicate, err
 }
 
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.WriterCopy, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+		return 0, subjectNotDeployed(item.Topic)
+	}
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
-	ack, err := c.publishAckOnAs(ctx, item.Topic, item, true, header, ForwardMsgID(privateKey, item.Topic))
+	ack, err := c.publishJetStreamAs(ctx, item.Topic, item, header, physicalMessageID(ForwardMsgID(privateKey, item.Topic)))
 	if err != nil {
 		return 0, err
 	}
@@ -2254,14 +2265,25 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped, 0)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, identity, header, originDropped, 0)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope), room int64) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity, header nats.Header, originDropped func(contracts.Envelope), room int64) (StoredAck, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	header, err := c.envelopeHeader(subject, item, msgID, identity, header)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishStoredEnvelopeAs(ctx, subject, item, "", header, originDropped, room)
+}
+
+func (c *Client) publishStoredEnvelopeAs(ctx context.Context, subject string, item contracts.Envelope, msgID physicalMessageID, header nats.Header, originDropped func(contracts.Envelope), room int64) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -2285,12 +2307,20 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 func (c *Client) publishJetStream(ctx context.Context, subject string, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
-	data, err := json.Marshal(item)
+	if msgID == "" {
+		msgID = StoredMsgID(item)
+	}
+	header, err := c.envelopeHeader(subject, item, msgID, nil, header)
 	if err != nil {
 		return StoredAck{}, err
 	}
-	if msgID == "" {
-		msgID = StoredMsgID(item)
+	return c.publishJetStreamAs(ctx, subject, item, header, "")
+}
+
+func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item contracts.Envelope, header nats.Header, msgID physicalMessageID) (StoredAck, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
 	if err := ownTopicTooLarge(int64(len(data)), msg.Header, subject, c.payloadLimit()); err != nil {
@@ -2476,6 +2506,8 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
+// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
+// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2486,7 +2518,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(msgID))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
@@ -2566,7 +2598,7 @@ type MsgKey struct{ key string }
 
 func (k MsgKey) String() string { return k.key }
 
-// MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
+// MsgIDKey is the base of an envelope's key-derived message identities and the listener's delivery
 // records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
 // family, followed by '#' and a digest of the summary and payload for a daemon outbox key,
 // ProgramKeyPrefix followed by the topic, a space, which no subject holds, and the dedupe key for a
@@ -2590,7 +2622,7 @@ func MsgIDKey(item contracts.Envelope) MsgKey {
 	return MsgKey{key: contracts.CallerKeyPrefix + item.DedupeKey}
 }
 
-// KeyedMsgID is the Nats-Msg-Id of item on subject that is made from item's key.
+// KeyedMsgID is the logical publication identity of item on subject, derived from item's key.
 func KeyedMsgID(item contracts.Envelope, subject string) string {
 	return ForwardMsgID(MsgIDKey(item).String(), subject)
 }
@@ -2651,7 +2683,11 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err != nil {
 		return nil, err
 	}
-	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
+	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
+	if err != nil {
+		return nil, err
+	}
+	forward := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := c.lineFits(forward, inboxReply); err != nil {
 		return nil, err
 	}

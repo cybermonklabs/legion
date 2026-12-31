@@ -96,6 +96,8 @@ func TaskWriteError(err error) error {
 	switch {
 	case errors.Is(err, workflowstore.ErrTaskMissing):
 		return Errorf(apicode.RunReportMissing, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskIssueClosed):
+		return Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return Errorf(apicode.RunReportConflict, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):

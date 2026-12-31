@@ -117,7 +117,7 @@ func ownFamilyWritten(t *testing.T, s Subject) {
 
 func ownFamilyRead(t *testing.T, s Subject) {
 	ctx := context.Background()
-	families := []string{consumernames.SessionFamily, consumernames.DispatchFamily, "daemon/legion-go", "daemon/legion-other"}
+	families := []string{consumernames.SessionFamily, consumernames.DispatchFamily}
 	others := append(slices.DeleteFunc(families, func(family string) bool { return family == s.Family }), "")
 	for _, other := range others {
 		s.PutSentinel(t, marshal(t, consumernames.StoreState{Key: s.SentinelKey, Family: other, Cutover: consumernames.CutoverDone, Boundary: 1}))
@@ -143,7 +143,7 @@ func malformedSentinel(t *testing.T, s Subject) {
 	other := anotherFamily(s.Family)
 	for row, data := range map[string]string{
 		"another family's sentinel":        fmt.Sprintf(`{"key":%q,"family":%q,"cutover":"done"}`, s.SentinelKey, other),
-		"a sentinel under another key":     fmt.Sprintf(`{"key":%q,"family":%q,"cutover":"done"}`, consumernames.PGSentinelKey(other), s.Family),
+		"a sentinel under another key":     fmt.Sprintf(`{"key":"another-sentinel","family":%q,"cutover":"done"}`, s.Family),
 		"a field this build does not know": fmt.Sprintf(`{"key":%q,"family":%q,"cutover":"done","epoch":2}`, s.SentinelKey, s.Family),
 		"a STREAM.INFO answer":             `{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`,
 	} {

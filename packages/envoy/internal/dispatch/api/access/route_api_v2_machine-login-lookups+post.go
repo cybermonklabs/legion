@@ -22,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:              core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: wire.MachineLookupRequest{}},
 		Shape:             core.RouteShape{Status: http.StatusOK, Response: wire.RecordResponse{}, Refusals: core.BrokerRefusalAnswers(core.BrokerLookupCall)},
 		CreatesCredential: true,
+		ApproveOnly:       true,
 		Scope:             core.ScopeDeploymentForAPI,
 		Refusals:          core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, core.BrokerLookupCall),
 		RefusalForm:       core.RefusalProblem,

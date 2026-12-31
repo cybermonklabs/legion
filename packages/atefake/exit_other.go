@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func waitExited(pid int) error {
+func waitForExit(pid int) error {
 	kq, err := syscall.Kqueue()
 	if err != nil {
 		return err

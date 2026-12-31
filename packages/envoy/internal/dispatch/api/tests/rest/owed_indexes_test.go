@@ -12,10 +12,12 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -364,13 +366,45 @@ func requireOneUniqueFailedLine(t *testing.T, records *logtest.Recorder, of stri
 	}
 }
 
-// The loop tries nothing until the process serves: with serving open it calls no build. Once
-// serving closes, its first round finds the job's key held by another session and writes the
-// wait at INFO with why; once the key is free, the round after the fake clock passes retry builds
-// the owed index.
+func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		ctx, stop := context.WithCancel(context.Background())
+		serving, done := make(chan struct{}), make(chan struct{})
+		builds := 0
+		build := func(context.Context, func(store.IndexName) bool, []store.IndexName) ([]store.IndexName, error) {
+			builds++
+			return nil, nil
+		}
+		go func() {
+			defer close(done)
+			platform.RunOwedIndexBuildOnForTest(ctx, clock.Real(), build, time.Minute, serving)
+		}()
+		testwait.Idle(t, 24*time.Hour, "the loop's own retry is a minute, so a timer of its that could start it before the process serves fires within the day")
+		if builds != 0 {
+			t.Fatalf("the loop called its build %d times in the day before the process served, want none", builds)
+		}
+		close(serving)
+		synctest.Wait()
+		if builds != 1 {
+			t.Errorf("the loop called its build %d times once the process served, want its first round at once", builds)
+		}
+		stop()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("the loop still runs once it was stopped")
+		}
+	})
+}
+
+// The loop's first round finds the job's key held by another session and writes the wait at INFO
+// with why; once the key is free, the round after the fake clock passes retry builds the owed
+// index.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
-func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
+func TestTheOwedIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	_, later := owingStores(t, map[string]string{
 		"29991231000001_s.up.sql":   "create table s (k integer); insert into s select generate_series(1, 10)",
 		"29991231000002_s_k.up.sql": markedIndexBuild("s_k", "s (k)"),
@@ -385,14 +419,10 @@ func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	const retry = time.Minute
 	serving := make(chan struct{})
+	close(serving)
 	build, lasts := recordedBuild(later)
 	startOwedIndexBuild(t, fake, build, retry, serving)
-	testwait.Quiet(t, "a call of the owed build", lasts, 500*time.Millisecond, "before serving closes the loop arms no clock wait, logs nothing and builds nothing, so neither the test's state nor a later action's effect shows that it tried nothing: only a span does")
-	if found, _ := apitest.IndexStands(t, later, "s_k"); found {
-		t.Fatal("s_k stands before the process serves; want nothing built")
-	}
-	close(serving)
-	testwait.Receive(t, "the first round once the process serves", lasts)
+	testwait.Receive(t, "the first round", lasts)
 	fake.AwaitArmed(t, "the loop's wait after the round the held key turned away", 1)
 	waits := apitest.LinesOf(records, slog.LevelInfo, platform.OwedIndexBuildWaitsLineForTest)
 	if len(waits) != 1 {

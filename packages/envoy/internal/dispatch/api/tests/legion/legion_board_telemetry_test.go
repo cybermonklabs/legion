@@ -766,7 +766,7 @@ func TestALiveBoardShowsACardOnceItsProjectTurnsPublic(t *testing.T) {
 // refuses bob PROJECT_NOT_FOUND and ends his subscription, and tells alice alone LEGION_NOT_CONFIGURED.
 // Bob is made a full member again, the daemon is named again and records a change: alice is sent it, and
 // bob's next frame is the refusal of a malformed frame of his own, so his subscription did end. Control:
-// drop holdLegionSubsLocked's case of a project that its subscriber no longer sees and bob is told
+// drop holdSubsLocked's case of a project that its subscriber no longer sees and bob is told
 // LEGION_NOT_CONFIGURED.
 func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testing.T) {
 	t.Parallel()
@@ -872,8 +872,8 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 // INFRA and on VAULT, a private project, holds a live view of VAULT's board. Their name is taken
 // off VAULT's access list by a statement that raises no event, and VAULT's daemon records a change,
 // which marks the board; its recompute reads the member's projects again before it reads the board
-// (holdLegionSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and sent no frame
-// of the board's new state. Control: have holdLegionSubsLocked hold no subscriber and the member is
+// (holdSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and sent no frame
+// of the board's new state. Control: have holdSubsLocked hold no subscriber and the member is
 // sent the board's delta in place of the refusal.
 func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testing.T) {
 	t.Parallel()
@@ -927,7 +927,7 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 // public, and then becomes a restricted member whom no project lists. Released, the recompute answers
 // alice its delta and Bob nothing, since it read nothing of his projects, and marks the view again; the
 // next recompute reads them and refuses him PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board.
-// Control: answer every sub of the view from the recompute (sendLocked in place of sendCheckedLocked)
+// Control: answer every sub of the view from the recompute (joinedUncheckedLocked answering false)
 // and Bob is sent the board's snapshot before his refusal.
 func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
 	t.Parallel()

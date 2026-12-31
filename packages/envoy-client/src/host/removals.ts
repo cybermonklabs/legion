@@ -1,11 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
 import type { LedgerState } from "../delivery-ledger";
-import {
-  answeredByOlderBuild,
-  type DispatchClient,
-  DispatchServiceError,
-} from "../dispatch-http";
+import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { EnvoyApiError, expandSubscriptionTopics } from "../transport";

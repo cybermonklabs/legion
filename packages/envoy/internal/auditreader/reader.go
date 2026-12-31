@@ -291,7 +291,7 @@ func (r *Reader) wantsConnection(now time.Time) (wants, later bool) {
 	}
 	left := timing.UserLife
 	if !l.tokenExpiry.IsZero() {
-		left = min(left, l.tokenExpiry.Sub(l.started))
+		left = min(left, l.tokenExpiry.Sub(l.started)-time.Second)
 	}
 	earliest := l.started.Add(natsgrant.ShortestCalloutLife(left)).Truncate(time.Second)
 	if now.Before(earliest.Add(-timing.RenewBefore)) {

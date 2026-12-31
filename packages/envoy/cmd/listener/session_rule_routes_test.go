@@ -200,19 +200,33 @@ func TestTheDurableLeavesACopyToASessionWithNoEntryWhilePluginAnswersAndWakesItO
 // answers is stored for the session, and its retry once the plugin's subscriber is silent hands
 // nothing off: it is answered the stored copy as a duplicate, stopped. A first send whose probe
 // meets silence is handed to the daemon, and its retry once the plugin answers stores nothing: it
-// is answered the hand-off as a duplicate.
+// is answered the hand-off as a duplicate. A copy stored for the session between a send's lookup and
+// its hand-off keeps the hand-off off the stream, since both take one message id. All of it holds
+// with a message id key, which stores each id as a digest, as without one.
 //
 //nolint:paralleltest // silence is read only once the probe's one second (connectionProbeTimeout) has passed on the real clock, which the routes run on here.
 func TestARetryUnderOneIdempotencyKeyKeepsTheDestinationItsFirstSendTook(t *testing.T) {
-	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	t.Run("without a message id key", func(t *testing.T) { retryKeepsItsDestination(t, false) })
+	t.Run("with a message id key", func(t *testing.T) {
+		retryKeepsItsDestination(t, true, bus.WithEnvironment(keyedProofEnvironment(t)))
+	})
+}
+
+func retryKeepsItsDestination(t *testing.T, digested bool, options ...bus.ConnectOption) {
+	t.Helper()
+	rig := newKnownSessionRig(t, append(options, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))...)
+	if rig.harness.client.UsesKeyedMessageIDs() != digested {
+		t.Fatalf("the listener's client uses a message id key: %t, want %t", !digested, digested)
+	}
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
-	const storedFirst, handedFirst = "ses_one_key_stored_first", "ses_one_key_handed_first"
+	const storedFirst, handedFirst, storedBetween = "ses_one_key_stored_first", "ses_one_key_handed_first", "ses_one_key_stored_between"
 	agents := withLegionAgent(t, rig.deps, legionAgentEntry(storedFirst, "INFRA-301", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(handedFirst, "INFRA-302", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(storedBetween, "INFRA-303", "implementer"))
 	plugins := map[string]*sessionStandIn{}
-	for _, sessionID := range []string{storedFirst, handedFirst} {
+	for _, sessionID := range []string{storedFirst, handedFirst, storedBetween} {
 		rig.register(t, sessionID, deliveryModes(nil))
 		rig.stop(t, sessionID)
 		plugins[sessionID] = startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -222,6 +236,16 @@ func TestARetryUnderOneIdempotencyKeyKeepsTheDestinationItsFirstSendTook(t *test
 		handed, _ = handoffs(t, rig.harness.client, sessionID)
 		return rig.storedOn(t, contracts.LegacyAgentSubject(sessionID)), handed
 	}
+	requireID := func(t *testing.T, subject, logical string) {
+		t.Helper()
+		stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, subject)
+		if err != nil {
+			t.Fatalf("read the message on %s: %v", subject, err)
+		}
+		if id := stored.Header.Get(natsgo.MsgIdHdr); !digested && id != logical || digested && !bus.KeyedMessageID(id) {
+			t.Fatalf("the message on %s is stored under %q; its logical id is %q", subject, id, logical)
+		}
+	}
 
 	t.Run("answered, then silent", func(t *testing.T) {
 		key := map[string]any{"idempotency_key": "one-key-stored-first"}
@@ -230,6 +254,7 @@ func TestARetryUnderOneIdempotencyKeyKeepsTheDestinationItsFirstSendTook(t *test
 		if stored, handed := copies(t, storedFirst); stored != 1 || handed != 0 {
 			t.Fatalf("the first send left %d stored copies and %d hand-offs, want the one stored copy", stored, handed)
 		}
+		requireID(t, contracts.LegacyAgentSubject(storedFirst), "envoy.caller.agent.ses_one_key_stored_first.one-key-stored-first:notifications.agent.ses_one_key_stored_first")
 		plugins[storedFirst].silent.Store(true)
 		retry := rig.send(t, storedFirst, key)
 		retry.requireAnswer(t, "the retry, whose probe meets silence", sessionStateStopped, session.Gone)
@@ -251,6 +276,7 @@ func TestARetryUnderOneIdempotencyKeyKeepsTheDestinationItsFirstSendTook(t *test
 		if stored, handed := copies(t, handedFirst); stored != 0 || handed != 1 {
 			t.Fatalf("the first send left %d stored copies and %d hand-offs, want the one hand-off", stored, handed)
 		}
+		requireID(t, listenerwire.LegionHandoffSubject("infra", handedFirst), "envoy.caller.agent.ses_one_key_handed_first.one-key-handed-first:notifications.agent.ses_one_key_handed_first")
 		plugins[handedFirst].silent.Store(false)
 		retry := rig.send(t, handedFirst, key)
 		if retry.status != http.StatusOK || retry.Recipient != handedFirst || retry.State != "" || retry.RecipientState != string(session.Gone) ||
@@ -259,6 +285,25 @@ func TestARetryUnderOneIdempotencyKeyKeepsTheDestinationItsFirstSendTook(t *test
 		}
 		if stored, handed := copies(t, handedFirst); stored != 0 || handed != 1 {
 			t.Errorf("one key left %d stored copies and %d hand-offs, want the first send's hand-off alone", stored, handed)
+		}
+	})
+
+	t.Run("silent, with a copy stored before the hand-off", func(t *testing.T) {
+		key := map[string]any{"idempotency_key": "one-key-stored-between"}
+		plugins[storedBetween].silent.Store(true)
+		var between sendAnswer
+		rig.deps.handoff.retain = func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
+			plugins[storedBetween].silent.Store(false)
+			between = rig.send(t, storedBetween, key)
+			between.requireAnswer(t, "the send that lands before the hand-off, whose probe the plugin answers", sessionStateConnected, session.Unresponsive)
+			return rig.harness.client.PublishRetained(ctx, subject, data, msgID)
+		}
+		sent := rig.send(t, storedBetween, key)
+		if sent.status != http.StatusOK || sent.EventID != between.EventID || !strings.Contains(sent.raw, `"duplicate":true`) {
+			t.Errorf("the send whose hand-off comes second: status %d, body %s; want 200, the stored copy %s as a duplicate", sent.status, sent.raw, between.EventID)
+		}
+		if stored, handed := copies(t, storedBetween); stored != 1 || handed != 0 {
+			t.Errorf("one key left %d stored copies and %d hand-offs, want the stored copy alone", stored, handed)
 		}
 	})
 }
@@ -687,7 +732,7 @@ func TestTheListAnswersWholeWhenItsBoundCutsSilentProbes(t *testing.T) {
 // its record's capabilities as every send to a session with no entry is (recordDeliveryModeVerdict):
 // a record that holds none takes any mode, so the steer is stored and answered as the rule reads
 // the session, connected and unresponsive, and Dispatch resolves the same target
-// (advertisesDelivery). A record that holds capabilities refuses a mode it lacks, with the 403
+// (access.AdvertisesDelivery). A record that holds capabilities refuses a mode it lacks, with the 403
 // naming it. Each session's plugin answers the send's probe, so each is read running.
 func TestASendToARunningSessionWithNoEntryIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	t.Parallel()

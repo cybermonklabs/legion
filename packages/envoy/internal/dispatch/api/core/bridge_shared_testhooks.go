@@ -53,14 +53,11 @@ func ApiRouteColumnsForTest(v *ApiRoute) bool { return v.Columns }
 var ApiRouteDecodedForTest = ApiRoute.Decoded
 
 type ApiRouteFieldsForTest struct {
-	ApproveApprovalAsks bool
-	ApproveStates       []string
-	Delegation          DelegationWriteForAPI
-	Successor           Successor
-	Version             ApiVersion
-	Columns             bool
-	Ref                 RouteRef
-	RouteRow            RouteRow
+	Successor Successor
+	Version   ApiVersion
+	Columns   bool
+	Ref       RouteRef
+	RouteRow  RouteRow
 }
 
 type ApiRouteForTest = ApiRoute
@@ -789,8 +786,6 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-type MyReviewsReadForTest = MyReviewsRead
-
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
@@ -800,7 +795,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
+	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {

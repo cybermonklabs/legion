@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 type keptAnswer int
@@ -24,16 +25,25 @@ const (
 	keptQuestion
 	keptNoProject
 	keptBroadcast
+	keptCheck
+	keptDryRun
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles.
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
+// the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue,
+// and keptDryRun is the dry run, which names none.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
 	"POST /going-requests": keptQuestion,
+
+	"POST /issues/{key}/results":                keptCheck,
+	"POST /issues/{key}/results/dry-run":        keptDryRun,
+	"POST /issues/{key}/result-carries":         keptCheck,
+	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 
 	"POST /agents/{session_id}/interrupts":     keptNoProject,
 	"POST /agents/{session_id}/messages":       keptNoProject,
@@ -86,11 +96,11 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 func recoveredNamingWrites(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if !core.KeyedMethod(route) || sightReadsPathRow(route.Sight) {
+		if !core.KeyedMethod(route) {
 			continue
 		}
 		switch keptAnswerOf(route) {
-		case keptIssue, keptProject, keptQuestion:
+		case keptIssue, keptProject, keptQuestion, keptCheck:
 			if route.Replay != nil || route.Resumes || route.KeyedFor != nil {
 				refused = append(refused, route.Method+" "+route.Pattern)
 			}
@@ -107,8 +117,8 @@ var (
 // The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
 // as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
 // missing row. An answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row
-// that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of the routes under /me,
-// which names the path's own id.
+// that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of a route whose target
+// that gate judges, and of a result: it says only that the row of the path isn't there.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
 	missing := (&apiaccess.Server{Server: s.Server}).MissingTargetAnswer(mounted)
 	if missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
@@ -119,11 +129,18 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(w, r)
 		return false
 	}
-	notThere := missing != nil && held.Status != nil && *held.Status == http.StatusNotFound
-	if sightReadsPathRow(mounted.Sight) || notThere || route.JudgesStoredSuccess(held) {
-		return true
+	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
+	ofResult := names == keptCheck || names == keptDryRun
+	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
+	var err error
+	switch {
+	case notThere, route.JudgesStoredSuccess(held):
+	case refused && ofResult:
+		err = s.refuseRefusedResult(r)
+	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated || names == keptDryRun):
+	default:
+		err = s.refuseKept(r, names, held)
 	}
-	err := s.refuseKept(r, keptAnswerOf(mounted), held)
 	switch {
 	case err == nil:
 		return true
@@ -166,6 +183,13 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	if stored == nil {
 		return nil
 	}
+	if names == keptCheck {
+		seen, err := (&apiissues.Server{Server: s.Server}).SeesTheCheckOf(ctx, stored)
+		if err == nil && !seen {
+			err = errKeptUnjudged
+		}
+		return err
+	}
 	var named struct {
 		Key     string `json:"key"`
 		Project string `json:"project"`
@@ -197,6 +221,16 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		return core.ErrProjectNotFound()
 	}
 	return nil
+}
+
+// The code of a refused result alone tells what kind of check its request named, and that check can stand on a parent
+// that the caller doesn't see.
+func (s *server) refuseRefusedResult(r *http.Request) error {
+	misses, err := core.CallerMissesProject(r.Context(), s.Deps.Store.Pool)
+	if misses {
+		return errKeptUnjudged
+	}
+	return err
 }
 
 // Nobody can tell from a kept refusal which of the sessions that it names by title its caller still sees. A refusal wrote

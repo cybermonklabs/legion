@@ -84,9 +84,6 @@ const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"
 
-// ReadTokenScopes are the words a read-only personal token may hold.
-var ReadTokenScopes = []string{ScopeRead, ScopePerson}
-
 // ActorAct names the credential or session that acted: a person's agent, an owned session's
 // own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
 // name a personal token. Scopes snapshots the credential's scopes that an approval reader
@@ -1919,7 +1916,7 @@ type ReferenceLink struct {
 // ChangedBy and ChangedAt, who last changed its own text or fields and when (its maker while
 // nothing has changed it since); Parent, the node it belongs to; ParentVersion, the version of
 // the parent it belongs to; and State and Visibility, the node state and the visibility the node
-// and tuple store holds for it (graphstore.NodeStates; graphstore.VisibilityProject or
+// and tuple store holds for it (graphstore.StateLive and its siblings; graphstore.VisibilityProject or
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
 // Every answer of this build carries both, but a server of the release before answers the same

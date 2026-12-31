@@ -17,12 +17,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).keepDecision(arg0, arg1)
 	},
-	GoingExempt:  core.GoingWriteNoToolYet,
-	Successor:    core.SuccessorIs(http.MethodPut, "/issues/{key}/decisions/{block_id}/state"),
-	WriteClass:   core.ScopeProjectForAPI,
-	ID:           &core.IdRoute{Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound},
-	ApproveOnly:  true,
-	ApproveState: "kept",
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/decisions/{block_id}/state"),
+	WriteClass:  core.ScopeProjectForAPI,
+	ID:          &core.IdRoute{Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound},
+	ApproveOnly: true,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.DecisionKeep{}, Request: keepDecisionInput{},
 	},

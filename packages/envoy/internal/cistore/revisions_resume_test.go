@@ -5,6 +5,7 @@ package cistore
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -179,9 +180,8 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			put(keys[0])
 			put(keys[1])
 			proxy := testnats.StartProxy(t, url)
-			client := bustest.Client(t, proxy.URL())
+			client := bustest.Client(t, proxy.URL(), bustest.AnsweredOnTheWallClock(t)...)
 			timers := clocktest.New(time.Now())
-			retryOnly := func(armed []time.Time) bool { return len(armed) == 1 }
 			var attempts, attachments atomic.Int64
 			var endsMu sync.Mutex
 			var ends []error
@@ -213,7 +213,7 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			})
 			untilWaitsEnd(t, timers, "the watch to wait for its connection, its retry armed, while the proxy is cut", func() (struct{}, bool) {
 				tries := ended()
-				return struct{}{}, len(tries) > 0 && errors.Is(tries[len(tries)-1], errRevisionsNotConnected) && len(timers.Armed()) == 1
+				return struct{}{}, len(tries) > 0 && errors.Is(tries[len(tries)-1], errRevisionsNotConnected) && retryOnly(timers.Armed())
 			}, retryOnly)
 			put(keys[2])
 			put(keys[3])
@@ -230,25 +230,29 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			silenceAt := start.Add(kvwatch.BackoffScanIdleTimeout)
 			timers.AwaitArmedAt(t, "the limit on the silence of the read that resumed", silenceAt)
 			before, attempt := timers.Arms(), attempts.Load()
+			unattached := func(at string, armsFrom, resets int, probeAt, silentAt time.Time) {
+				t.Helper()
+				testwait.Until(t, "the read to begin the limit on its silence again "+strconv.Itoa(resets)+" times, up to "+at, func() (int, bool) {
+					got := timers.Arms() - armsFrom
+					return got, got >= resets
+				})
+				timers.Advance(revisionsProbeEvery)
+				armed := timers.AwaitArmedAt(t, "the next probe of the read after "+at, probeAt)
+				if attempts.Load() != attempt {
+					t.Fatalf("the watch began again while the test counted the resets of the limit on its silence up to %s", at)
+				}
+				if attachments.Load() != initialAttachments {
+					t.Fatalf("the watch tried to attach at %s, before it was handed every record written while it was away", at)
+				}
+				if len(armed) != 3 || !armed[1].Equal(silentAt) {
+					t.Fatalf("after %s the watch has timers at %v, want its probe, silence deadline at %v, and forget timer", at, armed, silentAt)
+				}
+			}
 			fourth := proxy.WithholdDelivery("$KV."+bus.CIStateBucket+"."+keys[3], "")
 			t.Cleanup(fourth.Release)
 			again.Release()
 			testwait.Receive(t, "the delivery of the fourth record by the consumer made again to be held", fourth.Held())
-			testwait.Until(t, "the read to begin the limit on its silence again at the first two records and the early end-of-scan marker", func() (int, bool) {
-				resets := timers.Arms() - before
-				return resets, resets >= 3
-			})
-			timers.Advance(revisionsProbeEvery)
-			armed := timers.AwaitArmedAt(t, "the next probe of the read that resumed after the early end-of-scan marker", start.Add(2*revisionsProbeEvery))
-			if attempts.Load() != attempt {
-				t.Fatal("the watch began again while the test counted the resets of the limit on its silence, so the resets need not be the early marker's")
-			}
-			if attachments.Load() != initialAttachments {
-				t.Fatal("the watch tried to attach at the early end-of-scan marker, before it was handed the records written while it was away")
-			}
-			if len(armed) != 3 || !armed[1].Equal(silenceAt) {
-				t.Fatalf("after the early end-of-scan marker the watch has timers at %v, want its probe, silence deadline at %v, and forget timer", armed, silenceAt)
-			}
+			unattached("the early end-of-scan marker", before, 3, start.Add(2*revisionsProbeEvery), silenceAt)
 			changed := client.ConnectionChanged()
 			if row.purged {
 				js, err := conn.JetStream(testnats.MaxWait(t))
@@ -277,18 +281,7 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			} else {
 				armsBefore := timers.Arms()
 				third.Release()
-				testwait.Until(t, "the read to begin the limit on its silence again at the third record", func() (int, bool) {
-					resets := timers.Arms() - armsBefore
-					return resets, resets >= 1
-				})
-				timers.Advance(revisionsProbeEvery)
-				armed := timers.AwaitArmedAt(t, "the next probe of the read after the third record", start.Add(3*revisionsProbeEvery))
-				if attempts.Load() != attempt || attachments.Load() != initialAttachments {
-					t.Fatal("the watch began again or tried to attach at the third record, before it was handed the fourth")
-				}
-				if thirdAt := start.Add(revisionsProbeEvery + kvwatch.BackoffScanIdleTimeout); len(armed) != 3 || !armed[1].Equal(thirdAt) {
-					t.Fatalf("after the third record the watch has timers at %v, want its probe, silence deadline at %v, and forget timer", armed, thirdAt)
-				}
+				unattached("the third record", armsBefore, 1, start.Add(3*revisionsProbeEvery), start.Add(revisionsProbeEvery+kvwatch.BackoffScanIdleTimeout))
 				fourth.Release()
 			}
 			var version string
@@ -297,12 +290,7 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 				version = sampled
 				return generation, watched && generation > attached
 			}
-			var resumed uint64
-			if row.purged {
-				resumed = untilWaitsEnd(t, timers, "the watch to attach again", attachAgain, retryOnly)
-			} else {
-				resumed = testwait.Until(t, "the watch to attach again", attachAgain)
-			}
+			resumed := untilWaitsEnd(t, timers, "the watch to attach again", attachAgain, retryOnly)
 			if armed := timers.Armed(); len(armed) != 2 {
 				t.Fatalf("the attached watch has timers at %v, want only its probe and forget timers", armed)
 			}

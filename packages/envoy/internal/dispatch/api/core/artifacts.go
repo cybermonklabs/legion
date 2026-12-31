@@ -1074,15 +1074,15 @@ func readsAsks(r *http.Request) bool {
 }
 
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (ArtifactText, error) {
-	return s.documentText(r.Context(), artifactID, withBlocks, !readsAsks(r))
+	return s.documentText(r.Context(), artifactID, "", withBlocks, !readsAsks(r))
 }
 
-func (s *Server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (ArtifactText, error) {
+func (s *Server) documentText(ctx context.Context, artifactID, place string, withBlocks, kept bool) (ArtifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		var err error
-		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, place, withBlocks, kept); err != nil {
 			return ArtifactText{}, err
 		}
 	} else {
@@ -1124,11 +1124,11 @@ func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *i
 	}
 }
 
-func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]ArtifactText, error) {
+func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string, withBlocks, kept bool) ([]ArtifactText, error) {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
 		texts := make([]ArtifactText, len(artifactIDs))
 		for index, artifactID := range artifactIDs {
-			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
+			text, err := s.documentText(ctx, artifactID, places[index], withBlocks, kept)
 			if err != nil {
 				return nil, err
 			}
@@ -1221,16 +1221,7 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		WriteJSON(w, http.StatusOK, blocks)
-		return
-	}
-	blocks, err := s.documentBlocks(r.Context(), artifact.ID)
+	blocks, err := s.documentBlocks(r.Context(), artifact.ID, "")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1238,7 +1229,10 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, blocks)
 }
 
-func (s *Server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+func (s *Server) documentBlocks(ctx context.Context, artifactID, place string) ([]model.ArtifactBlock, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.artifactBlocksAtTheCut(ctx, artifactID, place)
+	}
 	blocks, err := s.Deps.Docs.Blocks(ctx, artifactID)
 	if err != nil {
 		return nil, err
@@ -1606,7 +1600,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return
 	}
 	s.Publish(r.Context(), *event)
-	WriteJSON(w, http.StatusCreated, version)
+	WriteJSON(w, http.StatusCreated, visibleArtifactVersion(r.Context(), artifact.Project, version))
 }
 
 type EditArtifactInput struct {
@@ -1727,6 +1721,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		return
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
+	onLine := accesslog.StartEdit(r.Context())
 	eventOwner := OwnerForArtifact(artifact)
 	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {
@@ -1736,6 +1731,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return s.BeginInTurnLoading(ctx, load, opening)
 		}
 	}
+	s.noteStoredHistory(r.Context(), onLine, artifact.ID)
 	var status *string
 	tx, err := begin(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if status, err = s.requireOpenOwnerStatus(ctx, tx, eventOwner); err != nil {
@@ -1830,7 +1826,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	var version *model.Version
 	if written != nil {
-		version = &written.Version
+		version = new(visibleArtifactVersion(r.Context(), artifact.Project, written.Version))
 	}
 	unchanged := edit.Unchanged
 	if unchanged == nil {
@@ -1892,6 +1888,24 @@ func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
 		return InputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
 	}
 	return refusal
+}
+
+const storedHistoryStatementTimeout = 250 * time.Millisecond
+
+const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
+
+func (s *Server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
+	var bytes int64
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, storedHistoryStatementTimeout)
+	batch.Queue(storedHistoryBytesStatement, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
+	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if ctx.Err() == nil {
+			s.Log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
+		}
+		return
+	}
+	onLine.ReadHistory(bytes)
 }
 
 func artifactIssueKey(artifact model.Artifact) string {

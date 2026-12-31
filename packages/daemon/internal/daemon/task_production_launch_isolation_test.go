@@ -209,7 +209,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 				}
 			}
 		}
-		exact, err := boot.recoverUnfinishedTaskProcess(ctx, recovered)
+		exact, err := boot.recoverUnfinishedTaskProcess(ctx, recovered, true)
 		if cut == "successor_bound_during_lookup" {
 			latest, ok, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 			current := recovered.View().Claim

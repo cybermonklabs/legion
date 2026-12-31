@@ -72,7 +72,10 @@ func TestAHeadsRecordsAreAllWrittenUnderItsLock(t *testing.T) {
 		early, pushed = h.pushWhileLocked(gitHubRepository, 7, headSHA, "00000000000000000000000000000000000000fe")
 	})
 	h.slowSuites(func(context.Context, int) error {
-		testwait.Quiet(t, "the push that waits on the head's lock", pushed, time.Second, "the wait is the record that the lock's transaction sits idle for")
+		testwait.Span(t, time.Second, "the lock's transaction has to sit idle past its session's idle_in_transaction_session_timeout, which would end it and let the push through")
+		if len(pushed) != 0 || h.advisoryLockWaiters() == 0 {
+			t.Fatal("the push no longer waits on the head's lock while the pass writes the head's records")
+		}
 		return nil
 	})
 

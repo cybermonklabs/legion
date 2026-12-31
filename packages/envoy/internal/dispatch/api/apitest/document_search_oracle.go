@@ -14,8 +14,8 @@ func mainSearchKeywordLegs(rank func(searchColumn string) string) string {
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         i.key = any(q.own_keys) as own, ` + rank("i.search") + ` as r
-    from issues i, q where i.search @@ q.tsq and ($2 = '' or i.project_key = $2)
+         i.key = any(q.own_keys) as own, ` + rank(IssueSearchVector) + ` as r
+    from issues i, q where ` + IssueSearchVector + ` @@ q.tsq and ($2 = '' or i.project_key = $2)
   union all
 ` + mainDocumentKeywordLeg(rank) + `
   union all

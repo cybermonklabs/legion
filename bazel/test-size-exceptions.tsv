@@ -35,8 +35,6 @@
 //packages/daemon/internal/answer:answer_test_shard_2	medium	moderate	-
 //packages/daemon/internal/answerloop:answerloop_test	medium	moderate	-
 //packages/daemon/internal/api:api_test	medium	moderate	300
-//packages/daemon/internal/api:api_test_shard_10	medium	moderate	300
-//packages/daemon/internal/api:api_test_shard_11	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_2	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_3	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_4	medium	moderate	300
@@ -717,6 +715,8 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_30
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/search:no_database_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_12
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_5	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_10
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_6	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_11
 //packages/envoy/internal/dispatch/architecture/notes:notes_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_alone_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_test	medium	moderate	-
@@ -853,7 +853,6 @@
 //packages/envoy/internal/dispatch/mergebot/cleangroups:cleangroups_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot/mergebotgithub:mergebotgithub_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	medium	moderate	-
-//packages/envoy/internal/dispatch/mergebot/runner:runner_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	medium	short	-
@@ -1044,7 +1043,6 @@
 //packages/envoy/presence:presence_test	medium	moderate	-
 //packages/envoy/scripts:e2e_local	medium	moderate	-
 //packages/envoy/scripts:e2e_refill	small	short	-
-//packages/envoy/scripts:forced_order_intake_test	small	short	-
 //packages/envoy/scripts:forced_order_linked_test	small	short	-
 //packages/envoy/scripts:forced_order_v2_10_29_test	small	short	-
 //packages/envoy/testopen:testopen_test	medium	moderate	-

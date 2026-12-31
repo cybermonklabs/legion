@@ -561,6 +561,11 @@ function ReadersTree({
     },
     [acts]
   );
+  const saveOpen = useRef(() => {});
+  saveOpen.current = () => {
+    if (editing !== null) save(editing.row, editing.draft);
+  };
+  useEffect(() => () => saveOpen.current(), []);
 
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {
@@ -1085,6 +1090,7 @@ function ReadersTree({
         }
       },
       leave: (key: string) => linesNow.current.lines.leave(key),
+      holdDatePicker: (key, open) => linesNow.current.lines.holdDatePicker(key, open),
       typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
       type: (key: string, text: string) => {

@@ -5,6 +5,7 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
@@ -164,4 +165,68 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While the implementer's task runs, the owner selects a version that changes that task and then a
+// version that adds a task needing it. Neither version ends or starts a step of the running task:
+// its attempt stays current with the definition it was granted, its one launch stays bound, and the
+// added task cannot start while the task it needs runs.
+func TestVersionsThatChangeAndAddTasksEndOrStartNoStepOfTheRunningTask(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const firstText, changedText, followText = "Build the widget.", "Build the widget and its manual.", "Document the widget."
+	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work}\n"+firstText+"\n:::\n",
+		":::plan_task{#work}\n"+changedText+"\n:::\n",
+		":::plan_task{#work}\n"+changedText+"\n:::\n\n:::plan_task{#follow}\n"+followText+"\n:::\n")
+	plan := "/plans/" + uuid.NewString()
+	work := func(agent, model, text string) map[string]any {
+		return map[string]any{"id": "work", "role": "implementer", "agent": agent, "model": model, "text": text}
+	}
+	selectVersion := func(n int, tasks ...map[string]any) {
+		t.Helper()
+		selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select a plan version", rig.Call(t, http.MethodPut, plan, rig.Daemon,
+			map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": n, "tasks": tasks}), http.StatusOK))
+		if selected.Version == nil || *selected.Version != n {
+			t.Fatalf("the selected plan = %+v, want version %d", selected, n)
+		}
+	}
+	read := func() workflowstore.TaskWorkflow {
+		t.Helper()
+		return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the workflow",
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	selectVersion(1, work("impl-a", "model-a", firstText))
+	team := uuid.NewString()
+	attempt := testserver.TakeDispositionTask(t, rig, apitest.TaskSlotIn(t, read(), "work"), team)
+	worker := rig.Worker(t, "session-running-work")
+	rig.Confirm(t, attempt, team, worker)
+	requireUntouched := func(when string) {
+		t.Helper()
+		now := read()
+		running := apitest.TaskAttemptIn(t, now, attempt)
+		launch := running.LatestLaunch()
+		definition := running.Definition
+		if apitest.TaskSlotIn(t, now, "work").Attempt != attempt || !running.Current ||
+			definition.Agent != "impl-a" || definition.Model != "model-a" || definition.Text != firstText {
+			t.Fatalf("%s the running task holds attempt %s, current=%t, agent %q, model %q, text %q; want attempt %s current with version 1's task",
+				when, apitest.TaskSlotIn(t, now, "work").Attempt, running.Current, definition.Agent, definition.Model, definition.Text, attempt)
+		}
+		if len(now.Attempts) != 1 || len(running.Launches) != 1 || launch == nil || launch.Retired || launch.EndedAt != nil || launch.Session != worker.Token {
+			t.Fatalf("%s the workflow holds attempts %+v and launches %+v; want the one attempt with its one launch bound to %s",
+				when, now.Attempts, running.Launches, worker.Token)
+		}
+	}
+
+	selectVersion(2, work("impl-b", "model-b", changedText))
+	requireUntouched("after the version that changes the running task")
+	selectVersion(3, work("impl-b", "model-b", changedText), map[string]any{"id": "follow", "role": "implementer", "text": followText, "needs": []string{"work"}})
+	requireUntouched("after the version that adds a task needing it")
+	follow := apitest.TaskSlotIn(t, read(), "follow")
+	if follow.Ready || follow.Attempt != "" {
+		t.Fatalf("the added task is ready=%t with attempt %q while the task it needs runs, want it waiting", follow.Ready, follow.Attempt)
+	}
+	apitest.WantStatus(t, "the added task cannot start while the task it needs runs", rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(follow.Key)+"/take",
+		rig.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), max(follow.ReadinessRevision, 1))), http.StatusConflict)
+	requireUntouched("after the refused take of the added task")
 }

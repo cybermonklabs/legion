@@ -151,25 +151,21 @@ If its last row is gone, remove the fragment and the declaration.
 The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
 The exception's `from` field records where its cap came from, not where the case runs now.
-If a suite has a `<target>_shards_test` checker, ask it for the case's exact name using the same Bazel configuration as the test:
 
-```sh
-bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \
-  //packages/envoy/cmd/dispatch:dispatch_test_shards_test
-```
-
-The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
-Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
+The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+Each shard receives the full list of `Fuzz…` and `Example…` functions.
+Shard 1 uses the suite's base label, such as `dispatch_test`.
+Shard N uses `<target>_shard_N`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
-A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
-Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
-`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists every test target of `cmd/dispatch`: the shards and the other targets, such as `dispatch_memory_test`.
+`declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
+Where a `go_test_part` takes those cases, run them under that part instead.
+For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
-For a suite without a checker, such as `daemon_test`, find the case's one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
-The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
-To compare a slow or failing case at two commits, find its shard at each commit and compare the two unfiltered runs.
+To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.

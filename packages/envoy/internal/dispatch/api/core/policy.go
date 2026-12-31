@@ -31,7 +31,7 @@ type Policy struct {
 	IDs                     *IDRoute
 	HidesRow                func(id string) error
 	ApproveOnly             bool
-	ApproveState            string
+	ApproveStates           []string
 	ApproveApprovalAsks     bool
 	Delegation              DelegationWrite
 	DelegationState         string
@@ -138,7 +138,9 @@ func (row RouteRow) policy() Policy {
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm,
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
-		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
+		AbsentFields: row.AbsentFields,
+		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
+		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}

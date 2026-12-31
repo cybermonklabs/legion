@@ -320,7 +320,7 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
+	if err := s.waitForRoomIdle(ctx, artifactID, (*roomState).pendingLocked); err != nil {
 		return err
 	}
 	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
@@ -383,7 +383,7 @@ func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
 // before ctx ends. For the first two it waits on the service's own signals: the evictions' group
-// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
+// (waitEvictions) and each such room's idle signal (waitForRoomIdle, waitForDurableAppends),
 // and it looks the rooms over again after each wait, since an eviction or an append can leave work
 // behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
 // service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
@@ -412,7 +412,7 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 			return nil
 		}
 		for _, room := range busy {
-			if err := s.waitForPendingUpdates(ctx, room); err != nil {
+			if err := s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked); err != nil {
 				return err
 			}
 			if err := s.waitForDurableAppends(ctx, room); err != nil {
@@ -809,6 +809,13 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
+// stored updates that the document lacks (beforeRowsBehindRead). It is set before the service reads
+// anything, since a read uses it unlocked.
+func (s *Service) OnRowsBehindReadForTest(hook func(room string)) {
+	s.beforeRowsBehindRead = hook
+}
+
 // OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
 // has read the commit position and before it copies the document. nil clears it.
 func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
@@ -817,6 +824,17 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 		return
 	}
 	s.commitHooks.afterForkPointPosition.Store(&hook)
+}
+
+// OnColdForkDecodedForTest sets the hook coldDocument runs once it has folded the stored history
+// under the lock and decoded the result. It does not run where the store gives a document that the
+// edit can own. nil clears it.
+func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterColdForkDecoded.Store(nil)
+		return
+	}
+	s.commitHooks.afterColdForkDecoded.Store(&hook)
 }
 
 // OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +33,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
 	}
-	if state, held, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswerState); err != nil || !held || state != asks.StateAnswered {
+	if state, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswerState); err != nil || !held || state != asks.StateAnswered {
 		t.Fatalf("the node of ask %s holds answer_state %q (held %t, %v), want answered: the readers below would prove nothing", askID, state, held, err)
 	}
 

@@ -180,16 +180,29 @@ func (w *TaskWorkflow) DeliveryMerge(pull *TaskPull) string {
 	return w.pullFacts(pull).joinedMerge
 }
 
+// AttemptDeliveryMerge returns the merge commit that delivered a delivered attempt's work into its
+// repository's default branch, or "" when the workflow knows none. A review that merged an existing
+// pull request without naming its identity uses the checked pull it reviewed.
+func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
+	if attempt == nil || !attempt.Delivered {
+		return ""
+	}
+	if pull := w.DeliveryPull(attempt); pull != nil {
+		return w.DeliveryMerge(pull)
+	}
+	if len(w.checkedPullDeliveryBasis(attempt)) != 0 {
+		return w.ReportedPull(attempt).Merge
+	}
+	return ""
+}
+
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
-		if attempt != nil && attempt.Delivered && len(w.checkedPullDeliveryBasis(attempt)) != 0 {
-			return w.ReportedPull(attempt).Merge
-		}
-		return ""
+		return w.AttemptDeliveryMerge(attempt)
 	}
 	if pull.Protected || w.pullFacts(pull).unownedJoin {
 		if attempt.Delivered {
@@ -1850,12 +1863,19 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 	return needs(task)
 }
 
-func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
-	repository := task.Repository
-	if repository == "" && w.Repository != nil {
-		repository = *w.Repository
+// TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
+func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
+	if task.Repository != "" {
+		return task.Repository
 	}
-	return strings.EqualFold(repository, repo)
+	if w.Repository != nil {
+		return *w.Repository
+	}
+	return ""
+}
+
+func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
+	return strings.EqualFold(w.TaskSourceRepository(task), repo)
 }
 
 func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {

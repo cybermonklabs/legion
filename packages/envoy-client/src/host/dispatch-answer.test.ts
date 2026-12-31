@@ -249,7 +249,11 @@ describe("sendDispatchAnswer", () => {
       new SignInEndedError("cipher", "alice@example.test"),
     ],
     ["an older build's own refusal", "older build of Dispatch", OLDER_BUILD],
-    ["the client's error for an older build", "older build of Dispatch", new DispatchNoRouteError()],
+    [
+      "the client's error for an older build",
+      "older build of Dispatch",
+      new DispatchNoRouteError(),
+    ],
   ])(
     "%s is told once after ten minutes, and the answer is stored once when it ends",
     async (_, said, error) => {

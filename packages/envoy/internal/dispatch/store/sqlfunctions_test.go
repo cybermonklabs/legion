@@ -159,7 +159,7 @@ type nestedClass struct {
 func definitionClass(definition string, list map[string]Class, nested *sync.Map) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
-		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, body json.RawMessage, _ string) error {
 			switch kind {
 			case "FuncCall":
 				fields, _ := eventidtest.ObjectFields(body)

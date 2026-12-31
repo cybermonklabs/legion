@@ -298,7 +298,7 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 		requireDPoP(t, listener.URL, request, daemonBrokerToken)
 	}
 	requests := dispatchServer.received()
-	want := []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon"}
+	want := []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon"}
 	if len(requests) != len(want) {
 		t.Fatalf("Dispatch received %+v, want the boot's whoami and project read", requests)
 	}

@@ -33,8 +33,13 @@ import {
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
-import { usePlainHeadline } from "../refs/plain-text";
-import { blockTextScope } from "../refs/task-comments";
+import { useMarkdownHeadline } from "../refs/markdown-engine";
+import {
+  type RenderedPlainHeadline,
+  renderPlainHeadline,
+  usePlainHeadline,
+} from "../refs/plain-text";
+import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -140,9 +145,11 @@ export interface CardChangeAct {
   readonly kept?: CardKeptChange;
   readonly pending: boolean;
   readonly quote: string;
+  readonly quoteTree?: DisplayTree;
 }
 
 export interface CardHeading {
+  readonly content?: RenderedPlainHeadline;
   readonly node: ReactNode;
   readonly words: string;
 }
@@ -193,7 +200,7 @@ function StatementLink({
         to={to}
         {...(line === "" ? marks?.pageChrome : marks?.authorText)}
       >
-        {line === "" ? DECISION_LINK_WORDS.statement : line}
+        {line === "" ? DECISION_LINK_WORDS.statement : renderPlainHeadline(line, text)}
       </Link>
       {link.changed_since_tie ? (
         <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
@@ -266,8 +273,7 @@ export function DecisionCard({
               heading.node
             ) : (
               <Link className={tones.link} to={paths.decision} {...marks?.authorText}>
-                {}
-                {heading.words}
+                {heading.content ?? heading.words}
               </Link>
             )}
           </h3>
@@ -540,6 +546,8 @@ function ChangeForm({
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
+  const { quote, quoteTree } = change;
+  const quoted = useMarkdownHeadline(quoteTree, Number.POSITIVE_INFINITY, EMPTY_CUT);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (body.trim() === "" || change.pending) return;
@@ -553,8 +561,7 @@ function ChangeForm({
       {...marks?.authorText}
     >
       <blockquote className={`border-l-2 pl-2 text-sm ${tones.quote}`} data-testid="decision-quote">
-        {}
-        {change.quote}
+        {quoted?.timestamps === undefined ? quote : renderPlainHeadline(quoted.text, quoted)}
       </blockquote>
       <MentionField
         body={body}

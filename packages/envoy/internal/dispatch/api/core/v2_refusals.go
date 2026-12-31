@@ -59,6 +59,8 @@ func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	)
 }
 
+var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
+
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
 }

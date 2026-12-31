@@ -30,7 +30,7 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	apitest.SessionComment(t, handler, comments, map[string]any{"body": "The quick one.", "reply_to": root.ID})
 	second := apitest.SessionComment(t, handler, comments, map[string]any{"body": "And the lazy dog.", "reply_to": root.ID})
 
-	row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID)
+	row := apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID)
 	if row.Priority == nil || *row.Priority != 1 {
 		t.Fatalf("priority = %v, want 1", row.Priority)
 	}
@@ -50,10 +50,10 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 		t.Fatalf("row = %#v, want no session and no reply ids on a Reply row", row)
 	}
 
-	if marked := apitest.MarkThreadRead(t, handler, "alice", root.ID, second.CreatedAt.Add(-time.Microsecond)); marked.Code != http.StatusNoContent {
+	if marked := apitest.MarkThreadReadV2(t, handler, "alice", root.ID, second.CreatedAt.Add(-time.Microsecond)); marked.Code != http.StatusOK {
 		t.Fatalf("mark: status=%d body=%s", marked.Code, marked.Body.String())
 	}
-	if row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID); row.UnreadCount != 1 || !row.Unread {
+	if row := apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID); row.UnreadCount != 1 || !row.Unread {
 		t.Fatalf("after reading the first reply: unread_count = %d, unread = %v, want 1 and true", row.UnreadCount, row.Unread)
 	}
 }
@@ -62,7 +62,7 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Status", "The spec.")
-	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way?", "asked_of": "alice", "actor": apitest.SessionActor(),
 	})
 	if asked.Code != http.StatusCreated {
@@ -85,7 +85,7 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 				got["unified thread"] = core.DerefForTest(item.Thread.IssueStatus)
 			}
 		}
-		got["reply"] = core.DerefForTest(apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID).IssueStatus)
+		got["reply"] = core.DerefForTest(apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID).IssueStatus)
 		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if listed.Code != http.StatusOK {
 			t.Fatalf("inbox: status=%d body=%s", listed.Code, listed.Body.String())
@@ -124,7 +124,7 @@ func TestInboxRowsCountEveryUnreadMessageInAThread(t *testing.T) {
 	if deeper.Code != http.StatusCreated {
 		t.Fatalf("deeper session reply: status=%d body=%s", deeper.Code, deeper.Body.String())
 	}
-	if row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID); row.UnreadCount != 2 {
+	if row := apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID); row.UnreadCount != 2 {
 		t.Fatalf("unread_count = %d, want the reply and the reply under it", row.UnreadCount)
 	}
 }
@@ -157,16 +157,16 @@ func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 		t.Fatalf("reply to the broadcast's copy: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 
-	page := apitest.GetMyReplies(t, handler, "alice", "?kind=agent")
-	if page.Total != 4 || len(page.Rows) != 4 {
+	page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=agent")
+	if apitest.ThreadsTotalV2(t, page) != 4 || len(page.Items) != 4 {
 		t.Fatalf("page = %#v, want the BTW, broadcast, accepted send and unaccepted send", page)
 	}
 	for _, want := range []string{btw.ID, send.ID, copied, accepted.ID} {
-		if !apitest.ListsThread(page, want) {
-			t.Fatalf("thread %s is not listed: %#v", want, page.Rows)
+		if !apitest.ListsThreadV2(page, want) {
+			t.Fatalf("thread %s is not listed: %#v", want, page.Items)
 		}
 	}
-	row := apitest.ReplyRow(t, page, btw.ID)
+	row := apitest.ThreadRowV2(t, page, btw.ID)
 	if row.Kind != "agent" || row.Ref != "/agents/s1/live" || row.Subject != "Deploy is tonight." {
 		t.Fatalf("agent row = %#v, want the BTW named by its body, linking the live view", row)
 	}
@@ -184,7 +184,7 @@ func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 	}
 
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Narrowed", "A spec")
-	if narrowed := apitest.GetMyReplies(t, handler, "alice", "?kind=agent&issue="+issue.Key); narrowed.Total != 0 || len(narrowed.Rows) != 0 {
+	if narrowed := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=agent&issue="+issue.Key); apitest.ThreadsTotalV2(t, narrowed) != 0 || len(narrowed.Items) != 0 {
 		t.Fatalf("?issue= page = %#v, want no Agent row", narrowed)
 	}
 }
@@ -195,7 +195,7 @@ func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	lead := strings.Repeat("x", 151) + " "
 	root, _ := apitest.AgentThread(t, handler, "btw", lead+"CORE-1234 ships tonight.\nMore.", lead+"dispatch://CORE-1/spec holds it.")
 
-	row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", "?kind=agent"), root.ID)
+	row := apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", "?kind=agent"), root.ID)
 	want := strings.Repeat("x", 151) + "…"
 	if row.Subject != want {
 		t.Fatalf("agent row's subject = %q, want %q: the key the cut falls inside left out whole", row.Subject, want)
@@ -214,10 +214,14 @@ func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	if replied := reply("Taken as a turn."); replied.Code != http.StatusCreated {
 		t.Fatalf("reply: status=%d body=%s", replied.Code, replied.Body.String())
 	}
-	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
-		t.Fatalf("unread_replies = %d, want 1: the badge still counts an accepted Send's reply", got.UnreadReplies)
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks/agent/s1", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read alice's mark on s1: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if page := apitest.GetMyReplies(t, handler, "alice", "?kind=agent"); page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ThreadID != root.ID {
+	if got := apitest.DecodeBody[core.MarkV2ForTest](t, read).UnreadReplies; got == nil || *got != 1 {
+		t.Fatalf("the mark on s1 is %s, want 1 unread reply: the badge still counts an accepted Send's reply", read.Body.String())
+	}
+	if page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=agent"); apitest.ThreadsTotalV2(t, page) != 1 || len(page.Items) != 1 || page.Items[0].ThreadID != root.ID {
 		t.Fatalf("agent page = %#v, want the accepted Send's reply", page)
 	}
 }
@@ -230,21 +234,21 @@ func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": older.ID})
 	newer, _ := apitest.AgentThread(t, handler, "btw", "One more thing.", "On it.")
 
-	page := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent")
-	if page.Total != 2 || len(page.Rows) != 2 {
+	page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent")
+	if apitest.ThreadsTotalV2(t, page) != 2 || len(page.Items) != 2 {
 		t.Fatalf("page = %#v, want the Reply row and the Agent row", page)
 	}
-	if page.Rows[0].ThreadID != newer.ID || page.Rows[0].Kind != "agent" || page.Rows[1].ThreadID != older.ID {
-		t.Fatalf("rows = %#v, want the newest reply first", page.Rows)
+	if page.Items[0].ThreadID != newer.ID || page.Items[0].Kind != "agent" || page.Items[1].ThreadID != older.ID {
+		t.Fatalf("rows = %#v, want the newest reply first", page.Items)
 	}
-	if only := apitest.GetMyReplies(t, handler, "alice", ""); only.Total != 1 || len(only.Rows) != 1 || only.Rows[0].ThreadID != older.ID {
+	if only := apitest.GetMyThreadsV2(t, handler, "alice", ""); apitest.ThreadsTotalV2(t, only) != 1 || len(only.Items) != 1 || only.Items[0].ThreadID != older.ID {
 		t.Fatalf("default page = %#v, want the Reply row alone", only)
 	}
-	one := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent&limit=1")
-	if one.Total != 2 || len(one.Rows) != 1 || one.Rows[0].ThreadID != newer.ID || one.Limit != 1 {
+	one := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent&limit=1")
+	if apitest.ThreadsTotalV2(t, one) != 2 || len(one.Items) != 1 || one.Items[0].ThreadID != newer.ID || one.Limit != 1 {
 		t.Fatalf("limit=1 page = %#v, want the newest row and both kinds in total", one)
 	}
-	if second := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent&limit=1&offset=1"); len(second.Rows) != 1 || second.Rows[0].ThreadID != older.ID {
+	if second := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent&limit=1&offset=1"); len(second.Items) != 1 || second.Items[0].ThreadID != older.ID {
 		t.Fatalf("offset=1 page = %#v, want the Reply row", second)
 	}
 }
@@ -255,32 +259,32 @@ func TestInboxRowsUnderStateInboxListReadThreads(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Read", "A spec")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ready?"}, "alice")
 	reply := apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
-	if marked := apitest.MarkThreadRead(t, handler, "alice", root.ID, reply.CreatedAt); marked.Code != http.StatusNoContent {
+	if marked := apitest.MarkThreadReadV2(t, handler, "alice", root.ID, reply.CreatedAt); marked.Code != http.StatusOK {
 		t.Fatalf("mark the thread: status=%d body=%s", marked.Code, marked.Body.String())
 	}
 	agentRoot, agentReply := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
-	readReplies := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
+	readReplies := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/agent/s1", map[string]any{
 		"read_replies": []string{agentReply.ID},
 	}, "alice")
 	if readReplies.Code != http.StatusOK {
 		t.Fatalf("mark the agent reply read: status=%d body=%s", readReplies.Code, readReplies.Body.String())
 	}
 
-	if unread := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent"); unread.Total != 0 || len(unread.Rows) != 0 {
+	if unread := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent"); apitest.ThreadsTotalV2(t, unread) != 0 || len(unread.Items) != 0 {
 		t.Fatalf("unread page = %#v, want nothing once both are read", unread)
 	}
-	inbox := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent&state=inbox")
-	if inbox.Total != 2 || len(inbox.Rows) != 2 {
+	inbox := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent&state=inbox")
+	if apitest.ThreadsTotalV2(t, inbox) != 2 || len(inbox.Items) != 2 {
 		t.Fatalf("state=inbox page = %#v, want both read threads", inbox)
 	}
-	if row := apitest.ReplyRow(t, inbox, root.ID); row.Unread || row.UnreadCount != 0 || row.DismissedAt != nil {
+	if row := apitest.ThreadRowV2(t, inbox, root.ID); row.Unread || row.UnreadCount != 0 || row.DismissedAt != nil {
 		t.Fatalf("read Reply row = %#v, want it drawn as read and undismissed", row)
 	}
-	if row := apitest.ReplyRow(t, inbox, agentRoot.ID); row.Unread || row.UnreadCount != 0 ||
+	if row := apitest.ThreadRowV2(t, inbox, agentRoot.ID); row.Unread || row.UnreadCount != 0 ||
 		len(row.UnreadReplyIDs) != 0 || row.Reply.ID != agentReply.ID || row.DismissedAt != nil {
 		t.Fatalf("read Agent row = %#v, want it drawn as read and undismissed with its newest reply", row)
 	}
-	refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?state=all", nil, "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/threads?state=all", nil, "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("state=all: status=%d body=%s, want 400 INVALID_QUERY", refused.Code, refused.Body.String())
 	}
@@ -291,7 +295,7 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateInteractionIssue(t, handler, "TEST", "Asks", "A spec")
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
-	apitest.GetMyReplies(t, handler, "bob", "")
+	apitest.GetMyThreadsV2(t, handler, "bob", "")
 	if moved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/TEST/default-assignee",
 		map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
 		t.Fatalf("move TEST's default to bob: status=%d body=%s", moved.Code, moved.Body.String())
@@ -311,7 +315,7 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 		apitest.SessionComment(t, handler, "/api/v1/issues/"+issueKey+"/comments", map[string]any{"body": "Because.", "ask_id": ask.ID})
 		asks[key] = ask.ID
 	}
-	onDocument := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	onDocument := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Is step one current?", "actor": apitest.SessionActor(),
 	})
 	if onDocument.Code != http.StatusCreated {
@@ -328,21 +332,21 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 		"body": "Because.", "ask_id": documentAsk.ID,
 	})
 
-	page := apitest.GetMyReplies(t, handler, "alice", "")
-	if apitest.ListsThread(page, asks["mine"]) {
-		t.Fatalf("an open ask on alice's own open issue is listed: %#v", page.Rows)
+	page := apitest.GetMyThreadsV2(t, handler, "alice", "")
+	if apitest.ListsThreadV2(page, asks["mine"]) {
+		t.Fatalf("an open ask on alice's own open issue is listed: %#v", page.Items)
 	}
 	for name, id := range map[string]string{
 		"bob's issue":                     asks["bobs"],
 		"an issue nobody holds":           asks["nobodys"],
 		"a document of bob's own project": documentAsk.ID,
 	} {
-		if !apitest.ListsThread(page, id) {
-			t.Fatalf("the open ask on %s is not listed: %#v", name, page.Rows)
+		if !apitest.ListsThreadV2(page, id) {
+			t.Fatalf("the open ask on %s is not listed: %#v", name, page.Items)
 		}
 	}
-	if page.Total != 3 {
-		t.Fatalf("total = %d, want the three asks no Inbox row of alice's covers", page.Total)
+	if apitest.ThreadsTotalV2(t, page) != 3 {
+		t.Fatalf("total = %d, want the three asks no Inbox row of alice's covers", apitest.ThreadsTotalV2(t, page))
 	}
 }
 
@@ -355,11 +359,11 @@ func TestInboxRowsAnswerWithTheSnapshotsOwnTime(t *testing.T) {
 	apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
 
 	before := testserver.DatabaseNow(t, database.Pool)
-	page := apitest.GetMyReplies(t, handler, "alice", "?kind=reply,agent")
-	if page.AsOf.IsZero() || len(page.Rows) != 2 {
+	page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent")
+	if page.AsOf.IsZero() || len(page.Items) != 2 {
 		t.Fatalf("page = %#v, want both rows and an as_of", page)
 	}
-	for _, row := range page.Rows {
+	for _, row := range page.Items {
 		if page.AsOf.Before(row.Reply.CreatedAt) {
 			t.Fatalf("as_of %s is before %s's reply at %s", page.AsOf, row.ThreadID, row.Reply.CreatedAt)
 		}
@@ -409,23 +413,20 @@ func TestInboxRowsRefuseAKindStateOrPageTheyCannotRead(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
-	for _, query := range []string{
-		"?kind=asks",
-		"?kind=reply,agents",
-		"?state=read",
-		"?limit=0",
-		"?limit=201",
-		"?issue=" + issue.Key + "&artifact=" + document.ID,
-		"?artifact=not-a-uuid",
+	for query, code := range map[string]string{
+		"?kind=":             "INVALID_QUERY",
+		"?kind=asks":         "INVALID_QUERY",
+		"?kind=reply,agents": "INVALID_QUERY",
+		"?state=":            "INVALID_QUERY",
+		"?state=read":        "INVALID_QUERY",
+		"?limit=0":           "INVALID_LIMIT",
+		"?limit=201":         "INVALID_LIMIT",
+		"?issue=" + issue.Key + "&artifact=" + document.ID: "INVALID_QUERY",
+		"?artifact=not-a-uuid":                             "INVALID_QUERY",
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies"+query, nil, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_QUERY"`) {
-			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_QUERY", query, response.Code, response.Body.String())
-		}
-	}
-	for _, query := range []string{"?kind=", "?state=", "?kind=reply&state=unread"} {
-		if page := apitest.GetMyReplies(t, handler, "alice", query); page.Total != 0 {
-			t.Fatalf("%s: page = %#v, want the default read", query, page)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/threads"+query, nil, "alice")
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
+			t.Fatalf("%s: status=%d body=%s, want 400 %s", query, response.Code, response.Body.String(), code)
 		}
 	}
 }

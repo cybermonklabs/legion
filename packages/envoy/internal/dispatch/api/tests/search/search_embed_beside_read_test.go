@@ -168,7 +168,7 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	testwait.Receive(t, "the search's BM25 read to answer while its query embedding is held", reads.answered)
 	testwait.Receive(t, "the search's capped count to answer while its query embedding is held", reads.counted)
 	fake.AwaitArmedAt(t, "the search to wait for its query embedding", fake.Now().Add(core.SearchEmbedBudgetForTest))
-	time.Sleep(held)
+	testwait.Span(t, held, "the search's record times its wait for the embedding on the real clock, so the embedding is held for the time that record must show")
 	close(e.gate)
 	response := testwait.Receive(t, "the full search", answered)
 	id := apitest.DecodeBody[displaymodel.SearchResponse](t, apitest.WantStatus(t, "the full search", response, http.StatusOK)).SearchID

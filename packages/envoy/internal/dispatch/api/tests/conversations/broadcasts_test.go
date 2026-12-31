@@ -94,7 +94,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 		t.Fatalf("excluded = %#v, want the reviewer and the ghost only", created.Excluded)
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/"+created.ID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/"+created.ID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read broadcast: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -174,14 +174,14 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 			plannerMessage = recipient.Message.ID
 		}
 	}
-	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+plannerMessage+"/reply", map[string]any{
+	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+plannerMessage+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Green.",
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("recipient reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
-	stored := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/"+created.ID, nil, "alice"))
+	stored := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/"+created.ID, nil, "alice"))
 	answers := map[string]string{}
 	for _, recipient := range stored.Recipients {
 		for _, answer := range recipient.Replies {
@@ -195,13 +195,13 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 		t.Fatalf("the tester has not answered: %#v", answers)
 	}
 
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+plannerMessage+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+plannerMessage+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the planner's delivery: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+plannerMessage+"/reply", map[string]any{
+	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+plannerMessage+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 2, "body": "Still green.",
 	})
 	if second.Code != http.StatusCreated {
@@ -243,7 +243,7 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 		t.Fatalf("direct message: status=%d body=%s", direct.Code, direct.Body.String())
 	}
 	directMessage := apitest.DecodeBody[model.Message](t, direct).ID
-	if reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+broadcastMessage+"/reply", map[string]any{
+	if reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+broadcastMessage+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Green.",
 	}); reply.Code != http.StatusCreated {
 		t.Fatalf("recipient reply: status=%d body=%s", reply.Code, reply.Body.String())
@@ -253,14 +253,18 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 		Message map[string]json.RawMessage   `json:"message"`
 		Replies []map[string]json.RawMessage `json:"replies"`
 	}
+	decodeRead := func(body []byte) rawRead {
+		t.Helper()
+		return apitest.DecodeThread(t, body, func(read *rawRead) any { return &read.Message })
+	}
 	broadcastID := `"` + created.ID + `"`
 	threadRead := func(id string) rawRead {
 		t.Helper()
-		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/messages/"+id+"?session=planner", nil)
+		read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+id+"?session=planner", nil)
 		if read.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/messages/%s: status=%d body=%s", id, read.Code, read.Body.String())
+			t.Fatalf("GET /api/v2/messages/%s: status=%d body=%s", id, read.Code, read.Body.String())
 		}
-		return apitest.DecodeBody[rawRead](t, read)
+		return decodeRead(read.Body.Bytes())
 	}
 	fromBroadcast := threadRead(broadcastMessage)
 	if got := string(fromBroadcast.Message["broadcast_id"]); got != broadcastID {
@@ -273,12 +277,9 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 		t.Fatalf("a direct message reads broadcast_id %q (present %v), want null", got, present)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/planner/messages", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/agents/planner/messages: status=%d body=%s", listed.Code, listed.Body.String())
-	}
 	byID := map[string]string{}
-	for _, read := range apitest.DecodeBody[[]rawRead](t, listed) {
+	for _, row := range apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/agents/planner/messages", "alice") {
+		read := decodeRead(row)
 		var id string
 		if err := json.Unmarshal(read.Message["id"], &id); err != nil {
 			t.Fatalf("decode a listed conversation's id: %v", err)
@@ -848,7 +849,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	listenerState.holding = false
 	listenerState.Unlock()
 
-	change := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{
+	change := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if change.Code != http.StatusCreated {
@@ -1023,7 +1024,7 @@ func TestBroadcastReadsLegacyUnpositionedRecipientsByCreatedAtAndID(t *testing.T
 		t.Fatalf("legacy broadcast position = %d, want null", *position)
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/"+broadcastID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/"+broadcastID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read legacy broadcast: status=%d body=%s", read.Code, read.Body.String())
 	}

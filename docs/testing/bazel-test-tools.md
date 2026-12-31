@@ -168,8 +168,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The Bun test macros declare `tar` when the runner filters the copied runfiles or extracts the install archive.
   If the test itself invokes `tar`, name it in `tools`.
 
-  The `proof_sdk_offline` test reads a Zstandard-compressed tar archive containing its Bun cache and proxy log.
-  A build action prepares the archive with network access, and the sandboxed test uses it for both frozen installs.
+  The `proof_sdk_offline` test has no network.
+  A build action downloads the package archives that `bun.lock` names for the test's platform and checks each one against its SHA-512 there (`bazel/bun/npm-archives.ts fetch`).
+  The test's installs take them from a registry on the loopback address (`npm-archives.ts serve`).
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.

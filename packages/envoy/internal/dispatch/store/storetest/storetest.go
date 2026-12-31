@@ -1945,16 +1945,13 @@ func dropDatabase(name string) {
 // returned, with an error that named the Filled's key (fillThroughStore, noSessionLeftOpen), and
 // every test that asked for it failed with that error.
 func dropThenForce(name, what string) string {
-	deadline := time.Now().Add(dropWindow)
 	var err error
-	for {
-		if err = teardownExec(name, "drop database "+name); err == nil {
-			return ""
-		}
-		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(dropPause)
+	testwait.Holds(dropWindow, dropPause, func() bool {
+		err = teardownExec(name, "drop database "+name)
+		return err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse)
+	})
+	if err == nil {
+		return ""
 	}
 	forced := teardownExec(name, "drop database "+name+" with (force)")
 	if forced == nil {

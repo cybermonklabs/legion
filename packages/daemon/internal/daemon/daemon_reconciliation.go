@@ -87,8 +87,11 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 	}
 }
 
+// staleForTheLane says whether the stale-plugin lane moves c to this daemon's plugin: its process
+// speaks another contract and owes work it has not taken. A process that owes none stays as it is.
 func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
-	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
+	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() ||
+		!supervise.PluginWorkOwed(c) {
 		return false
 	}
 	return supervise.InstallsPlugin(c, noPluginInstall)

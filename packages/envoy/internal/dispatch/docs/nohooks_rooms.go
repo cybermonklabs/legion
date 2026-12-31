@@ -55,3 +55,15 @@ func (*testHooks) offerAnswer(string, *schemaAdmission) *answerVerdict { return 
 func (*answerVerdict) release() {}
 
 func (*testHooks) endAnswers(string, *schemaAdmission) {}
+
+type resolutionWaits struct{}
+
+func (*resolutionWaits) begin() {}
+
+func (*resolutionWaits) end() {}
+
+type frameCount struct{}
+
+func (*frameCount) admit() {}
+
+func (*frameCount) keepAtEnd() {}

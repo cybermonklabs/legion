@@ -42,6 +42,9 @@ After its first pass, it picks no event or suggestion that is younger than its `
 The check states settler takes a lease for each issue instead of one for the loop, so that two processes can settle different issues at once.
 A `test` handoff does not wait for that settler, because Dispatch stores a `503 CHECK_STATES_UNSETTLED` under the request's `Idempotency-Key`: every retry with the key would get the refusal until the key expires.
 The handoff stores no serial of the check states either, because results that the tester just recorded can still change those states.
+The tester wait notices take no lease either: a pass writes an issue's notices under the issue's owner lock, after it reads there which reports have no notice yet, and a notice's delivery intent carries the report's own dedupe id, so two processes, a restart or a pass tried again send each notice once.
+Passes run about a minute apart, so a notice comes at most about a minute after the report's ten minutes have passed; a report's age comes from its own `received_at`, which each write of a report sets, an import's and an earlier build's included, and which a report that waited across the release takes back from its acceptance event or from the handoff an import converted it from.
+Each issue waits at most five seconds for its turn at the owner lock, and the issues go in a new order each pass, so an issue whose lock another writer holds delays the others by no more and gets its notice on a later pass; the notices themselves are written under the pass's deadline of a minute.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
@@ -92,7 +95,7 @@ A command that parses or writes documents must install the store's block schema,
 The write of a page locks the cursors of the Legion facts and reads them again, because a reset that deletes them with the event log can come between the page's reads and its write.
 The positions of the old log would otherwise stand above the ids that the new log gives out, and the consumer would pass over those events.
 So a reset of `events` must delete the rows of `issue_facts_cursor`, `issue_facts`, `issue_facts_computed` and `issue_filings` too, in the same transaction or after it.
-The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with the read of `CursorAge`.
+The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with a plain read of the cursors.
 The moment at which a page last found two stamped builds serving is a row too, so that a process that starts later judges its own build's records against the same moment.
 Any event of an issue can move its Legion facts, whatever the type, because the session title that an event's actor carries can decide whether the issue has Legion phase work.
 A pass has PostgreSQL plan the probe for an event that no pass has read each time anew: the plan that a prepared statement settles on expects events above any position, so at the end of the log it would scan the whole log.

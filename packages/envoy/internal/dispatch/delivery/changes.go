@@ -33,20 +33,9 @@ const (
 	ChangeKindIssueFilings = "issue_filings"
 )
 
-var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
-
-var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
-
 const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
-
-func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
-	take := advisorystore.LockDeliveryChangeLog()
-	sql, args := take.SQL()
-	store.QueueExec(batch, "take the delivery change log's lock", sql, args...)
-	locks.Track(batch.QueuedQueries[len(batch.QueuedQueries)-1], take)
-}
 
 const drainBatch = 250
 

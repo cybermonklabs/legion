@@ -265,6 +265,23 @@ test("a second press of the same words in the same place joins the running Defin
   expect(await second.definition).toBe(definition);
 });
 
+test("a running Define is not kept over a reload, and its row does not say that it is", async () => {
+  const answer = Promise.withResolvers<Definition>();
+  restores.push(spyOn(api, "defineWords").mockReturnValue(answer.promise));
+  const client = signedIn();
+  const run = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  expect(
+    writesOf(client)
+      .rows()
+      .map(({ label, stored }) => ({ label, stored }))
+  ).toEqual([{ label: "Definition of “lease”", stored: false }]);
+  expect(Object.keys(sessionStorage).filter((name) => name.startsWith("dispatch.write:"))).toEqual(
+    []
+  );
+  answer.resolve(definitionOf());
+  await run.definition;
+});
+
 test("other words start their own Define while the first is running", async () => {
   const lease = Promise.withResolvers<Definition>();
   const shard = Promise.withResolvers<Definition>();
@@ -449,7 +466,14 @@ test("a running Define has no Pending changes row at 30 seconds", async () => {
   });
 });
 
-test("a reload sends no kept Define again", async () => {
+function keptWrites(): string[] {
+  return Array.from(
+    { length: sessionStorage.length },
+    (_, at) => sessionStorage.key(at) ?? ""
+  ).filter((key) => key.startsWith("dispatch.write:"));
+}
+
+test("a running Define is not stored, so a reload sends none again", async () => {
   const held = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
     bounds.sent?.({ body: input, method: "POST", path: "/api/v2/definitions" });
@@ -459,6 +483,9 @@ test("a reload sends no kept Define again", async () => {
   restores.push(send, replay);
   const client = signedIn();
   const first = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  await settle();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(keptWrites()).toEqual([]);
   const reloaded = new Writes(client);
   reloaded.resume("alice");
   await settle();
@@ -467,6 +494,46 @@ test("a reload sends no kept Define again", async () => {
   expect(reloaded.rows()).toEqual([]);
   held.resolve(definitionOf());
   await first.definition;
+});
+
+test("a Define that an older build kept is dropped at a reload, where another change it kept is sent", async () => {
+  const send = spyOn(api, "send").mockResolvedValue(definitionOf() as never);
+  restores.push(send);
+  const keptByOlderBuild = (key: string, kind: string) =>
+    sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        carried: "POST",
+        detail: null,
+        issue: null,
+        key,
+        keyed: true,
+        kind,
+        label: "Definition of “lease”",
+        login: "alice",
+        made: "saved",
+        presentation: "quiet",
+        pressedAt: Date.now(),
+        request: {
+          body: { ask_id: "ask-1", words: ["lease"] },
+          method: "POST",
+          path: "/api/v1/definitions",
+        },
+        sent: true,
+        state: { status: "sending" },
+        subject: JSON.stringify(["alice", { ask: "ask-1" }, null, "lease"]),
+        target: null,
+        version: 1,
+      })
+    );
+  keptByOlderBuild("kept-define", "define");
+  keptByOlderBuild("kept-plain", plainWrite.name);
+  const reloaded = new Writes(signedIn());
+  reloaded.resume("alice");
+  await settle();
+  expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual(["kept-plain"]);
+  expect(sessionStorage.getItem("dispatch.write:kept-define")).toBeNull();
+  expect(reloaded.rows()).toEqual([]);
 });
 
 test("sign-out drops the running Define and the next press starts anew", async () => {

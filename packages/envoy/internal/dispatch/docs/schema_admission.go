@@ -106,9 +106,8 @@ type schemaAdmission struct {
 	// provider/websocket/server.go, ServeHTTP's context watcher).
 	cancel context.CancelCauseFunc
 	// end is the connection's end decision state. ServeHTTP passes it to the connection's
-	// writer/reader filter; tests read framesWrittenBeforeEnd after the revoke.
-	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
-	// and socketEnd observes it at each decision.
+	// writer/reader filter. revokeUnless does not read it: cancelling the socket's own context ends
+	// the connection, and socketEnd observes it at each decision.
 	end      *socketEnd
 	joining  atomic.Bool
 	instance atomic.Pointer[roomInstance]

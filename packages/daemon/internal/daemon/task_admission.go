@@ -458,6 +458,14 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	if err != nil {
 		return nil, err
 	}
+	// A session's own todo of a child it stopped clears that stop only through the issue worker's
+	// custody write (ResumeOwnStop), so it too waits for its own event.
+	var held string
+	if recorded.StoppedBy == recorded.Key {
+		if held, err = w.ownStopActor(ctx, recorded.Key); err != nil {
+			return nil, err
+		}
+	}
 	var events []intake.IssueHint
 	for i, entry := range entries {
 		if entry.seq > upTo {
@@ -473,7 +481,8 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 		switch issue := entry.issue; {
 		case notice:
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
-		case issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) && workflow.StoppedTodoEvent(recorded, *issue):
+		case issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) &&
+			(workflow.StoppedTodoEvent(recorded, *issue) || held != "" && sessionTodoActor(recorded, *issue, entry.seq) == held):
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
 		}
 	}

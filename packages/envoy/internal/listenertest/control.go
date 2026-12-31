@@ -95,7 +95,10 @@ const (
 	// EventRunExit: a run finished its relay accounting and exit bookkeeping (Reason).
 	EventRunExit = "run-exit"
 	// EventBindHolderRead: an acquisition read found another process holding the binding.
-	EventBindHolderRead = "bind-holder-read"
+	EventBindHolderRead       = "bind-holder-read"
+	EventSocketCheckArmed     = "relay-socket-check-armed"
+	EventSocketCheckCompleted = "relay-socket-check-completed"
+	EventSocketWatchExited    = "relay-socket-watch-exited"
 	// EventKVLoopsWait: the ordered stop came to its wait for the key-value loops.
 	EventKVLoopsWait = "kv-loops-wait"
 )
@@ -109,6 +112,7 @@ type Point struct {
 	RunID       string `json:"run_id,omitempty"`
 	BindID      string `json:"bind_id,omitempty"`
 	Acquisition uint64 `json:"acquisition,omitempty"`
+	SocketID    uint64 `json:"socket_id,omitempty"`
 }
 
 // Selector picks the reaches a hold catches (Point).
@@ -146,6 +150,17 @@ type PullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// SocketCheck describes a socket watch boundary on its lifecycle and watch clocks.
+type SocketCheck struct {
+	Ordinal    uint64    `json:"ordinal"`
+	At         time.Time `json:"at"`
+	NextWatch  time.Time `json:"next_watch,omitempty"`
+	NextExpiry time.Time `json:"next_expiry,omitempty"`
+	Outcome    string    `json:"outcome,omitempty"`
+	Code       int       `json:"code,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+}
+
 // Event is one event of the listener's control stream, numbered by Seq in the one order of the
 // whole process.
 type Event struct {
@@ -159,6 +174,7 @@ type Event struct {
 	Owned    *bool        `json:"owned,omitempty"`
 	Reason   string       `json:"reason,omitempty"`
 	Sessions *int         `json:"sessions,omitempty"`
+	Socket   *SocketCheck `json:"socket,omitempty"`
 }
 
 // Clock is the listener's controlled clock as the control server reads it: its present, and the
@@ -352,6 +368,26 @@ func (c *Control) Advance(t testing.TB, d time.Duration) Clock {
 func (c *Control) SetClock(t testing.TB, at time.Time) Clock {
 	t.Helper()
 	return c.moveClock(t, map[string]any{"set": at})
+}
+
+// NamedClock reads one controlled clock; an empty name selects presence.
+func (c *Control) NamedClock(t testing.TB, name string) Clock {
+	t.Helper()
+	var clock Clock
+	c.call(t, http.MethodGet, "/test/clock?name="+url.QueryEscape(name), nil, http.StatusOK, &clock)
+	return clock
+}
+
+// AdvanceNamed moves one controlled clock forward and reads its pending timers.
+func (c *Control) AdvanceNamed(t testing.TB, name string, d time.Duration) Clock {
+	t.Helper()
+	return c.moveClock(t, map[string]any{"name": name, "advance": d.String()})
+}
+
+// SetNamedClock rejects backward moves for named clocks. An empty name retains legacy presence behavior.
+func (c *Control) SetNamedClock(t testing.TB, name string, at time.Time) Clock {
+	t.Helper()
+	return c.moveClock(t, map[string]any{"name": name, "set": at})
 }
 
 func (c *Control) moveClock(t testing.TB, move map[string]any) Clock {

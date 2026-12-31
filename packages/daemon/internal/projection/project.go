@@ -324,9 +324,13 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		part record.LinePart
 	}
 	parts := make(map[bandPart]int)
+	returnsAhead := make(map[string]int)
 	for _, entry := range line {
 		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
+			if entry.Part == record.PartReturned && !entry.ReadyTaskWork {
+				returnsAhead[entry.Band]++
+			}
 		}
 	}
 	for i, entry := range line {
@@ -359,14 +363,15 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 			since := entry.Since
 			view.WaitingLine.Since = &since
 		}
-		returned := bandPart{entry.Band, record.PartReturned}
 		switch {
 		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
 		case entry.Band == "" && facts.RankRanked > 0:
 			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
+		case entry.ReadyTaskWork && entry.Band != "":
+			view.WaitingLine.Reason = readyTaskLineReason(view.WaitingLine.Place, view.WaitingLine.Length)
 		default:
-			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, returnsAhead[entry.Band])
 		}
 		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view

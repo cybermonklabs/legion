@@ -494,14 +494,6 @@ func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc
 	return markdown, offsets, documentSchemaError(err)
 }
 
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
-}
-
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded

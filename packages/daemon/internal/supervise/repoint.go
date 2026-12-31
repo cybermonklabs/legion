@@ -34,12 +34,33 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
+	queued, custody := m.queueEndedTaskClaim(ctx)
+	if queued {
+		return custody
+	}
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
-		return err
+		return errors.Join(custody, err)
 	}
 	written := m.persist(ctx)
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
-	return errors.Join(written, err)
+	return errors.Join(custody, written, err)
+}
+
+// queueEndedTaskClaim queues an exact task claim whose process ended with its pod, as a task process that
+// died is queued (taskProcessDied), charging nothing. The task roster starts a task process again, not this
+// machine (launchGated), so a claim left as it was would read as running in a pod that is gone: no pod update
+// of its issue would open again, and an unreported task would never be started again. A failed read of the
+// claim's task custody queues nothing: the claim takes the ordinary path, whose launch gate reads it again.
+func (m *Machine) queueEndedTaskClaim(ctx context.Context) (bool, error) {
+	if m.deps.TaskClaim == nil {
+		return false, nil
+	}
+	exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
+	if err != nil || !exact {
+		return false, err
+	}
+	m.finishTaskProcessEnd()
+	return true, m.queueEndedTaskProcess(ctx)
 }
 
 func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Observation, cause string, fromOutside bool) {
@@ -120,8 +141,12 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
+	queued, custody := m.queueEndedTaskClaim(ctx)
+	if queued {
+		return custody
+	}
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
-		return err
+		return errors.Join(custody, err)
 	}
 	m.log.Info(continuedFromOutsideLine, "starting", starting, "detail", observation.Detail)
 	var written error
@@ -134,7 +159,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 		written = m.persist(ctx)
 	}
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside)
-	return errors.Join(written, err)
+	return errors.Join(custody, written, err)
 }
 
 func (m *Machine) markFromOutside() {

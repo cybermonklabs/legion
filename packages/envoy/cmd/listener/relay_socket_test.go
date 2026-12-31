@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -288,28 +289,92 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it changes listenerSendRequestBudget, which every listener in this package shares.
 func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
-	t.Parallel()
-	rig := newRelaySocketRig(t)
-	const session = "ses_edge_probed"
-	client, _ := rig.open(t, session)
-	held := rig.client.Connection().NumSubscriptions()
-	client.subscribeOwn(session)
+	oldBudget := listenerSendRequestBudget
+	t.Cleanup(func() { listenerSendRequestBudget = oldBudget })
+	for _, row := range []struct {
+		name       string
+		budget     time.Duration
+		controlled bool
+	}{
+		{name: "production real clock", budget: sendRequestBudget},
+		{name: "extended I/O budget fake clock", budget: 2 * time.Hour, controlled: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listenerSendRequestBudget = row.budget
+			rig := newRelaySocketRig(t)
+			const session = "ses_edge_probed"
+			client, _ := rig.open(t, session)
+			held := rig.client.Connection().NumSubscriptions()
+			client.subscribeOwn(session)
 
-	prober := rig.client
-	if heard, err := probeRelaySubject(t.Context(), clock.Real(), prober, nil, session); heard != relaySilent {
-		t.Fatalf("the probe of a session whose socket subscribes its relay subject heard %d (%v), want silence", heard, err)
-	}
-	client.none(500*time.Millisecond, "the connection probe")
-	publishRelayFrame(t, rig.owner.url, session, natsgo.Header{bus.ConnectionProbeHeader: []string{"1"}})
-	client.none(500*time.Millisecond, "a message carrying the probe's header under a relay receipt")
+			var probeClock clock.Clock = clock.Real()
+			var fake *clocktest.Fake
+			if row.controlled {
+				fake = clocktest.New(time.Now())
+				probeClock = fake
+			}
+			prober := rig.client
+			var probes chan *natsgo.Msg
+			var probeSubscription *natsgo.Subscription
+			if fake != nil {
+				probes = make(chan *natsgo.Msg, 1)
+				var err error
+				probeSubscription, err = prober.Connection().ChanSubscribe(bus.DeliverSubject(session), probes)
+				if err != nil {
+					t.Fatalf("observe the socket's connection probe: %v", err)
+				}
+				defer func() { _ = probeSubscription.Unsubscribe() }()
+				if err := prober.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+					t.Fatalf("flush the probe observer's subscription: %v", err)
+				}
+			}
+			ctx, cancel := context.WithCancel(testnats.Context(t))
+			defer cancel()
+			type probe struct {
+				heard relayProbe
+				err   error
+			}
+			probed := make(chan probe, 1)
+			go func() {
+				heard, err := probeRelaySubject(ctx, probeClock, prober, nil, session)
+				probed <- probe{heard, err}
+			}()
+			if fake != nil {
+				testwait.Receive(t, "the connection probe to reach the silent socket's subject", probes)
+				if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(fake.Now().Add(time.Second)) {
+					t.Fatalf("the silent socket's probe armed %v, want its one-second deadline", armed)
+				}
+				if err := probeSubscription.Unsubscribe(); err != nil {
+					t.Fatalf("remove the probe observer's subscription: %v", err)
+				}
+				if err := prober.Connection().FlushWithContext(ctx); err != nil {
+					t.Fatalf("flush the removal of the probe observer's subscription: %v", err)
+				}
+				fake.Advance(999 * time.Millisecond)
+				select {
+				case <-probed:
+					t.Fatal("the silent socket's probe completed before one second")
+				default:
+				}
+				fake.Advance(time.Millisecond)
+			}
+			if got := testwait.Receive(t, "the silent socket's probe to end after one second", probed); got.heard != relaySilent {
+				t.Fatalf("the probe of a session whose socket subscribes its relay subject heard %d (%v), want silence", got.heard, got.err)
+			}
+			client.none(500*time.Millisecond, "the connection probe")
+			publishRelayFrame(t, rig.owner.url, session, natsgo.Header{bus.ConnectionProbeHeader: []string{"1"}})
+			client.none(500*time.Millisecond, "a message carrying the probe's header under a relay receipt")
 
-	_ = client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
-	waitFor(t, "the replica to drop the socket's subscription", func() bool {
-		return rig.client.Connection().NumSubscriptions() == held
-	})
-	if heard, err := probeRelaySubject(t.Context(), clock.Real(), prober, nil, session); heard != relayNoResponders {
-		t.Fatalf("the probe of a session whose socket closed heard %d (%v), want no responders", heard, err)
+			_ = client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+			waitFor(t, "the replica to drop the socket's subscription", func() bool {
+				return rig.client.Connection().NumSubscriptions() == held
+			})
+			if heard, err := probeRelaySubject(ctx, probeClock, prober, nil, session); heard != relayNoResponders {
+				t.Fatalf("the probe of a session whose socket closed heard %d (%v), want no responders", heard, err)
+			}
+		})
 	}
 }
 
@@ -357,7 +422,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 		map[string]projectaccesstest.Row{relaySocketProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{person}}},
 		map[string]string{person: "restricted"})
 	broker := ciphertest.NewRig(t, ciphertest.WithProjectAccess(projectaccess.New(access.URL, access.Account, nil)))
-	a := startEdgeListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, owner, relaySocketProject, broker.URL, broker.ListenerToken,
+	a := startEdgeListenerProcess(t, relayFixtureListenerBinary(t), uri, owner, relaySocketProject, broker.URL, broker.ListenerToken,
 		bus.NkeySeedEnvVar+"="+seeds[owner])
 	a.waitHealthy(t)
 
@@ -370,9 +435,32 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	tokens := newBrokerTokens(listenerBrokerConfig{
 		BrokerURL: broker.URL, AccountTokenFile: accountTokenFile(t, broker.ListenerToken), Origin: listenerBrokerOrigin,
 	})
-	if err := tokens.open(testwait.Context(t), client.Connection(), 1); err != nil {
-		t.Fatalf("open the socket replica's broker verifier: %v", err)
+	proofsJS, err := bus.JetStreamOn(client.Connection(), natsgo.MaxWait(processStoreRequestWait))
+	if err != nil {
+		t.Fatalf("open JetStream for the socket replica's spent-proof bucket: %v", err)
 	}
+	proofs, err := ensureSpentProofBucket(testwait.Context(t), client.Connection(), proofsJS, 1)
+	if err != nil {
+		t.Fatalf("open the socket replica's spent-proof bucket: %v", err)
+	}
+	replay := newSpentProofs(proofs)
+	replay.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL:           tokens.config.BrokerURL,
+		Account:             tokens.config.account(),
+		Origins:             tokens.config.origins(),
+		Replay:              replay,
+		HTTP:                listenerFixtureHTTP(t),
+		ServesDelegation:    true,
+		AsksCurrentProjects: true,
+		Address:             listenerSourceAddress,
+		WaitArm:             testwait.BoundArm(t),
+		Logger:              tokens.logger,
+	})
+	if err != nil {
+		t.Fatalf("construct the socket replica's broker verifier: %v", err)
+	}
+	tokens.verifier.Store(verifier)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter(replica, logs)
 	sockets := newRelaySockets(client, tokens, logger)
@@ -380,6 +468,13 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	sockets.now = fake.Now
 	sockets.newExpiryTimer = fake.NewTimer
 	sockets.relaySocketCheckEvery = time.Hour
+	sockets.flushWait = processStoreRequestWait
+	sockets.closeGrace = processStoreRequestWait
+	sockets.writeWait = processStoreRequestWait
+	sockets.upgrader.HandshakeTimeout = processStoreRequestWait
+	sockets.checkContext = func() (context.Context, context.CancelFunc) {
+		return context.WithCancel(testwait.Context(t))
+	}
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, replica, logger)
 	b := httptest.NewServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger, edgeProjects: []string{relaySocketProject}}, routes))
@@ -418,7 +513,16 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	}
 	open := func(epoch, token string) *relaySocketClient {
 		t.Helper()
-		socket := rig.openWith(t, session, token)
+		dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}}
+		conn, upgradeResponse, err := dialer.DialContext(testwait.Context(t),
+			"ws"+strings.TrimPrefix(b.URL, "http")+relaySocketPath(session), rig.upgradeHeader(t, session, token))
+		if err != nil {
+			t.Fatalf("open the relay socket of %s: %v (%s)\n%s", session, err, describeUpgrade(upgradeResponse), rig.logs.String())
+		}
+		socket := startRelaySocketClient(t, conn)
+		if got := conn.Subprotocol(); got != relaySubprotocol {
+			t.Fatalf("the socket was opened with the subprotocol %q, want %q", got, relaySubprotocol)
+		}
 		socket.sub(1, bus.DeliverSubject(session))
 		socket.ping()
 		select {

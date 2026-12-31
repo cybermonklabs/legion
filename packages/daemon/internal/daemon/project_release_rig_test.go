@@ -546,9 +546,10 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 	held = rig.issue("held")
 	rig.launchAll()
 	implementer, planner = rig.roleToken(held, claim.RoleImplementer), rig.roleToken(held, claim.RolePlanner)
-	idleRigEventually(t, "the implementer's first turn over, with neither role in a turn", func() bool {
+	idleRigEventually(t, "the end of the start task's turn of each role of "+held.key, func() bool {
 		claims := rig.claimsByToken()
-		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn && !claims[planner].InTurn
+		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn &&
+			claims[planner].LastTurnEnd != nil && !claims[planner].InTurn
 	})
 	controller := rig.startController("ses-idle-rig-controller", true)
 	rig.controllerAsksForPodUpdate(controller.session, controller.registerWithDaemon(), held)

@@ -33,7 +33,7 @@ import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type CapturedParse, parsedText, ReplayDocumentReads } from "./replay-document-reads";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
-import { jsonRead, type ServedRead } from "./stand-in-answers";
+import { jsonPage, jsonRead, type ServedRead } from "./stand-in-answers";
 import { NotCaptured } from "./write-route";
 
 export type AnsweredWorld = {
@@ -623,8 +623,13 @@ export class RunMemory {
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
     if (segments === undefined) return undefined;
-    const [api, v1, kind, id, sub, name, part, ...rest] = segments;
-    if (api !== "api" || v1 !== "v1" || id === undefined || rest.length > 0) return undefined;
+    const [api, version, kind, id, sub, name, part, ...rest] = segments;
+    if (api !== "api" || id === undefined || rest.length > 0) return undefined;
+    if (version === "v2") {
+      const filed = kind === "issues" && this.#issues.get(id)?.filed !== undefined;
+      return filed && sub === "handoffs" && name === undefined ? jsonPage([], query) : undefined;
+    }
+    if (version !== "v1") return undefined;
     if (kind === "issues") {
       const state = this.#issues.get(id);
       const filed = state?.filed !== undefined;

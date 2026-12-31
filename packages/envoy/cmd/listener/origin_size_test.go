@@ -43,13 +43,13 @@ type sizedRig struct {
 	writer  *bus.Client
 }
 
-func newSizedRig(t *testing.T) *sizedRig {
+func newSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(sizedCap)))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, append(options, bus.WithMaxPayloadCap(sizedCap))...))
 	cfg := wireTestRoleForwarder(t, harness.config)
 	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
-	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url)}
+	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url, options...)}
 }
 
 func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, msgID, origin string) bus.StoredMessage {
@@ -387,7 +387,7 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				late.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
 				stored := rig.store(t, holder, late, roleForward{item: kept, sessionID: sizedHolder}.msgID(holder), topic)
 				key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
-				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), takenFrameMsgID(key, role, stored.Sequence), topic)
+				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), bus.TakenFrameMsgID(key, role, stored.Sequence), topic)
 				rig.store(t, lane, kept, bus.KeptMsgID(kept.DedupeKey, role), topic)
 				if row.another {
 					recovery := earlier

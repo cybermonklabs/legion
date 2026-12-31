@@ -49,7 +49,10 @@ func (r Reply) decides() bool {
 	return !r.Silent && r.Code == 0 && r.Answer.Outcome != native.RoleSendOutcomeUnavailable
 }
 
-// Example is the contract's shared example of a send answer with that name.
+// Example is the contract's shared example of a send answer with that name. Its first call reads the contract's file
+// and panics, naming the file, where the file is missing or cannot be read. Call it from a test, not in a package
+// variable: a package variable reads the file as the test binary loads, and a binary that runs where the file is not
+// then fails before it lists or runs any test.
 func Example(name string) Reply {
 	for _, example := range examples() {
 		if example.Codec == "send_answer" && example.Name == name {
@@ -90,11 +93,11 @@ var examples = sync.OnceValue(func() []example {
 	}
 	raw, err := os.ReadFile(shared)
 	if err != nil {
-		panic(err)
+		panic(fmt.Sprintf("read the contract's shared examples: %v", err))
 	}
 	var contract struct{ Accepted []example }
 	if err := json.Unmarshal(raw, &contract); err != nil {
-		panic(err)
+		panic(fmt.Sprintf("decode the contract's shared examples in %s: %v", shared, err))
 	}
 	return contract.Accepted
 })

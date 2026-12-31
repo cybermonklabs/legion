@@ -209,7 +209,7 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 			close(held)
 		})
 	}
-	row.delivery.beforeHandBackPublish.Store(&hook)
+	setBeforeHandBackPublish(t, row.delivery, &hook)
 	row.from = row.recorded.count()
 	done := make(chan struct{})
 	row.stopped = done
@@ -493,7 +493,7 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 			close(finalizing)
 			<-releaseFinalizer
 		}
-		row.holder.intake.tuning.beforeRelease.Store(&hook)
+		setBeforeRelease(t, row.holder.intake.tuning, &hook)
 		var runs sync.WaitGroup
 		closed := make(chan struct{})
 		go func() {

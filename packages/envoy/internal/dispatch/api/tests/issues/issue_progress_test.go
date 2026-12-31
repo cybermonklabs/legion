@@ -310,7 +310,7 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 
 // A read at a cut counts the spec's version at the cut again whenever the stored count names a
 // later version, whatever the stamp of that later version says: the stamp table is read as it
-// stands now (asof.MachineryTables), and a stamp vouches for the count of the version it names
+// stands now, and a stamp vouches for the count of the version it names
 // alone. The present read and list give the count the upload stored and stamped of the spec's
 // version after the cut; the read and list at the cut give the count of the version at the cut,
 // which is not zero and differs from it.

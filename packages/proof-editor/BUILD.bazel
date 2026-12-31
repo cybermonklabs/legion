@@ -322,22 +322,18 @@ with_tools_test(
     size = "small",
     args = [
         "bazel/bun/proof-sdk-offline.sh",
-        "check",
         "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
     ],
     data = [
         "//:bazel_pins",
         "//:bun_install_inputs",
         "//bazel/bun:ci-fault-proxy.py",
+        "//bazel/bun:npm-archives.ts",
         "//bazel/bun:proof-sdk-offline.sh",
         "@proof_sdk_offline_fetch//:fetch",
     ],
     test = "//bazel/sh:harness.sh",
-    tools = [
-        "bun",
-        "tar",
-        "zstd",
-    ],
+    tools = ["bun"],
 )
 
 filegroup(

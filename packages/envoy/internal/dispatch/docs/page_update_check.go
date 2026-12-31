@@ -39,7 +39,7 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	holds := heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 	return holds
 }
@@ -214,9 +214,7 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				instance.refuseSuffix(id.Client, id.Clock)
 			}
 		}
-		if s.afterGuardedRefusal != nil {
-			s.afterGuardedRefusal(room, won, err)
-		}
+		s.serviceSeams.runAfterGuardedRefusal(room, won, err)
 	}()
 }
 
@@ -355,7 +353,7 @@ func unknownElementIn(err error) error {
 	return nil
 }
 
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hooks *serviceSeams) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
 			return nil
@@ -378,9 +376,7 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 				if arrivesDeleted(view, parent, item) {
 					continue
 				}
-				if judged != nil {
-					judged(item)
-				}
+				hooks.runPageCheckJudged(item)
 				var rule error
 				var inserted string
 				switch node := parent.(type) {

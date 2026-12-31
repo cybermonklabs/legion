@@ -86,6 +86,7 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
+import { useAskSubmitGuard } from "./second-press";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
@@ -384,6 +385,7 @@ export function AskReplyComposer({
   const writing = ownSending || inboxHold?.writing === true || submit.keptPending;
   const held = useHeldThroughAnswer(sending);
   const replyHeld = () => held || sendingNow();
+  const { press } = useAskSubmitGuard(ask.id);
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
   const replySent = useReplySent(
@@ -394,12 +396,14 @@ export function AskReplyComposer({
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
-    submit.mutate({
-      ask,
-      inboxSend: inInbox,
-      questionWords: question.line(),
-      text: draft.text,
-    });
+    press(() =>
+      submit.mutate({
+        ask,
+        inboxSend: inInbox,
+        questionWords: question.line(),
+        text: draft.text,
+      })
+    );
   };
 
   return (
@@ -483,14 +487,17 @@ export function AskReplyComposer({
             alert={submit.kept.alert}
             message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
             onDiscard={submit.kept.discard}
-            onRetry={submit.kept.retry}
+            onRetry={() => {
+              const kept = submit.kept;
+              if (kept !== undefined) press(kept.retry);
+            }}
           />
         )
       ) : (
         <QueryError
           message={replyRefusal(submit)}
           onRetry={() => {
-            if (!replyHeld()) submit.retry();
+            if (!replyHeld()) press(submit.retry);
           }}
           retrying={sending}
         />

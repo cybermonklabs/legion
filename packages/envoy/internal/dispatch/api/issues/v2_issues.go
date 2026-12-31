@@ -144,28 +144,31 @@ type projectIssuesV2Query struct {
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
 	Exclude []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                 `json:"blocks,omitempty"`
-	PlanNeeds            *[]model.IssuePlanNeed    `json:"plan_needs,omitempty"`
-	PlanNeededBy         *[]model.IssuePlanNeed    `json:"plan_needed_by,omitempty"`
-	CommentCount         *int                      `json:"comment_count,omitempty"`
-	Artifacts            []core.ArtifactV2         `json:"artifacts,omitzero"`
-	Progress             *model.IssueProgress      `json:"progress,omitempty"`
-	OpenAsks             *[]displaymodel.AskV2     `json:"open_asks,omitempty"`
-	Children             *[]model.IssueChild       `json:"children,omitempty"`
-	DesignGates          *[]core.IssueDesignGate   `json:"design_gates,omitempty"`
-	Reach                *IssueReachV2             `json:"reach,omitempty"`
-	ReferencedByCount    *int                      `json:"referenced_by_count,omitempty"`
-	Legion               *core.LegionIssueResponse `json:"legion,omitempty"`
-	StartWait            string                    `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
-	StartHoldReason      string                    `json:"start_hold_reason,omitempty"`
-	BlockerEvidence      *issueBlockerEvidence     `json:"blocker_evidence,omitempty"`
-	ComponentsReasonTree displaymodel.DisplayTree  `json:"components_reason_tree,omitempty"`
+	Blocks               *[]string                        `json:"blocks,omitempty"`
+	PlanNeeds            *[]model.IssuePlanNeed           `json:"plan_needs,omitempty"`
+	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`
+	CommentCount         *int                             `json:"comment_count,omitempty"`
+	Artifacts            []core.ArtifactV2                `json:"artifacts,omitzero"`
+	Progress             *model.IssueProgress             `json:"progress,omitempty"`
+	OpenAsks             *[]displaymodel.AskV2            `json:"open_asks,omitempty"`
+	Children             *[]model.IssueChild              `json:"children,omitempty"`
+	DesignGates          *[]core.IssueDesignGate          `json:"design_gates,omitempty"`
+	Reach                *IssueReachV2                    `json:"reach,omitempty"`
+	ReferencedByCount    *int                             `json:"referenced_by_count,omitempty"`
+	Legion               *core.LegionIssueResponse        `json:"legion,omitempty"`
+	StartWait            string                           `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	StartHoldReason      string                           `json:"start_hold_reason,omitempty"`
+	BlockerEvidence      *issueBlockerEvidence            `json:"blocker_evidence,omitempty"`
+	PullRequest          *core.IssuePullRequest           `json:"pull_request,omitempty"`
+	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 
 type IssueReachV2 struct {
@@ -278,13 +281,15 @@ type issueCollaboratorsV2 struct {
 
 type IssueDecisionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"open_questions"`
+	Include        []string `query:"include,comma" enum:"open_questions,entries"`
+	View           string   `query:"view" enum:"spec-marks"`
 }
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
+	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -645,8 +650,8 @@ func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[issueSubscribersV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -659,7 +664,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {

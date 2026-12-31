@@ -20,9 +20,11 @@ import (
 // found at that message's sequence from either subject, and the stream again stays as it was,
 // with no message rolled up. A server that checked the rollup first would answer a stored id not
 // found. Interest retention keeps a message only while a consumer covers it, so that stream gets
-// one over the whole stream.
+// one over the whole stream. A client with a message id key finds what it stored too: the stream
+// holds the key's digest of the id, and the lookup asks for the same digest.
 func TestStoredUnderIDStoresNothingAndFindsOnlyAStoredID(t *testing.T) {
 	t.Parallel()
+	keyed := WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex)))
 	for _, server := range []struct {
 		name    string
 		servers int
@@ -36,10 +38,12 @@ func TestStoredUnderIDStoresNothingAndFindsOnlyAStoredID(t *testing.T) {
 				name        string
 				retention   nats.RetentionPolicy
 				allowRollup bool
+				options     []ConnectOption
 			}{
-				{"limits retention", nats.LimitsPolicy, false},
-				{"interest retention", nats.InterestPolicy, false},
-				{"rollups allowed", nats.LimitsPolicy, true},
+				{"limits retention", nats.LimitsPolicy, false, nil},
+				{"interest retention", nats.InterestPolicy, false, nil},
+				{"rollups allowed", nats.LimitsPolicy, true, nil},
+				{"a message id key", nats.LimitsPolicy, false, []ConnectOption{keyed}},
 			} {
 				t.Run(kind.name, func(t *testing.T) {
 					t.Parallel()
@@ -47,7 +51,7 @@ func TestStoredUnderIDStoresNothingAndFindsOnlyAStoredID(t *testing.T) {
 					if server.servers > 1 {
 						urls = testnats.StartCluster(t, server.servers).URLs()
 					}
-					client, err := Connect(urls, answered(t)...)
+					client, err := Connect(urls, answered(t, kind.options...)...)
 					if err != nil {
 						t.Fatalf("connect: %v", err)
 					}

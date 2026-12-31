@@ -1358,6 +1358,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	ownSources := make(map[string]struct{})
 	var taskChanges, finalized []int64
 	want := newWanted()
+	var notices placedNotices
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
 			continue
@@ -1373,6 +1374,10 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			continue
 		}
 		event.item = item
+		if err := notices.add(event); err != nil {
+			event.resolveErr = err
+			continue
+		}
 		resolvable = append(resolvable, event)
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
 			dependencySources[source] = struct{}{}
@@ -1411,6 +1416,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if dependencyErr == nil && len(finalized) != 0 {
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
 		}
+		notices.hideOrigins(ctx, deps)
 		return nil
 	}); err != nil {
 		return err
@@ -2354,14 +2360,24 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.Type == model.RoleUndeliveredEventType &&
-		model.StoredPayloadString(event.Payload, "event_type") == model.ControllerFeedEventType {
+	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
 		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
+}
+
+func undeliveredEventType(event model.Event) string {
+	switch undelivered := model.DecodedEventPayload(event).(type) {
+	case model.RoleUndeliveredEventPayload:
+		return undelivered.EventType
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(undelivered, "event_type")
+	default:
+		return ""
+	}
 }
 
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")

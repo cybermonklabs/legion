@@ -34,7 +34,7 @@ func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, r
 	if request == nil {
 		request = client.RequestCore
 	}
-	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
+	probeCtx, cancel := c.WithTimeout(ctx, connectionProbeTimeout)
 	defer cancel()
 	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
 	_, err := request(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})

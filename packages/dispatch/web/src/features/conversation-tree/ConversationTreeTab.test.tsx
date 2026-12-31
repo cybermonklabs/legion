@@ -179,6 +179,7 @@ async function withTree(
     await body({ client, leave: view.unmount, retarget, row, user });
   } finally {
     view.unmount();
+    await act(() => Bun.sleep(0));
     get.mockRestore();
     send.mockRestore();
   }
@@ -424,6 +425,25 @@ test("Edit saves the words when the writer leaves the row, never after a pause, 
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]?.[0]).toMatchObject({ node: R1_ADDRESS, op: "text", text: before });
   });
+});
+
+test("words typed into a row that is being edited are saved when the page is left without leaving the row first, and a row left as it was sends nothing", async () => {
+  for (const typed of [" Always.", ""]) {
+    const given = server();
+    await withTree(given, async ({ leave, row, user }) => {
+      const before = samplePage().nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+      await user.click(button(row(R1), TREE_WORDS.acts.edit));
+      const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
+      if (typed !== "") await user.type(field, typed);
+      leave();
+      await act(() => Bun.sleep(50));
+      expect(given.sent).toEqual(
+        typed === ""
+          ? []
+          : [[{ node: R1_ADDRESS, op: "text", revision: "41", text: `${before}${typed}` }]]
+      );
+    });
+  }
 });
 
 const OTHER_WORDS = "Another writer saved these words first.";

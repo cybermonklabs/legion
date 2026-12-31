@@ -292,11 +292,20 @@ func (read issueWriteRead) ordinaryClose() bool {
 	return read.closes && read.fold == nil
 }
 
+func (read issueWriteRead) writesGraph(input UpdateIssueInput) bool {
+	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren
+}
+
+func (read issueWriteRead) setsTreeFields(input UpdateIssueInput) bool {
+	return input.Advances != nil || read.componentsProvided || read.repoProvided
+}
+
+func (read issueWriteRead) dropsLegion(input UpdateIssueInput) bool {
+	return input.Labels != nil && !carriesLegion(read.labels)
+}
+
 func (read issueWriteRead) mayLockTrees(input UpdateIssueInput) bool {
-	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided ||
-		read.componentsProvided || read.repoProvided || input.Advances != nil ||
-		input.Status != nil || input.CheckAdmission || input.RefuseOpenForeignChildren ||
-		input.Labels != nil && !carriesLegion(read.labels)
+	return read.writesGraph(input) || input.Status != nil || read.dropsLegion(input) || read.setsTreeFields(input) || input.CheckAdmission
 }
 
 // ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
@@ -639,7 +648,7 @@ func (s *Server) PrepareIssueWrite(
 	}
 	mayPark := input.Status != nil && ParkPlansStop(prior, status)
 	mayRemoveLegion := false
-	if input.Labels != nil && !carriesLegion(read.labels) {
+	if read.dropsLegion(input) {
 		var current []string
 		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
@@ -654,16 +663,12 @@ func (s *Server) PrepareIssueWrite(
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
-	changesGraph := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || mayStop ||
-		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
-	dependencyWrite := changesGraph || input.CheckAdmission
-	setsTreeFields := input.Advances != nil || componentsProvided || repoProvided
+	changesGraph := read.writesGraph(input) || mayStop || input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
 	var provenSessions bool
 	var project string
 	var trees *treelocks.Trees
-	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
+	readsProject := changesGraph || input.CheckAdmission || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return IssueWriteResult{}, err
@@ -687,12 +692,10 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if dependencyWrite || setsTreeFields {
+	if write, takesTrees := issueTreesOf(key, read, input, changesGraph); takesTrees {
 		if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
 			return IssueWriteResult{}, err
 		}
-		write := issueTreesOf(key, read, changesGraph || setsTreeFields)
-		write.TreesAlone = !dependencyWrite
 		if trees, err = scope.lockDependencies(ctx, tx, key, write); err != nil {
 			return IssueWriteResult{}, err
 		}

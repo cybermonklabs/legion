@@ -240,7 +240,13 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
+        source: textSourceOf(
+          "message",
+          parent?.id,
+          issueKey,
+          parent?.question_document,
+          parent?.author.kind
+        ),
         to:
           reply.in_reply_to === null
             ? undefined
@@ -260,7 +266,13 @@ function ConversationReply({
           taskComments={WHOLE_TEXT}
           deleted={postDeletion(reply)}
           markdown={reply.body}
-          source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
+          source={textSourceOf(
+            "message",
+            reply.id,
+            issueKey,
+            reply.question_document,
+            reply.author.kind
+          )}
           surface="conversation-reply"
           tree={reply.body_tree}
           wholeText
@@ -387,7 +399,13 @@ function MessageTurnText({
   onQuoteReply: QuoteReply | undefined;
 }): ReactNode {
   const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey, item.root.question_document);
+  const source = textSourceOf(
+    "message",
+    item.root.id,
+    issueKey,
+    item.root.question_document,
+    item.root.author.kind
+  );
   return (
     <QuotableText
       onQuote={
@@ -396,27 +414,15 @@ function MessageTurnText({
           : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
       }
     >
-      {item.kind === "message" ? (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      ) : (
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={deleted}
-          markdown={item.root.body}
-          source={source}
-          surface="conversation-targeted-message"
-          tree={item.root.body_tree}
-          wholeText
-        />
-      )}
+      <PostBody
+        taskComments={WHOLE_TEXT}
+        deleted={deleted}
+        markdown={item.root.body}
+        source={source}
+        surface={item.kind === "message" ? "conversation-message" : "conversation-targeted-message"}
+        tree={item.root.body_tree}
+        wholeText
+      />
     </QuotableText>
   );
 }

@@ -1138,8 +1138,9 @@ type Config struct {
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES,
-	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
+	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
+	// BROKER_NATS_NATIVE_INSTALL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1229,9 +1230,15 @@ type Config struct {
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
 	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
 	// user of its kind's name;
-	// session-move, the tool that moves a session's mail to its other path, which calls
-	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
-	// and requires *, and has no grant, so the hub refuses its connection;
+	// connection-cut, the auth service's own login that ends connections whose right has ended, whose
+	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
+	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
+	// while the writer hold is held;
+	// session-move, the tool that moves a session's mail to its other path, which also calls
+	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
+	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
+	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
+	// account can write any session's record, so only an administrator may be able to start it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1297,7 +1304,8 @@ type Config struct {
 	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
-	// refusing every client but the operator until a row that verifies is written.
+	// refusing every client but the operator and the connection-cut login until a row that verifies is
+	// written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
 	// answers every client but the operator and the topology service without a stream create, update,
 	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
@@ -1325,6 +1333,14 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
 	// paths and for their lists of projects.
+	//
+	// BROKER_NATS_SERVER_NAMES is the name of every server of the hub, and of no other, parted by commas,
+	// each as the server reports its server_name. The cut of a connection whose right has ended needs it and
+	// a connection-cut entry in BROKER_NATS_SERVICES, and the broker refuses to start with one of the two
+	// alone. With both, it also needs NATS_SERVICE_TOKEN_FILE, the file with the pod's own token for the
+	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
+	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
+	// start says so in one log line.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1579,6 +1595,8 @@ type NATSCallout struct {
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
+	ServerNames                            []string
+	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool

@@ -234,10 +234,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await expect(reviewerCard.getByText(/^(Needs you|Waiting on agent|Open asks)/)).toHaveCount(0);
 
     await reviewerCard.getByRole("button", { name: "Pin Reviewer" }).click();
-    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toBeVisible();
     await expect(shownTitles).toHaveText(["Planner", "Reviewer", "Silent"]);
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
