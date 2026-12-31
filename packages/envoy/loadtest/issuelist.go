@@ -545,7 +545,7 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 }
 
 func runIssueListForms(args []string) error {
-	fs := newCommandFlagSet("issue-list-forms", flag.ExitOnError)
+	fs := flag.NewFlagSet("issue-list-forms", flag.ExitOnError)
 	mixPath := fs.String("mix", "", "the route mix whose forms are printed, each line that names an encoding (routes-INFRA-7548.txt) (required)")
 	corpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes)")
 	concrete := fs.Bool("concrete-values", false, "enumerate every value path instead of aggregate scheduled forms; cycling values have no scheduled rate")
@@ -706,7 +706,7 @@ func writeIssueListTotals(md *markdown, totals []formTotals) {
 }
 
 func runIssueListTotals(args []string) error {
-	fs := newCommandFlagSet("issue-list-totals", flag.ExitOnError)
+	fs := flag.NewFlagSet("issue-list-totals", flag.ExitOnError)
 	formsPath := fs.String("forms", "", "the forms, as loadgen issue-list-forms prints them, whose totals are given in their order (required)")
 	pagesPath := fs.String("pages", "", "the pages the totals read, one JSON line a page, as v2_total_page writes them (required)")
 	jsonPath := fs.String("json", "", "the file each form's totals are written to, with its pages and each page's verdict (required)")

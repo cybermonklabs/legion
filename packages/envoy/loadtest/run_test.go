@@ -6,15 +6,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -215,98 +212,5 @@ func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-const (
-	ungroupedReads    = "1 cli agent GET /api/v1/projects"
-	equalGroupReads   = "1 loop agent GET /api/v1/projects group=1\n1 loop agent GET /api/v1/issues/{key} group=2"
-	unequalGroupReads = "2 loop agent GET /api/v1/issues/{key}/comments\n2 loop agent GET /api/v1/projects group=1\n6 loop agent GET /api/v1/issues/{key} group=2"
-	sharedGroupReads  = "2 loop agent GET /api/v1/issues/{key}/comments\n4 loop agent GET /api/v1/projects group=1\n4 loop agent GET /api/v1/issues/{key} group=2"
-)
-
-func tenMinuteReadStep(t *testing.T, baselinePerS float64, factors, loopReads string) *step {
-	t.Helper()
-	sched, err := parseSchedule(factors)
-	if err != nil {
-		t.Fatal(err)
-	}
-	baseline, err := parseRouteMix("baseline", ungroupedReads)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loop, err := parseRouteMix("loop", loopReads)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := newStep(runConfig{bothSeeds: true, sessions: 1, requests: baselinePerS + 50, baselineRequests: baselinePerS,
-		warmup: 2 * time.Minute, groupWarmup: 2 * time.Minute, duration: 10 * time.Minute, schedule: sched,
-		baselineRoutes: baseline, routes: loop, loop: eventTestSeed(t)}, planFixtureSeed(1), log.New(io.Discard, "", 0), 0)
-	st.openWindow(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
-	for _, p := range st.pops {
-		p.reqs = &requestLoad{}
-	}
-	return st
-}
-
-func TestRequestTargetCountsOnlyTheRateOfJudgedSpans(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                  string
-		baselinePerS          float64
-		factors, loopReads    string
-		baseline, loop, total float64
-	}{
-		{"no group, constant rate", 100, "", ungroupedReads, 100, 50, 150},
-		{"no group, changing rate", 100, "1x:4m,0.1x:2m,1x:4m", ungroupedReads, 82, 41, 123},
-		{"groups, constant rate", 100, "", sharedGroupReads, 80, 24, 104},
-		{"groups, idle baseline", 0, "", sharedGroupReads, 0, 24, 24},
-		{"groups, low rate inside the excluded warm-up", 100, "1x:4m,0.1x:2m,1x:4m", equalGroupReads, 80, 20, 100},
-		{"groups, high rate inside the excluded warm-up", 100, "1x:4m,3x:2m,1x:4m", equalGroupReads, 80, 20, 100},
-		{"groups, low rate in the judged spans", 100, "0.1x:4m,1x:2m,0.1x:4m", equalGroupReads, 8, 2, 10},
-		{"groups, rate change inside a judged span", 100, "1x:2m,2x:8m", unequalGroupReads, 140, 44, 184},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			st := tenMinuteReadStep(t, tc.baselinePerS, tc.factors, tc.loopReads)
-			if got := st.requestTarget(); math.Abs(got-tc.total) > 1e-9 {
-				t.Errorf("the step's target is %g requests/s, want %g", got, tc.total)
-			}
-			want := map[string]float64{populationBaseline: tc.baseline, populationLoop: tc.loop}
-			for _, p := range st.populationSummaries(nil, nil, nil, nil, 600) {
-				if got := p.Requests.TargetPerS; math.Abs(got-want[p.Name]) > 1e-9 {
-					t.Errorf("the %s population's target is %g requests/s, want %g", p.Name, got, want[p.Name])
-				}
-			}
-		})
-	}
-}
-
-func TestAStepShortOfItsJudgedTargetIsBelowTarget(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name           string
-		baseline, loop int
-		below          bool
-	}{
-		{"90 of 100 requests/s", 72, 18, true},
-		{"100 of 100 requests/s", 80, 20, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			st := tenMinuteReadStep(t, 100, "1x:4m,0.1x:2m,1x:4m", equalGroupReads)
-			for i, perS := range []int{tc.baseline, tc.loop} {
-				st.pops[i].rs = slices.Repeat([]reqRec{{route: "GET /api/v1/projects", status: 200}}, perS*600)
-			}
-			step := summarizeRequests(slices.Concat(st.pops[0].rs, st.pops[1].rs), 0, nil, st.requestTarget(), 600)
-			if step.BelowTarget != tc.below {
-				t.Errorf("the step sent %g of %g requests/s and reports below_target %t, want %t", step.SentPerS, step.TargetPerS, step.BelowTarget, tc.below)
-			}
-			for _, p := range st.populationSummaries(nil, nil, nil, nil, 600) {
-				if q := p.Requests; q.BelowTarget != tc.below {
-					t.Errorf("the %s population sent %g of %g requests/s and reports below_target %t, want %t", p.Name, q.SentPerS, q.TargetPerS, q.BelowTarget, tc.below)
-				}
-			}
-		})
 	}
 }

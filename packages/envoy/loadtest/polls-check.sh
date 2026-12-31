@@ -1,27 +1,9 @@
 #!/usr/bin/env bash
-# polls-check.sh: run-step.sh's --before-window check of the polls steps (polls-limits.sh): the
-# poll fixtures' counts in the database that takes the load.
-#
-#   polls-check.sh -h | --help
-#     print this help; it reads and writes nothing of LOADTEST_ROOT.
-#   polls-check.sh [STEP_DIR]
-#
-# Run after `stack.sh reset` has made database dispatch from dispatch_seed and started Dispatch, it
-# reads $LOADTEST_ROOT/polls-seed.json (`stack.sh seed --polls` writes it) and stack.json, and exits
-# 1, naming the count, when one is short of the seed's: the block asks on the seeded block specs,
-# the standing copied_from tuples on the seeded copy documents, the reply chains by depth, the asks
-# and the messages. Then it reads each seeded answers window through
-# GET /api/v1/agents/<session>/answers?max_chars=8000 (its total, its items, its size and the
-# max_chars truncation) and one in ten of the empty sessions, which must answer none. Its last line,
-# `polls-check: ok: ...`, goes to STEP_DIR/polls-check.txt when STEP_DIR is a directory.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
-case ${1:-} in
-  -h | --help) help_text ;;
-esac
 resolve_paths
 
 out_dir=${1:-}

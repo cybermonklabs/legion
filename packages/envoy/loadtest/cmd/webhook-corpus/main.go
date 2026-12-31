@@ -39,11 +39,25 @@ func fail(stderr io.Writer, me string, err error) int {
 
 func runGenerate(args []string, stdout, stderr io.Writer) int {
 	const me = "webhook-corpus"
-	var cfg generateConfig
-	flags := generateFlags(&cfg)
+	flags := flag.NewFlagSet(me, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	if code, done := parseFlags(flags, args, stdout); done {
-		return code
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: webhook-corpus -mix <file> -seed <n> -out <dir> [flags]")
+		fmt.Fprintln(stderr, "Writes 10,000 mixed deliveries, two check_run minute templates and 289 CI-lane bodies (604,604,194 bytes).")
+		flags.PrintDefaults()
+	}
+	var cfg generateConfig
+	flags.StringVar(&cfg.mixPath, "mix", "", "the mix file (required)")
+	flags.Uint64Var(&cfg.seed, "seed", 0, "the seed of the order, the delivery ids and the padding (required)")
+	flags.StringVar(&cfg.out, "out", "", "the corpus's directory, new or empty (required)")
+	flags.StringVar(&cfg.payloads, "payloads", "scripts/fixtures/github/recorded", "the scrubbed recorded GitHub payloads")
+	flags.StringVar(&cfg.slack, "slack", "scripts/fixtures/slack", "Slack's published callback, the source of each Slack kind")
+	flags.StringVar(&cfg.schemas, "schemas", "loadtest/cmd/webhook-corpus/schemas", "octokit/webhooks' schemas at "+octokitCommit)
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 	seeded := false
 	flags.Visit(func(f *flag.Flag) { seeded = seeded || f.Name == "seed" })
@@ -59,29 +73,24 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func generateFlags(cfg *generateConfig) *flag.FlagSet {
-	flags := flag.NewFlagSet("webhook-corpus", flag.ContinueOnError)
-	flags.Usage = func() {
-		_, _ = fmt.Fprintln(flags.Output(), "Usage: webhook-corpus -mix <file> -seed <n> -out <dir> [flags]")
-		_, _ = fmt.Fprintln(flags.Output(), "Writes 10,000 mixed deliveries, two check_run minute templates and 289 CI-lane bodies (604,604,194 bytes).")
-		_, _ = fmt.Fprintln(flags.Output(), `Run "webhook-corpus mix -h" or "webhook-corpus scan -h" for the mix and scan commands.`)
-		flags.PrintDefaults()
-	}
-	flags.StringVar(&cfg.mixPath, "mix", "", "the mix file (required)")
-	flags.Uint64Var(&cfg.seed, "seed", 0, "the seed of the order, the delivery ids and the padding (required)")
-	flags.StringVar(&cfg.out, "out", "", "the corpus's directory, new or empty (required)")
-	flags.StringVar(&cfg.payloads, "payloads", "scripts/fixtures/github/recorded", "the scrubbed recorded GitHub payloads")
-	flags.StringVar(&cfg.slack, "slack", "scripts/fixtures/slack", "the directory of Slack's published callback, event_callback.json, the source of each Slack kind")
-	flags.StringVar(&cfg.schemas, "schemas", "loadtest/cmd/webhook-corpus/schemas", "octokit/webhooks' schemas at "+octokitCommit)
-	return flags
-}
-
 func runMix(args []string, stdout, stderr io.Writer) int {
 	const me = "webhook-corpus mix"
-	flags, read, reading, out := mixFlags()
+	flags := flag.NewFlagSet(me, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	if code, done := parseFlags(flags, args, stdout); done {
-		return code
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: webhook-corpus mix -read <file> -reading <text> -out <file>")
+		fmt.Fprintln(stderr, "Builds shares from delivery counts and route histograms from body-size buckets in one API vector.")
+		fmt.Fprintln(stderr, "Reports excluded pairs with original-read shares; route histograms still include their deliveries.")
+		flags.PrintDefaults()
+	}
+	read := flags.String("read", "", "the traffic read: the Prometheus HTTP API's answer, as a file (required)")
+	reading := flags.String("reading", "", "what the read is, for the mix file's text: its query, its source and when (required)")
+	out := flags.String("out", "", "the mix file to write, which must not exist (required)")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 	if flags.NArg() > 0 || *read == "" || *reading == "" || *out == "" {
 		fmt.Fprintf(stderr, "%s: usage: %s -read <file> -reading <text> -out <file>\n", me, me)
@@ -114,26 +123,21 @@ func runMix(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func mixFlags() (flags *flag.FlagSet, read, reading, out *string) {
-	flags = flag.NewFlagSet("webhook-corpus mix", flag.ContinueOnError)
-	flags.Usage = func() {
-		_, _ = fmt.Fprintln(flags.Output(), "Usage: webhook-corpus mix -read <file> -reading <text> -out <file>")
-		_, _ = fmt.Fprintln(flags.Output(), "Builds shares from delivery counts and route histograms from body-size buckets in one API vector.")
-		_, _ = fmt.Fprintln(flags.Output(), "Reports excluded pairs with original-read shares; route histograms still include their deliveries.")
-		flags.PrintDefaults()
-	}
-	read = flags.String("read", "", "the traffic read: the Prometheus HTTP API's answer, as a file (required)")
-	reading = flags.String("reading", "", "what the read is, for the mix file's text: its query, its source and when (required)")
-	out = flags.String("out", "", "the mix file to write, which must not exist (required)")
-	return flags, read, reading, out
-}
-
 func runScan(args []string, stdout, stderr io.Writer) int {
 	const me = "webhook-corpus scan"
-	flags := scanFlags()
+	flags := flag.NewFlagSet(me, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	if code, done := parseFlags(flags, args, stdout); done {
-		return code
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: webhook-corpus scan [<body.json> | -]")
+		fmt.Fprintln(stderr, "Scans one JSON body, the file's or standard input's, as the generator scans its inputs.")
+		fmt.Fprintln(stderr, "Prints each finding as <field>: <what>; exits 0 with none, 1 with some, 2 on a usage error, a file it cannot read or a body that is not one JSON value.")
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 	if flags.NArg() > 1 {
 		fmt.Fprintf(stderr, "%s: usage: %s [<body.json> | -]\n", me, me)
@@ -163,32 +167,4 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func scanFlags() *flag.FlagSet {
-	flags := flag.NewFlagSet("webhook-corpus scan", flag.ContinueOnError)
-	flags.Usage = func() {
-		_, _ = fmt.Fprintln(flags.Output(), "Usage: webhook-corpus scan [<body.json> | -]")
-		_, _ = fmt.Fprintln(flags.Output(), "Scans one JSON body, the file's or standard input's, as the generator scans its inputs.")
-		_, _ = fmt.Fprintln(flags.Output(), "Prints each finding as <field>: <what>; exits 0 with none, 1 with some, 2 on a usage error, a file it cannot read or a body that is not one JSON value.")
-		flags.PrintDefaults()
-	}
-	return flags
-}
-
-func parseFlags(flags *flag.FlagSet, args []string, stdout io.Writer) (code int, done bool) {
-	usage := flags.Usage
-	flags.Usage = func() {}
-	err := flags.Parse(args)
-	flags.Usage = usage
-	switch {
-	case err == nil:
-		return 0, false
-	case errors.Is(err, flag.ErrHelp):
-		flags.SetOutput(stdout)
-		flags.Usage()
-		return 0, true
-	}
-	flags.Usage()
-	return 2, true
 }

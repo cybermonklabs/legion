@@ -69,7 +69,7 @@ var seedProjects = []struct {
 }{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
-	fs := newCommandFlagSet("seed", flag.ExitOnError)
+	fs := flag.NewFlagSet("seed", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	out := fs.String("out", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")

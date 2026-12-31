@@ -55,12 +55,11 @@ func failedMark(kinds []string) string {
 const failedKindsText = "`restart`: a container of the copy restarted during the step; " +
 	"`loadgen_exit`: loadgen run exited non-zero; " +
 	"`copy_back`: the step's files could not be copied back from the runner, so they are missing here; " +
-	"`pg_disk`: the Postgres data volume had less free space than the step needs, so the step sent no load or its load was stopped; " +
-	"`open_docs`: the open-documents drive beside the load did not hold its documents before the load, which was then not sent, or it failed, missed a limit or has no verdict once the load had run"
+	"`pg_disk`: the Postgres data volume had less free space than the step needs, so the step sent no load or its load was stopped"
 
 func failedNote(md *markdown, marked bool) {
 	if marked {
-		md.line("\n(failed: <kinds>): the step directory holds step-failed.json, whose `reasons[].kind` say why the step failed ("+failedKindsText+"; `sampler_gap`: loadgen cgroup-merge found a role over %s without a good cgroup sample in the window). The row of a failed step, in every table here, is no result; after `open_docs` or `sampler_gap` alone, the load itself can have run whole.", seconds(cgroupMaxGap))
+		md.line("\n(failed: <kinds>): the step directory holds step-failed.json, whose `reasons[].kind` say why the step failed ("+failedKindsText+"; `sampler_gap`: loadgen cgroup-merge found a role over %s without a good cgroup sample in the window), so its row, in every table here, does not measure the load.", seconds(cgroupMaxGap))
 	}
 }
 

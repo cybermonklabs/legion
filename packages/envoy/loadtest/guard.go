@@ -120,20 +120,20 @@ type endpointFlags struct {
 
 func (f *endpointFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.stack, "stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
-	fs.StringVar(&f.url, "url", "", "Dispatch base URL (default: the stack's; required with -allow-foreign)")
-	fs.StringVar(&f.listener, "listener", "", "listener base URL (default: the stack's; required with -allow-foreign)")
-	fs.StringVar(&f.nats, "nats", "", "NATS URL (default: the stack's; required with -allow-foreign)")
-	fs.StringVar(&f.natsMon, "nats-mon", "", "NATS monitoring URL (default: the stack's; required with -allow-foreign)")
-	fs.StringVar(&f.pprof, "pprof", "", "Dispatch pprof base URL (default: the stack's; required with -allow-foreign)")
+	fs.StringVar(&f.url, "url", "", "Dispatch base URL (default: the stack's)")
+	fs.StringVar(&f.listener, "listener", "", "listener base URL (default: the stack's)")
+	fs.StringVar(&f.nats, "nats", "", "NATS URL (default: the stack's)")
+	fs.StringVar(&f.natsMon, "nats-mon", "", "NATS monitoring URL (default: the stack's)")
+	fs.StringVar(&f.pprof, "pprof", "", "Dispatch pprof base URL (default: the stack's)")
 	fs.StringVar(&f.metrics, "metrics", "", "Dispatch metrics base URL, which serves /metrics (default: the stack's; optional with -allow-foreign)")
-	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database, with no password in it (default: the stack's; required with -allow-foreign, or -pg-file)")
+	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database, with no password in it (default: the stack's)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer (default: the stack's; required with -allow-foreign)")
-	fs.StringVar(&f.listenerTokenFile, "listener-token-file", "", "file holding the listener bearer (default: the stack's; required with -allow-foreign)")
+	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer (default: the stack's)")
+	fs.StringVar(&f.listenerTokenFile, "listener-token-file", "", "file holding the listener bearer (default: the stack's)")
 	f.tokenGiven.register(fs, "token", "-token-file")
 	f.listenerTokenGiven.register(fs, "listener-token", "-listener-token-file")
 	fs.StringVar(&f.natsServerName, "nats-server-name", "", "with -allow-foreign: the NATS server_name to expect (empty skips the check)")
-	fs.BoolVar(&f.allowForeign, "allow-foreign", false, "target another stack, such as a cluster copy: nothing then comes from stack.json, and each endpoint and token flag but -metrics is required")
+	fs.BoolVar(&f.allowForeign, "allow-foreign", false, "allow endpoint flags that differ from stack.json (another stack, such as a cluster copy)")
 }
 
 type removedFlag struct {
@@ -196,7 +196,7 @@ type commandLineForm interface {
 }
 
 func parseArgs(fs *flag.FlagSet, args []string) error {
-	if err := parseCommandFlags(fs, args); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	var refused error
