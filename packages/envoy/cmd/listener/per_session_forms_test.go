@@ -200,7 +200,9 @@ func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 // Dispatch's custody and not to the successor, and the pass finishes. While custody answers with an
 // error, the pass keeps its place before the copy, hands it to no one and tries again. Proven
 // deliberate Dispatch copies beside them, one with the deliberate class and one historical
-// issue-less aside, go to the successor and never to custody.
+// issue-less aside, go to the successor and never to custody. The replaced session's own relay may
+// also ask custody for a classless copy it still holds; the test counts those asks apart from the
+// takeover's and checks that the relay asks for no other copy.
 func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
 	t.Parallel()
 	for _, failsFirst := range []bool{false, true} {
@@ -217,7 +219,7 @@ func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
 			db := migratedDispatchDatabase(t)
 			gate := dispatchstore.NewControllerDeliveryGate(db.Pool)
 			var mu sync.Mutex
-			failing, asked := failsFirst, map[uint64]int{}
+			failing, asked, relayAsked := failsFirst, map[uint64]int{}, map[uint64]int{}
 			askedFor := func(seq uint64) int {
 				mu.Lock()
 				defer mu.Unlock()
@@ -227,7 +229,11 @@ func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
 				func(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
 					return keptDeliveryTestReply(data, func(req bus.ControllerHistoricalMailRequest) (any, error) {
 						mu.Lock()
-						asked[req.Sequence]++
+						if req.ConsumerSequence != 0 {
+							relayAsked[req.Sequence]++
+						} else {
+							asked[req.Sequence]++
+						}
 						fail := failing
 						mu.Unlock()
 						if fail {
@@ -357,6 +363,13 @@ func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
 					t.Errorf("custody at %d holds event %q (%v), want the classless copy %s", sequences[i], recorded, err, eventID)
 				}
 			}
+			mu.Lock()
+			for seq := range relayAsked {
+				if !slices.Contains(sequences, seq) {
+					t.Errorf("the replaced session's relay asked custody for the copy at %d, want only its classless Dispatch copies at %v", seq, sequences)
+				}
+			}
+			mu.Unlock()
 		})
 	}
 }
