@@ -8,17 +8,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// SelectedClaimStates answers the role states selected by the whole issue projection.
+// SelectedClaimStates answers the role states selected by the whole issue projection, as the state lane
+// stores them: its baselines and queued changes outlive a rollback to a daemon of the previous release, which
+// knows no exhausted state, so an exhausted claim is the failed claim it is stored as.
 func SelectedClaimStates(issue string, rows []record.PhaseRow, runs []record.ProjectedRun, claims []*supervise.Claim, project string) map[claim.Role]supervise.ClaimState {
 	selected := selectIssueClaims(issue, rows, runs, claims, project)
 	states := make(map[claim.Role]supervise.ClaimState, len(selected.workers)+1)
 	if selected.architect != nil {
-		states[claim.RoleArchitect] = selected.architect.State
+		states[claim.RoleArchitect] = laneState(selected.architect.State)
 	}
 	for role, worker := range selected.workers {
-		states[role] = worker.claim.State
+		states[role] = laneState(worker.claim.State)
 	}
 	return states
+}
+
+func laneState(state supervise.ClaimState) supervise.ClaimState {
+	if state == supervise.StateExhausted {
+		return supervise.StateFailed
+	}
+	return state
 }
 
 func selectIssueClaims(issue string, rows []record.PhaseRow, runs []record.ProjectedRun, claims []*supervise.Claim, project string) listedIssue {

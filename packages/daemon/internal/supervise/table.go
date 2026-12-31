@@ -656,9 +656,9 @@ var (
 	live         = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 	booting      = []ClaimState{StateLaunching, StateShimConnected}
 	prompted     = []ClaimState{StateReady, StateIdle}
-	processless  = []ClaimState{StateQueued, StateFailed}
+	processless  = []ClaimState{StateQueued, StateFailed, StateExhausted}
 	unready      = []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered}
-	gone         = []ClaimState{StateFailed}
+	gone         = []ClaimState{StateFailed, StateExhausted}
 	runsNothing  = append([]ClaimState{StateQueued}, gone...)
 	unregistered = []ClaimState{StateQueued, StateLaunching, StateShimConnected}
 )
@@ -917,8 +917,8 @@ func fillTable(t *builder) {
 	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
 	t.ignore(onDeliver, failedClaim, StateFailed)
 
-	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session", exit,
-		[]ClaimState{StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session; an architect whose exit leaves its issue nothing open is launched again",
+		exit, []ClaimState{StateQueued, StateLaunching}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.row(onExit, "the exit of a process the daemon already ended (a queued claim a registered agent reports from has had its session ended)", nothingToDo, nil, slices.Concat([]ClaimState{StateQueued}, gone)...)
 	t.ignore(onExit, notRegistered, StateLaunching, StateShimConnected)
 
@@ -970,15 +970,22 @@ func (b *builder) put(k key, r rule) {
 }
 
 func (b *builder) row(kind eventKind, name string, act func(*Machine, context.Context, Event) error, to []ClaimState, states ...ClaimState) {
-	for _, state := range states {
-		b.put(key{state, kind}, rule{name: name, to: to, act: act})
+	for _, state := range withExhausted(states) {
+		b.put(key{state, kind}, rule{name: name, to: withExhausted(to), act: act})
 	}
 }
 
 func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
-	for _, state := range states {
+	for _, state := range withExhausted(states) {
 		b.put(key{state, kind}, rule{ignore: reason})
 	}
+}
+
+func withExhausted(states []ClaimState) []ClaimState {
+	if slices.Contains(states, StateFailed) && !slices.Contains(states, StateExhausted) {
+		return append(slices.Clone(states), StateExhausted)
+	}
+	return states
 }
 
 func observe(m *Machine, ctx context.Context, ev Event) error {
@@ -2072,9 +2079,14 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
-	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
-	m.clearLaunchFailures()
-	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	m.claim.PendingCause = ""
+	// An architect that starts and then exits with nothing open fails again at its exit, not at its launch; its
+	// count runs on past ready so that the backoff grows and its issue is told at the limit.
+	if !m.claim.exitedUnproductive() {
+		m.claim.Budgets.LaunchFailures = 0
+		m.clearLaunchFailures()
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	}
 	if !m.launchMet() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -2302,8 +2314,76 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func exit(m *Machine, ctx context.Context, ev Event) error {
-	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
+	reason := ev.(RequestExit).Reason
+	m.log.Info("supervise: the agent reported its exit", "reason", reason)
+	switch m.exitLeaves(ctx) {
+	case exitLeavesNothing:
+		return m.unproductiveExit(ctx, reason)
+	case exitLeavesWork:
+		m.forgetUnproductiveExits()
+	}
 	return m.ended(ctx, exitEnd, releaseAfter)
+}
+
+// UnproductiveExit is the start failure an architect's exit records when the exit leaves its issue with no
+// task, child, ask or wait open: nothing would start the architect again, so the exit counts as a failed
+// launch and the architect is launched again.
+const UnproductiveExit = "the architect exited with no task, child, ask or wait open on its issue"
+
+type exitLeft int
+
+const (
+	exitLeavesUnread exitLeft = iota
+	exitLeavesWork
+	exitLeavesNothing
+)
+
+func (m *Machine) exitLeaves(ctx context.Context) exitLeft {
+	if m.claim.Role != claim.RoleArchitect || m.deps.ExitAwaits == nil {
+		return exitLeavesUnread
+	}
+	// An architect that ever held a task launch is an exact task claim, whose launches the task's start
+	// requests alone make: a relaunch of the supervisor's own would launch nothing.
+	if m.deps.TaskClaim != nil {
+		if exact, err := m.deps.TaskClaim(ctx, m.claim.Token); exact || err != nil {
+			return exitLeavesUnread
+		}
+	}
+	awaits, err := m.deps.ExitAwaits(ctx, m.claim)
+	switch {
+	case err != nil:
+		m.log.Warn("supervise: the read of what the architect's exit leaves open on its issue failed; the exit is an ordinary one",
+			"error", err)
+		return exitLeavesUnread
+	case awaits:
+		return exitLeavesWork
+	}
+	return exitLeavesNothing
+}
+
+func (m *Machine) unproductiveExit(ctx context.Context, reason string) error {
+	m.log.Warn("supervise: the architect exited with nothing open on its issue; the exit counts as a failed launch and the architect is launched again",
+		"reason", reason, "launchFailures", m.claim.Budgets.LaunchFailures+1)
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = UnproductiveExit, m.deps.Clock.Now()
+	m.chargeLaunch(runtime.OutcomeLaunchFailed)
+	if err := m.ended(ctx, exitEnd, releaseAfter); err != nil {
+		return err
+	}
+	m.reviveAfterWindow(m.deps.Clock.Now(), "unproductive exit", false, true, StartWork{}, reviveSession{charged: true}, nil)
+	return nil
+}
+
+func (c Claim) exitedUnproductive() bool { return c.LastStartFailure == UnproductiveExit }
+
+// forgetUnproductiveExits ends a run of unproductive exits at an exit that leaves work open. An architect that
+// reached ready counts failed launches only in such a run, so the count goes whether or not a restore cleared
+// the run's start failure.
+func (m *Machine) forgetUnproductiveExits() {
+	m.claim.Budgets.LaunchFailures = 0
+	m.clearLaunchFailures()
+	if m.claim.exitedUnproductive() {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	}
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {

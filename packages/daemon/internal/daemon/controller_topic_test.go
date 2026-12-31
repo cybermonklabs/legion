@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
+func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheControllerNothing(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -155,7 +155,18 @@ func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
 			payload, payload.Failure, want, want.Failure)
 	}
 
-	failed := cfg.Project + "-2"
+	var plannerState string
+	var plannerExhausted bool
+	if err := pool.QueryRow(context.Background(), "select state, exhausted_at is not null from claims where issue = $1 and role = $2",
+		held, string(claim.RolePlanner)).Scan(&plannerState, &plannerExhausted); err != nil {
+		t.Fatalf("read the planner's claim row: %v", err)
+	}
+	if plannerState != string(supervise.StateFailed) || !plannerExhausted {
+		t.Fatalf("the planner's claim row = state %q, exhausted_at set %v; want state failed, the state a daemon of the previous release reads, with exhausted_at set",
+			plannerState, plannerExhausted)
+	}
+
+	failing := cfg.Project + "-2"
 	owedAndPaid := func() (owed, paid uint64) {
 		passes.mu.Lock()
 		defer passes.mu.Unlock()
@@ -168,40 +179,39 @@ func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
 		paidBefore = paid
 		return quiet
 	})
-	runningTree(failed, treelifecycle.AuthorityOperator)
-	died := "worker-died on " + failed
-	root, err := claim.NewToken(token, failed, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
-		t.Fatalf("root task custody before refused launch: held=%v error=%v", held, err)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
+	runningTree(failing, treelifecycle.AuthorityOperator)
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failing, Issue: failing, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and its architect told", func() bool {
-		return noticeRowsOf(failed) == 0 && len(listener.acceptedOn(architectTopic(failed))) > 0
+	var queued string
+	testwait.Eventually(t, "the failing root architect's notice queued on its own issue", func() bool {
+		err := pool.QueryRow(context.Background(), "select payload::text from outbox where issue = $1 and kind = $2",
+			failing, string(record.OutboxKindNotice)).Scan(&queued)
+		return err == nil
 	})
-	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
-		t.Fatalf("root task custody after refused launch: held=%v error=%v", held, err)
-	}
-	onArchitect = listener.acceptedOn(architectTopic(failed))
-	if len(onArchitect) != 1 || onArchitect[0].Message != died {
-		t.Fatalf("root architect wire receipts = %+v, want one worker-died notice", onArchitect)
-	}
-	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
-		t.Fatalf("controller role took %+v and refused %+v for the root failure, want no copy", told, tried)
-	}
 	payload = record.Notice{}
-	if err := json.Unmarshal([]byte(onArchitect[0].Payload), &payload); err != nil {
-		t.Fatalf("decode the root architect's payload %q: %v", onArchitect[0].Payload, err)
+	if err := json.Unmarshal([]byte(queued), &payload); err != nil {
+		t.Fatalf("decode the queued notice %q: %v", queued, err)
 	}
-	if payload.Kind != "worker-died" || payload.Role != claim.RoleArchitect || payload.Phase != phase.Planning {
-		t.Fatalf("the root architect wire receipt did not name its actual failure: %+v", payload)
+	if payload.Kind != "worker-died" || payload.Role != claim.RoleArchitect || payload.Failure == nil ||
+		payload.Failure.LaunchFailures != (record.FailureBudget{Count: 1, Limit: 1}) || payload.Failure.StartFailure != "pane launch failed" {
+		t.Fatalf("the queued notice = %+v with failure %+v, want the architect's worker-died with its one failed launch of a limit of 1", payload, payload.Failure)
 	}
-	if !reflect.DeepEqual(payload.Failure, want.Failure) {
-		t.Fatalf("root architect wire omitted or changed structured failure: got %+v, want %+v", payload.Failure, want.Failure)
+	var architectState string
+	var architectExhausted bool
+	if err := pool.QueryRow(context.Background(), "select state, exhausted_at is not null from claims where issue = $1 and role = $2",
+		failing, string(claim.RoleArchitect)).Scan(&architectState, &architectExhausted); err != nil {
+		t.Fatalf("read the architect's claim row: %v", err)
+	}
+	if supervise.IsGone(supervise.ClaimState(architectState)) || architectExhausted {
+		t.Fatalf("the architect's claim row = state %q, exhausted_at set %v; want it still launching: an architect has no launch budget", architectState, architectExhausted)
+	}
+	died := "worker-died on " + failing
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
+		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing: a root architect's failure stays on its issue", told, tried)
+	}
+	if rows := noticeRowsOf(failing); rows != 1 {
+		t.Fatalf("%s has %d notice rows, want its one notice waiting for its architect and no controller copy", failing, rows)
 	}
 }
 
