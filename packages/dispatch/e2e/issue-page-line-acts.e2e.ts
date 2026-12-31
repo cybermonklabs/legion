@@ -6,6 +6,7 @@ import type { Browser, Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { listedSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -14,6 +15,7 @@ import {
   createComment,
   createIssue,
   createProject,
+  getArtifact,
   patchIssue,
 } from "./api";
 import { setDefaultFont } from "./default-font";
@@ -29,6 +31,7 @@ import {
   openDetails,
   outlineControl,
   outlineSheet,
+  presetRow,
 } from "./issue-page";
 import {
   expectIssuePageDrawn,
@@ -154,6 +157,17 @@ function cutOutline(option: Locator): Promise<string[]> {
   });
 }
 
+function tintHeight(option: Locator): Promise<number> {
+  return option.evaluate((element) => {
+    const row = element.closest("[data-node-option]");
+    if (row === null) throw new Error("the option stands in no list of options");
+    const painted = [...row.querySelectorAll("*")].filter(
+      (part) => getComputedStyle(part).backgroundColor !== "rgba(0, 0, 0, 0)"
+    );
+    return Math.max(0, ...painted.map((part) => part.getBoundingClientRect().height));
+  });
+}
+
 // SLOW(>=2s): a sign-in on a touch screen, and at each of two widths a load of the outline and one
 // of Threads, on which the press square of each control is read.
 test("on a touch screen the issue page's small controls hold a 44 px press square that covers no neighbour, also in a large browser font", async ({
@@ -178,7 +192,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     const outline = "[data-node-row], a, button";
-    const expectRowSquares = async (at: string) => {
+    const expectRowSquares = async (at: string, face: number) => {
       const row = await focusRow(page, thread);
       await expectSharedSquare(rowAct(row, "reply"), `a row's Reply ${at}`, outline);
       await expectSharedSquare(row.locator("[data-row-copy]"), `Copy reference ${at}`, outline);
@@ -199,6 +213,13 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
           outline
         );
       }
+      const picked = options.first();
+      if ((await picked.getAttribute("aria-pressed")) !== "true") await picked.tap();
+      await expect(picked, `a press on an option ${at} picks nothing`).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(await tintHeight(picked), `the tint of a picked option ${at}`).toBeCloseTo(face, 0);
     };
     for (const size of [
       { height: 900, width: 1280 },
@@ -215,7 +236,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
 
-      await expectRowSquares(at);
+      await expectRowSquares(at, phone ? 36 : 28);
 
       if (phone) await outlineControl(page).tap();
       const branch = focusBranchControl(phone ? outlineSheet(page) : contentsPane(page));
@@ -234,7 +255,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         ).toEqual([]);
         await assertPageFits(page);
         await page.keyboard.press("Escape");
-        await expectRowSquares(large);
+        await expectRowSquares(large, 72);
         await setDefaultFont(page, 16);
       }
 
@@ -327,6 +348,16 @@ test("on a touch screen a row's fold control takes a press over 44 by 44 px, bes
   const { key, thread } = await seedTalk();
   const second = await createComment(key, { body: "A third thread, with an answer." });
   await createComment(key, { body: "Its answer.", reply_to: second.id });
+  const edited = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: "# A statement\n\n## Requirements\n\n:::requirement{#r-one}\nThe list keeps its pages.\n:::\n",
+    title: "A statement with a comment",
+  });
+  await createComment(edited.key, {
+    anchor: { artifact: "spec", quote: "keeps its pages" },
+    body: "All of them?",
+  });
   await touchPage(browser, async (page) => {
     for (const width of [1280, 768, 360]) {
       await page.setViewportSize({ height: 800, width });
@@ -347,6 +378,21 @@ test("on a touch screen a row's fold control takes a press over 44 by 44 px, bes
       expect(await foldFaults(page), `at ${width} px, after the press`).toEqual([]);
       await assertPageFits(page);
     }
+    await gotoIssue(page, presetPath(edited.key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    const { slug } = await getArtifact(edited.primary_artifact_id);
+    const statement = await focusRow(page, blockNodeId(slug, "r-one"));
+    await expect(statement, "the statement has nothing to fold").toHaveAttribute(
+      "aria-expanded",
+      /^(true|false)$/
+    );
+    await page.keyboard.press("Enter");
+    await expect(
+      statement.locator("[data-editor-box]").first(),
+      "Enter opened no editor in the statement's row"
+    ).toBeVisible();
+    expect(await foldFaults(page), "at 360 px, beside an open editor").toEqual([]);
   });
 });
 
@@ -391,6 +437,47 @@ test("on a touch screen Details stands in the header from 480 px, and below that
     await details.tap();
     await expect(marginShell(page), "Details opened no panel").toBeVisible();
     await closeDetails(page);
+  });
+});
+
+// SLOW(>=2s): one load of the outline, and a window whose width crosses 480 px five times.
+test("Details keeps the keyboard's focus where the window crosses 480 px, open or shut, and Tab reaches it after the view's menu and Outline", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  await touchPage(browser, async (page) => {
+    const details = detailsControl(page);
+    const cross = async (width: number) => {
+      await page.setViewportSize({ height: 700, width });
+      await expect
+        .poll(() => details.evaluate((control) => control.closest("[data-filter-row]") !== null), {
+          message: `Details did not change its place at ${width} px`,
+        })
+        .toBe(width < 480);
+    };
+    await page.setViewportSize({ height: 700, width: 480 });
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await details.focus();
+    for (const width of [479, 480]) {
+      await cross(width);
+      await expect(details, `Details lost the focus at ${width} px`).toBeFocused();
+    }
+    for (const width of [479, 480]) {
+      await page.keyboard.press("Enter");
+      await expect(marginShell(page), "Enter on Details opened no panel").toBeVisible();
+      await cross(width);
+      await closeDetails(page);
+      await expect(details, `Details got no focus back at ${width} px`).toBeFocused();
+    }
+
+    await cross(479);
+    await presetRow(page).getByRole("button").focus();
+    await page.keyboard.press("Tab");
+    await expect(outlineControl(page), "Tab goes from the view's menu elsewhere").toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(details, "Tab goes from Outline elsewhere").toBeFocused();
   });
 });
 
