@@ -102,6 +102,65 @@ func taskIssueParked(status string) bool {
 	return dispatch.Parked(status) || status == "triage"
 }
 
+// parentStatusRuleActor is the system actor of each write of Dispatch's parent-status rule
+// (core.ParentStatusRuleActor in Dispatch).
+const parentStatusRuleActor = "parent-status-rule"
+
+// ancestorReopenOf reports whether event is the parent-status rule's move of a closed issue to an
+// active status: in the write that reopens a child, Dispatch sets each closed ancestor to in_progress
+// as that system actor, and the move changes status and closed_at (INFRA-3570 R41).
+func ancestorReopenOf(event dispatchEvent, payload taskLifecyclePayload) bool {
+	return event.Type == "issue.updated" && event.Actor.Kind == "system" && event.Actor.ID == parentStatusRuleActor &&
+		statusChanged(event.Type, payload.Changed) && slices.Contains(payload.Changed, "closed_at") && ActiveStatus(payload.Status)
+}
+
+// ReadTaskAncestorReopen reads the root's numbered history after the revision the store holds through
+// the listed one and returns the sequence of the parent-status rule's reopen that still stands there,
+// or 0: a later close or status move away from the active status it set outdates it.
+func ReadTaskAncestorReopen(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (int64, error) {
+	var reopen int64
+	for after < through {
+		start := after
+		page, err := read(ctx, issue, after)
+		if err != nil {
+			return 0, err
+		}
+		for _, raw := range page.Events {
+			if after == through {
+				break
+			}
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return 0, err
+			}
+			if event.ID <= 0 || event.IssueKey != issue {
+				return 0, fmt.Errorf("Dispatch returned event %d of %s while reading the history of %s", event.ID, event.IssueKey, issue)
+			}
+			if event.Seq != after+1 {
+				return 0, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			after = event.Seq
+			if event.Type != "issue.updated" && event.Type != "issue.closed" {
+				continue
+			}
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return 0, fmt.Errorf("decode Dispatch event %d of %s: %w", event.ID, issue, err)
+			}
+			switch {
+			case ancestorReopenOf(event, payload):
+				reopen = event.Seq
+			case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed) && !ActiveStatus(payload.Status):
+				reopen = 0
+			}
+		}
+		if after < through && (!page.More || page.Last != after || after == start) {
+			return 0, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+		}
+	}
+	return reopen, nil
+}
+
 func (p taskLifecyclePayload) canChangeWork() bool {
 	return p.LegionLabelChange == "removed" ||
 		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")

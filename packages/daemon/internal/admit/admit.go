@@ -1283,6 +1283,21 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted, TodoMove: readmitted,
 		}, false)
 	}
+	if summary.AncestorReopened() && stored.Readmittable() && stored.StoppedBy == "" && stored.Behind(summary.Seq) {
+		// Dispatch's parent-status rule reopened this closed root to an active status in the write that
+		// reopened a child below it (INFRA-3570 R41): the root needs admission at its next generation and
+		// keeps the status Dispatch set. Its slot comes from admission alone (R48).
+		reopened := *stored
+		reopened.ClosedOnChecksAt = nil
+		if err := a.readmit(ctx, tx, reopened, observed{
+			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
+			Status: summary.Status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq,
+			ReadmittedSeq: summary.AncestorReopenSeq, ActiveReopen: true,
+		}, false); err != nil {
+			return err
+		}
+		return a.reenterOwedChildren(ctx, tx, stored.Key)
+	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	readmitted, proven := summary.ReadmissionSeq()
 	status := stored.Status
@@ -1524,6 +1539,26 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 // todo: a verifying root, not at its verified close, whose history read (TaskRootHistory) covers
 // exactly the record up to the todo. The listing's proof of the move back to todo
 // (daemon listingReadmits) reads the same predicate.
+// reenterOwedChildren re-enters each done child of a root the parent-status rule reopened whose own move
+// back to todo met the tree while it lingered: the engine took that todo as status only, since
+// workflow.reenterChild leaves a child out of a tree that is not live. Each child re-enters at its next
+// generation and asks admission for a slot of its own (INFRA-3570 R48, R58).
+func (a *Admission) reenterOwedChildren(ctx context.Context, tx pgx.Tx, root string) error {
+	members, err := a.store.TreeIssues(ctx, tx, root)
+	if err != nil {
+		return fmt.Errorf("read the members of reopened %s: %w", root, err)
+	}
+	for _, member := range members {
+		if member.Key == root || member.Phase != phase.Done || member.DispatchStatus != "todo" || member.StoppedBy != "" {
+			continue
+		}
+		if err := a.engine.ReenterChild(ctx, tx, member, workflow.RecordedFact(member)); err != nil {
+			return fmt.Errorf("re-enter %s in reopened %s: %w", member.Key, root, err)
+		}
+	}
+	return nil
+}
+
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
 	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
@@ -1609,6 +1644,9 @@ type observed struct {
 	Seq                                int64
 	ReadmittedSeq                      int64
 	TodoMove                           int64
+	// ActiveReopen marks the re-admission of a root that Dispatch's parent-status rule reopened to an
+	// active status: the record keeps that status.
+	ActiveReopen bool
 }
 
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
@@ -1689,6 +1727,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.ReadmittedSeq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
+	if o.ActiveReopen {
+		// R48: an active issue reserves its slot without moving its status again.
+		stored.Status, stored.DispatchStatus = o.Status, o.Shown
+	}
 	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority

@@ -111,6 +111,10 @@ type DispatchIssue struct {
 
 	TodoMoveSeq int64
 
+	// AncestorReopenSeq is the sequence of the event in which Dispatch's parent-status rule moved this
+	// closed root to an active status, in the write that reopened a child below it (INFRA-3570 R41), or 0.
+	AncestorReopenSeq int64
+
 	LabelSetter string
 
 	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller
@@ -198,7 +202,19 @@ func (i DispatchIssue) UnderParentOfItsProject() bool {
 }
 
 func (i DispatchIssue) AdmissionBound() bool {
-	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject()) || i.AncestorReopened()
+}
+
+// AncestorReopened reports whether the fact is a handed-over root that Dispatch's parent-status rule
+// reopened to an active status (AncestorReopenSeq). Such a root needs admission at that status and
+// reruns no completed work (INFRA-3570 R41); its slot comes from admission alone (R48).
+func (i DispatchIssue) AncestorReopened() bool {
+	return i.AncestorReopenSeq > 0 && i.AncestorReopenSeq <= i.Seq && i.Parent == "" && i.HandedOver && ActiveStatus(i.Status)
+}
+
+// ActiveStatus reports whether Dispatch counts status as active work (model.IssueStatusesInFlight).
+func ActiveStatus(status string) bool {
+	return slices.Contains([]string{"in_progress", "testing", "needs_review", "retro"}, status)
 }
 
 func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
