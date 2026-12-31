@@ -42,6 +42,8 @@ func (*testHooks) releaseFlushHold(string) {}
 
 func (*testHooks) awaitPersistenceHold(context.Context, string) {}
 
+func (*testHooks) parkBeforeLock(*slog.Logger, string) {}
+
 func (*testHooks) parkAfterFirstAppend(*slog.Logger, string) {}
 
 func (*testHooks) parkAfterCommit(*slog.Logger, string) {}
@@ -53,3 +55,15 @@ func (*testHooks) offerAnswer(string, *schemaAdmission) *answerVerdict { return 
 func (*answerVerdict) release() {}
 
 func (*testHooks) endAnswers(string, *schemaAdmission) {}
+
+type resolutionWaits struct{}
+
+func (*resolutionWaits) begin() {}
+
+func (*resolutionWaits) end() {}
+
+type frameCount struct{}
+
+func (*frameCount) admit() {}
+
+func (*frameCount) keepAtEnd() {}

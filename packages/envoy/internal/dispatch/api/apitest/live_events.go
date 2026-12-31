@@ -43,7 +43,7 @@ func SeedEvents(t *testing.T, database *store.Store, key string, count, pad int)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, issues.last_seq + value, 'seeded', jsonb_build_object('kind', 'session', 'id', 'seed'),
+		select $1, issues.last_seq + value, 'decision.kept', jsonb_build_object('kind', 'session', 'id', 'seed'),
 			jsonb_build_object('seq', value, 'pad', repeat('x', $3::int)), false
 		from issues, generate_series(1, $2::int) as value
 		where issues.key = $1

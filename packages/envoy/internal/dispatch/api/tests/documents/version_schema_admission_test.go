@@ -152,6 +152,10 @@ func declaredStoredReads(t *testing.T) {
 		for _, target := range []string{owner + "/artifacts/" + d.plain.Slug + "/blocks", project + "/artifacts/" + d.inProject.Slug + "/blocks"} {
 			requireDeclaredOutcome(t, "GET "+target+" at a cut (artifactBlocksAtTheCut)", v, read(testserver.WithAsOf(t, target, cut)), http.StatusOK)
 		}
+		for _, include := range []string{"blocks", "text,blocks"} {
+			target := testserver.WithAsOf(t, "/api/v2/artifacts/"+d.plain.ID+"?include="+include, cut)
+			requireDeclaredOutcome(t, "GET "+target, v, read(target), http.StatusOK)
+		}
 		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
 		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
 		bare := apitest.TextRead(t, handler, testserver.WithAsOf(t, plain+"/text", cut), false)
@@ -535,6 +539,14 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 	}
 	apitest.StoreDeclaredVersion(t, database, document.ID, latest, v)
 	halfDonePrune(t, database, document.ID)
+	// An open document that only lacks newer rows is read without a whole load.
+	// One whose history another server replaced is not.
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into doc_room_state (artifact_id, generation) values ($1::uuid, 1)
+		on conflict (artifact_id) do update set generation = doc_room_state.generation + 1
+	`, document.ID); err != nil {
+		t.Fatalf("replace the history of %s: %v", document.ID, err)
+	}
 	return handler, broken, issue.Key, document
 }
 
@@ -719,7 +731,7 @@ func declaredDefineAtAVersion(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, rig.Database, document, version, v)
 			defined, asked := rig.DefineAsks(map[string]any{"ask_id": blockID, "version": version, "words": []string{words}})
 			if asked == v.Newer {
-				t.Errorf("POST /api/v1/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
+				t.Errorf("POST /api/v2/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
 					words, version, v.Name, asked, defined.Agent, !v.Newer)
 			}
 		})
@@ -742,7 +754,7 @@ func declaredRewriteRecord(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, rig.Database, artifactID, newest, v)
 			row := rig.Question(id)
 			rig.Rewrite(id)
-			apitest.PollUntil(t, 20*time.Second, "the stand-in's rewrite request", func() bool { return len(rig.RewriteRequests()) > 0 })
+			apitest.WaitUntil(t, "the stand-in's rewrite request", func() bool { return len(rig.RewriteRequests()) > 0 })
 			read := decisionBlockText(rig.RewriteRequests()[0].Text)
 			if markdown := strings.Contains(read, declaredBlockLink); markdown == v.Newer || (v.Newer && !strings.Contains(read, row)) {
 				t.Errorf("the record of the Rewrite (blockQuestion) over %s shows the block as %q, want the link's markdown %q in it %t, and else the ask row's wording %q",

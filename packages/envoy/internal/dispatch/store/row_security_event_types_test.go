@@ -9,7 +9,8 @@ import (
 
 // TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject: its payload can name an item of another project. Each type
 // that Dispatch writes is judged, and a new one is red here until judgedEventTypes names it, beside an edge of events for
-// each item that its payload names.
+// each item that its payload names. An open page judges such a type by the event's project and one second issue
+// (seesEvent, in the package api), so a type whose payload names anything else needs a case there too.
 func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) {
 	t.Parallel()
 	open := []string{"pull_request.finalized", "workflow.task.github_readiness.changed"}
@@ -25,6 +26,7 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 	seedContentProjects(t, database)
 	for kind, want := range map[string]string{
 		"issue.updated":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"node.changed":   `{"subject_project":"SEEDA","target_project_keys":[]}`,
 		"issue.unjudged": `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
 	} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (

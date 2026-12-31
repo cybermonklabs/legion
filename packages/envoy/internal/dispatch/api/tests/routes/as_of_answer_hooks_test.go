@@ -55,7 +55,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	}, "alice")
 	settle()
 
-	leftOut := []string{"route_status", "route_holder", "route_status_reason", "holder_state", "last_seen", "takeable_at", "design_gates", "referenced_by_count"}
+	leftOut := []string{"route_status", "route_holder", "route_status_reason", "holder_state", "last_seen", "takeable_at", "design_gates", "referenced_by_count", "conversation_nodes"}
 	present := apitest.DecodeBody[map[string]any](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
 	for _, member := range leftOut {
 		if _, given := present[member]; !given {
@@ -75,7 +75,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	}
 	want := asof.HeaderValue([]string{
 		"/route_status", "/route_holder", "/route_status_reason", "/holder_state", "/last_seen", "/takeable_at",
-		"/design_gates", "/referenced_by_count",
+		"/design_gates", "/referenced_by_count", "/conversation_nodes",
 		"/open_asks/*/referenced_by_count", "/open_asks/*/revision", "/open_asks/*/options/*/id",
 		"/open_asks/*/rewrite", "/pull_request",
 		"/plan_needs", "/plan_needed_by",

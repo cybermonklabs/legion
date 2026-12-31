@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A read of a stored document now stops when it reaches its limit of 60 s, also while the server decodes the document. Before, the decoding went on to its end, and other edits of the document waited for it. An edit in the browser whose document's history was replaced is not stored when that read reaches the limit. The count `append_round_trips` in `dispatch_rooms` now includes every statement that an append sends.
+  A read of a stored document now stops when it reaches its limit of 60 s, also while the server decodes the document: the step that runs then ends, and no further one starts. Before, the decoding went on to its end, and other edits of the document waited for it. An edit in the browser whose document's history was replaced is not stored when that read reaches the limit. The count `append_round_trips` in `dispatch_rooms` now includes every round trip of the appends that an open room's flush makes, except those that prepare a statement. It leaves out an append whose first batch was cancelled.
 time: 2026-12-30T01:55:00Z
 custom:
   Issue: INFRA-7423

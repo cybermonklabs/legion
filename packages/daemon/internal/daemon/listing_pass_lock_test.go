@@ -21,7 +21,7 @@ func TestAListingOfTheProjectAndAPassOfAdmissionDoNotWaitForEachOther(t *testing
 		go func() { ended <- rig.reconcile(context.Background()) }()
 		testwait.Eventually(t, "the listing to wait for the pass", func() bool {
 			var waiting int
-			err := rig.direct.QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting)
+			err := rig.direct.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting)
 			return err == nil && waiting == 1
 		})
 		return blockers.Reconcile(ctx, tx, record.NewStore(), "CAPTURE", rig.listing)

@@ -77,16 +77,10 @@ func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 		if !lost(ask[1]) {
 			continue
 		}
-		if _, held := ledger.removals[artifactID][ask[0]]; held {
+		if ledger.holdsRemoval(artifactID, ask[0]) {
 			continue
 		}
-		if ledger.removals == nil {
-			ledger.removals = map[string]map[string]heldRemoval{}
-		}
-		if ledger.removals[artifactID] == nil {
-			ledger.removals[artifactID] = map[string]heldRemoval{}
-		}
-		ledger.removals[artifactID][ask[0]] = heldRemoval{person: by.remover, actor: by.actor.Recorded(), at: at}
+		ledger.stageRemoval(artifactID, ask[0], heldRemoval{person: by.remover, actor: by.actor.Recorded(), at: at})
 	}
 	return nil
 }

@@ -102,7 +102,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
 		if r.form.HasTaskRunStarts() {
 			var err error
-			starts, err = versions.TaskRunStarts(number, markdown, starts)
+			starts, err = versions.TaskRunStartsForWrite(ctx, tx, document.ID, number, markdown, &starts)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}
@@ -284,7 +284,11 @@ func renderVersion(markdown string, wantBlocks int) (string, []pmdoc.BlockOffset
 		return "", nil, "", nil, fmt.Errorf("the version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
 			offsets[1].ID, offsets[1].Type, tables)
 	}
-	rows, err := pmdoc.TableRows(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
+	if err != nil {
+		return "", nil, "", nil, fmt.Errorf("validate the generated markdown: %w", err)
+	}
+	rows, err := valid.TableRows()
 	if err != nil {
 		return "", nil, "", nil, fmt.Errorf("read the table rows of the generated markdown: %w", err)
 	}

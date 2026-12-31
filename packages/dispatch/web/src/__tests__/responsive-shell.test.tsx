@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
+import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -23,9 +23,11 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { treeRowPath } from "../features/refs/page-routes";
+import { userPreferenceStorageKey } from "../features/shell/userPreference";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 
 beforeAll(async () => {
@@ -95,6 +97,7 @@ const issue: IssueDetails = {
 };
 
 const originalApi = {
+  getInbox: api.getInbox,
   getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
@@ -115,20 +118,13 @@ const originalApi = {
   listProjects: api.listProjects,
   whoAmI: api.whoAmI,
 };
-const originalMatchMedia = window.matchMedia;
-
+const { happyDOM, innerWidth } = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+  innerWidth: number;
+};
 function setViewport(width: number): void {
-  window.matchMedia = ((query: string) =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
+  window.dispatchEvent(new Event("resize"));
+  happyDOM.setViewport({ width });
 }
 
 function renderShellAt(
@@ -223,7 +219,7 @@ function renderShellAt(
 afterEach(() => {
   cleanup();
   Object.assign(api, originalApi);
-  window.matchMedia = originalMatchMedia;
+  setViewport(innerWidth);
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
 });
 
@@ -251,6 +247,34 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   );
   expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
+});
+
+test("with the new page stored, a link to a row of the tree draws today's page with the tree, no frame of the new page and no margin", async () => {
+  const pageKey = userPreferenceStorageKey("alice", "issue.page");
+  window.localStorage.setItem(pageKey, "outline");
+  const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
+  const row = `comment/${IDS.post}`;
+  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
+    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    return conversationPage([post]);
+  }) as never);
+  api.getInbox = async () => [];
+  try {
+    renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
+
+    await waitFor(() =>
+      expect(document.querySelector(`[data-issue-page], [data-tree-row="${row}"]`)).not.toBeNull()
+    );
+    expect(document.querySelector("[data-issue-page]")).toBeNull();
+    expect(document.querySelector("[data-shell-layout]")).toHaveAttribute(
+      "data-shell-layout",
+      "standard"
+    );
+    expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+  } finally {
+    get.mockRestore();
+    window.localStorage.removeItem(pageKey);
+  }
 });
 
 test("compact top bar draws the count read's number", async () => {
@@ -527,6 +551,109 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
   ).toBeTruthy();
 });
 
+function stubOutlineReads(): { mockRestore(): void }[] {
+  return [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: issue.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
+}
+
+function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Promise<void> } {
+  const inbox = Promise.withResolvers<InboxRow[]>();
+  api.getInbox = () => inbox.promise;
+  renderShellAt(390, 0, 0, [], "/");
+  const bar = () =>
+    document.querySelector<HTMLElement>("[data-inbox-phone-bar] [aria-label='Open navigation']");
+  return {
+    bar,
+    read: async () => {
+      inbox.resolve([]);
+      await waitFor(() => expect(bar()).not.toBeNull());
+    },
+  };
+}
+
+async function opensDrawerAsSafari(user: UserEvent, opener: HTMLElement): Promise<void> {
+  opener.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  await user.click(opener);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
+  );
+}
+
+async function pressMenuAsSafari(user: UserEvent): Promise<void> {
+  await opensDrawerAsSafari(user, await screen.findByRole("button", { name: "Open navigation" }));
+  expect(document.querySelector("[data-inbox-phone-bar]")).toBeNull();
+}
+
+test.each([
+  { at: "/", bar: "[data-inbox-phone-bar]", on: "the Inbox" },
+  {
+    at: "/issues/CORE-1/conversation?issue_page=new",
+    bar: "[data-issue-header]",
+    on: "the new issue page",
+  },
+])(
+  "Open navigation on $on, pressed as Safari presses it, gets the focus back when Escape closes the drawer",
+  async ({ at, bar }) => {
+    const user = userEvent.setup();
+    api.getInbox = async () => [];
+    const reads = stubOutlineReads();
+    const opener = () =>
+      document.querySelector<HTMLElement>(`${bar} [aria-label='Open navigation']`);
+    try {
+      renderShellAt(390, 0, 0, [], at);
+      await waitFor(() => expect(opener()).not.toBeNull());
+      await opensDrawerAsSafari(user, opener() as HTMLElement);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+      expect(opener()).toHaveFocus();
+    } finally {
+      cleanup();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test.each(["while the drawer is open", "once Escape has closed it"])(
+  "Menu, pressed as Safari presses it before the Inbox is read, gives the focus to the Inbox bar's Open navigation when the Inbox comes %s",
+  async (came) => {
+    const user = userEvent.setup();
+    const { bar, read } = openMenuBeforeInbox();
+    await pressMenuAsSafari(user);
+    if (came === "while the drawer is open") await read();
+    await user.keyboard("{Escape}");
+    await read();
+    expect(bar()).toHaveFocus();
+  }
+);
+
+test.each([1100, 390])(
+  "the drawer that a window of %i px opens again gives the focus back to the control that had it, not to the button of an earlier press",
+  async (width) => {
+    const user = userEvent.setup();
+    const { read } = openMenuBeforeInbox();
+    await pressMenuAsSafari(user);
+    await read();
+    act(() => setViewport(1300));
+    const skip = await screen.findByRole("link", { name: "Skip to content" });
+    act(() => skip.focus());
+    act(() => setViewport(width));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
+    );
+    await user.keyboard("{Escape}");
+    expect(skip).toHaveFocus();
+  }
+);
+
 test("a phone gives open agents their own sheet and sleeps a linked second pane", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({
@@ -567,6 +694,33 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
       name: "Unpin Planner from the sidebar",
     })
   ).toBeInTheDocument();
+});
+
+test("the Open agents button, an open agent's grip and open beside, and a pane's open beside draw their signs as shapes", async () => {
+  const drawn = (control: HTMLElement) => ({
+    shape: control.querySelector("svg")?.getAttribute("data-icon"),
+    text: control.textContent,
+  });
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  const column = await screen.findByTestId("open-agents-column");
+  const button = (name: string) => within(column).findByRole("button", { name });
+  expect(drawn(await button("Drag to reorder Planner"))).toEqual({ shape: "grip", text: "" });
+  expect(drawn(await button("Open Planner to the side"))).toEqual({
+    shape: "square-plus",
+    text: "",
+  });
+  expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
+    { shape: "square-plus", text: "" }
+  );
+
+  cleanup();
+  renderShellAt(1024, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  expect(drawn(await screen.findByRole("button", { name: "Open agents" }))).toEqual({
+    shape: "rows",
+    text: "",
+  });
 });
 
 test.each([
@@ -623,10 +777,6 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
     "dispatch.agents.open:alice",
     JSON.stringify(["planner-session", "reviewer-session"])
   );
-  const { happyDOM, innerWidth: windowWidth } = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
   const sizes = installResizeObserver();
   let areaWidth = 1000;
   const rect = Element.prototype.getBoundingClientRect;
@@ -652,7 +802,7 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
 
     areaWidth = 700;
     act(() => {
-      happyDOM.setViewport({ width: windowWidth - 300 });
+      setViewport(1300);
       sizes.resize();
     });
     await waitFor(() =>
@@ -661,7 +811,6 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
     await act(() => nextFrame());
     expect(beside).toHaveFocus();
   } finally {
-    act(() => happyDOM.setViewport({ width: windowWidth }));
     boxes.mockRestore();
     sizes.restore();
   }
@@ -733,18 +882,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
       return answer.promise;
     }
   );
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: issue.key,
-    legion_registry: "ok",
-    people: [],
-  });
+  const outlineReads = stubOutlineReads();
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
@@ -774,7 +912,6 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   } finally {
     cleanup();
     client.clear();
-    collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
   }
 });
@@ -790,7 +927,7 @@ function answerInboxAndSettings(): void {
   api.getPushPublicKey = async () => ({ public_key: null });
   api.getSignIns = async () => ({ signins: [] });
   api.listAgentTokens = async () => [];
-  api.listArchitectureSources = async () => [];
+  api.listProjectArchitectureSources = async () => [];
   api.listProjectDefaultAssignees = async () => [];
 }
 

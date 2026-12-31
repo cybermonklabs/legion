@@ -139,8 +139,10 @@ func requireRepairAtBoot(t *testing.T, rig testserver.RuleRig, projects ...strin
 
 func TestTheTreeModelsWriteCases(t *testing.T) {
 	t.Parallel()
-	status := func(key, to string) apitest.RuleWrite { return patchOf(key, map[string]any{"status": to}) }
-	move := func(key, parent string) apitest.RuleWrite { return patchOf(key, map[string]any{"parent": parent}) }
+	status := func(key, to string) apitest.RuleWrite { return apitest.PatchOf(key, map[string]any{"status": to}) }
+	move := func(key, parent string) apitest.RuleWrite {
+		return apitest.PatchOf(key, map[string]any{"parent": parent})
+	}
 	create := func(project, parent string) apitest.RuleWrite {
 		return apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": project, "title": "Issue 30", "parent": parent, "force": true}}
 	}

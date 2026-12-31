@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -104,7 +105,7 @@ func deliveryWriteRoutes() map[string]string {
 		name := route.Method + " " + route.Pattern
 		var why []string
 		for _, request := range routeRequestTypes(route) {
-			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[api.EditCommentInputForTest]() {
+			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() {
 				why = append(why, "its request is "+request.Name())
 			}
 			for _, member := range deliveryMembersOf(request) {
@@ -125,18 +126,14 @@ func deliveryWriteRoutes() map[string]string {
 }
 
 func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
-	var requests []any
+	var types []reflect.Type
 	switch route.Body.Kind {
 	case core.BodyStateUnionForTest, core.BodyKindUnionForTest:
 		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
-			requests = append(requests, route.Body.Arms[arm])
+			types = append(types, route.Body.Arms[arm])
 		}
 	default:
-		requests = append(requests, core.ApiRouteShapeForTest(route).Request)
-	}
-	var types []reflect.Type
-	for _, request := range requests {
-		if request != nil {
+		if request := core.ApiRouteShapeForTest(route).Request; request != nil {
 			types = append(types, reflect.TypeOf(request))
 		}
 	}

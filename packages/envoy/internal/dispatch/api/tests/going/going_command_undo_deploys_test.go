@@ -44,7 +44,7 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 		canonical.ServeHTTP(w, r)
 	})
 	*api.ServerGoingWritesForTest(rig.Served) = gate
-	witness := headerCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
+	witness := testserver.HeaderCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
 	path, client := witness.Propose(t, "Publish the tide tables, then close the older issue",
 		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
 			"project": apitest.AfterMergeProject, "title": "Publish the tide tables",
@@ -92,7 +92,7 @@ func (rig undoDeployRig) stop(t *testing.T) {
 func (rig undoDeployRig) startUndo(t *testing.T) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
 	served, handler, pid := rig.Serve(t, nil)
-	alice := headerCommandWitness(handler, rig.Database, served, t.Context()).Alice
+	alice := testserver.HeaderCommandWitness(handler, rig.Database, served, t.Context()).Alice
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.ReverseCommand(alice, apitest.CommandBarRuns+"/"+rig.run.ID) }()
 	return answered, pid

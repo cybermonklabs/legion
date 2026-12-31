@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func verdictTimeCommand() subcommand {
@@ -38,7 +38,6 @@ const (
 	workflowWriteLag = 2 * time.Second
 	heldLabel        = "merge-window:held"
 	labelWriterAppID = legionAppID
-	attributionEvent = delivery.AttributionEventType
 )
 
 var (
@@ -48,6 +47,7 @@ var (
 	branchPushTypes   = []string{"push", "force_push", "branch_creation"}
 	mainPushTypes     = []string{"push", "force_push", "pr_merge", "merge_queue_merge"}
 	rankFields        = []string{"rank", "priority", "resolved_priority", "priority_from", "parent"}
+	attributionEvent  = model.IssuePullRequestAttributionChanged.Type()
 	journalEventTypes = []string{"issue.updated", attributionEvent, "result.recorded", "result.retracted"}
 )
 

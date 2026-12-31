@@ -32,6 +32,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/verify",
+        "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -99,6 +100,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",

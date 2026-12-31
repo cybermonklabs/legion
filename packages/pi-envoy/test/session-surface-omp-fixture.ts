@@ -155,6 +155,7 @@ async function until<T>(
 interface SurfaceSessionOptions {
   readonly config?: readonly string[];
   readonly env?: Record<string, string>;
+  readonly extension?: string;
   readonly noWindowModel?: boolean;
   readonly prepare?: (paths: {
     readonly home: string;
@@ -167,7 +168,14 @@ async function startSession(
   cleanup: Cleanup,
   options: SurfaceSessionOptions = {}
 ): Promise<SurfaceSession> {
-  const { config = [], env = {}, noWindowModel = false, prepare, teardown = cleanup } = options;
+  const {
+    config = [],
+    env = {},
+    extension = path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+    noWindowModel = false,
+    prepare,
+    teardown = cleanup,
+  } = options;
   const { binary, nats } = setup();
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
@@ -241,7 +249,7 @@ async function startSession(
       binary,
       {
         extensions: [
-          path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+          extension,
           ...(noWindowModel ? [path.join(import.meta.dir, "no-window-provider.ts")] : []),
         ],
         home,

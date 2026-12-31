@@ -60,7 +60,7 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 		if err != nil {
 			t.Fatalf("load the document again: %v", err)
 		}
-		rendered, err := foldLoaded(document, again)
+		rendered, err := foldLoaded(document, again, pmdoc.ServedSchema())
 		if err != nil || rendered.read == nil {
 			t.Fatalf("the captured load renders as %+v (%v)", rendered.read, err)
 		}

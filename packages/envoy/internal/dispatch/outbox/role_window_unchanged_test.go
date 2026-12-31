@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,7 +54,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, holder = "window-holder", "ses_window_outbox_holder"
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	roleTopic, holderSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(holder)
+	roleTopic, holderSubject := subjectnamestest.RoleTopic(role), contracts.LegacyAgentSubject(holder)
 
 	relay := testnats.Connect(t, rig.url)
 	if _, err := relay.Subscribe(relaywire.DeliverSubject(holder), func(msg *natsgo.Msg) {
@@ -95,7 +97,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 			t.Fatalf("the event routed to %s was not published: attempt_count %d, publish_error %s; want it forwarded to %s, live inside its window",
 				role, attempts, publishFailure(failure), holder)
 		}
-		if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), roleTopic) {
+		if attempts != 0 || failure != nil || !slices.Contains(destinations, roleTopic) {
 			t.Fatalf("attempt_count %d, publish_error %s, published_destinations %v: want no attempt, no error and the role route recorded",
 				attempts, publishFailure(failure), destinations)
 		}
@@ -136,7 +138,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 		}
 		attempts, failure, destinations := eventState(t, rig.database, event.ID)
 		if attempts != 1 || failure == nil || !strings.Contains(*failure, "is unresponsive") ||
-			strings.Contains(strings.Join(destinations, ","), roleTopic) {
+			strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
 			t.Fatalf("attempt_count %d, publish_error %s, published_destinations %v: want it backed off naming the unresponsive holder with the role route still pending",
 				attempts, publishFailure(failure), destinations)
 		}

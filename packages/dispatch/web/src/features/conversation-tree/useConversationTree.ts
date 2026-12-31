@@ -1,5 +1,4 @@
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
 
 import { ApiError } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
@@ -18,6 +17,7 @@ export interface ConversationTreeRead {
   readonly nodes: readonly ConversationNode[];
   readonly first: ConversationPage | undefined;
   readonly loading: boolean;
+  readonly readAt: number;
   readonly error: Error | null;
   readonly retrying: boolean;
   retry(): void;
@@ -61,18 +61,32 @@ export function conversationTreeQuery(issueKey: string) {
   };
 }
 
+const NO_NODES: readonly ConversationNode[] = [];
+
+const NODES = new WeakMap<ConversationPages, readonly ConversationNode[]>();
+
+function nodesOf(data: ConversationPages | undefined): readonly ConversationNode[] {
+  if (data === undefined) return NO_NODES;
+  const known = NODES.get(data);
+  if (known !== undefined) return known;
+  const nodes = data.pages.flatMap((page) => page.nodes);
+  NODES.set(data, nodes);
+  return nodes;
+}
+
 export function useConversationTree(issueKey: string, visible: boolean): ConversationTreeRead {
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
     refetchOnWindowFocus: visible ? "always" : false,
   });
   const { data, refetch } = read;
-  const nodes = useMemo(() => data?.pages.flatMap((page) => page.nodes) ?? [], [data]);
+  const nodes = nodesOf(data);
   return {
     error: read.error,
     first: data?.pages[0],
     loading: read.isPending,
     nodes,
+    readAt: read.dataUpdatedAt,
     retry: () => void refetch(),
     retrying: read.isFetching,
   };

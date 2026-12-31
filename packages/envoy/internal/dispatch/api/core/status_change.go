@@ -44,7 +44,7 @@ type StatusChangeAnswer struct {
 
 type StatusChangeEntry struct {
 	Key             string       `json:"key"`
-	Status          string       `json:"status"`
+	Status          string       `json:"status" closedset:"issue_status"`
 	Parent          *string      `json:"parent"`
 	PreviousLastSeq int          `json:"previous_last_seq"`
 	Issue           *model.Issue `json:"issue,omitempty"`

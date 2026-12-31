@@ -88,7 +88,7 @@ func RequireDisplayTree(t *testing.T, handler http.Handler, target, textPath, tr
 	if !held {
 		t.Fatalf("GET %s with the header carries no %s", target, treePath)
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, want) {
 		t.Errorf("GET %s: %s is\n\t%s\nwant ReadForDisplay's tree of %q\n\t%s", target, treePath, got, markdown, want)
 	}
@@ -241,14 +241,8 @@ func HighlightedText(t *testing.T, tree json.RawMessage) []string {
 	return found
 }
 
-type DrawnNode struct {
-	Type    string         `json:"type"`
-	Attrs   map[string]any `json:"attrs"`
-	Content []DrawnNode    `json:"content"`
-}
-
-func DrawnTask(node DrawnNode) (*DrawnNode, bool) {
-	var task *DrawnNode
+func DrawnTask(node SnippetNode) (*SnippetNode, bool) {
+	var task *SnippetNode
 	html := node.Type == "html"
 	if _, boxed := node.Attrs["checked"].(bool); node.Type == "list_item" && boxed {
 		task = &node

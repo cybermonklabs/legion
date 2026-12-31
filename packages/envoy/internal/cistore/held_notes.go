@@ -1,11 +1,13 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -28,16 +30,21 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
 // Nor is a job a record's trim dropped, at or below the trimmed_through of the suite its workflow
 // run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
-// Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
+// Where it finds no record of the commit to write, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
 // note answers no error. A record already overflowed refuses a note that would change it
-// (contracts.ErrCIRecordBound); the note still goes onto the commit's other records, and the
-// refusals are answered once it has. It returns the strongest completed head decision, excluding
-// pending-only staging and refusing records: a changed note, an applicable repeat, or no
-// contribution.
+// (contracts.ErrCIRecordBound); the note still goes onto the commit's other records.
+// A pending entry or a record that the leader lists and does not read stops no other record
+// from taking the note: the first unread error is answered before those bound refusals once
+// the others hold it, so the delivery comes again (UnreadBesideRefusal). The recordsOnLeader scan returns an
+// unread error beside the healthy heads; its own error comes with no heads and ends the note.
+// A new login can show that the bucket was made anew after the note began, and the pending entry can then
+// be gone with the old one. The note answers an error, so the delivery comes again.
+// It returns the strongest completed head decision, excluding pending-only staging and
+// refusing records: a changed note, an applicable repeat, or no contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
 	if job.JobID == 0 || job.Attempt <= 1 {
 		return "", nil
@@ -64,21 +71,28 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		st.JobAttempts[id] = job.Attempt
 		return true
 	}
-	heads, err := s.headsOfCommit(ctx, job.Owner, job.Repo, job.SHA)
+	heads, unread, err := s.headsOfCommit(ctx, job.Owner, job.Repo, job.SHA)
 	if err != nil {
 		return "", err
 	}
 	if len(heads) == 0 {
-		if err := s.notePending(ctx, job); err != nil {
-			return "", err
-		}
-		listed, err := s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
+		reads := s.newBucketReads()
+		state, err := readAcrossRewatches(ctx, reads, func(kv bus.KeyValue) (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
 		if err != nil {
 			return "", err
 		}
-		heads = listed
+		reads.made = state.Created
+		pendingErr := s.notePending(ctx, job)
+		if pendingErr != nil && !errors.Is(pendingErr, bus.ErrUnreadableSubject) {
+			return "", pendingErr
+		}
+		heads, unread, err = s.recordsOnLeader(ctx, reads, job.Owner, job.Repo, job.SHA)
+		if err != nil {
+			return "", err
+		}
+		unread = cmp.Or(pendingErr, unread)
 	}
-	return s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
+	return s.noteOnto(ctx, heads, unread, note, contracts.RepositoryIDs{}, mutate)
 }
 
 // NoteDroppedRun writes the id of a check run the webhook route did not record by the verdict rule
@@ -122,19 +136,23 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 }
 
 func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
-	heads, err := s.headsOfCommit(ctx, owner, repo, sha)
+	heads, unread, err := s.headsOfCommit(ctx, owner, repo, sha)
 	if err != nil {
 		return "", err
 	}
-	return s.noteOnto(ctx, heads, note, repository, mutate)
+	return s.noteOnto(ctx, heads, unread, note, repository, mutate)
 }
 
-func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
+func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, unread error, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
 	var decision Decision
 	var refused error
 	for _, head := range heads {
 		pending := s.noteMutation(note, true, repository, mutate)
 		_, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending)
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			unread = cmp.Or(unread, err)
+			continue
+		}
 		if errors.Is(err, contracts.ErrCIRecordBound) {
 			refused = withRefusal(refused, err)
 			continue
@@ -146,7 +164,7 @@ func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note str
 			decision = pending.decision
 		}
 	}
-	return decision, refused
+	return decision, heldAnswer(unread, refused)
 }
 
 func (s *Store) noteMutation(note string, heldOnly bool, repository contracts.RepositoryIDs, mutate func(*State) bool) *pendingMutation {

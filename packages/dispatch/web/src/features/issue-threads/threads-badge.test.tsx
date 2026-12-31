@@ -8,6 +8,7 @@ import type { Ask, InboxRow, MyRepliesResponse, MyReplyThreadRow } from "../../a
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { openAsk } from "../inbox/ask-card-fixture";
 import { IssueTabs } from "../issue/IssueTabs";
+import { threadsTabOn } from "../refs/page-routes";
 
 afterEach(() => {
   cleanup();
@@ -90,6 +91,7 @@ function seeded(): QueryClient {
 }
 
 function drawTabs(client: QueryClient, path: string) {
+  const search = path.includes("?") ? path.slice(path.indexOf("?")) : "";
   return render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -98,6 +100,7 @@ function drawTabs(client: QueryClient, path: string) {
           artifactCount={0}
           issueKey="CORE-1"
           onBeforeTabChange={() => {}}
+          threads={threadsTabOn(search)}
         />
       </QueryClientProvider>
     </MemoryRouter>
