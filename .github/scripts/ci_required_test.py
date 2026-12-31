@@ -381,7 +381,7 @@ class RequiredTest(RequiredFixture):
         for path in ('script_tests', 'present'):
             self.results('source file //scripts:BUILD\nbun_test rule //scripts:other', path=path)
         result = self.select(changed, root, fails=True)
-        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {target}\n', result.stderr)
         self.git('worktree', 'remove', '--force', str(self.root / 'base'))
         self.write('CONTRIBUTING.md', 'changed again')
         (self.root / 'scripts/BUILD').unlink()
@@ -2316,7 +2316,8 @@ sh_test rule //pkg/new:moved
                      'sh_test rule //packages/envoy:edited_migrations\n'
                      'sh_test rule //packages/envoy:squawk_migrations\n')
         if 'docs/site' in listed and (edit_migration or change_envoy):
-            rows += 'source file //docs/site:BUILD.bazel\n'
+            rows += ('source file //docs/site:BUILD.bazel\n'
+                     'sh_test rule //docs/site:broker_reference_test\nsh_test rule //docs/site:broker_refusals_test\n')
         rows += test_rows
         head = self.commit()
         self.write('.github/scripts/ci-required.py', base_selector)
@@ -2542,7 +2543,7 @@ class DroppedRequiredTest(RequiredFixture):
         self.assertIn(target, self.select(head, listed).stdout.splitlines())
         self.results(dropped, path='present')
         result = self.select(head, dropped, fails=True)
-        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {target}\n', result.stderr)
 
     def remove_the_broker_package(self, excepted):
         site, config = 'docs/site', 'packages/envoy/internal/cipher/config'
@@ -2590,7 +2591,7 @@ class DroppedRequiredTest(RequiredFixture):
         self.comparison(kept + f'go_test rule {target}\n')
         self.results(kept, path='present')
         result = self.select(head, kept, fails=True)
-        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {target}\n', result.stderr)
 
     def test_a_daemon_change_that_drops_the_worker_pin_test_fails(self):
         daemon = 'packages/daemon'
@@ -2603,7 +2604,7 @@ class DroppedRequiredTest(RequiredFixture):
         self.comparison(kept + f'tool_harness_test rule {target}\n')
         self.results(kept, path='present')
         result = self.select(head, kept, fails=True)
-        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {target}\n', result.stderr)
 
     def drop_design_label(self, dropped, kept):
         target = f'//scripts:{dropped}'
@@ -2616,7 +2617,7 @@ class DroppedRequiredTest(RequiredFixture):
         self.comparison(rows + f'bun_test rule {target}\n')
         self.results(rows, path='present')
         result = self.select(head, rows, fails=True)
-        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {target}\n', result.stderr)
 
     def test_a_scripts_change_that_drops_the_design_check_fails(self):
         self.drop_design_label('check_biome_design', 'check_biome_design_test')
