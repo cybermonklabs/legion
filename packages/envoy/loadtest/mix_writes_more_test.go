@@ -28,6 +28,7 @@ import (
 	dispatchidentity "github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	dispatchroutes "github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -125,7 +126,22 @@ func (c targetCopy) onBroker(t *testing.T) (targetCopy, mixCredentials) {
 	if err := mintMixCredentials(context.Background(), newStoreTestCopyTarget(t, c.database), writesCopyRecord(1, 3), dir, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "introspections.json"))
+	broker, account := serveMintedBroker(t, dir)
+	c = c.served(t, func(origin string, in *dispatchapi.DepsInput) {
+		in.BrokerTokens = mintedVerifier(t, c.database, broker, account, origin)
+	})
+	creds, err := readMixCredentials(mixReplayOptions{credentialFiles: map[string]string{accesslog.KindBrokerToken: filepath.Join(dir, "broker-token")},
+		brokerKeyFile: filepath.Join(dir, "broker-key.pem"), daemonBrokerTokensFile: filepath.Join(dir, "daemon-broker-tokens.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, creds
+}
+
+// serveMintedBroker is the broker's stand-in with the credentials that mintMixCredentials wrote to minted.
+func serveMintedBroker(t *testing.T, minted string) (brokerURL, accountTokenFile string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(minted, "introspections.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,22 +152,18 @@ func (c targetCopy) onBroker(t *testing.T) (targetCopy, mixCredentials) {
 	const account = "writes-broker-account"
 	broker := httptest.NewServer((&stubBroker{token: account, introspections: answers, latency: time.Millisecond, lg: log.New(io.Discard, "", 0)}).handler())
 	t.Cleanup(broker.Close)
-	accountToken := writeSecretFile(t, dir, "account", []byte(account))
-	c = c.served(t, func(origin string, in *dispatchapi.DepsInput) {
-		verifier, err := ciphertoken.New(ciphertoken.Options{BrokerURL: broker.URL,
-			Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
-			Origins: []string{origin}, Replay: dpopreplay.NewDPoPProofs(c.database.Pool), Address: func(*http.Request) string { return "127.0.0.1" }})
-		if err != nil {
-			t.Fatal(err)
-		}
-		in.BrokerTokens = verifier
-	})
-	creds, err := readMixCredentials(mixReplayOptions{credentialFiles: map[string]string{accesslog.KindBrokerToken: filepath.Join(dir, "broker-token")},
-		brokerKeyFile: filepath.Join(dir, "broker-key.pem"), daemonBrokerTokensFile: filepath.Join(dir, "daemon-broker-tokens.json")})
+	return broker.URL, writeSecretFile(t, minted, "account", []byte(account))
+}
+
+func mintedVerifier(t *testing.T, database *store.Store, brokerURL, accountTokenFile, origin string) *ciphertoken.Verifier {
+	t.Helper()
+	verifier, err := ciphertoken.New(ciphertoken.Options{BrokerURL: brokerURL,
+		Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile),
+		Origins: []string{origin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: func(*http.Request) string { return "127.0.0.1" }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c, creds
+	return verifier
 }
 
 func oneRoute(t *testing.T, mr *mixRun, mount string) *mixDrawer {
@@ -542,6 +554,34 @@ func rumDrawer(t *testing.T) (*mixRun, *mixDrawer) {
 	return newMixRun(s, newLogger("test", io.Discard)), newMixDrawer(s, nil, 7159, func() int64 { return 1 })
 }
 
+// newWholeTestServer is every route that the server's process mounts, those outside the API too.
+func newWholeTestServer(t *testing.T, database *store.Store, set func(*dispatchroutes.AppContextOptions)) http.Handler {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	broker := events.NewBroker()
+	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("whole-test-signing-key"), nil)
+	ident := dispatchidentity.HeaderIdentity{People: people}
+	docSvc := docs.New(docs.Deps{Store: database, Events: broker, Identity: ident})
+	options := dispatchroutes.AppContextOptions{SigningKey: auth.SingleSigningKey("whole-test-signing-key"), People: people, Identity: ident,
+		Store: database, Docs: docSvc, Events: broker, Lifetime: ctx}
+	set(&options)
+	app, err := dispatchroutes.BuildAppContext(options)
+	if err != nil {
+		cancel()
+		_ = docSvc.Shutdown(context.Background())
+		t.Fatal(err)
+	}
+	handler, background := dispatchroutes.New(app, dispatchapp.MountAPI, roles.All)
+	t.Cleanup(func() {
+		cancel()
+		background.Wait()
+		if err := docSvc.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown docs service: %v", err)
+		}
+	})
+	return handler
+}
+
 func TestTheReplaysRUMForwardIsOneTheIntakeTakes(t *testing.T) {
 	t.Parallel()
 	type intakeRequest struct {
@@ -562,27 +602,8 @@ func TestTheReplaysRUMForwardIsOneTheIntakeTakes(t *testing.T) {
 	}
 	database := storetest.Open(t)
 	serve := func(rum *dispatchroutes.RUMConfig) *httptest.Server {
-		ctx, cancel := context.WithCancel(context.Background())
-		broker := events.NewBroker()
-		people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("rum-test-signing-key"), nil)
-		ident := dispatchidentity.HeaderIdentity{People: people}
-		docSvc := docs.New(docs.Deps{Store: database, Events: broker, Identity: ident})
-		app, err := dispatchroutes.BuildAppContext(dispatchroutes.AppContextOptions{SigningKey: auth.SingleSigningKey("rum-test-signing-key"), People: people, Identity: ident,
-			Store: database, Docs: docSvc, Events: broker, Lifetime: ctx, RUM: rum})
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		handler, background := dispatchroutes.New(app, dispatchapp.MountAPI, roles.All)
-		server := httptest.NewServer(handler)
-		t.Cleanup(func() {
-			server.Close()
-			cancel()
-			background.Wait()
-			if err := docSvc.Shutdown(context.Background()); err != nil {
-				t.Errorf("shutdown docs service: %v", err)
-			}
-		})
+		server := httptest.NewServer(newWholeTestServer(t, database, func(o *dispatchroutes.AppContextOptions) { o.RUM = rum }))
+		t.Cleanup(server.Close)
 		return server
 	}
 	mr, d := rumDrawer(t)

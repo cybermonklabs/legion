@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -28,7 +29,8 @@ func TestCampaignRefusesARunWhoseFilesOneConfigMapCannotHold(t *testing.T) {
 			t.Parallel()
 			c := newTestCampaign(t, nil)
 			mix := filepath.Join(t.TempDir(), "mix.json")
-			if err := os.WriteFile(mix, bytes.Repeat([]byte(" "), tc.mix), 0o600); err != nil {
+			head := `{"schema":1}`
+			if err := os.WriteFile(mix, []byte(head+strings.Repeat(" ", tc.mix-len(head))), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			args, err := json.Marshal([]string{"--mix", mix, "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"})
@@ -39,7 +41,7 @@ func TestCampaignRefusesARunWhoseFilesOneConfigMapCannotHold(t *testing.T) {
 			if err := os.WriteFile(replay, args, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err = c.run(append(dropFlags(c.start, "-replay-args"), "-replay-args", replay)...)
+			err = c.run(append(dropFlags(c.start, "-replay-args"), "-replay-args", replay, "-floors", "none")...)
 			if !tc.refused {
 				if err != nil || len(c.cluster.creates) == 0 {
 					t.Fatalf("a campaign whose runs' files fit ended with %v and made %v", err, c.cluster.creates)
@@ -48,6 +50,158 @@ func TestCampaignRefusesARunWhoseFilesOneConfigMapCannotHold(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), "mix.json 1024000 bytes") || !strings.Contains(err.Error(), "ConfigMap") || len(c.cluster.creates) != 0 {
 				t.Errorf("a campaign whose run's files do not fit ended with %v and made %v, want it refused naming the mix before any create", err, c.cluster.creates)
+			}
+		})
+	}
+}
+
+// TestCampaignGivesEachRunTheLoadsOfItsSteps: the headroom steps' loads go to the runs that have those
+// steps alone, the share to each run, and the campaign keeps each file and names it by its SHA-256.
+func TestCampaignGivesEachRunTheLoadsOfItsSteps(t *testing.T) {
+	t.Parallel()
+	c := newTestCampaign(t, nil)
+	given := map[string]string{}
+	var replay []string
+	if b, err := os.ReadFile(argAfter(c.start, "-replay-args")); err != nil {
+		t.Fatal(err)
+	} else if err := json.Unmarshal(b, &replay); err != nil {
+		t.Fatal(err)
+	}
+	phase := filepath.Join(t.TempDir(), "phase.json")
+	if err := os.WriteFile(phase, []byte(`{"schema":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{argAfter(replay, "--mix"), phase, strings.TrimPrefix(argAfter(replay, headroomMixFlag), "1.2="), strings.TrimPrefix(replay[len(replay)-1], "1.5=")} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		given[filepath.Base(path)] = sha256Hex(b)
+	}
+	if err := c.run(append(withCampaignArgs(t, c.start, "-replay-args", "--phase-mix", phase, "--share", "0.1"), "-floors", "none")...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &c.out)
+	}
+	kept := func(name, path string) {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil || sha256Hex(b) != given[name] || !strings.HasPrefix(path, filepath.Join(c.state, "inputs")+string(filepath.Separator)) {
+			t.Errorf("a run takes %s for %s (%v), want the campaign's own copy of it", path, name, err)
+		}
+	}
+	runs, headroom := 0, 0
+	for _, name := range c.cluster.creates {
+		j := c.cluster.jobs[name]
+		if j.role != campaignRoleShape {
+			if slices.Contains(j.args, headroomMixFlag) {
+				t.Errorf("the %s Job %s takes a headroom step's load", j.role, name)
+			}
+			continue
+		}
+		runs++
+		kept("mix.json", argAfter(j.args, "--mix"))
+		kept("phase.json", argAfter(j.args, "--phase-mix"))
+		if got := argAfter(j.args, "--share"); got != "0.1" {
+			t.Errorf("the run %s takes the share %q, want 0.1", name, got)
+		}
+		var loads []string
+		for i, arg := range j.args {
+			if arg == headroomMixFlag {
+				loads = append(loads, j.args[i+1])
+			}
+		}
+		if !slices.Contains(j.args, "--headroom") {
+			if len(loads) != 0 {
+				t.Errorf("the run %s has no headroom steps and takes the loads %v", name, loads)
+			}
+			continue
+		}
+		headroom++
+		if len(loads) != 2 {
+			t.Fatalf("the run %s has the headroom steps %s and takes the loads %v", name, argAfter(j.args, "--headroom"), loads)
+		}
+		for i, factor := range []string{"1.2", "1.5"} {
+			path, ok := strings.CutPrefix(loads[i], factor+"=")
+			if !ok {
+				t.Errorf("the run %s takes %s for the factor %s", name, loads[i], factor)
+			}
+			kept("mix-"+factor+".json", path)
+		}
+	}
+	if headroom == 0 || headroom == runs {
+		t.Errorf("%d of the %d runs have headroom steps, want some and not all", headroom, runs)
+	}
+	want := campaignLoads{MixSHA256: given["mix.json"], PhaseMixSHA256: given["phase.json"], Agents: tenfoldLiveSessions, Share: 0.1,
+		HeadroomMixSHA256: map[string]string{"1.2": given["mix-1.2.json"], "1.5": given["mix-1.5.json"]}}
+	if st := c.stateNow(); st.Config.Loads == nil || !reflect.DeepEqual(*st.Config.Loads, want) {
+		t.Errorf("the campaign's record names the loads %+v, want %+v", st.Config.Loads, want)
+	}
+}
+
+func TestCampaignRefusesALoadItsRunsWouldRefuse(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, name string, v any) string {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	otherHour, otherTarget := testAgentsLoad(12), testAgentsLoad(13)
+	otherHour.Agents.Hour = otherHour.Agents.Hour.Add(-time.Hour)
+	perHour := &otherHour.Routes[0].RequestsPerHour
+	perHour[21], perHour[22] = perHour[22], 0
+	otherSchedule := testAgentsLoad(10)
+	otherSchedule.Agents.ScheduleSHA256 = sha256Hex(nil)
+	capture := map[string]any{"schema": 1}
+	for _, tc := range []struct {
+		name  string
+		mix   any
+		steps []any
+		more  []string
+		flags []string
+		names []string
+	}{
+		{name: "a day's capture under the tenfold floors", mix: capture, flags: []string{"-headroom", ""}, names: []string{"--mix", "loadgen mix-agents -target 22890"}},
+		{name: "a dry run on a day's capture under the tenfold floors", mix: capture, flags: []string{"-headroom", "", "-dry-run"}, names: []string{"--mix", "loadgen mix-agents -target 22890"}},
+		{name: "a headroom step with no load", mix: testAgentsLoad(10), names: []string{"--headroom-mix 1.2=FILE", "-target 27468"}},
+		{name: "a headroom step's load of another hour", mix: testAgentsLoad(10), steps: []any{"1.2", otherHour}, names: []string{"--headroom-mix 1.2=", "agents.hour"}},
+		{name: "a headroom step's load of other agents", mix: testAgentsLoad(10), steps: []any{"1.2", otherTarget}, names: []string{"29757 agents", "27468"}},
+		{name: "a headroom step's load that is a capture", mix: testAgentsLoad(10), steps: []any{"1.2", capture}, names: []string{"--headroom-mix 1.2"}},
+		{name: "a load for a step that no factor names", mix: testAgentsLoad(10), steps: []any{"1.3", testAgentsLoad(13)}, names: []string{"--headroom-mix 1.3=", "-headroom \"1.2\""}},
+		{name: "two loads for one step", mix: testAgentsLoad(10), steps: []any{"1.2", testAgentsLoad(12), "1.2", testAgentsLoad(12)}, names: []string{"factor 1.2 twice"}},
+		{name: "a headroom step's load beside a capture", mix: capture, steps: []any{"1.2", testAgentsLoad(12)}, flags: []string{"-headroom", "1.2", "-floors", "none"}, names: []string{"--headroom-mix", "schema 1"}},
+		{name: "a rate multiple that is not the load's", mix: testAgentsLoad(11), flags: []string{"-headroom", ""}, names: []string{"--rate-multiple 10", "11"}},
+		{name: "a load that another schedule shapes", mix: otherSchedule, flags: []string{"-headroom", ""}, names: []string{"--mix", "-schedule"}},
+		{name: "a part of the load under the tenfold floors", mix: testAgentsLoad(10), more: []string{"--share", "0.5"}, flags: []string{"-headroom", ""}, names: []string{"--share 0.5", "-floors tenfold"}},
+		{name: "a share above the whole load", mix: testAgentsLoad(10), more: []string{"--share", "1.2"}, flags: []string{"-headroom", ""}, names: []string{"-share", "1.2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestCampaign(t, nil)
+			replay := append([]string{"--mix", write(t, "mix.json", tc.mix), "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}, tc.more...)
+			for i := 0; i+1 < len(tc.steps); i += 2 {
+				replay = append(replay, headroomMixFlag, tc.steps[i].(string)+"="+write(t, "step.json", tc.steps[i+1]))
+			}
+			start := c.start
+			if slices.Contains(tc.flags, "-dry-run") {
+				start = dropFlags(testDryRunStart(start), "-dry-run")
+			}
+			if !slices.Contains(tc.flags, "-headroom") {
+				start = append(start, "-headroom", "1.2")
+			}
+			err := c.run(slices.Concat(dropFlags(start, "-replay-args"), []string{"-replay-args", write(t, "replay-args.json", replay)}, tc.flags)...)
+			for _, name := range tc.names {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("the campaign ended with %v, want a refusal that names %q", err, name)
+				}
+			}
+			if len(c.cluster.creates) != 0 {
+				t.Errorf("the campaign made %v before its refusal", c.cluster.creates)
 			}
 		})
 	}

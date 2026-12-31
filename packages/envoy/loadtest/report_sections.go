@@ -364,6 +364,10 @@ func renderScheduleMarkdown(b *strings.Builder, s *mixScheduleRecord) {
 		return
 	}
 	fmt.Fprint(b, "\n## Schedule\n\n")
+	if s.MeanRate != "" {
+		renderMeanRateMarkdown(b, s)
+		return
+	}
 	fmt.Fprintf(b, "File `%s`, SHA-256 `%s`.\n\n", s.Name, s.SHA256)
 	at := func(minute int) string {
 		return s.Hour.UTC().Add(time.Duration(minute) * time.Minute).Format(time.RFC3339)
@@ -385,6 +389,21 @@ func renderScheduleMarkdown(b *strings.Builder, s *mixScheduleRecord) {
 	fmt.Fprint(b, "\n| minute | at | factor | seconds | offered | dropped | sent |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, m := range s.Minutes {
 		fmt.Fprintf(b, "| %d | %s | %.9g | %g | %d | %d | %d |\n", m.Minute, m.At.UTC().Format(time.RFC3339), m.Factor, m.Seconds, m.Offered, m.Dropped, m.Sent)
+	}
+}
+
+func renderMeanRateMarkdown(b *strings.Builder, s *mixScheduleRecord) {
+	fmt.Fprintf(b, "The step was %s. Its minutes count from the window's start, each planned at the same rate.\n\n", s.MeanRate)
+	under := 0
+	for _, m := range s.Minutes {
+		if m.Offered > 0 && float64(m.Sent) < scheduleMinuteSentFloor*float64(m.Offered) {
+			under++
+		}
+	}
+	fmt.Fprintf(b, "Minutes that sent under %.2f of what they offered: %d of %d.\n", scheduleMinuteSentFloor, under, len(s.Minutes))
+	fmt.Fprint(b, "\n| minute | from | seconds | offered | dropped | sent |\n| ---: | --- | ---: | ---: | ---: | ---: |\n")
+	for _, m := range s.Minutes {
+		fmt.Fprintf(b, "| %d | %s | %g | %d | %d | %d |\n", m.Minute, m.At.UTC().Format(time.RFC3339), m.Seconds, m.Offered, m.Dropped, m.Sent)
 	}
 }
 

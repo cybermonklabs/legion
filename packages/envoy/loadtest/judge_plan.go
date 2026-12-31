@@ -2,8 +2,10 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,6 +40,22 @@ type mixPlanFile struct {
 	Doc    mixDocument
 }
 
+// judgedMixFile is the run's mix as the Job's log carries it to the judge, without its routes' keys: the judge reads
+// none, and only the mix's maker can say what they name.
+const judgedMixFile = "judged-mix.json"
+
+func writeJudgedMix(dir string, doc mixDocument, sha string) error {
+	doc.JudgedFrom, doc.Routes = cmp.Or(doc.JudgedFrom, sha), slices.Clone(doc.Routes)
+	for i := range doc.Routes {
+		doc.Routes[i].Keys = []mixKeySpread{}
+	}
+	text, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, judgedMixFile), append(text, '\n'), 0o644)
+}
+
 func readMixPlan(step, mixFlag string) (*mixPlanFile, error) {
 	path, err := findMixFile(step, mixFlag)
 	if err != nil {
@@ -47,7 +65,7 @@ func readMixPlan(step, mixFlag string) (*mixPlanFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &mixPlanFile{Name: filepath.Base(path), SHA256: sha, Doc: doc}, nil
+	return &mixPlanFile{Name: filepath.Base(path), SHA256: cmp.Or(doc.JudgedFrom, sha), Doc: doc}, nil
 }
 
 func (d mixDocument) routesPerDay() map[string]float64 {

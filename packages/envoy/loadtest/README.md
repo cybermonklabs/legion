@@ -497,6 +497,10 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    The replay, `replay-plan` and `webhooks` refuse any other multiple or hour with it, and the first two any other schedule.
    All three take `-share S`, more than 0 and at most 1, to send that part of each planned rate, for a run that checks the setup; live and registered sessions, open sockets and the schedule's factors stay whole. Such a run decides nothing about the whole load, and a capture takes no share but 1.
 
+   A step above that load needs a file of its own: run `mix-agents` again with the same inputs and `-target` times the step's factor, and give it to `shape`, or in a campaign's `-replay-args`, as `--headroom-mix 1.2=FILE`.
+   The file holds no merges, so the step publishes the factor times `--merges-per-day`; the sessions that follow pull requests stay as in the measured hour.
+   The steps after the measured hour have no schedule and send the hour's mean rate (`run -mean-rate`), and their reports say so.
+
 2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock.
    Pin Job, Dispatch, listener and any `--nats-image` images by digest.
    `run-job` prints `tenfold`'s manifest.
@@ -551,6 +555,10 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      `-counts` is JSON with `calls: [[{"method":"GET","route":"/api/v1/search"},{"20":3111.06}]]`.
      These are server request-counter counts, not request-log counts.
      An output name ending in `.gz` compresses the file for the run's ConfigMap.
+
+   - *summary.json*'s `mix.differences` and *REPORT.md* name how the load is known to differ from the day's, whatever the share of each: which issues are changed, labels and `blocked_by`, one field in each change, the comments' texts, and the reads that the server refuses.
+     The numbers come from the run's own plan.
+     The database time of all issue changes in an hour bounds what the changes that are not sent would cost: divide it by 3,600 times the database's vCPUs for its share. A mix without `db_ms` gives no such bound.
 
    - `--search-profile FILE` (`loadgen run` and `replay-plan`: `-search-profile FILE`) supplies aggregate search-text distributions from a dated production observation.
      Plans, summaries and reports pin the file's SHA-256, version, interval, population and exclusions.
@@ -727,7 +735,8 @@ The result counts the uploads to an issue as one route, whatever their form (a f
    ```
 
    Under `LOADTEST_CLUSTER_ROOT` the run keeps its files in *steps/failover/failover*.
-   Before it takes anything down, it also writes these files to the Job's log: *failover.md*, *failover.json*, *failover.log* (what the failover's command printed), *operation.txt* (the tool's line of Google's operation), *acknowledged.jsonl.gz*, *unacknowledged.jsonl.gz* and *failover-run.log.gz*.
+   Before it takes anything down, it also writes these files to the Job's log: *failover.md*, *failover.json*, *failover.log* (what the failover's command printed), *operation.txt* (the tool's line of Google's operation), *acknowledged.jsonl.gz*, *unacknowledged.jsonl.gz*, *people.jsonl.gz* and *failover-run.log.gz*.
+   The journals name each person *person-N*: *people.jsonl* holds a salted digest of each login, by which a match finds the login in the database, so none of these files holds one.
    A run whose load or match fails writes those of them that it has.
    `loadgen job-files-fetch` gets them back from there.
    They hold no credential.
@@ -1036,6 +1045,9 @@ Reports show each replay or neighbour minute above 105% of its schedule as a dia
 `request_lines.dropped`, `.failed` and `.abandoned` report what the servers themselves counted of all their lines, a second reading that decides nothing, unmeasured for a build that counts none.
 
 A reader that finds no request line in its window fails or leaves its reading unmeasured, and names the log.
+
+The load acts as the people and sessions of the copy, so a request line of a scratch server can name a real person.
+Such a line is made-up work: it says nothing about what that person did.
 
 ### Search slots
 

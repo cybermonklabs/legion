@@ -202,6 +202,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	if in.Void != nil {
 		in.Void.MarksProven = *marksProven
 	}
+	if *floors == floorsTenfold && in.Schedule.atMeanRate() {
+		return usage(fmt.Errorf("-floors %s holds the measured hour to ten times the load, and this step was %s: it is a step after that hour; judge it without -floors", floorsTenfold, in.Schedule.MeanRate))
+	}
 	if in.Plan, err = readMixPlan(*step, *mix); err != nil {
 		return err
 	}

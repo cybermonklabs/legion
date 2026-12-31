@@ -104,9 +104,11 @@ func (kinds mixKindDraw) record() []mixWriteKind {
 }
 
 type mixWriteWeights struct {
-	kinds     map[string]mixKindDraw
-	people    []string
-	converted []string
+	kinds        map[string]mixKindDraw
+	people       []string
+	converted    []string
+	changes      *mixChangeDifferences
+	commentTexts int
 }
 
 func (w *mixWriteWeights) of(mount string) mixKindDraw {

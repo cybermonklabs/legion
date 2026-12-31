@@ -98,6 +98,9 @@ func TestTheReplaySendsEachKindOfTheDaysComments(t *testing.T) {
 			t.Errorf("the record counts %+v, want %d of the day and %d drawn", kind, want, seen[kind.Kind])
 		}
 	}
+	if got := d.s.differences(); got == nil || got.CommentTexts != 5 {
+		t.Errorf("the record's differences are %+v, want the 5 texts of the day that the comments carry", got)
+	}
 }
 
 // A comment of the day that is delivered to a session, a role or a person is delivered by the

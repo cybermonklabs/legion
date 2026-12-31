@@ -233,17 +233,21 @@ func stageJournal(ctx context.Context, tx pgx.Tx, writes []journalWrite) error {
 			answered timestamptz not null, marker text, person text, v jsonb not null, events bigint[] not null) on commit drop`); err != nil {
 		return fmt.Errorf("stage the journal: %w", err)
 	}
+	logins, err := journalLogins(ctx, tx, writes)
+	if err != nil {
+		return fmt.Errorf("stage the journal: %w", err)
+	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "failover_writes"}, []string{"seq", "name", "acknowledged", "sent", "answered", "marker", "person", "v", "events"},
 		pgx.CopyFromSlice(len(writes), func(i int) ([]any, error) {
 			w := writes[i]
-			named, events := w.Named, w.Events
+			named, events := w.named(logins), w.Events
 			if named == nil {
 				named = map[string]string{}
 			}
 			if events == nil {
 				events = []int64{}
 			}
-			return []any{w.Seq, w.name(), w.acknowledged(), w.Sent, w.Answered, emptyNull(w.Marker), emptyNull(w.Person), named, events}, nil
+			return []any{w.Seq, w.name(), w.acknowledged(), w.Sent, w.Answered, emptyNull(w.Marker), emptyNull(logins[w.Person]), named, events}, nil
 		})); err != nil {
 		return fmt.Errorf("stage the journal: %w", err)
 	}

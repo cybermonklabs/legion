@@ -948,7 +948,8 @@ type mixRecord struct {
 	Search            *searchRecord         `json:"search_text"`
 	Closes            *mixCloseRecord       `json:"closes,omitempty"`
 
-	WriteKinds map[string][]mixWriteKind `json:"write_kinds,omitempty"`
+	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
+	Differences *mixDifferences           `json:"differences,omitempty"`
 }
 
 type mixFrames struct {
@@ -1004,6 +1005,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
 		Edits:       s.edits.counts(),
 		WriteKinds:  s.pools.weights.record(),
+		Differences: s.differences(),
 		LiveSockets: live,
 		DocSockets:  docs,
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},

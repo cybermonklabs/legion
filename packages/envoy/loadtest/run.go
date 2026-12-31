@@ -195,6 +195,8 @@ Workloads:
     -schedule-start-minute N starts at minute N (0 to 59); warm-up stays at the mean.
     The window must fit inside that hour. -mix-hour defaults to the file's hour;
     day and a different hour are refused. -phase-copies cannot use -schedule.
+    -mean-rate sends a step after the measured hour, which has no schedule, at the mean
+    rate of -mix-hour, also from a load by agents that names the measured hour's schedule.
   Replay and mix both require -events 0 and -requests 0 and set their own sessions.
     Bundle replay refuses -schedule. Use loadgen replay-plan to count offline.
 
