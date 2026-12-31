@@ -353,8 +353,9 @@ func TestTheListListsASessionWhoseEntryIsPastTheGoneHorizonWhilePluginAnswers(t 
 // daemon and raises no wake. The registry read asked with include=stopped or include=unresponsive
 // answers it 200 with state unresponsive and the record's fields, and the list asked with
 // include=unresponsive lists it so while the registry remembers its last heartbeat
-// (session.LastSeenMemory), under the list's filters and its ids selector; each of those answers
-// says it was built from the record (from_record). Only a probe that meets
+// (session.LastSeenMemory), under the list's filters and its ids selector, and a limit counts and
+// orders it among the sessions with an entry; each of those answers says it was built from the
+// record (from_record). Only a probe that meets
 // silence or no responders reads it stopped, as before: a silent subscriber on the relay subject,
 // as an operator's natstail on notifications.> is, and nothing on it are each the 200 stopped with
 // its wake, or the hand-off where the session's daemon answers, the registry's stopped answer, the
@@ -479,6 +480,43 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 						t.Fatalf("GET /v1/sessions%s lists %+v, want %s unresponsive with its record's title, capabilities, topics and last_seen %d, marked as built from its record",
 							each.query, row, sessionID, record.LastSeen)
 					}
+				}
+			})
+		}
+	})
+
+	t.Run("GET /v1/sessions with a limit", func(t *testing.T) {
+		const (
+			first, last = "ses_entry", "ses_z_entry"
+			subagent    = "build (@Scout subagent)"
+			registered  = "the-machine-of-the-entries"
+		)
+		for sessionID, title := range map[string]string{first: subagent, last: "the last"} {
+			rig.register(t, sessionID, map[string]any{"title": title, "host": registered, "topics": []string{"notifications.team.with-entry"}})
+		}
+		const asked = "?include=unresponsive"
+		for _, each := range []struct {
+			query string
+			want  []string
+			total int
+		}{
+			{asked, []string{first, answered, answeredAgent, last}, noTotal},
+			{asked + "&limit=2", []string{first, answered}, 4},
+			{asked + "&limit=3", []string{first, answered, answeredAgent}, 4},
+			{asked + "&limit=4", []string{first, answered, answeredAgent, last}, 4},
+			{"?limit=2", []string{first, last}, 2},
+			{asked + "&limit=1&subagents=false", []string{answered}, 3},
+			{asked + "&limit=1&exclude_ids=" + first + "," + answered, []string{answeredAgent}, 2},
+			{asked + "&limit=4&machine=" + registered, []string{first, last}, 2},
+			{asked + "&limit=1&title=" + answeredAgent, []string{answeredAgent}, 1},
+			{asked + "&limit=1&ids=" + strings.Join([]string{last, answered, silent}, ","), []string{answered}, 2},
+		} {
+			t.Run(each.query, func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+each.query, nil))
+				if page := sessionPageOf(t, recorder.Result(), "/v1/sessions"+each.query); !slices.Equal(page.ids, each.want) || page.total != each.total {
+					t.Errorf("GET /v1/sessions%s lists %v with total %d, want %v and total %d: the rows of sessions with no entry count and sort like the others",
+						each.query, page.ids, page.total, each.want, each.total)
 				}
 			})
 		}

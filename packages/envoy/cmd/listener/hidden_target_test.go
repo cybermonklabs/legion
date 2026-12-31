@@ -1102,6 +1102,43 @@ func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T)
 	}
 }
 
+func TestNoSelectorPassesOverAPrivateTopicOfASessionWithNoEntry(t *testing.T) {
+	t.Parallel()
+	const recorded, principal = "ses_infra_recorded_priv_topic", "named:INFRA:fleet@example.com"
+	h := newHiddenTargetRig(t)
+	admission, err := h.deps.known.AdmitRegistration(testwait.Context(t), recorded, principal, nil, nil)
+	if err != nil {
+		t.Fatalf("admit %s: %v", recorded, err)
+	}
+	if err := h.deps.known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{
+		SessionID: recorded, Principal: principal, Topics: []string{privTopic},
+		Scope: session.NewKnownScope(principal, session.TokenProjects{Named: []string{"INFRA"}}),
+	}, nil); err != nil {
+		t.Fatalf("record %s: %v", recorded, err)
+	}
+	testwait.Eventually(t, "the copy of "+recorded+"'s record", func() bool {
+		record, found := h.deps.known.Get(recorded)
+		return found && record.ScopeRecorded() && slices.Contains(record.Topics, privTopic)
+	})
+	h.answerProbes(t, recorded)
+	list := func(selector string) *httptest.ResponseRecorder {
+		return h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+recorded+selector, "")
+	}
+	selectors := []string{"&exclude_ids=" + recorded, "&machine=another-machine", "&untitled=false"}
+	if row, found := listed(t, list(""))[recorded]; !found || slices.Contains(row.Topics, privTopic) {
+		t.Fatalf("control: with the list of private projects, the list shows %s: %t, with topics %v; want it without %s", recorded, found, row.Topics, privTopic)
+	}
+	for _, selector := range selectors {
+		if rows := listed(t, list(selector)); len(rows) != 0 {
+			t.Errorf("control: with the list of private projects, the list with %s holds %+v, want no row", selector, rows)
+		}
+	}
+	h.offset.Store(int64(privateProjectsStale + time.Minute))
+	for _, selector := range append(selectors, "", "&limit=1") {
+		requirePrivateProjectsUnknown(t, list(selector), "with no list of private projects, the list of "+recorded+" with the selector \""+selector+"\"")
+	}
+}
+
 func TestAKeyedRetryAnswersNoCopyOfASessionTheRuleCannotPlace(t *testing.T) {
 	t.Parallel()
 	for _, damage := range []string{"no record", "an undecodable record"} {
