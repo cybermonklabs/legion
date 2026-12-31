@@ -35,6 +35,8 @@ type probe struct {
 	subscribed     chan struct{}
 	subscribeOnce  sync.Once
 	subscribeWait  time.Duration
+	foreign        chan struct{}
+	foreignOnce    sync.Once
 	writesWhy      string
 
 	sockCancel context.CancelFunc
@@ -68,6 +70,7 @@ func newProbe(mode probeMode, base string, client *http.Client, pr copyProbe, ou
 		results:        newProbeResults(),
 		subscribed:     make(chan struct{}),
 		subscribeWait:  30 * time.Second,
+		foreign:        make(chan struct{}),
 		writesWhy:      "PROBEB made no window write for the socket to see",
 	}
 }
@@ -321,6 +324,7 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 				if !p.mode.seesProbeB() {
 					res.Leaks++
 				}
+				p.foreignOnce.Do(func() { close(p.foreign) })
 			}
 		}
 	}

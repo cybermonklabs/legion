@@ -64,7 +64,7 @@ func newProbeServer(t *testing.T) (*store.Store, *httptest.Server, copyProbe) {
 
 func newTestProbe(t *testing.T, mode probeMode, srv *httptest.Server, pr copyProbe) *probe {
 	p := newProbe(mode, srv.URL, srv.Client(), pr, t.TempDir(), log.New(io.Discard, "", 0))
-	p.settle = 300 * time.Millisecond
+	p.settle = 0
 	return p
 }
 
@@ -363,18 +363,18 @@ func TestProbeCountsNothingWhenTheServerHidesTheOtherProject(t *testing.T) {
 // TestProbeCountsAForeignFrameOnItsSocket: the probe writes PROBEB's in-window events once its
 // all-events subscription as probe-a has started (its events_start), and the head delivers the
 // PROBEB frame to probe-a's socket, which the probe counts as a foreign event.
-//
-//nolint:paralleltest // its 500 ms settle is the time PROBEB's frame has to reach the socket, which the load of tests running beside it could use up.
 func TestProbeCountsAForeignFrameOnItsSocket(t *testing.T) {
+	t.Parallel()
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeOne, srv, pr)
-	p.settle = 500 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	p.start(ctx)
+	p.start(t.Context())
+	select {
+	case <-p.foreign:
+	case <-time.After(20 * time.Second):
+	}
 	p.stop()
-	cancel()
 	if ws := p.results.get(familyWebsockets); ws.Events == 0 {
-		t.Errorf("probe-a's socket saw no PROBEB frame though the probe wrote PROBEB events in the window")
+		t.Errorf("probe-a's socket saw no PROBEB frame within 20 s (%+v)", *ws)
 	}
 }
 
