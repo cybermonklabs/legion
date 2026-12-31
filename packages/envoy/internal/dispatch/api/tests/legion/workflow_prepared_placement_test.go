@@ -612,7 +612,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				t.Helper()
 				return f.Serve(f.ReportRequest(t, f.attempt, worker, report.Submission{Launch: 1, BindingID: binding.BindingID, Facts: facts}, key))
 			}
-			checkReceipts := func(step string, want int) {
+			checkReceipts := func(step string, want int64) {
 				t.Helper()
 				if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`,
 					f.Issue.Key, f.attempt); got != want {
