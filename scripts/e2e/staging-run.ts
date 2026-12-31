@@ -212,42 +212,51 @@ async function observedCommand(
   const proc = spawn(program, args, {
     env: childEnv,
     stdio: ["ignore", "pipe", "pipe", "pipe"],
-    timeout,
-    killSignal: "SIGKILL",
   });
   const exit = Promise.withResolvers<number | null>();
   proc.once("close", exit.resolve);
   proc.once("error", exit.reject);
   const channel = proc.stdio[3];
+  const reader = channel instanceof Duplex ? createInterface({ input: channel }) : undefined;
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => deadline.reject(new Error("Dispatch issue observation command timed out")),
+    timeout
+  );
   async function receive() {
-    requireInput(channel instanceof Duplex, "Dispatch issue observation channel unavailable");
+    requireInput(
+      reader && channel instanceof Duplex,
+      "Dispatch issue observation channel unavailable"
+    );
     let snapshot: Wire | null | undefined;
-    for await (const line of createInterface({ input: channel })) {
+    for await (const line of reader) {
       requireInput(snapshot === undefined, "more than one Dispatch issue observation");
       snapshot = JSON.parse(line);
       requireInput(snapshot !== undefined, "invalid Dispatch issue observation");
       await observe(snapshot);
-      channel.end("1");
+      if (!channel.destroyed) channel.end("1");
     }
     return snapshot;
   }
   try {
     requireInput(proc.stdout && proc.stderr, "Dispatch command output unavailable");
-    const [status, stdout, stderr, snapshot] = await Promise.all([
-      exit.promise,
-      text(proc.stdout),
-      text(proc.stderr),
-      receive(),
-    ]);
+    const result = Promise.all([exit.promise, text(proc.stdout), text(proc.stderr), receive()]);
+    const [status, stdout, stderr, snapshot] = await Promise.race([result, deadline.promise]);
     requireInput(
       snapshot !== undefined && (snapshot !== null || status !== 0),
       "Dispatch issue observation was not completed"
     );
     return [status, stdout, stderr] as const;
   } catch (error) {
+    reader?.close();
+    channel?.destroy();
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
     proc.kill("SIGKILL");
     await exit.promise.catch(() => {});
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
