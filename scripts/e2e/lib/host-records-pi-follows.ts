@@ -5,9 +5,10 @@ import { Kvm } from "@nats-io/kv";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../../../packages/envoy-client/src/host/follows";
 import { PiHttpGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
-import { piTag, teamTopic } from "./host-records-pi-rows";
+import { piEntries, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { type Json, Refusal, until } from "./host-records-runtime";
+import { ListenerGate } from "./host-records-listener-gate";
+import { type Json, record, Refusal, until } from "./host-records-runtime";
 
 const STAYS_MS = 12_000;
 
@@ -127,6 +128,7 @@ const owedPosts = async (scenarios: PiScenarios, host: PiHost, roles: Roles): Pr
   await post(scenarios, host, roles.own, "owed-own"),
 ];
 
+/** Registers the stopped session as a process of an older release does, which keeps no records of what it follows. */
 async function registeredByAnOlderRelease(
   scenarios: PiScenarios,
   host: PiHost,
@@ -170,6 +172,61 @@ export async function listenerOnlyTopic(scenarios: PiScenarios, dir: string): Pr
     await post(scenarios, host, listed, "listener-only-goes-on"),
     ...owed,
   ]);
+}
+
+/**
+ * The listener is unavailable when the agent subscribes to a topic. The person opens a new session and comes back once the listener answers again.
+ * The topic is still followed.
+ */
+export async function switchedAfterAnUnavailableFollow(scenarios: PiScenarios, dir: string): Promise<void> {
+  const host = scenarios.pi(dir);
+  const gate = await ListenerGate.open(scenarios.rig.listener, dir);
+  try {
+    host.listener = gate.url;
+    await host.start();
+    const [kept, topic] = [teamTopic("kept"), teamTopic("unavailable")];
+    await scenarios.follow(host, kept);
+    gate.unavailableFor = topic;
+    await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
+    await until(
+      "the end of the turn with the refused follow",
+      async () => {
+        const isAnswered = piEntries(await host.journal()).some((entry) => entry.type === "message" && [topic, "added"].every((part) => JSON.stringify(entry).includes(part)));
+        const { streaming, queued } = await host.state();
+        return isAnswered && !streaming && queued === 0 ? true : undefined;
+      },
+      120_000
+    );
+    const unavailable = gate.unavailable;
+    if (unavailable === 0) throw new Refusal("The subscribe sent the listener no registration to refuse");
+    const followsBefore = await scenarios.topics(host.id);
+    const file = (await host.state()).transcript as string;
+    assert.notEqual((await host.omp({ type: "new_session" })).cancelled, true);
+    const fresh = (await host.state()).session as string;
+    await until("the new session's registration", async () => ((await scenarios.topics(fresh)).length > 0 ? true : undefined), 120_000);
+    gate.unavailableFor = undefined;
+    assert.notEqual((await host.omp({ type: "switch_session", sessionPath: file })).cancelled, true);
+    assert.equal((await host.state()).session, host.id);
+    let followedAfterMs: number | null = null;
+    for (const from = Date.now(); Date.now() - from < 120_000; await Bun.sleep(500))
+      if ((await scenarios.topics(host.id)).includes(topic)) {
+        followedAfterMs = Date.now() - from;
+        break;
+      }
+    const follows = await scenarios.topics(host.id);
+    const posts = { kept: await post(scenarios, host, kept, "kept-after-the-switch"), topic: await post(scenarios, host, topic, "unavailable-after-the-switch") };
+    await scenarios.shown(host, posts.kept.words);
+    await Bun.sleep(STAYS_MS);
+    const rows = (await scenarios.rows(host, posts.topic.words)).length;
+    const journal = await host.journal();
+    const answers = journal.split("\n").filter((line) => line.includes(topic) && line.includes("added")).map((line) => line.slice(0, 1_500));
+    const seen = { topic, unavailable, followsBefore, followedAfterMs, follows, rows, answers };
+    record(join(dir, "switched-after-an-unavailable-follow.jsonl"), { at: Date.now(), ...seen });
+    assert(followsBefore.includes(kept) && !followsBefore.includes(topic), `The listener took the follow that it should refuse: ${JSON.stringify(seen)}`);
+    assert(followedAfterMs !== null && rows > 0, `A follow that the listener could not take is lost after the person left the session and came back: ${JSON.stringify(seen)}`);
+  } finally {
+    gate.close();
+  }
 }
 
 export async function sessionSwitch(scenarios: PiScenarios, dir: string): Promise<void> {
