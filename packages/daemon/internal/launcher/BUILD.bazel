@@ -171,6 +171,7 @@ go_test(
         "homelayers_test.go",
         "issue_disk_test.go",
         "launcher_test.go",
+        "launchfiles_test.go",
         "leak_check_test.go",
         "main_test.go",
         "memoryguard_agent_test.go",

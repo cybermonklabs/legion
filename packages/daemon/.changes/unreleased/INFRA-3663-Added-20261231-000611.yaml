@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  An Oh My Pi role in a Kubernetes pod now loads the GitHub API budget rule,
+  `github-api-budget.md`, which warns a session before it polls or reads GitHub runs, jobs, checks
+  or commits one at a time. The daemon carries the rule and writes it at each launch, under the
+  generation's private directory, as `omp-rules/rules/github-api-budget.md`, and the role's Oh My
+  Pi names that `omp-rules` directory as a third `--extension`. The worker image holds no file of
+  the rule. A pod whose launcher predates this release starts as before, with neither the file nor
+  the extension. The tmux runtime and `legion controller start` do not load the rule, and Claude
+  Code and Codex roles read no Oh My Pi rule.
+time: 2026-12-31T00:06:11Z
+custom:
+  Issue: INFRA-3663

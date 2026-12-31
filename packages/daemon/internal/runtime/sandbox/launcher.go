@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -67,6 +68,7 @@ type launcherSession struct {
 	resumesBySession bool
 	readsWorkspace   bool
 	credentialWait   bool
+	nestedFiles      bool
 	agentPrograms    []string
 	orders           []string
 	sequence         uint64
@@ -93,7 +95,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, nestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	d.mu.Lock()
 	d.opened++
@@ -908,6 +910,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
 		files[name] = l.promptArms
 		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
+	}
+	if l.ompRules && l.runsOMP() {
+		maps.Copy(files, omprules.Files())
 	}
 	slot := l.slot()
 	claudeDir, stateHome := "", roleStateHome(slot)
