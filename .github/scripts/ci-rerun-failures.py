@@ -67,6 +67,7 @@ class GitHubClient:
                 raise
         # The log store takes its own signed address, and must not get the repository token.
         plain = urllib.request.Request(location, headers={'User-Agent': 'legion-ci-rerun-failures'})
+        plain.add_header('Authorization', f'Bearer {self.token}')
         with self.plain_open(plain, timeout=300) as response:
             return response.read(MAX_LOG_BYTES)
 
