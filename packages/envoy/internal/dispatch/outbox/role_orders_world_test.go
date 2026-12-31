@@ -733,8 +733,8 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	if !w.aged && !somebody && holder != "" && !w.lacks[holder] {
 		wrong = append(wrong, "nobody has the post, and "+holder[:1]+" holds the role")
 	}
-	if w.order.next == nextRetry && !w.aged && somebody && holder != "" && !w.lacks[holder] && !got[holder] {
-		wrong = append(wrong, holder[:1]+" holds the role, and the Retry did not bring it the post")
+	if last := w.holders[w.role]; w.order.next == nextRetry && !w.aged && somebody && !w.lacks[last] && !got[last] {
+		wrong = append(wrong, last[:1]+" holds the role, and the Retry did not bring it the post")
 	}
 	if !undelivered && !somebody && !w.lacks[w.holders[w.role]] {
 		wrong = append(wrong, "its attempt ended taken, and nobody has the post")
