@@ -167,20 +167,27 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A deletion sent as a marker moves its base. Where the envelope's fields carry the push's force
-// flag, the move is known; without it, the move is one the window cannot judge.
+// A deletion sent as a marker moves its base at the push time its envelope's fields carry. Where
+// those fields carry the push's force flag, the move is known; without it, the move is one the
+// window cannot judge.
 func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) {
 	t.Parallel()
+	const pushedAt = 1788433500
 	for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
 		for _, flag := range []struct {
 			name, want string
 			keep       bool
-		}{{"with its force flag", "release uncertain=false", true}, {"without a force flag", "release uncertain=true", false}} {
+		}{
+			{"with its force flag", "release uncertain=false at the push time=true", true},
+			{"without a force flag", "release uncertain=true at the push time=true", false},
+		} {
 			t.Run(format+" "+flag.name, func(t *testing.T) {
 				t.Parallel()
 				r, _, in := windowRepairTestRig(t)
 				body := windowPushBody(strings.Repeat("4", digits), strings.Repeat("0", digits))
 				body["ref"], body["deleted"], body["head_commit"], body["commits"] = "refs/heads/release", true, nil, []any{}
+				// A decoded body holds its numbers as float64, the type the envelope reads a push time from.
+				body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt)
 				if !flag.keep {
 					delete(body, contracts.GithubPushForcedField)
 				}
@@ -194,8 +201,9 @@ func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) 
 				}
 				var moved string
 				if err := r.pool.QueryRow(t.Context(), `
-					select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text, ', ' order by base_ref), '')
-					from merge_window_base_force_pushes where repo = 'acme/widgets'`).Scan(&moved); err != nil {
+					select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text ||
+						' at the push time=' || (pushed_at = to_timestamp($1::bigint))::text, ', ' order by base_ref), '')
+					from merge_window_base_force_pushes where repo = 'acme/widgets'`, pushedAt).Scan(&moved); err != nil {
 					t.Fatal(err)
 				}
 				if moved != flag.want {
