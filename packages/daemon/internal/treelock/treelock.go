@@ -29,6 +29,7 @@ type Scope struct {
 	Kind                                  Kind
 	Issues, OptionalIssues, Trees, Claims []string
 	PullRequests                          []PullRequestRef
+	Admission                             bool
 }
 
 func (s Scope) needsResolve() bool {
@@ -36,6 +37,9 @@ func (s Scope) needsResolve() bool {
 }
 
 func Exclusive() Scope { return Scope{Kind: KindExclusive} }
+
+// WithAdmission is the exclusive barrier, and after it the lock of admission.
+func WithAdmission() Scope { return Scope{Kind: KindExclusive, Admission: true} }
 
 func None() Scope { return Scope{Kind: KindNone} }
 
@@ -102,6 +106,7 @@ type Held struct {
 	runner  bool
 	waived  bool
 	taken   *hold
+	rows    []heldRow
 	ended   bool
 }
 
@@ -125,10 +130,14 @@ func (h *Held) WaiveForTests() {
 
 func (h *Held) Project() string { return h.project }
 
-func (h *Held) Mark() bool { return h.taken != nil }
+func (h *Held) Mark() Mark { return Mark{taken: h.taken != nil, rows: len(h.rows)} }
 
-func (h *Held) Rewind(mark bool) {
-	if !mark && h.taken != nil {
+// Taken says whether the transaction holds a barrier.
+func (h *Held) Taken() bool { return h.taken != nil }
+
+func (h *Held) Rewind(mark Mark) {
+	h.rows = h.rows[:mark.rows]
+	if !mark.taken && h.taken != nil {
 		endFlight(h.taken.kind)
 		h.taken = nil
 	}
@@ -136,7 +145,7 @@ func (h *Held) Rewind(mark bool) {
 
 func (h *Held) End() {
 	if !h.ended {
-		h.Rewind(false)
+		h.Rewind(Mark{})
 		h.ended = true
 	}
 }
@@ -309,7 +318,13 @@ type Fallback string
 
 const MaxAttempts = 3
 
+// Next answers the scope in which a transaction that ended with err runs again, and whether it does. A transaction whose copy
+// of an issue was old runs once more under both locks, so that no fact and no pass of admission runs beside it.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
+	var changed *IssueChangedError
+	if errors.As(err, &changed) && !scope.Admission {
+		return WithAdmission(), "issue changed", true
+	}
 	var hookErr afterTakeError
 	if errors.As(err, &hookErr) || scope.Kind == KindExclusive || attempt >= MaxAttempts {
 		return Scope{}, "", false

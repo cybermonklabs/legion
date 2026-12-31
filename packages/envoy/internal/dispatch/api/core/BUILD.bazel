@@ -450,6 +450,7 @@ go_library(
         "workflow_reports.go",
         "workflow_snapshot_facts.go",
         "write_advice.go",
+        "write_credential.go",
         "write_pause_test_hooks.go",
         "write_pause_test_hooks_nohooks.go",
         "write_queue.go",

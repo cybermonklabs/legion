@@ -969,10 +969,12 @@ assignee, a role that approves), waits on GitHub (the refresh of a linked accoun
 recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads and
 writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions
 inside a statement that reads content, with the grants that such a statement resolves itself.
-`GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so does
-`POST /api/v2/me/push-subscriptions` when it enrolls a first device.
+For example, `GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so do `GET /api/v2/asks`
+when it names no `source` and `POST /api/v2/me/push-subscriptions` when it enrolls a first device.
 It counts a socket upgrade once its admission ends, and an event stream once it is admitted and
 before it is served. It counts no request that resolves no credential and runs no access gate.
+Three things that a gate does once the credential is resolved are not always counted: a read of
+only whether its target exists, the decoding of the body, and a check in memory.
 The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
