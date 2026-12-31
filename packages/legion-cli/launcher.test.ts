@@ -235,6 +235,35 @@ test("two concurrent first runs both run the binary and leave one complete cache
   }
 });
 
+test("runs an installed platform package at the stamped version without a download", async () => {
+  await installLauncher();
+  await installBinary(scratch);
+  const { server, requests } = await serveAsset();
+  try {
+    expect(await run()).toEqual(success);
+    expect(requests).toEqual([]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("takes the release asset over an installed platform package of another version", async () => {
+  await installLauncher();
+  await installBinary(scratch, 'console.log("the stale package ran")');
+  await writeFile(
+    join(scratch, "node_modules", packageName, "package.json"),
+    JSON.stringify({ name: packageName, version: "0.0.0-stale" })
+  );
+  const { server, requests } = await serveAsset();
+  try {
+    const result = await run();
+    expect({ ...result, stderr: "" }).toEqual(success);
+    expect(requests).toEqual(["/legion-cli.tar.gz"]);
+  } finally {
+    server.stop(true);
+  }
+});
+
 test("exits 127 with one install instruction when neither a package nor a stamp is available", async () => {
   await installLauncher();
   const result = await run();
