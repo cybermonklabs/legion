@@ -954,14 +954,14 @@ export function checkWork({ db, reads }: OverviewFixture) {
       [waiting]: {
         issueKey: waiting,
         blocker,
-        open: 1,
+        others: [],
         linkedAt: dispatch.linkRecorded.issued,
         linkObservedAt: written(dispatch.linkRecorded),
       },
       [quiet]: {
         issueKey: quiet,
         blocker,
-        open: 1,
+        others: [],
         linkedAt: quietTimes.blocked,
         linkObservedAt: quietTimes.blocked,
       },

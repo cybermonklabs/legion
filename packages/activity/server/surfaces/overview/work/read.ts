@@ -81,21 +81,23 @@ const links = `JOIN overview_work_edge e ON (e.issue_key, e.at, e.event_id, e.ob
 const lookupBlocker = `LEFT JOIN overview_work_snapshot b ON b.rowid = ${snapshotAt("e.blocker")}`;
 const withinPage = "SELECT value FROM json_each($pageKeys)";
 
-/** The first open prerequisite of a waiting issue, and how many open prerequisites it has. */
+/** The first open prerequisite of a waiting issue, and its other open prerequisites. */
 export type OpenPrerequisite = {
   issueKey: string;
   blocker: string;
-  open: number;
+  /** The issue's other open prerequisites, by key, after `blocker`. */
+  others: string[];
   linkedAt: number;
   linkObservedAt: number;
 };
 
 /**
  * The first open prerequisite, by blocker key, of each named issue that is open in its own
- * snapshot at the cut. A prerequisite is a link in that snapshot whose blocker is open in the
- * blocker's own snapshot at the cut. `linkedAt` and `linkObservedAt` are the event time and the
- * receipt time of the first snapshot at or before the cut that holds the link since the issue last
- * held no such link, so a later edit of the issue does not move them.
+ * snapshot at the cut, and its other open prerequisites. A prerequisite is a link in that snapshot
+ * whose blocker is open in the blocker's own snapshot at the cut. `linkedAt` and `linkObservedAt`
+ * are the event time and the receipt time of the first snapshot at or before the cut that holds
+ * the first prerequisite's link since the issue last held no such link, so a later edit of the
+ * issue does not move them.
  */
 export function openPrerequisites(
   db: Database,
@@ -105,22 +107,32 @@ export function openPrerequisites(
 ): Map<string, OpenPrerequisite> {
   if (keys.length === 0) return new Map();
   const rows = db
-    .query<OpenPrerequisite, [Bindings]>(`WITH waiting AS MATERIALIZED (
+    .query<
+      Omit<OpenPrerequisite, "others"> & { others: string },
+      [Bindings]
+    >(`WITH waiting AS MATERIALIZED (
       SELECT i.* FROM json_each($keys) k
       JOIN overview_work_snapshot i ON i.rowid = ${snapshotAt("k.value")}
       WHERE i.state = 'open'
-    ), open_edges AS (
-      SELECT i.issue_key, e.blocker, count(*) OVER (PARTITION BY i.issue_key) AS open,
+    ), open_edges AS MATERIALIZED (
+      SELECT i.issue_key, e.blocker,
         row_number() OVER (PARTITION BY i.issue_key ORDER BY e.blocker) AS n
       FROM waiting i ${links} ${lookupBlocker}
       WHERE b.state = 'open'
     )
-    SELECT o.issue_key AS issueKey, o.blocker, o.open, l.at AS linkedAt,
-      l.observed_at AS linkObservedAt
+    SELECT o.issue_key AS issueKey, o.blocker,
+      (SELECT json_group_array(x.blocker) FROM open_edges x
+        WHERE x.issue_key = o.issue_key AND x.n > 1) AS others,
+      l.at AS linkedAt, l.observed_at AS linkObservedAt
     FROM open_edges o JOIN overview_work_snapshot l ON l.rowid = ${linkStart("o.issue_key", "o.blocker")}
     WHERE o.n = 1`)
     .all({ keys: JSON.stringify(keys), to, observedAt });
-  return new Map(rows.map((row) => [row.issueKey, row]));
+  return new Map(
+    rows.map((row) => [
+      row.issueKey,
+      { ...row, others: (JSON.parse(row.others) as string[]).sort() },
+    ])
+  );
 }
 
 /**

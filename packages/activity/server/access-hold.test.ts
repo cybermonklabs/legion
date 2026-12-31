@@ -488,9 +488,12 @@ for (const [blocker, kind] of [
     });
   });
 
-// Fails if Check-in of a project that no hold covers names a held project's issue as the open
-// prerequisite a pull request waits on, or drops the wait.
-test("Check-in of another project withholds a held project's issue as an open prerequisite", async () => {
+/**
+ * Reads what an open pull request waits on in the Check-in of OTHER, before and after a hold of
+ * DEMO. Pull request 12 is also credited to OTHER-2 here, so the Check-in of OTHER lists it, and
+ * OTHER-2 waits on DEMO-6; `blockers` are further open prerequisites of OTHER-2.
+ */
+async function otherCheckinWaits(blockers: readonly string[] = []) {
   const pull = "repo = 'example/overview' AND number = 12";
   const credit = service.db
     .query<Record<string, string | number | null>, []>(`SELECT * FROM pulls_credit WHERE ${pull}`)
@@ -505,6 +508,11 @@ test("Check-in of another project withholds a held project's issue as an open pr
          .join(", ")})`
     )
     .run(...Object.values(shared));
+  const addBlocker = service.db.query(
+    `INSERT INTO overview_work_edge (issue_key, at, event_id, observed_at, blocker)
+     SELECT issue_key, at, event_id, observed_at, ? FROM overview_work_edge
+     WHERE issue_key = 'OTHER-2' AND blocker = 'DEMO-6'`
+  );
   const query = { ...window, project: "OTHER", since: fixtureSince };
   const waits = (text: string) => {
     const found: string[] = [];
@@ -515,22 +523,56 @@ test("Check-in of another project withholds a held project's issue as an open pr
     return found;
   };
   try {
+    for (const blocker of blockers)
+      if (addBlocker.run(blocker).changes === 0)
+        throw new Error("The fixture records no link from OTHER-2 to DEMO-6.");
     const before = await call("/api/overview/checkin", query);
     holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
     const after = await call("/api/overview/checkin", query);
-    expect({ status: before.status, waits: waits(before.text) }).toEqual({
-      status: 200,
-      waits: ["OTHER-2 waits on DEMO-6"],
-    });
-    expect({ status: after.status, waits: waits(after.text), shown: shown(after.text) }).toEqual({
-      status: 200,
-      waits: ["OTHER-2 waits on a prerequisite withheld because access to a project was withdrawn"],
-      shown: [],
-    });
+    return {
+      before: { status: before.status, waits: waits(before.text) },
+      after: { status: after.status, waits: waits(after.text), shown: shown(after.text) },
+    };
   } finally {
     restoreIssueTimelineVisibility(service.db, ["DEMO"]);
     service.db.run(`DELETE FROM pulls_credit WHERE ${pull} AND issue_key = 'OTHER-2'`);
+    service.db
+      .query(
+        `DELETE FROM overview_work_edge
+         WHERE issue_key = 'OTHER-2' AND blocker IN (SELECT value FROM json_each(?))`
+      )
+      .run(JSON.stringify(blockers));
   }
+}
+
+// Fails if Check-in of a project that no hold covers names a held project's issue as the open
+// prerequisite a pull request waits on, or drops the wait.
+test("Check-in of another project withholds a held project's issue as an open prerequisite", async () => {
+  expect(await otherCheckinWaits()).toEqual({
+    before: { status: 200, waits: ["OTHER-2 waits on DEMO-6"] },
+    after: {
+      status: 200,
+      waits: ["OTHER-2 waits on a prerequisite withheld because access to a project was withdrawn"],
+      shown: [],
+    },
+  });
+});
+
+// Fails if Check-in counts a withheld issue among the further open prerequisites a pull request
+// waits on without saying that it is withheld and why. OTHER-2 waits on DEMO-1, DEMO-6 and OTHER-1;
+// the label names the first and counts the other two, of which DEMO-6 is withheld.
+test("Check-in of another project says how many of the further open prerequisites it counts are withheld", async () => {
+  const withdrawn = "withheld because access to a project was withdrawn";
+  expect(await otherCheckinWaits(["DEMO-1", "OTHER-1"])).toEqual({
+    before: { status: 200, waits: ["OTHER-2 waits on DEMO-1 and 2 more open prerequisites"] },
+    after: {
+      status: 200,
+      waits: [
+        `OTHER-2 waits on a prerequisite ${withdrawn} and 2 more open prerequisites, 1 of them ${withdrawn}`,
+      ],
+      shown: [],
+    },
+  });
 });
 
 type Answer = { status: number; text: string };

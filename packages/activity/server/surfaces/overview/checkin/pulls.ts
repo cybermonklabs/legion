@@ -68,14 +68,24 @@ function dependencyHold(
   const unheld = rows.filter(({ hold }) => hold === null).flatMap(({ issueKeys }) => issueKeys);
   const waiting = openPrerequisites(db, [...new Set(unheld)], read.to, observedAt);
   // A prerequisite can be an issue of another project, so a hold may withdraw it.
-  const withheld = withdrawnIssues(db, [...new Set([...waiting.values()].map((e) => e.blocker))]);
+  const withheld = withdrawnIssues(db, [
+    ...new Set([...waiting.values()].flatMap((e) => [e.blocker, ...e.others])),
+  ]);
   const holds = new Map<string, PullHold>();
   for (const row of rows) {
     if (row.hold !== null) continue;
     const edge = row.issueKeys.map((key) => waiting.get(key)).find((found) => found !== undefined);
     if (!edge) continue;
-    const more = edge.open - 1;
-    const others = more > 0 ? ` and ${more} more open prerequisite${more === 1 ? "" : "s"}` : "";
+    const more = edge.others.length;
+    // The label counts the other open prerequisites without naming them, and says how many of
+    // them are withheld.
+    const moreWithheld = edge.others.filter((key) => withheld.has(key)).length;
+    const which =
+      moreWithheld === 0
+        ? ""
+        : `, ${more === 1 ? "" : `${moreWithheld} of them `}withheld because ${withheldWords}`;
+    const others =
+      more > 0 ? ` and ${more} more open prerequisite${more === 1 ? "" : "s"}${which}` : "";
     const blocker = withheld.has(edge.blocker) ? withheldPrerequisite : edge.blocker;
     holds.set(`${row.repo}#${row.number}`, {
       kind: "dependency",

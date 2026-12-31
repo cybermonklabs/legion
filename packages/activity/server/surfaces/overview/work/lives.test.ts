@@ -169,7 +169,7 @@ test("an issue with only a life has the status, assignee and prerequisites of it
     "TEST-2": {
       issueKey: "TEST-2",
       blocker: "TEST-3",
-      open: 1,
+      others: [],
       linkedAt: at("17:30:00"),
       linkObservedAt: at("17:30:00"),
     },
