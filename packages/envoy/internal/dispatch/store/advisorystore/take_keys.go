@@ -208,17 +208,16 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	}
 	s := newKeyStatement(row, sql, keys)
 	s.shared = make([]bool, len(keys))
-	var exclusive string
-	seen := false
+	exclusive := ""
 	for i, mode := range modes {
 		if !row.waitsIn(mode) {
 			panic("advisorystore: " + row.Name + " has no wait in a mode of the keys")
 		}
 		if mode == Exclusive && row.oneExclusiveKey {
-			if seen && keys[i].member != exclusive {
+			if exclusive != "" && keys[i].member != exclusive {
 				panic("advisorystore: a transaction takes at most one " + row.Name + " key exclusive, so a wait takes no more")
 			}
-			exclusive, seen = keys[i].member, true
+			exclusive = keys[i].member
 		}
 		s.modes[i], s.shared[i] = mode, mode == Shared
 	}
@@ -342,8 +341,9 @@ where case when shared then pg_advisory_xact_lock_shared(` + key + `) else pg_ad
 // ErrNotRun is the error that KeyAnswer.Err answers for a statement over keys that did not run, so
 // took and waited for nothing: Postgres skipped it behind a failure of the server's before it in
 // its batch, its connection broke or its batch's context ended before it, pgx failed before it sent
-// the pgx batch that carries it, or its batch was left unsent. It wraps no other error, so a caller
-// that reads a SQLSTATE from Err finds none.
+// the pgx batch that carries it, its batch was left unsent, or the registry refused it because it
+// went out after a callback of its part ran (Batch.Send). It wraps no other error, so a caller that
+// reads a SQLSTATE from Err finds none.
 var ErrNotRun = errors.New("advisorystore: the statement over keys did not run")
 
 // ErrNotRead is the error that KeyAnswer.Err answers for a statement over keys that Postgres may
@@ -364,7 +364,6 @@ type KeyAnswer struct {
 	runs      bool
 	unread    bool
 	ran       bool
-	calls     int
 	listed    []int
 	granted   []int
 	err       error
@@ -439,14 +438,10 @@ func (a *KeyAnswer) grants(member string) bool {
 // it: the answer is ErrNotRead. Where the probe answers with no failure, s ran and its error is its
 // own; if pgx then does not read s, the answer is ErrNotRead too. Where pgx's reading of the batch
 // stops before the probe, s answers by the failure that stopped it, as the probe would have, except
-// that where no callback of its part ran after pgx began the pgx batch that carries s, s answers
-// ErrNotRun: pgx never sent that pgx batch, as where it cannot encode an argument, or a failure of
-// the server's came first. A sender that sends the part as several pgx batches can put the probe in
-// an earlier one than s; the probe then says nothing of s, which is the first statement of its own
-// pgx batch, so pgx hands it no earlier failure, and its own result is its answer. A sender that
-// sends a later pgx batch after an earlier one failed can make s, where its own pgx batch was never
-// sent, answer ErrNotRead. The registry adds no lift and no save or restore of the
-// statement_timeout around s.
+// that where no callback of its pgx batch ran, so that pgx never sent it, as where pgx cannot encode
+// an argument, s answers ErrNotRun. The registry refuses s where it goes out after a callback of its
+// part ran, as where a sender sends the part as several pgx batches, and s answers ErrNotRun. The
+// registry adds no lift and no save or restore of the statement_timeout around s.
 //
 // The registry times, holds and records the keys as one take of its own sent in a batch: its start
 // is its statement's start (statement_timestamp) and each grant's clock is the grant, both the
@@ -492,15 +487,17 @@ func (b *Batch) QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 
 type keyRewriter struct{ answer *KeyAnswer }
 
+var errKeysApart = errors.New("advisorystore: a statement over keys went out after a callback of its part ran; a sender sends a part that holds one as one pgx batch")
+
 // RewriteQuery leaves the statement unchanged and, in a part with no takes, arms the write clock of
 // the pgx batch that carries it, or shares the arm of a statement queued before it in that batch.
-// It notes how many callbacks of its part ran before that pgx batch.
+// It refuses the statement where a callback of its part ran before pgx sent it (Batch.Send).
 func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
 	a := r.answer
-	a.ctx, a.conn = ctx, conn
-	if a.part != nil {
-		a.calls = a.part.calls
+	if a.part != nil && a.part.began {
+		return "", nil, errKeysApart
 	}
+	a.ctx, a.conn = ctx, conn
 	if a.part == nil || !a.part.timed {
 		if clock := writeClockOf(conn.PgConn().Conn()); clock != nil {
 			a.clock, a.clockPart = clock, clock.armShared(conn)
@@ -510,7 +507,7 @@ func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql stri
 }
 
 func (a *KeyAnswer) probe(results pgx.BatchResults) error {
-	a.part.called()
+	a.part.began = true
 	_, err := results.Exec()
 	if a.conn == nil {
 		return nil
@@ -527,7 +524,7 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 func (a *KeyAnswer) unrun(err error) {
 	var server *pgconn.PgError
 	ended := a.part.ended(err)
-	a.unread = err != nil && a.part.calls > a.calls && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
+	a.unread = err != nil && a.part.began && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
 	if ended {
 		a.attempt.cancel(a.state())
 		return
@@ -544,9 +541,8 @@ func (a *KeyAnswer) state() *connection {
 }
 
 func (a *KeyAnswer) read(results pgx.BatchResults) error {
-	a.part.called()
 	rows, _ := results.Query()
-	if a.probed && !a.runs {
+	if a.part != nil && !a.runs {
 		rows.Close()
 		return a.part.read(&a.attempt, rows.Err())
 	}
