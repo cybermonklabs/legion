@@ -181,9 +181,6 @@ func TestAStoppedRootsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.T
 	}
 }
 
-// failingRootDispatch is the stand-in Dispatch of newBacklogStopRig, except that it fails the next
-// history reads of the root's event log (EventsAfter) and the next reads back of its stored todo by id
-// (IssueEvent), as an unreachable Dispatch does.
 type failingRootDispatch struct {
 	*backlogStopDispatch
 	todo int64
@@ -239,11 +236,13 @@ func (h slowWarningHandler) Handle(ctx context.Context, r slog.Record) error {
 // TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
 // stopped root at its record and hands its person's todo to the issue worker as that event
 // (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
-// after it. A snapshot reload does not hand over that todo while the stop is recorded. So when the
-// listing cannot read the root's event log, the issue reconcile must decide the root again, and when
-// the issue worker cannot read the stored todo back, the same event must be offered again: each
-// once the paced retry is due (runIssueReconciliation), with no other listing. The root resumes
-// once, and the late notifications change nothing. The control has no failed read.
+// after it. This root was stopped before it ever had a slot, so a snapshot reload does not hand over
+// that todo: recoverTaskRootReopen reads no history for it. So when the listing cannot read the
+// root's event log, the issue reconcile must decide the root again, and when the issue worker cannot
+// read the stored todo back, the same event must be offered again: each once the paced retry is due
+// (runIssueReconciliation), with no other listing. The queue forgets the issue before the failed
+// replay is kept, so the test waits until the retry is owed. The root resumes once, and the late
+// notifications change nothing. The control has no failed read.
 func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -273,11 +272,15 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 			}
 			rig.pass(t)
 			queue := rig.w.taskIssues
+			if tc.history+tc.read > 0 {
+				testwait.Eventually(t, "the failed read of "+backlogStopRoot+" to be owed to the paced retry", func() bool {
+					return queue.owesRetry() || rig.w.owesIssueReconcile()
+				})
+			}
 			for due := 0; queue.owesRetry() || rig.w.owesIssueReconcile(); due++ {
 				if due == 5 {
 					t.Fatalf("%s still owes a retry after %d paced retries", backlogStopRoot, due)
 				}
-				// What runIssueReconciliation runs each time its paced retry is due.
 				queue.retry(t.Context())
 				rig.w.reconcileOwed(t.Context())
 				rig.settle(t)
