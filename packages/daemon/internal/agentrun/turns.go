@@ -384,7 +384,7 @@ func (r *runner) hadPrompt(t *turn, late bool) bool {
 func (r *runner) watchForPrompt(t *turn) {
 	if t.message != "" && !t.looking {
 		t.looking = true
-		r.watchers.Go(func() { r.watch(t, t.message) })
+		r.watchers.Go(func() { r.watchFor(t, t.message) })
 	}
 }
 

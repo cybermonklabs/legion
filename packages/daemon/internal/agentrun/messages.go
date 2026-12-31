@@ -80,7 +80,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			held.going = false
 			a.released(t, m.ID)
 			a.hub.Message(m)
-			a.watchers.Go(func() { a.watch(t, m.ID) })
+			a.watchers.Go(func() { a.watchFor(t, m.ID) })
 		} else {
 			delete(a.messages, m.ID)
 		}
@@ -209,7 +209,7 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 	}
 }
 
-func (r *runner) watch(t *turn, id string) {
+func (r *runner) watchFor(t *turn, id string) {
 	most, late, newest := slowestLook, 0, ""
 	for wait := firstLook; ; wait = min(2*wait, most) {
 		over, end := !t.runs(), r.newestEnd()
