@@ -83,6 +83,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The launcher sends these waits in the order in which the agent declared them, because in Dispatch each new one ends the one before it.
   While an agent rests, the daemon puts on its claim whether it waits for a job of its own, in the record that the plugin's activity report writes for other agents, so the replacement, the release and the close of a pod read one fact for both.
   Such a job ends with the process that ran it, so when that process was started again, the daemon tells the agent once that the job is gone and ends the wait.
+  When the workspace is newer than the last saved line of the conversation that a run goes on with, each prompt of work says so until a turn of work has completed: the agent believes what its conversation says of files that went with the old disk.
+  The journal keeps the time at which that workspace was made, because the program writes lines of its own before the first prompt, so a later start cannot find the difference again.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.

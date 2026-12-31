@@ -1100,3 +1100,37 @@ func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
 	}
 }
+
+func TestANewWorkspaceIsHeardWhenATurnOfWorkHasCompleted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	made := start.Add(-time.Minute)
+	r.must(r.SetWorkspace("conversation-1", made))
+	want := func(when string, conversation string, made time.Time, heard bool) {
+		t.Helper()
+		r.reopen()
+		if got := r.Workspace(); got != (Workspace{Conversation: conversation, Made: made, Heard: heard}) {
+			t.Errorf("%s: the journal has %+v, want the workspace of %s from %s, heard: %t", when, got, conversation, made, heard)
+		}
+	}
+	want("before a turn", "conversation-1", made, false)
+	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonInterrupted, launcherwire.EndReasonStopped, launcherwire.EndReasonFailed} {
+		r.end(r.begin(""), reason)
+		want("after a turn that ended as "+string(reason), "conversation-1", made, false)
+	}
+	for _, kind := range []Kind{KindCompact, KindProgram} {
+		turn, err := r.BeginTurn(kind, "")
+		r.must(err)
+		r.end(turn.ID, launcherwire.EndReasonCompleted)
+		want("after a turn of the kind "+string(kind), "conversation-1", made, false)
+	}
+	r.end(r.begin(""), launcherwire.EndReasonCompleted)
+	want("after a turn of work", "conversation-1", made, true)
+	r.must(r.SetWorkspace("conversation-1", made.In(time.FixedZone("elsewhere", 3600))))
+	want("after the same time again", "conversation-1", made, true)
+	r.must(r.SetWorkspace("conversation-1", made.Add(time.Second)))
+	want("after a later time", "conversation-1", made.Add(time.Second), false)
+	r.must(r.SetWorkspace("conversation-2", made.Add(time.Second)))
+	r.end(r.begin(""), launcherwire.EndReasonCompleted)
+	want("after a turn of another conversation", "conversation-2", made.Add(time.Second), false)
+}
