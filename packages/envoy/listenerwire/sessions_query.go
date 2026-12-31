@@ -158,9 +158,6 @@ func parseSessionsValues(values url.Values) (SessionsQuery, *SessionsQueryError)
 	if q.Machine, refusal = sessionsValue(values, SessionsMachineKey); refusal != nil {
 		return SessionsQuery{}, refusal
 	}
-	if values.Has(SessionsMachineKey) && q.Machine == "" {
-		return SessionsQuery{}, &SessionsQueryError{Key: SessionsMachineKey, Reason: SessionsMachineKey + " takes a host or machine_id, not an empty value"}
-	}
 	if values.Has(SessionsIDsKey) {
 		if q.IDs, refusal = sessionIDList(values, SessionsIDsKey); refusal != nil {
 			return SessionsQuery{}, refusal
