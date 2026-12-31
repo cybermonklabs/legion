@@ -62,7 +62,7 @@ func KeptDeliveryRoleKey(role string) string {
 // the row under the key.
 func keptDeliveryRoleKeys(role string) []string {
 	if key := KeptDeliveryRoleKey(role); key != role {
-		return []string{key, role}
+		return []string{key}
 	}
 	return []string{role}
 }
