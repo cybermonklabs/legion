@@ -643,17 +643,22 @@ func TestASessionGoesOnAtOnceWhereEveryEndCoversItsLastAcknowledgedMessage(t *te
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
-		again func(t *testing.T, r *oldEndRig) (SessionConsumerStart, error)
+		again func(t *testing.T, r *oldEndRig, seen bool) (SessionConsumerStart, error)
 	}{
-		{"it signs off and registers", func(t *testing.T, r *oldEndRig) (SessionConsumerStart, error) {
+		{"it signs off and registers", func(t *testing.T, r *oldEndRig, _ bool) (SessionConsumerStart, error) {
 			ctx := testwait.Context(t)
 			if deleted, err := r.consumers.Delete(ctx, r.session, nil); err != nil || !deleted.Deleted || deleted.Floor != r.stored[1] {
 				t.Fatalf("Delete = %+v, %v; want the consumer deleted and the floor %d recorded", deleted, err, r.stored[1])
 			}
 			return r.consumers.Ensure(ctx, r.session, r.filters, 0)
 		}},
-		{"its relay must make the consumer again", func(t *testing.T, r *oldEndRig) (SessionConsumerStart, error) {
-			pullSessionNamed(t, r.consumers, r.session, r.made.Name)
+		{"its relay must make the consumer again", func(t *testing.T, r *oldEndRig, seen bool) (SessionConsumerStart, error) {
+			pull := pullSessionNamed(t, r.consumers, r.session, r.made.Name)
+			if seen {
+				for _, seq := range []uint64{r.stored[2], r.stored[4]} {
+					requireNext(t, pull, seq, "a message without an ack, which the kept consumer hands out again")
+				}
+			}
 			waitUntil(t, "the pull request to wait at the server", func() (bool, string) {
 				return consumerInfo(t, r.consumers, r.session).NumWaiting > 0, "none waits"
 			})
@@ -661,21 +666,26 @@ func TestASessionGoesOnAtOnceWhereEveryEndCoversItsLastAcknowledgedMessage(t *te
 		}},
 	} {
 		for _, lost := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, lost %t", row.name, lost), func(t *testing.T) {
-				t.Parallel()
-				eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
-					r := newOldEndRig(t, mode, 2, 3)
-					if lost {
-						r.copies.StoreLaterFrom(r.stored[4])
-					}
-					r.copies.NameEnd(r.stored[3], 0)
-					start, err := row.again(t, r)
-					if err != nil || !start.Created || start.Clamped || start.StartSeq != r.stored[2] {
-						t.Fatalf("the session's new consumer = %+v, %v; want it created at once at %d, after the last message up to which it acknowledged all", start, err, r.stored[2])
-					}
-					requireNext(t, pullSessionNamed(t, r.consumers, r.session, start.Name), r.stored[2], "the first message that the session did not acknowledge")
+			for _, seen := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, lost %t, its relay saw the end before %t", row.name, lost, seen), func(t *testing.T) {
+					t.Parallel()
+					eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+						r := newOldEndRig(t, mode, 2, 3)
+						if lost {
+							r.copies.StoreLaterFrom(r.stored[4])
+						}
+						r.copies.NameEnd(r.stored[3], 0)
+						if seen {
+							r.requireKept(t, r.restart(t), true)
+						}
+						start, err := row.again(t, r, seen)
+						if err != nil || !start.Created || start.Clamped || start.StartSeq != r.stored[2] {
+							t.Fatalf("the session's new consumer = %+v, %v; want it created at once at %d, after the last message up to which it acknowledged all", start, err, r.stored[2])
+						}
+						requireNext(t, pullSessionNamed(t, r.consumers, r.session, start.Name), r.stored[2], "the first message that the session did not acknowledge")
+					})
 				})
-			})
+			}
 		}
 	}
 }
