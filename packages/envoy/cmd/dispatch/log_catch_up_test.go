@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,4 +41,16 @@ func (p *dispatchProcess) awaitLinesQueuedSoFarAt(t *testing.T, host string) {
 		t.Fatalf("POST /api/csp-reports answered %s %s, want 204", response.Status, body)
 	}
 	p.awaitLoggedLine(t, logLine("dispatch: CSP report", "page", page))
+}
+
+func requireNoDiagnosticDrops(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	series := diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
+	scraped := scrapeMetrics(t, p)
+	if !strings.Contains(scraped, "\n"+series+" ") {
+		t.Fatalf("GET /metrics has no %s sample:\n%s", series, metricLines(scraped, diagnosticLinesMetric))
+	}
+	if dropped := metricSample(t, scraped, series); dropped != 0 {
+		t.Fatalf("the diagnostic queue dropped %v writes, so the log may lack a line written before the last one awaited", dropped)
+	}
 }

@@ -15,23 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// oneJobCountsUnchanged and oneJobCountsRise are the Bazel out-of-memory counts a one-job run
-// reports: unchanged across the run, and with the cgroup's count risen by one.
 const (
 	oneJobCountsUnchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
 	oneJobCountsRise      = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":2},"control":"ran"}`
 )
 
-// oneJobLandRow is one land-mode staging whose single CI job fails as failure says, and the
-// verdict, departure and run cause the bot must record for it.
 type oneJobLandRow struct {
 	name, failure, counts, label, cause string
 	pulls                               int
 	want                                mergebot.StagingVerdict
 }
 
-// TestMergeBotOneJobLandRead holds the rows whose failed job is a test, or whose artifact is
-// missing. TestMergeBotOneJobBuildLandRead holds the rows whose failed job is a build. Each row
+// TestMergeBotOneJobLandRead and TestMergeBotOneJobBuildLandRead share the one-job rows. Each row
 // starts a server of its own, so the rows are split in two cases to keep each case under its time
 // cap on a build pod with 3 CPUs.
 func TestMergeBotOneJobLandRead(t *testing.T) {
@@ -63,8 +58,6 @@ func TestMergeBotOneJobBuildLandRead(t *testing.T) {
 	})
 }
 
-// runOneJobLandRows runs each row as a parallel subtest of t with a land-mode runtime of its own,
-// and checks the first group verdict, the departure it records and the run's cause.
 func runOneJobLandRows(t *testing.T, rows []oneJobLandRow) {
 	t.Helper()
 	if *mergeBotRuntimeControl != "" {

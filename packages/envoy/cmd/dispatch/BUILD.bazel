@@ -363,6 +363,17 @@ _MERGE_BOT_RUNTIME = dict(
 )
 
 # keep
+_MERGE_BOT_SMALL_PARTS = {
+    "dispatch_merge_bot_one_job_build_runtime_test": ["TestMergeBotOneJobBuildLandRead"],
+    "dispatch_merge_bot_one_job_runtime_test": ["TestMergeBotOneJobLandRead"],
+    "dispatch_merge_bot_results_runtime_test": [
+        "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
+        "TestMergeBotResultsReadsRuntime",
+    ],
+    "dispatch_merge_group_ci_runtime_test": ["TestMergeGroupCIAndDispatchResultsAreIndependent"],
+}
+
+# keep
 _LIVE_TESTS = {
     "deploys_test": ["TestDeploysByGeneration"],
     "github_counts_test": [
@@ -541,7 +552,10 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestOpenAPIDocumentLive"],
+        cases = [
+            "TestOpenAPIDocumentLive",
+            "TestOpenAPIDocumentRendersOnTheFirstRequest",
+        ],
         rule = dict(
             name = "dispatch_openapi_document_test",
             size = "small",
@@ -616,54 +630,27 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = ["TestMergeBotStagingRuntime"],
-        rule = dict(
+        rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-        ) | _MERGE_BOT_RUNTIME,
-    ),
-    dict(
-        cases = [
-            "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
-            "TestMergeBotResultsReadsRuntime",
-        ],
-        rule = _MERGE_BOT_RUNTIME | dict(
-            name = "dispatch_merge_bot_results_runtime_test",
-            size = "small",
-            timeout = "short",
-            deadline = 60,
-        ),
-    ),
-    dict(
-        cases = ["TestMergeBotOneJobLandRead"],
-        rule = _MERGE_BOT_RUNTIME | dict(
-            name = "dispatch_merge_bot_one_job_runtime_test",
-            size = "small",
-            timeout = "short",
-            deadline = 60,
-        ),
-    ),
-    dict(
-        cases = ["TestMergeBotOneJobBuildLandRead"],
-        rule = _MERGE_BOT_RUNTIME | dict(
-            name = "dispatch_merge_bot_one_job_build_runtime_test",
-            size = "small",
-            timeout = "short",
-            deadline = 60,
-        ),
-    ),
-    dict(
-        cases = ["TestMergeGroupCIAndDispatchResultsAreIndependent"],
-        rule = _MERGE_BOT_RUNTIME | dict(
-            name = "dispatch_merge_group_ci_runtime_test",
-            size = "small",
-            timeout = "short",
-            deadline = 60,
         ),
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
-        rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
+        rule = _MERGE_BOT_RUNTIME | dict(name = "dispatch_merge_bot_recovery_test"),
     ),
+] + [
+    dict(
+        cases = cases,
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = name,
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+    )
+    for name, cases in _MERGE_BOT_SMALL_PARTS.items()
+] + [
     dict(
         cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
         rule = dict(

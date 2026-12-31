@@ -16,8 +16,9 @@ dispatch_planted_migration_builds: the server with one migration planted beside 
 migration a two-build lane row plants (candidateWithLaneMigration, twobuild_step_test.go), as
 <file>/envoy-dispatch beside the planted <file>/<file>.
 
-dispatch_checkout_builds: the servers dispatch_checkout_builds_test and dispatch_merge_bot_runtime_test
-run: envoy-dispatch-observations, a stamped server as it is, with COMMIT, the commit it is stamped with;
+dispatch_checkout_builds: the servers dispatch_checkout_builds_test and the merge-bot runtime targets
+(the parts that take _MERGE_BOT_RUNTIME in BUILD.bazel) run: envoy-dispatch-observations, a stamped
+server as it is, with COMMIT, the commit it is stamped with;
 envoy-dispatch-newer, with a block schema manifest a version ahead, newer-blocks.json
 (older_build_test.go); and envoy-dispatch-runtime-inactive, the stamped server with a log line after each
 step of the merge bot (the merge bot runtime proof's inactive cases)."""
