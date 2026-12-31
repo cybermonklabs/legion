@@ -90,6 +90,7 @@ import {
   claudeEscapedBeforeASwitch,
   claudeSideQuestionUnanswered,
   claudeStepsFail,
+  claudeUnsavedLine,
   claudeWaitsBehindALine,
 } from "./host-records-claude-early-end";
 import { claudeCardBeforeTheStep } from "./host-records-claude-before-the-step";
@@ -1077,6 +1078,7 @@ export class Scenarios {
       "steps-fail": claudeStepsFail,
       "late-cards": claudeLateCards,
       "late-quote": claudeLateQuote,
+      "unsaved-line": claudeUnsavedLine,
       "carried-then-compacted": claudeCarriedThenCompacted,
       "card-before-the-step": claudeCardBeforeTheStep,
       "two-terminals-one-command": claudeTwoTerminals,

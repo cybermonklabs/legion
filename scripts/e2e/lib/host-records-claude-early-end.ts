@@ -3062,6 +3062,193 @@ async function requestFails(
   }
 }
 
+/** The build's own word on what a held host does next, and what it did since `start`. */
+function heldBuild(host: Host, start: number) {
+  const control = join(host.root, "proof", "control.json");
+  return {
+    steer: (operation: string, action: string): void => writeFileSync(control, JSON.stringify({ operation, action })),
+    letGo: (): void => rmSync(control, { force: true }),
+    events: async (operation: string): Promise<Json[]> =>
+      jsonl(await host.file("events"))
+        .slice(start)
+        .filter((event) => event.operation === operation),
+  };
+}
+
+/** What Claude Code and the plugins did with the lines of a message. The second plugin loads first, so it sees each refusal of the plugin under test. */
+const linesOf = ({ model }: Scenarios, words: string, since: number): Json[] =>
+  model.toldByThePlugin
+    .filter(({ kind, text: line }) => (kind === "line" || kind === "denied-line") && line.includes(words))
+    .map(({ at, kind, door, deny }) => ({ afterMs: at - since, kind, door, ...(deny === undefined ? {} : { deny }) }));
+
+/**
+ * A person's message waits in Claude Code's queue while the agent's tool runs. The plugin's server dies meanwhile, and the person
+ * starts it again. The new server does not know the name that the message's line asks it to save, so the plugin refuses that line.
+ * The agent reads the message once. If a Stop ends the turn while its next request is open, the person hears that the message did
+ * not run only where no request had it.
+ */
+async function unsavedOnItsLine(scenarios: Scenarios, dir: string, then: "goes-on" | "a-stop"): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, `a-new-server-${then}`), true);
+  addSecondPlugin(host, model.url, "first");
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  await orRefuse("The second plugin does not run", () => model.isPluginReady());
+  const unwatch = relay.watchTurns(host.id);
+  const call = randomUUID();
+  const typed = tag("typed-first");
+  const words = tag("of-a-person");
+  model.holdShell(call);
+  try {
+    await host.prompt(`${typed} HOST-RECORDS-SHELL:${call}`);
+    await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    const sent = await send(scenarios, host, "person", words);
+    await Bun.sleep(SETTLE_MS);
+    await host.capture("in-the-queue");
+    if (isRead() || (await rows()).length > 0 || linesOf(scenarios, words, 0).length > 0)
+      throw new Refusal("The message did not wait in the queue");
+    const old = serversOf(host).map(({ pid }) => pid);
+    if (old.length === 0) throw new Refusal("The session has no server to kill");
+    for (const pid of old) signal(pid, "SIGKILL");
+    await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
+    await host.prompt("/mcp reconnect all");
+    await orRefuse("Claude Code started no new server during the call", () => serversOf(host).length > 0);
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-server-is-back");
+    const copies = relay.deliveries.filter(({ data }) => data.includes(words)).length;
+    if (then === "a-stop") for (const each of [typed, words]) model.hold(each);
+    const letGoAt = Date.now();
+    model.release(call);
+    await orRefuse("The turn asked the model nothing after its call", () =>
+      model.requests.slice(asked).some((each) => reads(each, typed))
+    );
+    await Bun.sleep(SETTLE_MS);
+    const wasReadBeforeTheStop = isRead();
+    let stopped: Json | undefined;
+    let end: { isTakenBack: boolean; isNotKnown: boolean } | undefined;
+    if (then === "a-stop") {
+      const turn = await relay.heldTurn(host).catch((error: unknown) => {
+        throw new Refusal(`No turn that Dispatch can stop after the refused line: ${error}`);
+      });
+      stopped = await relay.interrupt(host.id, turn.frame.turnId);
+      for (const each of [typed, words]) model.release(each);
+      end = await endOf(scenarios, sent, stopped);
+    } else await soon(isRead, COMES_AGAIN_MS);
+    await Bun.sleep(QUIET_MS * 2);
+    await host.capture("after-it");
+    const isReadByItself = isRead();
+    const next = await typedOn(scenarios, host, "the-session-goes-on", words);
+    await Bun.sleep(QUIET_MS);
+    const seen = {
+      then,
+      copies,
+      lines: linesOf(scenarios, words, letGoAt),
+      wasReadBeforeTheStop,
+      isReadByItself,
+      isRead: isRead(),
+      requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
+      mostInOneRequest: mostInOneRequest(model.requests, words),
+      rows: await rows(),
+      stopped: stopped ?? null,
+      ...end,
+      told: await toldOf(scenarios, sent.messageId!),
+      next,
+      doneAfterMs: (doneAt(scenarios, host, words) ?? Number.NaN) - letGoAt,
+    };
+    record(join(host.dir, "unsaved-line.jsonl"), { at: Date.now(), words, ...seen });
+    await host.capture("final");
+    assert(
+      end?.isTakenBack !== true || !seen.isRead,
+      `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.mostInOneRequest <= 1,
+      `The agent reads the person's message twice: ${JSON.stringify(seen)}`
+    );
+    assert(
+      seen.isRead || end?.isTakenBack === true || end?.isNotKnown === true,
+      `The person's message is lost: ${JSON.stringify(seen)}`
+    );
+    if (stopped !== undefined && stopped.outcome !== "stopped")
+      throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
+    if (!seen.lines.some(({ kind }) => kind === "denied-line"))
+      throw new Refusal(`The plugin refused no line of the message: ${JSON.stringify(seen)}`);
+  } finally {
+    for (const each of [call, typed, words]) model.release(each);
+    unwatch();
+  }
+}
+
+/**
+ * A person's message waits in Claude Code's queue while the agent's tool runs. The turn takes it, and a Stop ends that turn while the
+ * plugin still waits for the record of its line. The plugin then refuses the line. The message stays away, as after every Stop.
+ */
+async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<void> {
+  const { model, relay } = scenarios;
+  const host = scenarios.host(join(dir, "a-stop-on-the-way"), true);
+  addSecondPlugin(host, model.url, "first");
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  await orRefuse("The second plugin does not run", () => model.isPluginReady());
+  const unwatch = relay.watchTurns(host.id);
+  const call = randomUUID();
+  const words = tag("of-a-person");
+  model.holdShell(call);
+  const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
+  try {
+    await host.prompt(`HOST-RECORDS-SHELL:${call}`);
+    await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
+    const asked = model.requests.length;
+    const { isRead, rows } = shows(scenarios, host, words, asked);
+    steer("mod-before-next", "hold");
+    const sent = await send(scenarios, host, "person", words);
+    await Bun.sleep(SETTLE_MS);
+    const isAsked = async (): Promise<boolean> =>
+      (await events("mod-before-next")).some(({ dispatchMessageId }) => dispatchMessageId === sent.messageId);
+    const wasAskedInTheCall = await isAsked();
+    model.release(call);
+    await orRefuse("The plugin did not ask for the record of the prompt's line", isAsked);
+    await Bun.sleep(SETTLE_MS);
+    const wasReadBefore = isRead();
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop while the line is on its way: ${error}`);
+    });
+    const stoppedAt = Date.now();
+    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    const stopAnsweredAfterMs = Date.now() - stoppedAt;
+    const end = await endOf(scenarios, sent, stopped);
+    await host.capture("after-the-stop");
+    const letGoAt = Date.now();
+    letGo();
+    await Bun.sleep(QUIET_MS);
+    await host.capture("the-line-has-its-answer");
+    if (wasReadBefore) throw new Refusal("The agent had the message before the Stop");
+    await staysAway(scenarios, "stopped-on-the-way-in.jsonl", end, {
+      host,
+      sent,
+      asked,
+      stopped,
+      more: () => ({
+        wasAskedInTheCall,
+        stopAnsweredAfterMs,
+        letGoAfterTheStopMs: letGoAt - stoppedAt,
+        lines: linesOf(scenarios, words, stoppedAt),
+        requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - stoppedAt),
+      }),
+      missed: () =>
+        linesOf(scenarios, words, stoppedAt).some(({ kind }) => kind === "denied-line")
+          ? undefined
+          : "The plugin refused no line of the message",
+    });
+  } finally {
+    letGo();
+    model.release(call);
+    unwatch();
+  }
+}
+
 function onlyInATerminal(isTerminal: boolean): void {
   assert(isTerminal, "Only a terminal has an Esc and a /resume");
 }
@@ -3298,6 +3485,22 @@ export async function claudeWaitsBehindALine(
 ): Promise<void> {
   onlyInATerminal(isTerminal);
   await waitsBehindALine(scenarios, dir);
+}
+
+export async function claudeUnsavedLine(
+  scenarios: Scenarios,
+  dir: string,
+  isTerminal: boolean
+): Promise<void> {
+  onlyInATerminal(isTerminal);
+  await sideBySide(
+    [
+      () => unsavedOnItsLine(scenarios, dir, "goes-on"),
+      () => unsavedOnItsLine(scenarios, dir, "a-stop"),
+      () => stoppedOnTheWayIn(scenarios, dir),
+    ],
+    1
+  );
 }
 
 export async function claudeStoppedInTheHandOver(
