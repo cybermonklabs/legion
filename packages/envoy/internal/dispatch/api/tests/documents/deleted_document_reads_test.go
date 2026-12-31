@@ -1018,7 +1018,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	cut := func() asof.Cut {
 		testserver.SettleServed(t, served)
 		at := apitest.DatabaseCut(t, database)
-		time.Sleep(5 * time.Millisecond)
+		apitest.AwaitDatabasePast(t, database, at.Time())
 		return at
 	}
 	var written time.Time

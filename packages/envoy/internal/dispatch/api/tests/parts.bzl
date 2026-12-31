@@ -555,6 +555,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _ALONE,
     ),
     "norace_test": _part(
         ["norace"],

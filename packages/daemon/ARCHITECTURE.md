@@ -702,7 +702,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
   A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
   So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
-  An App on `token_command` reads its installations as before.
+  An App on `token_command` keeps for the same five minutes the owners its command last released when asked for every installation, timed from the start of that run (`recordOwners` in `internal/appauth/tokencommand.go`), so the refresh runs that listing about once in five minutes for each App, and without `app_operations_url` the boot's key proof takes the owners its logins read released.
+  It runs the listing again when a token GitHub refused is forgotten and when the controller's default owner is not in the list, also where a listing that no caller waited for has just finished;
+  an owner the broker answers it has no installation on leaves the kept list at once, as a suspended one does with a key.
+  With `app_operations_url` the boot reads the login and lists the installations for the key proof through Cipher, and the rate reading lists them through Cipher too; a Cipher listing names every account the App is installed on, also those the broker does not release, so it changes the installation ids alone and never the kept list (`ownerListing` in `internal/appauth/appauth.go`).
+  Each lease still runs the command for its own owner, so a failed run and a narrowing refusal reach the bundles as before;
+  a new installation or an uninstall reaches them within about six minutes, an uninstall sooner where a lease of that owner runs first.
+  Such an App's tokens read `GET /apps/<slug>` once for each role, slug and App id while the daemon runs (`checkAppID`), not once for each token; each token still reads its own `viewer` login.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.

@@ -43,6 +43,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
