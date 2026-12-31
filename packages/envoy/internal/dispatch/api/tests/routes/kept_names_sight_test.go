@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,5 +126,32 @@ func TestAKeptRefusalOfAResultKeepsItsCodeAlone(t *testing.T) {
 		if code, _ := testserver.RefusalOf(t, again); !isKeptAnswer(again, refused.Code) || code != refusal.code || whole == refusal.namesParent || strings.Contains(again.Body.String(), repeatsHidden) {
 			t.Errorf("%s: %s repeats: %d %s, want the kept %s, whole: %t", refusal.path, other.name, again.Code, again.Body.String(), refusal.code, !refusal.namesParent)
 		}
+	}
+}
+
+func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	steps := testserver.TourSteps()
+	at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == "PUT /api/v2/issues/{key}/plans/{id}" })
+	if at < 0 {
+		t.Fatal("the tour writes no plan")
+	}
+	route := tour.StepRoute(t, steps[at])
+	tour, request := steps[at].SetupMethod(t, tour)
+	hidden, key := tour.Issue(t).Key, uuid.NewString()
+	first := tour.Send(t, route, request, key)
+	requireWritten(t, "a plan", first, http.StatusOK)
+	apitest.SeedExec(t, tour.Database, "the kept plan holds a child issue of another project", `update request_keys
+		set response = convert_to(jsonb_set(convert_from(response, 'UTF8')::jsonb, '{tasks,0,child_issue}', to_jsonb($2::text))::text, 'UTF8')
+		where idempotency_key = $1`, key, hidden)
+	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || !strings.Contains(again.Body.String(), `"`+hidden+`"`) {
+		t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with %s", again.Code, again.Body.String(), hidden)
+	}
+	apitest.SeedExec(t, tour.Database, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
+		where key = split_part($1, '-', 1)`, hidden)
+	again := tour.Send(t, route, request, key)
+	if !isKeptAnswer(again, http.StatusOK) || strings.Contains(again.Body.String(), hidden) || !strings.Contains(again.Body.String(), `"tasks":[{`) {
+		t.Errorf("the repeat answers %d %s, want the kept plan without %s", again.Code, again.Body.String(), hidden)
 	}
 }

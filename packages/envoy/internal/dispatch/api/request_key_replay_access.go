@@ -348,3 +348,33 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 	}
 	return readable, nil
 }
+
+// keptAnswerFor is a kept answer less the hidden issues that its own members name. An approval request on v1 tells the
+// root of the document's tree and the documents that Dispatch cannot read; GET /artifacts/{id}/spec-form tells each
+// caller what they see of these.
+func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
+	ctx, stored := r.Context(), held.StoredSuccess()
+	route, mounted := core.MountedRoute(ctx)
+	if stored == nil || !mounted || !core.ViewerHidesRows(ctx) {
+		return held.Response, nil
+	}
+	switch route.Shape.Response.(type) {
+	case model.PlanRecord:
+		return core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
+	case approvalRequestResponse:
+		viewer, _ := core.ViewerFrom(ctx)
+		if misses, err := core.MissesProject(ctx, s.Deps.Store.Pool, viewer); err != nil || !misses {
+			return stored, err
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(stored, &members); err != nil {
+			return nil, fmt.Errorf("decode a kept approval request: %w", err)
+		}
+		if _, told := members["spec_form"]; !told {
+			return stored, nil
+		}
+		delete(members, "spec_form")
+		return contracts.EncodeInStoredOrder(stored, members)
+	}
+	return stored, nil
+}

@@ -1120,6 +1120,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
+	if held.Response, err = s.keptAnswerFor(r, held); err != nil {
+		s.RefuseKeyed(w, r, route, err, nil)
+		return
+	}
 	held.NameSteps = s.withOtherInvocationSteps
 	if route.Replay != nil && held.Recovery == nil && held.Kept && !held.Succeeded() && !ended {
 		route.Replay(w, r, held, nil)

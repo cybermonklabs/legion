@@ -6,5 +6,7 @@ body: >-
   given back for a result whose check stands on an issue that the caller does not see. While a project is private, a
   kept refusal of a write to an issue, a document or an ask keeps its status and its code, and comes without its reason
   to a caller who does not see what the reason names. The refusal of a broadcast that reaches nobody, and
-  `CHECK_AMBIGUOUS` for a result of somebody who does not see the parent, answer `ANSWER_NOT_KEPT` there.
+  `CHECK_AMBIGUOUS` for a result of somebody who does not see the parent, answer `ANSWER_NOT_KEPT` there. A repeated
+  write of a plan leaves out each hidden issue, and a repeated `POST /api/v1/artifacts/{id}/approval-requests` comes
+  without `spec_form` for a caller who does not see every project.
 time: 2026-12-31T04:40:00Z
