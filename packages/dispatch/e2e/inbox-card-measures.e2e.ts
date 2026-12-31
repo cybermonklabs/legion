@@ -1447,7 +1447,8 @@ async function expectShare(
   at: string,
   share: number,
   numbers: Record<string, number>,
-  finger: boolean
+  finger: boolean,
+  dismisses: boolean
 ): Promise<void> {
   if (finger) {
     expect.soft(await takenFaces(card), `${at}: the faces another press area takes`).toEqual([]);
@@ -1466,10 +1467,13 @@ async function expectShare(
   expect
     .soft(read.issue / read.head, `${at}: the key and title's share of the head${parts}`)
     .toBeGreaterThanOrEqual(share);
-  expect.soft({ clear: line.clear, lines: line.lines }, `${at}: the head's line`).toEqual({
-    clear: [],
-    lines: 1,
-  });
+  expect
+    .soft({ clear: line.clear, lines: line.lines, mute: line.mute }, `${at}: the head's line`)
+    .toEqual({
+      clear: [],
+      lines: 1,
+      mute: MUTE_ON && dismisses ? [read.space >= MUTE_ROOM ? "head" : "More"] : [],
+    });
 }
 
 for (const pointer of ["mouse", "finger"] as const) {
@@ -1489,7 +1493,7 @@ for (const pointer of ["mouse", "finger"] as const) {
         for (const item of states) {
           const card = await drawerCard(page, item);
           const at = `the drawer at ${width} px with a ${pointer}, ${item.at}`;
-          await expectShare(card, at, 0.25, numbers, pointer === "finger");
+          await expectShare(card, at, 0.25, numbers, pointer === "finger", item.dismisses);
         }
       } finally {
         await context.close();
@@ -1498,35 +1502,84 @@ for (const pointer of ["mouse", "finger"] as const) {
     });
   }
 
-  // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at 1024 px with one pointer.
-  test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at 1024 px with a ${pointer}${presses}`, async ({
-    browser,
-  }, testInfo) => {
-    const states = await seedStates();
-    const numbers: Record<string, number> = {};
-    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
-    try {
-      const page = await context.newPage();
-      await page.addInitScript(() =>
-        window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
-      );
-      await page.setViewportSize({ height: 900, width: 1024 });
-      for (const item of states) {
-        const card = await openItem(page, item, "/?assignee=everyone");
-        await frames(page, 4);
-        await expectShare(
-          card,
-          `the reading pane at 1024 px with a ${pointer}, ${item.at}`,
-          0.3,
-          numbers,
-          pointer === "finger"
+  for (const width of [1024, 1146, 1440, 1920]) {
+    // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at one width with one pointer.
+    test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at ${width} px with a ${pointer}${presses}`, async ({
+      browser,
+    }, testInfo) => {
+      const states = await seedStates();
+      const numbers: Record<string, number> = {};
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      try {
+        const page = await context.newPage();
+        await page.addInitScript(() =>
+          window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
         );
+        await page.setViewportSize({ height: 900, width });
+        for (const item of states) {
+          const card = await openItem(page, item, "/?assignee=everyone");
+          await frames(page, 4);
+          await expectShare(
+            card,
+            `the reading pane at ${width} px with a ${pointer}, ${item.at}`,
+            0.3,
+            numbers,
+            pointer === "finger",
+            item.dismisses
+          );
+        }
+      } finally {
+        await context.close();
+        await recordNumbers(testInfo, numbers, "states");
       }
-    } finally {
-      await context.close();
-      await recordNumbers(testInfo, numbers, "states");
-    }
-  });
+    });
+  }
+
+  for (const target of [MUTE_ROOM - 1, MUTE_ROOM + 1]) {
+    const mute = MUTE_ON
+      ? target >= MUTE_ROOM
+        ? "in words before Dismiss"
+        : "as a row of More"
+      : "nowhere";
+    // SLOW(>=2s): a Blocking question the reader replied to and a comment thread seeded on an unowned P1 issue, each opened in the reading pane narrowed to one head width with one pointer.
+    test(`in the reading pane narrowed to a head of ${target} px Mute stands ${mute} and the key and title keep at least 30% of the head, with a ${pointer}${presses}`, async ({
+      browser,
+    }, testInfo) => {
+      await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+      const [, , , replied, thread] = await seedTitled(LONG_TITLE, {
+        owned: false,
+        priority: 1,
+        urgency: "blocking",
+      });
+      if (replied === undefined || thread === undefined) throw new Error("a state was not seeded");
+      const numbers: Record<string, number> = {};
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      try {
+        const page = await context.newPage();
+        await page.setViewportSize({ height: 900, width: 1920 });
+        for (const item of [
+          { ...replied, at: "a question the reader replied to, Blocking" },
+          { ...thread, at: "a comment thread" },
+        ]) {
+          const card = await openItem(page, item, "/?assignee=everyone");
+          const grow = target - (await headSpace(card));
+          await inboxPane(page).evaluate((pane, by) => {
+            pane.style.maxWidth = `${pane.getBoundingClientRect().width + by}px`;
+          }, grow);
+          await frames(page, 4);
+          const at = `the reading pane narrowed to a head of ${target} px with a ${pointer}, ${item.at}`;
+          expect(
+            Math.abs((await headSpace(card)) - target),
+            `${at}: the head's width`
+          ).toBeLessThan(1);
+          await expectShare(card, at, 0.3, numbers, pointer === "finger", item.dismisses);
+        }
+      } finally {
+        await context.close();
+        await recordNumbers(testInfo, numbers, "states");
+      }
+    });
+  }
 }
 
 // SLOW(>=2s): one question seeded, then opened in its issue's Threads tab at three widths, with a mouse and with a finger.
