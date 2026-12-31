@@ -11,9 +11,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -34,7 +36,8 @@ import (
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
-	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: runbookGitHub(t)})
+	baseURL, token := board.base, board.token
 
 	cfg := workflowConfig(t, natsURL)
 	cfg.Project = "B" + randomSuffix(t)[:9]
@@ -219,16 +222,26 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s holds a row again and the state still lists it blocked by %v\nstate %s", free, waits, body)
 	}
 
-	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
+	runbook := createUnhandedIssue(t, baseURL, cfg.Project, "Publish the rollout runbook")
+	retired := createUnhandedIssue(t, baseURL, cfg.Project, "Retire the old runbook")
+	for _, key := range []string{runbook, retired} {
+		setDispatchStatus(t, baseURL, key, "in_progress")
+	}
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+runbook, map[string]any{"repo": runbookRepository}, nil)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+runbook+"/artifacts", map[string]string{
+		"name": "verification.md", "content": ":::check{#published when=\"default_branch\"}\nThe default branch carries the runbook.\n:::\n",
+	}, nil)
+
+	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{runbook})
 	setDispatchStatus(t, baseURL, child, "todo")
-	_, body = settled(t, d, "record the child's wait on "+blocked, func(s api.State) bool {
+	_, body = settled(t, d, "record the child's wait on "+runbook, func(s api.State) bool {
 		waits, held := blockedOn(s, child)
 		issue := s.Issues[child]
-		return held && slices.Equal(waits, []string{blocked}) && issue.Phase == phase.Admitted && issue.Slot == nil && issue.Tree == free
+		return held && slices.Equal(waits, []string{runbook}) && issue.Phase == phase.Admitted && issue.Slot == nil && issue.Tree == free
 	})
 	t.Logf("the child is recorded and held at %s:\n%s", phase.Admitted, body)
 
-	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{blocked})
+	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{retired})
 	ready := createBlockersIssue(t, baseURL, cfg.Project, "Queued logging refactor", free, nil)
 	for _, key := range []string{stalled, ready} {
 		setDispatchStatus(t, baseURL, key, "backlog")
@@ -262,7 +275,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	state, body = settled(t, d, "start the ready child and hold the blocked child", func(s api.State) bool {
 		waits, held := blockedOn(s, stalled)
 		issue := s.Issues[stalled]
-		return held && slices.Equal(waits, []string{blocked}) && issue.Phase == phase.Admitted && issue.Slot == nil &&
+		return held && slices.Equal(waits, []string{retired}) && issue.Phase == phase.Admitted && issue.Slot == nil &&
 			issue.Tree == free && s.Issues[ready].Tree == free && s.Issues[ready].Phase == phase.Planning
 	})
 	if got := state.Issues[ready].Phase; got != phase.Planning {
@@ -275,6 +288,32 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 
 	awaitDispatchStatus(t, baseURL, blocked, "in_progress")
 	setDispatchStatus(t, baseURL, blocked, "done")
+	setDispatchStatus(t, baseURL, retired, "done")
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+runbook+"/results", map[string]any{
+		"check": "published", "verdict": "pass", "commit": runbookCommit,
+		"observed":         "the runbook is on the default branch of " + runbookRepository,
+		"negative_control": "With no standing pass the verified close is refused CLOSE_DELIVERY_MISSING.",
+	}, nil)
+	var verified struct {
+		Outcome string `json:"outcome"`
+		Reason  string `json:"reason"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+runbook+"/close", map[string]any{
+		"request_id": uuid.NewString(), "expected_revision": scratchIssueOf(t, baseURL, runbook).LastSeq,
+	}, &verified)
+	if verified.Outcome != "closed" {
+		t.Fatalf("a person's verified close of %s answered %+v; want it closed on the standing pass of its check", runbook, verified)
+	}
+	for key, want := range map[string]string{runbook: "verified", retired: "ordinary"} {
+		var shown struct {
+			State       string  `json:"state"`
+			Disposition *string `json:"disposition"`
+		}
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key+"/close", nil, &shown)
+		if shown.State != "closed" || shown.Disposition == nil || *shown.Disposition != want {
+			t.Fatalf("Dispatch shows the close of %s as %+v; want it closed with disposition %s", key, shown, want)
+		}
+	}
 	state, body = settled(t, d, "start the held child once its blocker closed", func(s api.State) bool {
 		recorded, ok := s.Issues[child]
 		return ok && recorded.Phase != phase.Admitted
@@ -286,10 +325,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	notices := childStatusNotices(t, pool, child)
 	t.Logf("the child-status notices the daemon queued on %s for its tree's architect: %q", child, notices)
 	wantNotice := fmt.Sprintf("%s starts planning under %s: it no longer waits on %s: "+
-		"each is done or has its required merges on the default branch", child, free, blocked) + childStartedOwnership
+		"each is done or has its required merges on the default branch", child, free, runbook) + childStartedOwnership
 	if !slices.Equal(notices, []string{wantNotice}) {
 		t.Fatalf("Legion started the held child %s once %s closed and queued its tree's architect the child-status notices %q; "+
-			"want the one reading %q\nstate %s", child, blocked, notices, wantNotice, body)
+			"want the one reading %q\nstate %s", child, runbook, notices, wantNotice, body)
 	}
 
 	state, body = settled(t, d, "start the held child "+stalled+" once its blocker closed", func(s api.State) bool {
@@ -297,7 +336,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 	if got := state.Issues[stalled].Phase; got != phase.Planning {
 		t.Fatalf("the child %s left %s into %s once %s closed; want its first phase, %s\nstate %s",
-			stalled, phase.Admitted, got, blocked, phase.Planning, body)
+			stalled, phase.Admitted, got, retired, phase.Planning, body)
 	}
 	for key, run := range releasedRun {
 		if got := state.Issues[key].Generation; got != run {
@@ -307,6 +346,32 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	if got := state.Issues[ready].Phase; got != phase.Planning {
 		t.Fatalf("the free child %s moved to %s once its todo event landed; want it still planning\nstate %s", ready, got, body)
+	}
+	launchedPlanner := func(issue string) bool {
+		t.Helper()
+		token, err := claim.NewToken(project, issue, claim.RolePlanner)
+		if err != nil {
+			t.Fatalf("the planner claim token of %s: %v", issue, err)
+		}
+		for _, call := range rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
+				return true
+			}
+		}
+		return false
+	}
+	testwait.Eventually(t, "the daemon to launch the planner of "+child+" once a person closed "+runbook+" verified", func() bool {
+		return launchedPlanner(child)
+	})
+	var stalledPlanner plannerSlot
+	testwait.Eventually(t, "Dispatch to show the planner task of "+stalled, func() bool {
+		stalledPlanner = plannerOf(t, baseURL, stalled)
+		return stalledPlanner.found
+	})
+	if stalledPlanner.ready || stalledPlanner.attempt != "" || launchedPlanner(stalled) {
+		t.Fatalf("Dispatch shows the planner of %s ready %t with attempt %q (launched: %t) once a person closed %s, the issue it waits on, "+
+			"with an ordinary close; a whole-issue wait that no task delivers takes a verified close, so want it neither ready nor taken",
+			stalled, stalledPlanner.ready, stalledPlanner.attempt, launchedPlanner(stalled), retired)
 	}
 	for _, key := range []string{stalled, ready} {
 		setDispatchStatus(t, baseURL, key, "done")
@@ -764,6 +829,79 @@ func blockersGitHub(t *testing.T) string {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		}
 	}})
+}
+
+const (
+	runbookRepository = "acme/runbooks"
+	runbookCommit     = "5eed0123456789abcdef0123456789abcdef5eed"
+)
+
+func runbookGitHub(t *testing.T) string {
+	t.Helper()
+	var unanswered sync.Map
+	root := "/repos/" + runbookRepository
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == root+"/installation":
+			_, _ = io.WriteString(w, `{"id":7386,"app_slug":"dispatch-scratch","permissions":{"contents":"read","pull_requests":"read","metadata":"read"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7386/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "ghs_runbooks", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+				"permissions": map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == root:
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 7386001, "full_name": runbookRepository, "default_branch": "main"})
+		case r.Method == http.MethodGet && (r.URL.Path == root+"/commits/main" || r.URL.Path == root+"/commits/"+runbookCommit):
+			if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
+				_, _ = io.WriteString(w, runbookCommit)
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]string{"sha": runbookCommit})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == root+"/compare/main..."+runbookCommit:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "identical", "base_commit": map[string]string{"sha": runbookCommit},
+				"merge_base_commit": map[string]string{"sha": runbookCommit}, "commits": []any{},
+			})
+		case r.Method == http.MethodGet && (r.URL.Path == root+"/pulls" || r.URL.Path == root+"/commits/"+runbookCommit+"/pulls"):
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			if _, seen := unanswered.LoadOrStore(r.Method+" "+r.URL.Path, true); !seen {
+				t.Logf("Dispatch's GitHub stand-in answered 404 to %s %s", r.Method, r.URL.RequestURI())
+			}
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		}
+	}})
+}
+
+type plannerSlot struct {
+	found   bool
+	ready   bool
+	attempt string
+}
+
+func plannerOf(t *testing.T, baseURL, key string) plannerSlot {
+	t.Helper()
+	var flow struct {
+		Tasks []struct {
+			Role    string `json:"role"`
+			Ready   bool   `json:"ready"`
+			Attempt string `json:"attempt"`
+		} `json:"tasks"`
+	}
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, &flow)
+	var slot plannerSlot
+	for _, task := range flow.Tasks {
+		if task.Role != string(claim.RolePlanner) {
+			continue
+		}
+		slot.found = true
+		slot.ready = slot.ready || task.Ready
+		if slot.attempt == "" {
+			slot.attempt = task.Attempt
+		}
+	}
+	return slot
 }
 
 var scratchDispatchClient = http.DefaultClient
