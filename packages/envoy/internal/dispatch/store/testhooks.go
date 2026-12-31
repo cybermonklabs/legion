@@ -18,6 +18,8 @@ import (
 
 const LargeArgumentBytesForTest = largeArgumentBytes
 
+func WithRequestTimeForTest(tracer pgx.QueryTracer) pgx.QueryTracer { return withRequestTime(tracer) }
+
 const MeaningVectorsIndexLockKeyForTest = meaningVectorsIndexLockKey
 
 // TestHooksListener returns the test-hook fan-out's own connection, as Dedicated does. It is no row
