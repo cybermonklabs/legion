@@ -49,11 +49,15 @@ export function deletedByThePageItself(transport: DocumentTransport): string[] {
  * page moves its own words only when they stand second. An init script, so it uses no import. */
 export function givePageHighYjsClient(): void {
   const random = crypto.getRandomValues.bind(crypto);
-  crypto.getRandomValues = (array) => {
-    random(array);
-    if (array instanceof Uint32Array && array.length === 1) array[0] = (array[0] ?? 0) | 0xfff00000;
-    return array;
-  };
+  Object.defineProperty(crypto, "getRandomValues", {
+    value: (array: Uint32Array<ArrayBuffer>) => {
+      random(array);
+      if (array instanceof Uint32Array && array.length === 1) {
+        array[0] = (array[0] ?? 0) | 0xfff00000;
+      }
+      return array;
+    },
+  });
 }
 
 export function timesInTheRoomAfterEachMessage(
