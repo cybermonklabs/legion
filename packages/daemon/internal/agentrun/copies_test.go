@@ -101,6 +101,28 @@ func TestASideQuestionChangesNothingInTheAgent(t *testing.T) {
 	})
 }
 
+func TestASubagentOfACopyTakesNoQuestion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Copies = func(copied *agentruntest.Copy) {
+			if copied.Prompt != "" {
+				copied.Send(map[string]any{"sessionUpdate": "subagent_update", "sessionId": "child-1", "status": "running"})
+			}
+		}
+		r.launch()
+		asker := r.view("write")
+		copied := asker.forks()
+		asker.asksCopy(copied, "the plan?")
+		if got, refusal := asker.asksCopy("child-1", "the plan?"); refusal == nil || refusal.Code != legionacp.CodeSessionNotFound {
+			t.Errorf("the subagent of the copy answered %q (%v), want that there is no such session", got, refusal)
+		}
+		asker.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{"sessionId": "child-1"}})
+		if got, refusal := asker.asksCopy(copied, "the plan?"); got != `{"stopReason":"end_turn"}` {
+			t.Errorf("the copy then answered %q (%v)", got, refusal)
+		}
+	})
+}
+
 func TestACopyDoesNotOfferThePlanMode(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)

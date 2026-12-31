@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -501,6 +502,9 @@ func TestAChangeOfASettingWaitsForTheUpdatesBeforeItsAnswer(t *testing.T) {
 			options, err := s.Configure(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{SessionId: "ses-1", ConfigId: "effort", Value: "max"}})
 			if err != nil || len(options) != 1 || options[0].Select == nil {
 				return "", fmt.Errorf("the settings %+v: %w", options, err)
+			}
+			if kept := s.ConfigOptions(); !reflect.DeepEqual(kept, options) {
+				return "", fmt.Errorf("the session keeps the settings %+v, want the ones of the answer", kept)
 			}
 			return string(options[0].Select.CurrentValue), nil
 		},

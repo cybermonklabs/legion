@@ -6,6 +6,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 func (r *runner) agent(conn *acpclient.Conn) acp.InitializeResponse {
@@ -41,7 +42,11 @@ func (a asked) PromptCopy(ctx context.Context, copied string, prompt []acp.Conte
 	if reason := a.program.Withholds()[commandIn(prompt)]; reason != "" {
 		return acp.PromptResponse{}, acp.NewInvalidRequest(map[string]string{"reason": reason})
 	}
-	response, err := a.copyOf(copied).Prompt(ctx, acp.PromptRequest{Prompt: a.taken(prompt)})
+	session, refusal := a.copyOf(copied)
+	if refusal != nil {
+		return acp.PromptResponse{}, refusal
+	}
+	response, err := session.Prompt(ctx, acp.PromptRequest{Prompt: a.taken(prompt)})
 	if err != nil {
 		return response, refusalOf(err)
 	}
@@ -49,13 +54,20 @@ func (a asked) PromptCopy(ctx context.Context, copied string, prompt []acp.Conte
 }
 
 func (a asked) StopCopy(copied string) {
-	if err := a.copyOf(copied).Cancel(a.life); err != nil {
+	session, refusal := a.copyOf(copied)
+	if refusal != nil {
+		return
+	}
+	if err := session.Cancel(a.life); err != nil {
 		a.log.Error("the stop of a side question did not reach the program", "session", copied, "error", err)
 	}
 }
 
 func (a asked) EndCopy(copied string) {
-	session := a.copyOf(copied)
+	session, refusal := a.copyOf(copied)
+	if refusal != nil {
+		return
+	}
 	a.mu.Lock()
 	delete(a.copies, copied)
 	a.mu.Unlock()
@@ -64,8 +76,11 @@ func (a asked) EndCopy(copied string) {
 	}
 }
 
-func (r *runner) copyOf(id string) *acpclient.Session {
+func (r *runner) copyOf(id string) (*acpclient.Session, *acp.RequestError) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.copies[id]
+	if copied := r.copies[id]; copied != nil {
+		return copied, nil
+	}
+	return nil, acp.NewRequestError(legionacp.CodeSessionNotFound, "Session not found", map[string]string{"sessionId": id})
 }
