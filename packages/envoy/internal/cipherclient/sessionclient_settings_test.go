@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,17 +53,26 @@ func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 func TestSessionClientPassesOverOnlyAnEndedSignInEnrollment(t *testing.T) {
 	t.Parallel()
 	const enrollment = "fixture-enrollment"
-	for _, row := range []struct {
+	type passOver struct {
 		name                string
 		status              int
 		code, text, failure string
-	}{
+	}
+	rows := []passOver{
 		{"ended", http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live", ""},
 		{"older broker ended", http.StatusUnauthorized, "PROOF_INVALID", "proof invalid: not live", ""},
 		{"live", http.StatusOK, "", "", "names no sign-in client"},
-		{"bad proof", http.StatusUnauthorized, "PROOF_INVALID", "invalid signature", "HTTP 401 PROOF_INVALID"},
-		{"other refusal", http.StatusBadRequest, "UNEXPECTED", "fixture response", "HTTP 400 UNEXPECTED"},
-	} {
+		{"unregistered code", http.StatusBadRequest, unregisteredSelfCode, "fixture response", "HTTP 400"},
+	}
+	for _, refusal := range enrollmentSelfRefusals(t) {
+		var status int
+		var code string
+		if _, err := fmt.Sscanf(refusal, "%d %s", &status, &code); err != nil {
+			t.Fatalf("the broker reference lists %q, not a status and a code", refusal)
+		}
+		rows = append(rows, passOver{code, status, code, "fixture response", fmt.Sprintf("HTTP %d %s", status, code)})
+	}
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			var checks, trades atomic.Int32
 			record := signedIn(t, sessionTradePerson)
@@ -133,12 +143,35 @@ func TestSessionClientPassesOverOnlyAnEndedSignInEnrollment(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), row.failure) || trades.Load() != 0 {
 				t.Fatalf("an enrollment without an ended answer gave %v and %d trades, want %q and no trade", err, trades.Load(), row.failure)
+			} else if strings.Contains(err.Error(), unregisteredSelfCode) {
+				t.Fatal("the failure printed a code the broker does not answer on this route")
 			}
 			if checks.Load() != 1 {
 				t.Fatalf("the broker received %d enrollment checks, want one", checks.Load())
 			}
 		})
 	}
+}
+
+const unregisteredSelfCode = "MARKED_CODE_5BE1"
+
+func enrollmentSelfRefusals(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../../cmd/cipher-refgen/testdata/refusals.json")
+	if err != nil {
+		t.Fatalf("read the broker's refusal reference: %v", err)
+	}
+	var reference struct {
+		Routes map[string][]string `json:"routes"`
+	}
+	if err := json.Unmarshal(raw, &reference); err != nil {
+		t.Fatalf("read the broker's refusal reference: %v", err)
+	}
+	refusals := reference.Routes["GET /v1/enrollments/self"]
+	if len(refusals) == 0 {
+		t.Fatal("the broker's refusal reference lists no refusal of GET /v1/enrollments/self")
+	}
+	return refusals
 }
 
 func TestSessionClientWithPersonTradeOffUsesTheMachine(t *testing.T) {

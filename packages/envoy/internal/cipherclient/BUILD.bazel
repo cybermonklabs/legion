@@ -178,7 +178,7 @@ go_test(
         "wire_test.go",
         "x509tls_linux_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//packages/envoy/cmd/cipher-refgen:testdata/refusals.json"],
     embed = [":cipherclient"],
     embedsrcs = ["testhooks.go"],
     deps = [
