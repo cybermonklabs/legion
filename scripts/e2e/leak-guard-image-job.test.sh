@@ -20,6 +20,7 @@ case " $* " in
 *" config current-context "*) echo manager ;;
 *" get job leak-abcde -o jsonpath="*)
   n=$(($(cat "$HOME/looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$HOME/looks"
+  ((n > UNREAD)) || { echo 'net/http: TLS handshake timeout' >&2; exit 1; }
   ((n < 3)) || echo "SuccessCriteriaMet $END " ;;
 *" get job leak-abcde "* | *" delete job leak-abcde "*) ;;
 *) exit 96 ;;
@@ -28,11 +29,14 @@ SH
 cat >"$work/gcloud" <<'SH'
 #!/bin/bash
 echo "gcloud $*" >>"$HOME/calls"
-[[ $* == "logging read "*"--project=logs-project"* ]] || exit 95
+[[ $* == "logging read "*'resource.labels.container_name="probe"'*"--project=logs-project"* ]] || exit 95
 n=$(($(cat "$HOME/reads" 2>/dev/null || echo 0) + 1)); echo "$n" >"$HOME/reads"
+((n > DOWN)) || { echo 'UNAVAILABLE: fixture' >&2; exit 1; }
 case $3 in
-*'labels."k8s-pod/job-name"="leak-abcde"'*) echo leak-abcde-pod ;;
-*'resource.labels.pod_name="leak-abcde-pod"'*) echo 'a case held'; ((n < LATE)) || echo "$RESULT" ;;
+*'labels."k8s-pod/job-name"="leak-abcde"'*)
+  if ((n <= MOVED)); then echo leak-abcde-before; elif ((n >= NAMED)); then echo leak-abcde-pod; fi ;;
+*'resource.labels.pod_name="leak-abcde-before" timestamp>="20'*) echo 'a case held' ;;
+*'resource.labels.pod_name="leak-abcde-pod" timestamp>="20'*) echo 'a case held'; ((n < LATE)) || echo "$RESULT" ;;
 *) exit 94 ;;
 esac
 SH
@@ -49,7 +53,7 @@ try() {
   done
   shift
   rm -f "$work"/{looks,reads,calls}
-  env END=Complete RESULT='JOB-RESULT pass' LATE=0 "${settings[@]}" bash "$here/leak-guard-image-job.sh" --image "$image" \
+  env END=Complete RESULT='JOB-RESULT pass' LATE=0 NAMED=0 MOVED=0 UNREAD=0 DOWN=0 "${settings[@]}" bash "$here/leak-guard-image-job.sh" --image "$image" \
     --namespace off --node-selector a=b "$@" >"$work/out" 2>&1 || rc=$?
   if [[ $rc == "$want" ]] && grep -qF -- "$text" "$work/out" && [[ $(grep -c 'delete job leak-abcde' "$work/calls") == 1 ]]; then
     echo "ok: $name (exit $rc)"
@@ -61,6 +65,11 @@ try() {
 }
 try "a pass whose log is there" 0 "head ($image): pass" -- --log-project logs-project
 try "a pass whose last line is late" 0 "head ($image): pass" LATE=4 -- --log-project logs-project
+try "a pod name that is late" 0 "head ($image): pass" NAMED=2 -- --log-project logs-project
+try "a Job that moved to another worker" 0 "head ($image): pass" MOVED=1 -- --log-project logs-project
+try "one failed read of the Job" 0 "TLS handshake timeout" UNREAD=1 -- --log-project logs-project
+try "one failed read of Cloud Logging" 0 "UNAVAILABLE: fixture" DOWN=1 -- --log-project logs-project
+try "no pod name" 2 "carries no JOB-RESULT line, so it decided nothing" NAMED=99 -- --log-project logs-project
 try "a check that did not hold" 1 "head ($image): fail" END=Failed RESULT='JOB-RESULT fail' -- --log-project logs-project
 try "no last line" 2 "carries no JOB-RESULT line, so it decided nothing" LATE=99 -- --log-project logs-project
 try "a pass in the log of a failed Job" 2 "so its log's pass decides nothing" END=Failed -- --log-project logs-project

@@ -8,14 +8,14 @@ NS=${BS_NAMESPACE:-}
 mctx=${BS_MANAGER_CONTEXT:-}
 [[ -n ${mctx//[[:space:]]/} && $mctx != *[[:cntrl:]]* ]] \
   || { echo "run.sh: set BS_MANAGER_CONTEXT to the manager's kubeconfig context" >&2; exit 2; }
-workers=$(jq -cse '
+log_project=${BS_LOG_PROJECT:-}
+workers=$(jq -cse --arg logs "$log_project" '
   select(length == 1) | .[0]
-  | select(type == "object" and length > 0)
+  | select(type == "object" and (length > 0 or $logs != ""))
   | select(all(to_entries[]; (.key | test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"))
       and (.value | type == "string" and test("[^[:space:]]") and (test("[[:cntrl:]]") | not))))
 ' 2>/dev/null <<< "${BS_WORKER_CONTEXTS:-}") \
-  || { echo "run.sh: set BS_WORKER_CONTEXTS to a nonempty JSON object mapping MultiKueue worker names to kubeconfig contexts" >&2; exit 2; }
-log_project=${BS_LOG_PROJECT:-}
+  || { echo "run.sh: set BS_WORKER_CONTEXTS to a JSON object mapping MultiKueue worker names to kubeconfig contexts, which may be empty only with BS_LOG_PROJECT" >&2; exit 2; }
 queue_seconds=${BS_QUEUE_SECONDS:-1800}
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-cover.XXXXXX")
 results=${RESULT_DIR:-$work}
@@ -120,18 +120,35 @@ done
 finished=$(date +%s)
 note "Job $job ended:$state, $(( finished - created )) s after create"
 
+result() {
+  awk '
+    /^BS-RESULT-BEGIN/ { if (state != 0 || $0 !~ /^BS-RESULT-BEGIN( [0-9]+ bytes)?$/) exit 1; state = 1; next }
+    /^BS-RESULT-END/   { if (state != 1 || $0 != "BS-RESULT-END") exit 1; state = 2; next }
+    /^BS-DONE/         { if (state != 2 || $0 != "BS-DONE") exit 1; state = 3; next }
+    /^BS-NO-RESULT/    { exit 1 }
+    state == 1         { print }
+    END                { if (state != 3) exit 1 }
+  ' "$log" | base64 -d | gunzip
+}
+settled() { grep -q '^BS-DONE' "$log" && { grep -qE '^BS-(SETUP-FAILED|NO-RESULT)' "$log" || result > /dev/null 2>&1; }; }
+
+from_cloud=
 if [ -n "$log_project" ] && ! grep -q '^BS-DONE' "$log" 2> /dev/null; then
+  from_cloud=1 pod=$followed
   logging() { gcloud logging read "$@" --project "$log_project"; }
   since=$(date -u -d "@$((created - 60))" +%Y-%m-%dT%H:%M:%SZ)
   for attempt in 1 2 3 4 5 6; do
-    [ -n "$followed" ] ||
-      followed=$(logging "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$NS\" labels.\"k8s-pod/job-name\"=\"$job\"" \
-        --freshness=1d --limit 1 --format='value(resource.labels.pod_name)' 2> /dev/null) || followed=
-    if [ -n "$followed" ]; then
-      note "reading pod $followed's log from Cloud Logging (attempt $attempt)"
-      logging "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$NS\" resource.labels.pod_name=\"$followed\" resource.labels.container_name=\"check\" timestamp>=\"$since\"" \
+    if [ -z "$followed" ]; then
+      named=$(logging "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$NS\" labels.\"k8s-pod/job-name\"=\"$job\"" \
+        --freshness=1d --limit 1 --format='value(resource.labels.pod_name)' 2> "$work/logging.err") ||
+        note "gcloud logging read failed: $(head -c 300 "$work/logging.err")"
+      pod=${named:-$pod}
+    fi
+    if [ -n "$pod" ]; then
+      note "reading pod $pod's log from Cloud Logging (attempt $attempt)"
+      logging "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$NS\" resource.labels.pod_name=\"$pod\" resource.labels.container_name=\"check\" timestamp>=\"$since\"" \
         --order=asc --format='value(textPayload)' > "$log" 2> "$work/logging.err" || note "gcloud logging read failed: $(head -c 300 "$work/logging.err")"
-      ! grep -q '^BS-DONE' "$log" || break
+      ! settled || break
     fi
     sleep 20
   done
@@ -140,17 +157,10 @@ fi
 awk '/^BS-RESULT-BEGIN/ {skip = 1; print; next} /^BS-RESULT-END/ {skip = 0} !skip' "$log" 2> /dev/null || true
 echo "== Job $job on ${cluster:-?}: queued $(( admitted - created )) s, ran $(( finished - admitted )) s, log $log"
 grep -q '^BS-SETUP-FAILED' "$log" 2> /dev/null && { note "setup failed in the pod"; exit 2; }
-[ -n "$wctx" ] || [[ $state == *" Complete=True"* ]] || { note "Job $job did not complete:$state"; exit 2; }
+[ -z "$from_cloud" ] || [[ $state == *" Complete=True"* ]] || { note "Job $job did not complete:$state"; exit 2; }
 grep -q '^BS-DONE' "$log" 2> /dev/null || { note "no BS-DONE in the log of $job; the shard's result is unknown"; exit 2; }
 decoded=$work/decoded.json
-if ! awk '
-  /^BS-RESULT-BEGIN/ { if (state != 0 || $0 !~ /^BS-RESULT-BEGIN( [0-9]+ bytes)?$/) exit 1; state = 1; next }
-  /^BS-RESULT-END/   { if (state != 1 || $0 != "BS-RESULT-END") exit 1; state = 2; next }
-  /^BS-DONE/         { if (state != 2 || $0 != "BS-DONE") exit 1; state = 3; next }
-  /^BS-NO-RESULT/    { exit 1 }
-  state == 1         { print }
-  END                { if (state != 3) exit 1 }
-' "$log" | base64 -d | gunzip >"$decoded"; then
+if ! result >"$decoded"; then
   note "expected one complete, decodable coverage result in $log"
   exit 2
 fi

@@ -386,12 +386,12 @@ log_verdict() {
 }
 
 logging() {
-  waited gcloud logging read "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$namespace\" $1" \
-    --project="$log_project" --freshness=1d "${@:2}"
+  waited gcloud logging read "resource.type=\"k8s_container\" resource.labels.namespace_name=\"$namespace\" resource.labels.container_name=\"probe\" $1" \
+    --project="$log_project" "${@:2}"
 }
 
 read_from_manager() {
-  local arm=$1 conditions="" deadline=$((SECONDS + pod_wait + verdict_wait)) pod="" log=$work/$1.cloud-log n
+  local arm=$1 since=$2 named conditions="" deadline=$((SECONDS + pod_wait + verdict_wait)) pod="" log=$work/$1.cloud-log n
   while :; do
     conditions=$(kubectl -n "$namespace" get job "$workload" \
       -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}') || conditions=""
@@ -407,13 +407,12 @@ read_from_manager() {
   : > "$log"
   for ((n = 1; n <= log_reads; n++)); do
     [ "$n" -eq 1 ] || waited sleep 20
-    if [ -z "$pod" ]; then
-      logging "labels.\"k8s-pod/job-name\"=\"$workload\"" --limit=1 \
-        --format='value(resource.labels.pod_name)' > "$work/$arm.cloud-pod" || continue
-      pod=$(< "$work/$arm.cloud-pod")
-    fi
+    logging "labels.\"k8s-pod/job-name\"=\"$workload\"" --freshness=1d --limit=1 \
+      --format='value(resource.labels.pod_name)' > "$work/$arm.cloud-pod" || true
+    named=$(< "$work/$arm.cloud-pod")
+    pod=${named:-$pod}
     [ -n "$pod" ] || continue
-    logging "resource.labels.pod_name=\"$pod\"" --order=asc --format='value(textPayload)' > "$log" || continue
+    logging "resource.labels.pod_name=\"$pod\" timestamp>=\"$since\"" --order=asc --format='value(textPayload)' > "$log" || continue
     ! grep -qE '^JOB-RESULT (pass|fail)$' "$log" || break
   done
   echo
@@ -431,7 +430,7 @@ read_from_manager() {
 arm_verdict=""
 run_arm() {
   local arm=$1 image=$2
-  local manifest=$work/job-$arm.yaml created uid managed_by pod conditions ran="" digest
+  local manifest=$work/job-$arm.yaml since created uid managed_by pod conditions ran="" digest
   local events=$work/$arm.events event_fd deadline left line type phase started exit_code id n rc
   local ended="" gone="" log="" follows=0
   local -a on
@@ -447,6 +446,7 @@ run_arm() {
   echo
   echo "======== the $arm arm, on $image"
   echo "run: leak-guard-run=$run_label"
+  since=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
   created=$(kubectl -n "$namespace" create -o jsonpath='{.metadata.name} {.metadata.uid} {.spec.managedBy}' -f "$manifest") || {
     echo "the create was refused; nothing of this arm is left"
     return 0
@@ -460,7 +460,7 @@ run_arm() {
     kueue.x-k8s.io/multikueue)
       place_arm "$uid" || return 0
       if [ -z "$worker_context" ]; then
-        read_from_manager "$arm"
+        read_from_manager "$arm" "$since"
         return 0
       fi
       on=(kubectl --context "$worker_context" -n "$namespace")
@@ -597,7 +597,7 @@ delete_arm() {
     if [ "${#pods_on[@]}" -gt 0 ]; then
       setsid -w "${pods_on[@]}" get pods -l "job-name=$workload" --ignore-not-found || true
     else
-      echo "its pods were not found, so they are not listed"
+      echo "its pods were not read, so they are not listed"
     fi
   elif [ -n "$run_label" ]; then
     echo
