@@ -1043,20 +1043,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
-	// Whoever replies has the mention, so an attempt that names nobody names the session that replied.
-	if attempt.SessionID == nil {
-		pinned, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
-			update comment_deliveries set session_id = $4
-			where comment_id = $1 and target = $2 and attempt = $3
-			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, actor.ID,
-		))
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		attempt = pinned
-	}
+	session := answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
 	if attempt.ReplyID != nil {
 		reply, err := s.LoadComment(r.Context(), tx, *attempt.ReplyID)
 		if err != nil {
@@ -1094,10 +1081,10 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		updated, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4, error_author = $5
+			set state = 'failed', error = $4, error_author = $5, session_id = $6
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor, session,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1161,9 +1148,9 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if _, err := tx.Exec(r.Context(), `
-		update comment_deliveries set reply_id = $4, state = 'sent', error = null
+		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = $5
 		where comment_id = $1 and target = $2 and attempt = $3
-	`, comment.ID, attempt.Target, input.Attempt, reply.ID); err != nil {
+	`, comment.ID, attempt.Target, input.Attempt, reply.ID, session); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1191,10 +1178,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answered := answeredDelivery{was: attempt.State, itemKind: graphstore.KindComment, itemID: comment.ID}
-	if attempt.SessionID != nil {
-		answered.session = *attempt.SessionID
-	}
+	answered := answeredDelivery{session: session, was: attempt.State, itemKind: graphstore.KindComment, itemID: comment.ID}
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
 	if err := writes.Queue(func(b *store.WriteBatch) error {

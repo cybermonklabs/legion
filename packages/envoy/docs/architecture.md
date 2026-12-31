@@ -4365,14 +4365,18 @@ messages and event copies for a role go to Envoy's role service, and never to th
 A message with a check tied to its resolved session is the exception.
 It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
-An attempt names a session from an answer alone: the holder that the role service names, or after a lost answer the holder that Dispatch had read, since that session may have the post and may reply to it.
+An attempt names a session from an answer alone: the holder that the role service names, or else the holder that Dispatch had read.
+The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `too_large`.
 So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
-Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`).
+Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
+A call that records nothing names nobody, since a session that an attempt names may answer it for good.
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
 The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
 A try that Dispatch stopped before its record has no cause in its row, and neither has one that is on its way: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
 Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
+While the role service keeps a mention, the session that holds the role and takes its mode gets no copy of its own, since the mention comes to it (`keptMentionComesTo`).
+The copy for the issue's role still goes, under its own key: that session may never be back, and kept mail has an order within one role alone.
 `internal/dispatch/rolesend` holds the rules that both sides follow.
 Each try of one attempt has the
 same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's

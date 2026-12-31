@@ -312,7 +312,8 @@ func LastingCause(kept string) string {
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
 // text cannot take back that an earlier try may have arrived, so a cause that says so stays the
-// Failure.
+// Failure. The role service's own cause also replaces one of the listener: after a turn of the setting, the
+// end of a post that has it is told on its issue.
 func Tell(kept, last string) Account {
 	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
 	if mayHaveArrived(kept) {
@@ -322,7 +323,7 @@ func Tell(kept, last string) Account {
 	case last == UnreadCause:
 		told.Arrival, told.Why, told.Own = NoReadRecorded, withReason("no session confirmed it in time", expired), true
 	case last == UnconfirmedCause:
-		told.Arrival, told.Why, told.Own = MayHaveArrived, Words(MaybeStored), true
+		told.Failure, told.Arrival, told.Why, told.Own = last, MayHaveArrived, Words(MaybeStored), true
 	case mayHaveArrived(last):
 		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}

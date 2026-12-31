@@ -3,8 +3,10 @@
 package delivery_test
 
 import (
+	"cmp"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -175,17 +177,30 @@ func TestTheSessionThatHasARolesPostMayReplyToIt(t *testing.T) {
 		name string
 		// before is what happens up to the reply. It calls reply itself for one that comes during the send.
 		before func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost, reply func()) (replied bool)
+		// replier is the session that replies, first where it is empty.
+		replier string
 	}{
 		{"while its send is on its way", func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost, reply func()) bool {
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: first})
 			rig.sender.during = func(rolesend.Request) { reply() }
 			requireRelayed(t, rig.server, post.ID)
 			return true
-		}},
+		}, ""},
+		{"after a lost answer, the role given to another session, while its send is on its way", func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost, reply func()) bool {
+			rig.sender.tell(lost, rolesend.Answer{Outcome: rolesend.Delivered, Holder: next})
+			requireRelayed(t, rig.server, post.ID)
+			rig.reads.set(holds(next, "steer"))
+			rig.sender.during = func(rolesend.Request) { reply() }
+			requireRelayed(t, rig.server, post.ID)
+			if intent := testserver.IntentOfPost(t, rig.database, post.ID); core.DerefForTest(intent.LastError) != rolesend.UnconfirmedCause {
+				t.Errorf("the intent keeps %q, want %q: the first try may have reached %s", core.DerefForTest(intent.LastError), rolesend.UnconfirmedCause, first)
+			}
+			return true
+		}, next},
 		{"after a stop during its send", func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost, _ func()) bool {
 			rig.stopDuringASend(t, post)
 			return false
-		}},
+		}, ""},
 		{"after a lost answer, the role given up and a try that took nothing", func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost, _ func()) bool {
 			rig.sender.tell(lost, rolesend.Answer{Outcome: rolesend.Unavailable})
 			requireRelayed(t, rig.server, post.ID)
@@ -195,7 +210,7 @@ func TestTheSessionThatHasARolesPostMayReplyToIt(t *testing.T) {
 				t.Fatalf("after a lost answer and one that took nothing the attempt is %+v, want %+v", got, want)
 			}
 			return false
-		}},
+		}, ""},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -203,19 +218,67 @@ func TestTheSessionThatHasARolesPostMayReplyToIt(t *testing.T) {
 				rig := newRoleSendRig(t)
 				post := rig.seed(t, kind)
 				rig.reads.set(holds(first, "steer"))
+				replier := cmp.Or(row.replier, first)
 				reply := func() {
-					answer := apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/"+kind+"s/"+post.ID+"/reply", map[string]any{
-						"actor": map[string]any{"kind": "session", "id": first}, "attempt": 1, "body": "Done.",
-					})
-					if answer.Code != http.StatusCreated {
+					if answer := rig.answer(t, post, replier, "body"); answer.Code != http.StatusCreated {
 						t.Errorf("the reply of the session that has the %s: status=%d body=%s, want 201", kind, answer.Code, answer.Body.String())
 					}
 				}
 				if !row.before(t, rig, post, reply) {
 					reply()
 				}
-				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != first {
-					t.Errorf("after its reply the attempt is %+v, want it sent to %s", got, first)
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != replier {
+					t.Errorf("after its reply the attempt is %+v, want it sent to %s", got, replier)
+				}
+			})
+		}
+	}
+}
+
+// answer is session's reply to the first attempt of post, with field "body", or its report, with "error".
+func (rig *roleSendRig) answer(t *testing.T, post listenerwire.DispatchPost, session, field string) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/"+post.Kind+"s/"+post.ID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, field: "Done.",
+	})
+}
+
+// An attempt that names a session takes its reply for good, so a call that finds the attempt ended already
+// must leave no name on it.
+func TestACallThatRecordsNothingNamesNobody(t *testing.T) {
+	t.Parallel()
+	const first, next = "s-role-holder", "s-role-next"
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, row := range []struct {
+			name, field string
+			ended       func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost)
+		}{
+			{"a report on an attempt that has failed", "error", func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+				rig.exec(t, `update `+kind+`_deliveries set state = 'failed', error = 'it ran out of time' where `+kind+`_id = $1`, post.ID)
+			}},
+			{"a reply to an attempt that has one", "body", func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+				rig.reads.set(holds(first, "steer"))
+				if answer := rig.answer(t, post, first, "body"); answer.Code != http.StatusCreated {
+					t.Fatalf("the first reply: status=%d body=%s, want 201", answer.Code, answer.Body.String())
+				}
+				rig.exec(t, `update `+kind+`_deliveries set session_id = `+map[string]string{"comment": "null", "message": "''"}[kind]+` where `+kind+`_id = $1`, post.ID)
+			}},
+		} {
+			t.Run(kind+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t)
+				post := rig.seed(t, kind)
+				row.ended(t, rig, post)
+				rig.reads.set(holds(next, "steer"))
+				if answer := rig.answer(t, post, next, row.field); answer.Code != http.StatusOK {
+					t.Fatalf("the call: status=%d body=%s, want 200 with what stands", answer.Code, answer.Body.String())
+				}
+				if got := attemptOfPost(t, rig.database, post, 1); got.session != "" {
+					t.Errorf("after a call that recorded nothing the attempt is %+v, want it to name nobody", got)
+				}
+				rig.reads.set(holds(first, "steer"))
+				if answer := rig.answer(t, post, next, "body"); answer.Code != http.StatusForbidden {
+					t.Errorf("a reply once the role is given up: status=%d body=%s, want 403", answer.Code, answer.Body.String())
 				}
 			})
 		}
@@ -247,6 +310,12 @@ func TestTheIntentOfARolesPostRemembersALostAnswerHoweverItEnds(t *testing.T) {
 				select comment_id, target, 2, delivery, $2, 'sent' from comment_deliveries where comment_id = $1`, post.ID, next)
 			requireRelayed(t, rig.server, post.ID)
 		}, "superseded"},
+		{"another writer ended the attempt during the next try", both, func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+			rig.sender.during = func(rolesend.Request) {
+				rig.exec(t, `update `+post.Kind+`_deliveries set state = 'failed', error = 'replaced' where `+post.Kind+`_id = $1`, post.ID)
+			}
+			answered(rolesend.Answer{Outcome: rolesend.Delivered, Holder: next})(t, rig, post)
+		}, "replaced"},
 	} {
 		for _, kind := range row.kinds {
 			t.Run(row.name+", "+kind, func(t *testing.T) {

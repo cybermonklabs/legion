@@ -1048,8 +1048,12 @@ func (r standInRoles) RoleClaim(_ context.Context, role string) (roleresolution.
 	return roleresolution.RoleClaim{HolderSessionID: r.listener.holderOf(role)}, nil
 }
 
-func (r standInRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
+func (r standInRoles) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {
+	entry := roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}
+	if r.listener.lacksMode == nil || !r.listener.lacksMode(session) {
+		entry.Capabilities = []string{"aside", "btw", "steer"}
+	}
+	return entry, nil
 }
 
 func (standInRoles) LastSeen(string) int64 { return 0 }

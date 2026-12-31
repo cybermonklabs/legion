@@ -498,8 +498,9 @@ func (s *Server) settleRelayIntentAttempt(
 		}
 	}
 	// The failure of an answer has weighed the earlier tries already, and an answer by which Envoy ended the post
-	// says what became of them (intentFailure).
-	if in.answered == nil || lastError == nil {
+	// says what became of them (intentFailure). That holds where the answer ended the attempt: what another
+	// writer ended it with knows of no try.
+	if !wrote || in.answered == nil || lastError == nil {
 		lastError = lastingError(intent, lastError)
 	}
 	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
