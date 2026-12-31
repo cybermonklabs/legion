@@ -422,7 +422,7 @@ test("a carried-only thread receives corrections and loses deleted words even wh
     expect(document.activeElement).toBe(field);
     expect(field.isConnected).toBe(true);
 
-    read.mockRejectedValue(new ApiError(400, { error: "The refresh was refused" }));
+    read.mockRejectedValue(new ApiError(503, { code: "DATABASE_BUSY" }));
     act(() => markCorrectedPost(client, correction("comment", root.id, false)));
     await waitFor(() => expect(card.textContent).not.toContain(root.body));
     expect(field.isConnected).toBe(false);

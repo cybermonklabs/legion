@@ -1,7 +1,7 @@
-import { type QueryKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 
-import { usePageRead } from "../../api/page-error";
+import { type PageQuery, usePageRead } from "../../api/page-error";
 import { failedRead } from "../../api/query-client";
 import { QueryError } from "../../components/QueryError";
 
@@ -10,11 +10,7 @@ export interface ListRead {
   readonly refused: boolean;
 }
 
-export function useListRead(
-  what: string,
-  queryKey: QueryKey,
-  query: Pick<UseQueryResult, "data" | "error" | "fetchStatus" | "refetch">
-): ListRead {
+export function useListRead(what: string, queryKey: QueryKey, query: PageQuery): ListRead {
   const client = useQueryClient();
   const read = usePageRead(queryKey, query);
   if (read.error === undefined || failedRead(client, queryKey)?.nextPage === true) {

@@ -78,7 +78,7 @@ export function useReadState(queryKey: QueryKey | undefined): ReadState {
   return state as ReadState;
 }
 
-type PageQuery = Pick<
+export type PageQuery = Pick<
   UseQueryResult<unknown, unknown>,
   "data" | "error" | "fetchStatus" | "refetch"
 >;

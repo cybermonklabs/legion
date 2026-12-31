@@ -29,14 +29,34 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages and assembles one complete array for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
-  Every other list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
-  Walks share their request capacity within a tab, and check the rows where pages meet and each page's total before accepting the array, because a concurrent change can shift offset pages.
-  That check is no full guarantee: an issue that itself moves or joins while another leaves, within one walk, can be missing from that walk, and the one that left can still be in it.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, the priorities and a project's documents.
+  A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
+  The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
+  After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
+  A walk that fails a check starts again, and after three walks the read of a priority list fails, since a partial list would look complete.
+  Those checks miss three combinations of changes within one walk.
+  When a row moves from a later page to an earlier one while another leaves and a third joins, the walk lacks the row that moved and holds the one that left.
+  When a row joins among the rows already read while another of them leaves, the walk lacks the one that joined and holds the one that left.
+  When the row that two pages share moves down while another leaves and a third joins, the walk lacks a row that did not change.
+  A project's documents come oldest first, so none of them moves and a new one comes last.
+  Their walk therefore counts when it holds as many rows as its first page's total, so that documents an agent adds during it never make it start again.
+  After three walks that deletions disturbed, the read of the documents gives its last walk instead of failing, since the read that the last deletion's event brings corrects the page.
+  A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
+  When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
+  All paged reads of a priority's issues in a tab share four page slots, which bounds what one tab asks of the server.
+  Each read of another list has four of its own, so that reads which get no answer hold up no later one.
+
+- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
+  It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
+  An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
+  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
-- Whole lists: `everyRow` in `api/whole-list.ts` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
+- A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
+  An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
+
+- Whole lists: `everyRow` in `api/every-row-by-key.ts` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
   Each page begins with the last row of the page before it, and a reading counts only if those two rows are the same, the total never changed and no row came twice; after three readings that do not count, the list fails to load rather than show too few rows.
   That check is no full guarantee: when a row joins among the rows already read as another of them leaves, the reading misses the first and still holds the second, until the next read.
 
@@ -162,6 +182,7 @@ Each concern goes through one module (paths under `web/src/`):
   A next or previous page's answer clears only a failure of pagination; a failed refresh of pages already held stays until a read from the first page succeeds, and its Retry reads from the first page.
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; once the line goes because its reads have answered, the parts whose reads had no answer either are read again too (`readUnansweredAgain`), since nothing else would ask them before the next event or the reader's return to the window; a version's text that is not text counts as no answer, since a proxy's page, or JSON that is no version, can come with status 200.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
+  A lost live connection is no refusal, so it takes no drawn page away; when Dispatch cannot say that the replay after it is complete, the reads of `accessSensitiveReads` that nothing draws lose their answers at once, and an event that names a change of access drops them all.
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
   The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
@@ -306,8 +327,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
-  An action in the Threads tab is offered no more once an act that this page sent on the comment was saved, was already decided or got no answer, until a read of the thread succeeds; after any other failed read the actions stay (`actNotReadBack` in `api/query-client.ts`).
-  The focus on the Retry of a thread's failed read goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
+  The focus on the Retry of a comment thread's failed read goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
 
 - A press or a key that takes its own control off the page and writes nothing hands the focus on too, through `useFocusAfterPress` (`components/press-focus.ts`), which the shell installs once; the sign-in page has no shell, and its kept changes hand the focus on themselves (`features/writes/KeptWrites.tsx`).
