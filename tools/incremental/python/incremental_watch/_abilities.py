@@ -1,5 +1,5 @@
 """What this package hears that an earlier build of it did not, for the engine: it starts a unit once
-more whose record is from a build that could have missed something."""
+more whose record is from a build without it."""
 
 from __future__ import annotations
 
@@ -11,19 +11,14 @@ class Ability(TypedDict):
     """It stays the same for good, and a record has the names of what its build could do."""
     lacks: str
     """What a record without it can have missed, for the user."""
-    told_by: str
-    """What is in such a record, as JSON has it, where the stage did what could be missed."""
 
 
+# An earlier build could miss a file that C code read or looked for, what a module read as it was
+# imported, and what a program read after its stage. Its record doesn't say so in each case, so this
+# concerns each record.
 ABILITIES: tuple[Ability, ...] = (
     {
-        "name": "hears-c-code",
-        "lacks": "an earlier version did not hear what C code read in the process of the stage",
-        "told_by": "C code that was loaded can have read files",
-    },
-    {
-        "name": "notes-on-overlay",
-        "lacks": "an earlier version could miss what a program read after its stage was over",
-        "told_by": '"programs": ["',
+        "name": "hears-c-code-and-imports",
+        "lacks": "an earlier version did not hear each file that a stage uses",
     },
 )
