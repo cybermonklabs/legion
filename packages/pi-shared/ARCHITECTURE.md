@@ -87,8 +87,13 @@ This file owns the interface between those two plugins and the rules both follow
   The ring charges a row the bytes of its arrays, two bytes per character of its strings, a fixed `ROW_FIXED_BYTES` for its objects, `ROW_ARRAY_BYTES` for each array its body keeps beside the frame (the describer's fields, the description of its pictures) and `ROW_PICTURE_STATE_BYTES` for its picture state (`storedAgentStreamRow`); the heap test measures each of these layouts and fails if one costs more than its charge.
   The ring evicts its oldest rows past 200 rows or past `AGENT_STREAM_RING_BYTES` (2 MiB) charged bytes; the streaming row does not count toward the 200.
   A row that does not fit even without the describer's fields is not kept: where history is attached and its source can page the row, the ring gives it up with every older row, so history pages serve them from the transcript, and otherwise the stream reports the row (`row-over-budget`).
+  A source that reads the transcript asynchronously proves that it can page the row only by reading the row's body in its body-read scope (`withMessageBodies`) and finding the row's key at its place; until then the ring keeps the older rows, and where that read fails, does not find the row or supplies another row, it keeps them and the stream reports the row.
+  A source that reads the transcript at once proves it by the row's place in the transcript's walk.
   A message longer than one frame keeps the parts that fit and the truncation marker, as a history page shows it, and its live frame is cut the same way.
   A text built before a cut, such as a tool call's arguments or a tool result's joined text, stops one character past the longest text `capAgentStreamText` returns unchanged, so its cut is the cut of the whole text.
+  Arguments are built that way only while they hold plain JSON values: plain objects and arrays whose properties are own data properties, strings, numbers, booleans and null.
+  Arguments that hold anything else before the cut, such as a class instance, a proxy, an accessor, a `toJSON` method, a function, or an object property whose value is `undefined` or a symbol, are serialized whole with each string capped and then cut (`fullArguments`), so that fallback reads all of them.
+  A cycle before the cut, or arguments that `JSON.stringify` cannot serialize, such as a BigInt, show `[unserialisable arguments]`.
   A frame carries the describer's fields only while the frame with them fits; a call's start and its running status come from the stream at each frame.
 
 - No frame carries the bytes of a picture in the conversation (`src/agent-stream-images.ts`).
@@ -100,18 +105,23 @@ This file owns the interface between those two plugins and the rules both follow
   A held picture is released once a read through the attached history returns bytes with its digest; from then on the transcript answers the read, as it answers the read of an older row.
   A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
   A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, no attached history, or bytes that neither the hold keeps nor the attached history has shown that it can serve.
-  Base64 without padding or with line breaks is listed and sent padded.
+  Base64 without padding or with line breaks is listed and sent padded when it holds at most `PICTURE_NORMALIZE_CHARS` (8 MiB) characters besides its whitespace; longer data is counted, not listed.
   A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
   Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
   The facts are read once at the render, for the description and the hold's copy, and again when the transcript answers a read of a picture's bytes.
   The pictures of the message that the host still streams are read from that message.
-  A row lists the first 16 pictures it can send and counts every other picture part, so a part that holds no bytes hides none.
+  A conversation row lists and counts only the picture parts its frame keeps, an event or a card only those whose place its kept text holds, and a tool result only those among the parts its joined text reached before it stopped; none opens a part after the one its text cut falls in.
+  A delivered message lists and counts the pictures of all its parts, and a tool result opens at most 32 of the pictures in its facts and counts the rest unopened.
+  Of the parts it opens, a row lists the first 16 pictures it can send and counts every other picture part that has data, so a part that holds no bytes hides none.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
-  A replay asked meanwhile waits for it at most `AGENT_STREAM_REPLAY_WAIT_MS`, and one answered empty at that limit is owed a `replay-needed` notice, which the stream sends once it arms with history attached.
+  A replay asked while that read runs, or before a readiness the host tracks (`trackReady`) settles, waits for it at most `AGENT_STREAM_REPLAY_WAIT_MS`, and at that limit it is answered with an empty replay, which holds no frames.
+  While 8 replays wait (`MAX_DEFERRED_REPLIES`), another is answered with an empty replay at once.
+  After it sends an empty replay the stream owes a `replay-needed` notice, which it sends once it arms with history attached.
+  A reset or a replacement of the conversation answers each waiting replay with nothing.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
   A restore stores a row as committed, so that a later record of it is ignored, only where the host keeps journal order: without it, as on Claude Code and Codex, a live report of a row that the restore already read is drawn again.
 
