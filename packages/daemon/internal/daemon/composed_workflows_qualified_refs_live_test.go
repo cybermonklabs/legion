@@ -26,9 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An earlier Dispatch build, c53f728e1e (block schema 23), and its tree. The driver builds it with
+// An earlier Dispatch build (block schema 23) and its tree. The driver builds it with
 // -tags testhooks from the second checkout and names both here.
 const (
+	qrefsOldBuild       = "c53f728e1e"
 	qrefsOldDispatchEnv = "LEGION_E2E_QREFS_OLD_DISPATCH"
 	qrefsOldRootEnv     = "LEGION_E2E_QREFS_OLD_ROOT"
 	qrefsCreateStaged   = "DISPATCH_TEST_CREATE_STAGED"
@@ -266,13 +267,13 @@ func (q *qrefsRun) startReplica() *scratchDispatch {
 	return d
 }
 
-// oldProcess is the earlier build c53f728e1e on the same database. It needs no bus for the writes
+// oldProcess is the earlier build on the same database. It needs no bus for the writes
 // and reads it makes here, and it shares the custody processes' signing key, so the registry
 // admits it beside them unless something else refuses it.
 func (q *qrefsRun) oldProcess() *scratchDispatch {
 	q.t.Helper()
 	env := append(sharedScratchBroker().dispatchEnv(), "DISPATCH_TEST_HOOKS=1", "DISPATCH_SIGNING_KEY="+q.key)
-	return q.newProcess("c53f728e1e", q.oldBinary, q.oldRoot, env, "")
+	return q.newProcess(qrefsOldBuild, q.oldBinary, q.oldRoot, env, "")
 }
 
 func (q *qrefsRun) stop(label string, d *scratchDispatch) {
@@ -325,7 +326,7 @@ func (q *qrefsRun) stopOldAndActivate(token, instance string) {
 	t := q.t
 	t.Helper()
 	command := q.old.command
-	q.stop("c53f728e1e", q.old)
+	q.stop(qrefsOldBuild, q.old)
 	if command.ProcessState == nil || !command.ProcessState.Exited() || command.ProcessState.ExitCode() != 0 {
 		t.Fatalf("the launcher has no clean process exit of earlier PID %d", command.Process.Pid)
 	}
@@ -579,7 +580,7 @@ func (q *qrefsRun) oldLiveNeedRefused() {
 	q.old = q.oldProcess()
 	t.Cleanup(func() { q.old.stop() })
 	q.old.start()
-	q.process("c53f728e1e", "start", q.old, map[string]any{"qualified_needs_before": 0})
+	q.process(qrefsOldBuild, "start", q.old, map[string]any{"qualified_needs_before": 0})
 	if !q.oldLive() {
 		rows, _ := q.registry()
 		t.Fatalf("UNKNOWN: the old build serves without a live registry row below schema %d: %+v", qrefsReaderSchema, rows)
@@ -592,11 +593,11 @@ func (q *qrefsRun) oldLiveNeedRefused() {
 	if got.status/100 == 2 {
 		status, body := q.personWrite("3a-old-accepts-B-blocked-by-A", q.old.base, http.MethodPatch, "/api/v2/issues/"+b.Key, closing)
 		q.snapshot("3a-cycle-stored")
-		t.Fatalf("%s: the custody plan writer stored %s's need of %s (HTTP %d) while c53f728e1e was live; c53f728e1e then answered HTTP %d to %s blocked_by %s, and the database holds the need %t and the blocked_by %t: %s",
-			qrefsFleetBypassed, a.Key, b.Key, got.status, status, b.Key, a.Key, q.holdsNeed(a.Key, b.Key), q.blockedBy(b.Key, a.Key), body)
+		t.Fatalf("%s: the custody plan writer stored %s's need of %s (HTTP %d) while %s was live; that build then answered HTTP %d to %s blocked_by %s, and the database holds the need %t and the blocked_by %t: %s",
+			qrefsFleetBypassed, a.Key, b.Key, got.status, qrefsOldBuild, status, b.Key, a.Key, q.holdsNeed(a.Key, b.Key), q.blockedBy(b.Key, a.Key), body)
 	}
 	if !isFleetRefusal(got.status, got.body) {
-		t.Fatalf("the custody plan writer answered HTTP %d %s to %s's need of %s while c53f728e1e was live; want a refusal naming %q", got.status, got.body, a.Key, b.Key, qrefsFleetWords)
+		t.Fatalf("the custody plan writer answered HTTP %d %s to %s's need of %s while %s was live; want a refusal naming %q", got.status, got.body, a.Key, b.Key, qrefsOldBuild, qrefsFleetWords)
 	}
 	if q.holdsNeed(a.Key, b.Key) || q.planCount(a.Key) != before {
 		t.Fatalf("the refused plan write changed %s's stored plans from %d to %d (need stored %t)", a.Key, before, q.planCount(a.Key), q.holdsNeed(a.Key, b.Key))
@@ -621,7 +622,7 @@ func (q *qrefsRun) expiredHeartbeat() {
 	q.old = q.oldProcess()
 	t.Cleanup(func() { q.old.stop() })
 	q.old.start()
-	q.process("c53f728e1e", "start", q.old, nil)
+	q.process(qrefsOldBuild, "start", q.old, nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build's live registration and no stored qualified edges")
 	}
@@ -1052,7 +1053,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	if err := command.Start(); err != nil {
 		t.Fatalf("start the old build: %v", err)
 	}
-	q.process("c53f728e1e", "start", d, map[string]any{"attempt": attempt, "pid": command.Process.Pid})
+	q.process(qrefsOldBuild, "start", d, map[string]any{"attempt": attempt, "pid": command.Process.Pid})
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	stopServing := func(why string) {
@@ -1099,7 +1100,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 			result.Refusal = append(result.Refusal, line)
 		}
 	}
-	q.process("c53f728e1e", "exit", d, map[string]any{"attempt": attempt, "exit_code": result.ExitCode, "wait": fmt.Sprint(waitErr)})
+	q.process(qrefsOldBuild, "exit", d, map[string]any{"attempt": attempt, "exit_code": result.ExitCode, "wait": fmt.Sprint(waitErr)})
 	q.capture(fmt.Sprintf("4iii-start-%d", attempt), result)
 	if result.ExitCode == 0 || len(result.Answered) != 0 || len(result.Refusal) == 0 {
 		t.Fatalf("the old build's start %d: exit %d, HTTP answers %v, floor refusal lines %d; want a non-zero exit, no answer and the floor's refusal:\n%s",
@@ -1160,7 +1161,7 @@ func (q *qrefsRun) floorAfterWithdrawal() {
 	q.old = q.oldProcess()
 	t.Cleanup(func() { q.old.stop() })
 	q.old.start()
-	q.process("c53f728e1e", "start", q.old, nil)
+	q.process(qrefsOldBuild, "start", q.old, nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build to start before the first qualified edge")
 	}

@@ -49,6 +49,10 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 	if err != nil {
 		return rankOrders{}, err
 	}
+	early, err := readRankOrders(ctx, tx, projects)
+	if err != nil {
+		return rankOrders{}, err
+	}
 	for range ParentLockAttempts {
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
@@ -66,6 +70,9 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 		if slices.Equal(projects, held) {
 			if err := attempt.Commit(ctx); err != nil {
 				return rankOrders{}, err
+			}
+			if slices.Equal(early.projects, projects) {
+				return early, nil
 			}
 			return readRankOrders(ctx, tx, projects)
 		}

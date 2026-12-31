@@ -87,8 +87,8 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return
 	}
-	if body.Code == apicode.WriteConflict.Name() && len(changed) != 0 {
-		body.Error = "another write of the dependency graph was in the way of this one; the changes that this answer lists stand, and nothing after them was applied"
+	if body.Code == apicode.WriteConflict.Name() {
+		body.Error = "another write of the dependency graph was in the way of this one; the changes that this answer lists stand. Send the request again to go on after them. If it has an expected_sequence and no Idempotency-Key, read the issue first and send its new last_seq"
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
 	core.WriteBody(w, r, refused.Code, refused.CallStatus, func(name string) any {
