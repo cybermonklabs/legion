@@ -403,9 +403,6 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
 	if controls {
 		kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
-		if crossing {
-			kinds = []string{"message"}
-		}
 		for _, kind := range kinds {
 			var windows int
 			for _, count := range scoped.raw[kind] {
@@ -543,6 +540,10 @@ func fillCutScenario(t *testing.T, database *store.Store, crossing bool, every i
 		return cutReadsCutNowWith(t, database, fillOfflineTextVersionsPast)
 	}
 	written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
+	if crossing && every == 0 {
+		seedCutIssueWalk(t, database, embedder, project)
+		seedCutAskWalk(t, database, embedder, project, written.documentAsk)
+	}
 	if crossing {
 		written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project, every, cutNow)
 	} else {
@@ -1497,6 +1498,69 @@ unpaged_ranked as (
     from legs_unique l join fused f using (kind, id)
 )` + shown + strings.Replace(statement.SQL[boundary:], "(page r left join", "(unpaged_page r left join", 1)
 	return statement
+}
+
+func seedCutIssueWalk(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder, project string) {
+	t.Helper()
+	var last, windows int
+	if err := database.Pool.QueryRow(t.Context(), `select
+		(select max(number) from public.issues where project_key = $1),
+		(select count(*) from public.embeddings where kind = 'issue' and project_key = $1
+		   and model = $2 and embedding is not null and embedded_at is not null)`, project, embedder.Identity()).Scan(&last, &windows); err != nil {
+		t.Fatalf("read the issue walk's input in %s: %v", project, err)
+	}
+	added := cutWalkLimit("issue") + 1 - windows
+	if added <= 0 {
+		return
+	}
+	const title = "Another issue in the search project"
+	apitest.SeedExec(t, database, "extra issues for the cut walk", `
+		with extra as (
+			insert into public.issues (key, project_key, number, title, created_by, rank)
+			select $1 || '-' || n, $1, n, $4, '{"kind":"user","id":"alice"}', 'V' || n
+			  from generate_series($2::int, $3::int) n
+			returning key, number, title, created_by, rank, created_at, updated_at
+		)
+		insert into public.events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+		select key, 1, 'issue.created', created_by,
+		       jsonb_build_object('key', key, 'number', number, 'project', $1, 'title', title, 'status', 'triage',
+		                          'rank', rank, 'created_at', created_at, 'updated_at', updated_at),
+		       false, created_at, created_at
+		  from extra`, project, last+1, last+added, title)
+	vectors := make([]string, added)
+	for at := range vectors {
+		vectors[at] = embed.Literal(apitest.AngledVector(0.1+0.1*float64(at)/float64(added), 2))
+	}
+	apitest.SeedExec(t, database, "extra issue windows for the cut walk", `
+		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, project_key)
+		select 'issue', $1 || '-' || ($2::int + n), $3, md5($3), md5($3), $4, v::vector, now(), $1
+		  from unnest($5::text[]) with ordinality as windows(v, n)
+		on conflict (kind, id) do update set
+			text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+			embedded_hash = excluded.embedded_hash, model = excluded.model, embedding = excluded.embedding,
+			embedded_at = excluded.embedded_at, project_key = excluded.project_key`,
+		project, last, title, embedder.Identity(), vectors)
+	t.Logf("seeded %d issue windows above the existing %d", added, windows)
+}
+
+func seedCutAskWalk(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder, project, ask string) {
+	t.Helper()
+	owner := refs.ItemAsk.WindowOwnerKey(ask)
+	var windows int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from public.embeddings
+		where kind = 'ask_part' and project_key = $1 and model = $2 and embedding is not null and embedded_at is not null`,
+		project, embedder.Identity()).Scan(&windows); err != nil {
+		t.Fatalf("read the ask walk's input in %s: %v", project, err)
+	}
+	added := cutWalkLimit("ask") + 1 - windows
+	apitest.SeedExec(t, database, "extra ask windows for the cut walk", `
+		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		select src.kind, $1 || '#tail' || n, src.text_snapshot, src.content_hash, src.embedded_hash, src.model,
+		       $2::vector, now(), src.covers, src.project_key
+		  from public.embeddings src cross join generate_series(1, $3::int) n
+		 where src.kind = 'ask_part' and src.id = $1 || '#c1'`,
+		owner, embed.Literal(apitest.AngledVector(0.2, 2)), added)
+	t.Logf("seeded %d ask windows above the existing %d", max(0, added), windows)
 }
 
 func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *apitest.FakeEmbedder, project string, every int, cutNow func() asof.Cut) (asof.Cut, string) {
