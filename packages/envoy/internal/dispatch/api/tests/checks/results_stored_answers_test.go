@@ -5,7 +5,7 @@ package checks_test
 import (
 	"fmt"
 	"net/http"
-	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -68,15 +68,18 @@ func commitStandingOf(t *testing.T, read apitest.IssueResults, resultID, what st
 }
 
 // A read past the installation's budget of commit-pulls reads asks GitHub nothing and stores no
-// answer, and its result stands as it stands where another process holds the commit's answer: from
-// the stored facts, with no reason of its own. The first read once the budget has room asks
-// (INFRA-3663).
+// answer. It has not discovered the commit's pull requests, so its result stands unknown for
+// read_failed, while a read of a commit whose answer another process holds stands from the stored
+// facts with no failed read of its own. The first read once the budget has room asks (INFRA-3663).
 func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "PACE", true)
 	spendTheBudget(t, rig.database)
 	paced := commitStandingOf(t, rig.requireAsks(t, rig.handler, "a read with the budget spent", 0), rig.recorded.Result.ID,
 		"the read with the budget spent")
+	if got := standsText(&paced); got != notKnownResult {
+		t.Fatalf("the result at a paced commit stands %q, want %q: the read did not discover the commit's pull requests", got, notKnownResult)
+	}
 	if until, held := heldUntil(t, rig.database, apitest.HeadCommit); held {
 		t.Fatalf("a paced read stored an answer held until %s, want none", until)
 	}
@@ -87,8 +90,8 @@ func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 	}
 	held := commitStandingOf(t, rig.requireAsks(t, rig.handler, "a read of a commit whose answer another process holds", 0),
 		rig.recorded.Result.ID, "the read of a commit whose answer another process holds")
-	if !reflect.DeepEqual(paced, held) {
-		t.Fatalf("the result at a paced commit stands %+v, want %+v, as where another process holds the commit's answer", paced, held)
+	if held.Reason == model.ReasonReadFailed {
+		t.Fatalf("the result at a commit whose answer another process holds stands %q, want it from the stored facts, not read_failed", standsText(&held))
 	}
 	execHeld(t, rig.database, "forget the other process's answer", `delete from commit_pull_reads`)
 	execHeld(t, rig.database, "age the spent minute past the budget's 63 minutes", `update commit_pull_read_minutes set minute = minute - interval '63 minutes'`)
@@ -96,6 +99,60 @@ func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the first read once the budget has room", 1)
 	requireHeldUntil(t, rig.database, apitest.HeadCommit, "after the read that asked",
 		delivery.CommitPullHeldUntil(apitest.HeadCommit, rig.stamps.Now()))
+}
+
+// A paced read does not judge a check from the heads it holds where a head it could not discover
+// could change the answer (review 6578433885). #97 is stored at the passing result's commit; #98,
+// which no read has found, holds a pass and a fail at its head. With the budget spent, the read
+// sends no request of a commit-pulls read, stores no answer and takes no permit, and k1 answers
+// unknown for read_failed, not yes from #97 alone. The first read once the budget has room asks
+// once, finds #98 and answers unknown for pass_and_fail (INFRA-3663).
+func TestAPacedReadDoesNotAnswerFromTheHeadsItHolds(t *testing.T) {
+	t.Parallel()
+	const undiscovered = "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8"
+	rig := newHeldRig(t, "PINC", true)
+	rig.writeHeadAt(t, 97, apitest.HeadCommit, "open", &rig.issue.Key)
+	rig.standIn.Fake.Answers(func(repo, sha string) string {
+		if sha != undiscovered {
+			return "[]"
+		}
+		return behindPullAt(98, rig.issue.Key, undiscovered, "")(repo, sha)
+	})
+	spendTheBudget(t, rig.database)
+	for _, verdict := range []string{"pass", "fail"} {
+		spent := rig.standIn.Fake.Asks("acme/widgets")
+		if response := testserver.RecordResult(t, rig.handler, rig.issue.Key, apitest.ResultBody("k1", verdict, undiscovered, nil)); response.Code != http.StatusCreated {
+			t.Fatalf("record a %s at #98's head with the budget spent: status=%d body=%s", verdict, response.Code, response.Body.String())
+		}
+		if asked := rig.standIn.Fake.Asks("acme/widgets") - spent; asked != 0 {
+			t.Fatalf("recording a %s with the budget spent asked GitHub for the commit's pull requests %d times, want 0", verdict, asked)
+		}
+	}
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	sent := rig.standIn.Fake.Sent()
+	paced := rig.requireAsks(t, rig.handler, "a read with the budget spent", 0)
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	requests := rig.standIn.Fake.SentSince(sent)
+	t.Logf("the read with the budget spent sent GitHub %q", requests)
+	for _, request := range requests {
+		if strings.HasSuffix(request, "/pulls") || strings.HasSuffix(request, "/installation") || strings.HasSuffix(request, "/access_tokens") {
+			t.Fatalf("the read with the budget spent sent GitHub %q, want no request of a commit-pulls read, its installation lookup and token mint included", request)
+		}
+	}
+	if got := passText(apitest.CheckOf(t, paced, "k1").PassStands); got != notKnownPass {
+		t.Fatalf("with the budget spent and #98 undiscovered, k1 answers pass_stands %q, want %q", got, notKnownPass)
+	}
+	if until, held := heldUntil(t, rig.database, undiscovered); held {
+		t.Fatalf("the paced read stored an answer for #98's head held until %s, want none", until)
+	}
+	if taken := permitsTaken(t, rig.database); taken != delivery.CommitPullReadsPerHour {
+		t.Fatalf("the budget holds %d permits after the paced read, want the %d that spent it", taken, delivery.CommitPullReadsPerHour)
+	}
+	execHeld(t, rig.database, "give the budget room", `delete from commit_pull_read_minutes`)
+	found := rig.requireAsks(t, rig.handler, "the first read once the budget has room", 1)
+	if want, got := model.PassStandsUnknown+" ("+model.PassStandsReasonPassAndFail+")", passText(apitest.CheckOf(t, found, "k1").PassStands); got != want {
+		t.Fatalf("once the read found #98, k1 answers pass_stands %q, want %q", got, want)
+	}
 }
 
 // A read whose request for the commit's pull requests takes the budget's last permit finishes: it

@@ -1033,8 +1033,11 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		return commitDiscovery{cancelled: true}
 	}
 	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
+		// The budget refused the read: it sent nothing and stores nothing, and the claim goes back for
+		// the next read. The commit's pull requests stay undiscovered, so the read answers as after a
+		// failed discovery wherever a head it missed could change a check's answer.
 		claims.Release(repo, sha, claimed)
-		return commitDiscovery{}
+		return commitDiscovery{failed: true}
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.Deps.Store.Pool, c.server.Deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {
@@ -1119,7 +1122,7 @@ func (c *ComparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 		return commitDiscovery{cancelled: true}
 	}
 	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
-		return commitDiscovery{}
+		return commitDiscovery{failed: true}
 	}
 	c.answers.Add(pulls)
 	learned := len(pulls.Heads) > 0
