@@ -179,7 +179,7 @@ func newsAsLastSent(news []byte, last *record.FirstPublish) ([]byte, error) {
 	if sent.Tree == nil {
 		return news, nil
 	}
-	return withTree(news, sent.Tree)
+	return withTree(news, &record.DeliveryTree{})
 }
 
 func (r *outbox) wordsToSend(ctx context.Context, row record.OutboxRow, text string, news []byte) (record.FirstPublish, error) {
