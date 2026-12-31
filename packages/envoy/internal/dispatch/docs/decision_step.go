@@ -233,12 +233,12 @@ func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error)
 }
 
 // kept for one release: decisions-step
-func (c *stepConn) release(logger *slog.Logger) {
+func (c *stepConn) release(ctx context.Context, logger *slog.Logger) {
 	if c.held == 0 {
-		c.conn.Release()
+		store.ReleaseAsNew(ctx, c.conn)
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, `select pg_advisory_unlock($1)`, c.held)
+	err := store.FreeLockAsNew(ctx, c.conn, `select pg_advisory_unlock($1)`, c.held)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -275,7 +275,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
@@ -313,7 +313,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	locked, err := conn.lock(ctx, decisionStepLock, false)
 	if err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)

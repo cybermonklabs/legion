@@ -166,7 +166,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 		return nil, fmt.Errorf("take index build lock: %w", err)
 	}
 	if !granted {
-		pooled.Release()
+		ReleaseAsNew(ctx, pooled)
 		return nil, held
 	}
 	if err := s.locking.PinSession(ctx, conn); err != nil {

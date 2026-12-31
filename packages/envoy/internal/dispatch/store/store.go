@@ -734,7 +734,7 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 const keyUnlock = "select pg_advisory_unlock($1)"
 
 func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
+	err := duty.FreeSessionLockThenReset(conn, resetLent, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):

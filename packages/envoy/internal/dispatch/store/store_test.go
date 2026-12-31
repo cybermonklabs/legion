@@ -1099,9 +1099,8 @@ func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (rea
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
-// the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
-// and the leak schema.
+// Control: remove pgmigrate.ResetSession from resetLent and this fails, a pooled connection reading
+// 77s and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

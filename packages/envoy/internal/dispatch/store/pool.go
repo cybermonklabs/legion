@@ -2318,7 +2318,8 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 }
 
 // Acquire takes a pooled connection the caller holds until it releases it. No transaction and no statement
-// of the pool runs on that connection afterwards: the pool closes it and opens another. So on the path of a
+// of the pool runs on that connection afterwards: the pool closes it and opens another. A background step
+// that gives it back with ReleaseAsNew or FreeLockAsNew spares the next begin that wait. On the path of a
 // request, take AcquireJudged or ReadSnapshot.
 func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {

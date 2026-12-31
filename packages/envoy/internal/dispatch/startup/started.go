@@ -447,11 +447,11 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 		return false, errors.Join(err, conn.Hijack().Close(closeCtx))
 	}
 	if !locked {
-		conn.Release()
+		store.ReleaseAsNew(ctx, conn)
 		return false, nil
 	}
 	defer func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, announceLock); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		if err := store.FreeLockAsNew(ctx, conn, `select pg_advisory_unlock($1)`, announceLock); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
 		}
 	}()

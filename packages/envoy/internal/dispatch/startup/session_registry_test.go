@@ -108,6 +108,37 @@ func TestPublisherSessionExcludesAnnouncersWithoutATransactionAndMarksOnItsOwnin
 	}
 }
 
+func TestPublisherGivesItsConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, elsewhere := range map[string]bool{"with its lock": false, "while another process holds its lock": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2)`, c1, buildKinds[c1]); err != nil {
+				t.Fatal(err)
+			}
+			if elsewhere {
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, announceLock); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pool := storetest.SingleConnection(t, database).Pool
+			announcer := New(serving(pool, &recordingPublisher{}, c1))
+			storetest.RequireSameConnections(t, pool, func() {
+				if held, err := announcer.publish(ctx); err != nil || held == elsewhere {
+					t.Fatalf("publish: held %t, %v; want held %t", held, err, !elsewhere)
+				}
+			})
+		})
+	}
+}
+
 type publisherUnlockFailureTrace struct {
 	failed bool
 	pid    uint32

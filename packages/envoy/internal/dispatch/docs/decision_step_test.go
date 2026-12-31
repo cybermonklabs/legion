@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -157,6 +158,35 @@ func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 				}
 			}()
 			new(DecisionStep).Run(context.Background(), interval)
+		})
+	}
+}
+
+func TestATickGivesEachConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, held := range map[string]bool{"with the step's lock": false, "while another session holds the step's lock": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			if held {
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, decisionStepLock); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ticking := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
+			})
+			storetest.RequireSameConnections(t, ticking.Pool, func() {
+				if err := NewDecisionStep(ticking, catchUpCommit, nil).Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+			})
 		})
 	}
 }

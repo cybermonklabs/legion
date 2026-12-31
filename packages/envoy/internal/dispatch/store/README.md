@@ -894,6 +894,7 @@ So a borrower that has the connection itself can leave a statement there that ru
 Therefore the pool marks each connection that `Acquire`, `AcquireFunc` or `AcquireAllIdle` lends, and closes a marked one where a transaction or a statement of the pool would take it next.
 Another borrower may have it again.
 Such a loan costs the pool up to one new connection, so take none on the path of a request: `AcquireJudged` gives one connection for several statements and judges each, and the pool keeps it.
+A background step that gives its loan back with `ReleaseAsNew` or `FreeLockAsNew` spares the pool that: they run `DISCARD ALL`, forget `pgx`'s prepared statements, record the session's default `statement_timeout` again, and only then take the mark off.
 A new connection was never lent, so a begin always finds one, even where the whole pool was lent.
 A text setting can be wrong on new connections too, in a pool that was opened without the store's session settings, so there the pool gives up with `TextSettingError` once it has closed one connection more than it may hold.
 The pool and a transaction refuse a SQL `PREPARE` under a name that `pgx` gives its own statements; under any other name it stays allowed.
