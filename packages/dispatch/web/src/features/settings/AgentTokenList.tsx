@@ -85,7 +85,7 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
   const dot = <span aria-hidden="true"> · </span>;
   const expiry = !live ? (
     <span className={textSecondaryOnSurface}>
-      {token.revoked_at === null ? "Expired" : "Revoked"}
+      {token.revoked_at === null ? "Ended" : "Revoked"}
     </span>
   ) : at === undefined ? null : (
     <>
