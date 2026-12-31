@@ -79,7 +79,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()
 		}
-		redeliveryInterval := redeliver.Interval
+		redeliveryInterval := redeliver.Interval / 2 // PLANT redelivery-default-halved
 		if boot.RedeliveryInterval > 0 {
 			redeliveryInterval = boot.RedeliveryInterval
 		}

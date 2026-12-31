@@ -692,6 +692,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 		}
 		return fmt.Sprintf("%d publisher connections, %d still open", publishers, open), publishers >= 2 && open == 0
 	})
+	head = streamHead(t, js) // PLANT markers-only: the stream after this head holds only the two markers
 	const marker, laneMarker = "test.outbox-producers-stopped", "test.outbox-producers-stopped-lane"
 	for subject, id := range map[string]string{
 		contracts.LegacyAgentSubject(outboxRoleHolder): marker,
