@@ -150,6 +150,10 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{definition: dispatch.WorkflowTask{ID: "a-fix", Role: "implementer", Merges: merges(false)}, onPull: reloadFailurePull},
 			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-fix"}, Merges: merges(true), Repository: liveRepo, PullRequest: reloadFailurePull + 1}},
 			{definition: dispatch.WorkflowTask{ID: "z-other", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull}}},
+		{name: "a running fix before a task that waits for its merge", role: "implementer", slots: []string{"a-fix", "m-other", "z-next"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "a-fix", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull},
+			{definition: dispatch.WorkflowTask{ID: "m-other", Role: "implementer"}, onPull: reloadFailurePull},
+			{definition: dispatch.WorkflowTask{ID: "z-next", Role: "implementer", Needs: []string{"a-fix"}}}}},
 		{name: "the control: a merging tester that only needs the work", role: "implementer", slots: []string{"work"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Needs: []string{"work"}, Merges: merges(true)}}}},

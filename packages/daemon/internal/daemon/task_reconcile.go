@@ -2253,8 +2253,9 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		held[role] = append(held[role], slot)
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
+		// Work that merges separately is its own head: a task that needs it waits for its merge and carries none of it.
 		carried := func(slot dispatch.WorkflowTaskSlot) bool {
-			return slices.ContainsFunc(implementers, func(other dispatch.WorkflowTaskSlot) bool {
+			return !taskSeparatelyMerges(snapshot, definitions[slot.ID]) && slices.ContainsFunc(implementers, func(other dispatch.WorkflowTaskSlot) bool {
 				carrier := definitions[other.ID]
 				return other.ID != slot.ID && (taskNeedsTask(snapshot, carrier, slot.ID) || slices.Contains(carrier.Attests, slot.ID))
 			})
