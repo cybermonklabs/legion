@@ -122,7 +122,10 @@ func TestASavedWaitGoesToADaemonThatTakesThem(t *testing.T) {
 	m.writer, m.agentRuns, m.agentCalls = shimwire.NewWriter(launcherWrites), true, calls
 	m.mu.Unlock()
 	daemon := &agentDaemon{m: m, generation: 7}
-	if _, _, err := daemon.DeclareWait(t.Context(), wait); !errors.Is(err, agentrun.ErrWaitNotTaken) {
+	bounded, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	defer context.AfterFunc(bounded, func() { _ = toDaemon.Close() })()
+	if _, _, err := daemon.DeclareWait(bounded, wait); !errors.Is(err, agentrun.ErrWaitNotTaken) {
 		t.Fatalf("a daemon that takes no waits gave the error %v, want ErrWaitNotTaken: any other one holds the ends of turns back", err)
 	}
 
@@ -146,7 +149,7 @@ func TestASavedWaitGoesToADaemonThatTakesThem(t *testing.T) {
 		}
 		m.agentAnswerFrame(calls)(shimwire.LauncherSavedReportAnswer{ID: sent.ID, Status: 409, Body: `{"code":"RUN_REPORT_CONFLICT"}`})
 	}()
-	status, body, err := daemon.DeclareWait(t.Context(), wait)
+	status, body, err := daemon.DeclareWait(bounded, wait)
 	if err != nil || status != 409 || body != `{"code":"RUN_REPORT_CONFLICT"}` {
 		t.Fatalf("got the status %d, the body %q and the error %v, want the daemon's final answer", status, body, err)
 	}

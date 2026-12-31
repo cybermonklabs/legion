@@ -48,6 +48,12 @@ func (k keptWaits) KeepTakenWait(_ context.Context, id string, ownJob bool) erro
 	return nil
 }
 
+type noKeptWaits struct{}
+
+func (noKeptWaits) KeepTakenWait(context.Context, string, bool) error {
+	return errors.New("the database is away")
+}
+
 func savedWaitFile(t *testing.T, change func(*launcherwire.SavedWait)) json.RawMessage {
 	t.Helper()
 	saved := launcherwire.SavedWait{
@@ -103,6 +109,7 @@ func TestAWaitThatDispatchDidNotTakeGetsItsFinalAnswerOrIsSentAgain(t *testing.T
 		says     string
 		declared int
 		bare     bool
+		unkept   bool
 	}{
 		"for the launch of another role": {change: func(w *launcherwire.SavedWait) { w.Launch = 4 }, status: http.StatusForbidden, says: "SAVED_WAIT_NOT_THIS_ROLE"},
 		"for a launch that nobody knows": {change: func(w *launcherwire.SavedWait) { w.Launch = 9 }, status: http.StatusForbidden, says: "SAVED_WAIT_NOT_THIS_ROLE"},
@@ -113,6 +120,7 @@ func TestAWaitThatDispatchDidNotTakeGetsItsFinalAnswerOrIsSentAgain(t *testing.T
 		"with a time that is too far away": {answers: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_ASK", Message: "at most 24 hours"},
 			status: http.StatusBadRequest, says: "at most 24 hours", declared: 1},
 		"while its launch has no session yet": {bare: true},
+		"while the daemon cannot keep it":     {unkept: true, declared: 1},
 		"while Dispatch is away":              {answers: errors.New("connection refused"), declared: 1},
 		"while Dispatch fails":                {answers: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL"}, declared: 1},
 		"while the login of the daemon ends":  {answers: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED"}, declared: 1},
@@ -124,6 +132,9 @@ func TestAWaitThatDispatchDidNotTakeGetsItsFinalAnswerOrIsSentAgain(t *testing.T
 			board.answers = tc.answers
 			if tc.bare {
 				rig.record.launches[0].Session = ""
+			}
+			if tc.unkept {
+				runs.declares(savedWaits{launches: rig.record, dispatch: board, taken: noKeptWaits{}, log: quietLogger()})
 			}
 			status, body, err := runs.SendReport(t.Context(), rig.role, savedWaitFile(t, func(saved *launcherwire.SavedWait) {
 				if tc.change != nil {
