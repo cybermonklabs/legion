@@ -156,7 +156,7 @@ func staleRecords(previousRelease, previous, candidate string) error {
 		if err != nil {
 			return err
 		}
-		if released {
+		if released || len(problems) > 0 {
 			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record", record.version, record.path, previousRelease))
 		}
 	}
