@@ -16,10 +16,6 @@ import (
 // staging that ended before tested_at was recorded. It is null for a staging that never passed.
 const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
 
-// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
-// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
-const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
-
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
 const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,

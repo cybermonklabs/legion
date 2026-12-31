@@ -215,7 +215,7 @@ func (s *Server) tryIntent(
 		}
 		outcome.observeDelivered(fence)
 	}
-	fence.Answered()
+	fence.RunAfterAnswered()
 
 	if intentMayRetry(outcome) {
 		now, err := s.relayNow(ctx)
