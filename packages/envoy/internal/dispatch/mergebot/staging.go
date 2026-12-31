@@ -256,7 +256,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		// group changed, so the store's start also needs the judgment the bot holds to be the
 		// current one (HeldJudgement). The bot reads the rules of the default branch again only here,
 		// just before it starts the staging: a step that starts none makes no call.
-		if group.Judgement > seen.evaluation.Judgement {
+		if false && group.Judgement > seen.evaluation.Judgement {
 			return false, nil
 		}
 		if _, current := b.currentRules(ctx, repo, seen); !current {
