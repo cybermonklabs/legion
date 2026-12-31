@@ -16,13 +16,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cirecord"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const statesRenameFiltersGroup = "rename-filters"
-
-var statesRenameFiltersRows = []string{"filter", "reconcile-mark", "cyclic", "status-name"}
 
 const (
 	statesVerificationAppID = 5341307
@@ -43,17 +42,12 @@ var statesReservedStatuses = []string{statesDispatchVerification, "Legion verifi
 
 const statesRenameFiltersStack = "rename-filters"
 
-const statesTesterVerification = `:::check{#k3 when="before_merge" ci_check="tester" negative_control="A head whose tester has not passed."}
-The tester passes at the head.
-:::
-`
-
 var statesRenameFiltersIssues = []statesIssueSpec{
 	{row: "filter", title: "Dispatch's run and the window's run of a head pass the listener's filter as their own"},
 	{row: "filter", title: "The window's run under its old name gets the verdict its new name gets"},
 	{row: "reconcile-mark", title: "Runs only Dispatch's CI reconcile recovers keep their marks"},
 	{row: "status-name", title: "Commit statuses of the reserved names supply no check run",
-		verification: func(*statesIssue) string { return statesTesterVerification }},
+		verification: func(*statesIssue) string { return statesDoneCheck("k3", "before_merge", "", "tester") }},
 }
 
 func init() {
@@ -68,6 +62,7 @@ func init() {
 func startStatesRenameFilters(r *statesProof) {
 	r.dispatchEnv = append(r.dispatchEnv,
 		"ENVOY_VERIFICATION_APP_ID="+strconv.Itoa(statesVerificationAppID),
+		"DISPATCH_APP_ID="+strconv.Itoa(statesWindowAppID),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL=2s",
 		"DISPATCH_TEST_CI_RECONCILE_AT_START=1",
 	)
@@ -77,21 +72,12 @@ func (r *statesProof) renameFilters() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesRenameFiltersGroup)
 	statesRunIDs = max(statesRunIDs, int64(r.issues["filter"][0].number)*100)
-	failed := len(r.failed)
-	rows := map[string]func(){
-		"filter":         r.renameFilter,
-		"reconcile-mark": r.reconcileMark,
-		"cyclic":         r.cyclic,
-		"status-name":    r.statusName,
-	}
-	for _, name := range statesRenameFiltersRows {
-		r.row(name, rows[name])
-	}
-	if len(r.failed) > failed {
-		fmt.Printf("FAIL %s: the rows %s failed\n", statesRenameFiltersGroup, strings.Join(r.failed[failed:], ", "))
-		return
-	}
-	fmt.Printf("ok %s (%ds)\n", statesRenameFiltersGroup, int(time.Since(started).Seconds()))
+	r.rows(statesRenameFiltersGroup, started,
+		statesRow{"filter", r.renameFilter},
+		statesRow{"reconcile-mark", r.reconcileMark},
+		statesRow{"cyclic", r.cyclic},
+		statesRow{"status-name", r.statusName},
+	)
 }
 
 func ownRun(name, status, conclusion string, app int64, started time.Time) statesRun {
@@ -105,35 +91,16 @@ func completed(run statesRun, conclusion string) statesRun {
 	return run
 }
 
-type statesRecordCheck struct {
-	Name         string          `json:"name"`
-	CheckRunID   json.RawMessage `json:"check_run_id"`
-	Status       string          `json:"status"`
-	Conclusion   string          `json:"conclusion"`
-	AppID        string          `json:"app_id"`
-	MergeWindow  bool            `json:"merge_window"`
-	MergeBot     bool            `json:"merge_bot"`
-	Verification bool            `json:"verification"`
-}
+type statesRecord struct{ cirecord.State }
 
-func (c statesRecordCheck) runID() string { return strings.Trim(string(c.CheckRunID), `"`) }
-
-type statesRecordAppRun struct {
-	CheckRunID   json.RawMessage `json:"check_run_id"`
-	Verification bool            `json:"verification"`
-}
-
-type statesRecord struct {
-	Checks      map[string]statesRecordCheck             `json:"checks"`
-	ChecksByApp map[string]map[string]statesRecordAppRun `json:"checks_by_app"`
-	Runs        map[string][]statesRecordCheck           `json:"runs"`
-	Statuses    map[string]json.RawMessage               `json:"statuses"`
+func recordRunID(check cirecord.Check) string {
+	return strconv.FormatUint(uint64(check.CheckRunID), 10)
 }
 
 func (r *statesProof) ciRecord(number int, head string) (statesRecord, bool) {
 	r.t.Helper()
 	owner, repo, _ := strings.Cut(liveRepo, "/")
-	entry, err := r.ciRecords.Get(fmt.Sprintf("%s.%s.pr%d.%s", owner, repo, number, head))
+	entry, err := r.ciRecords.Get(cirecord.Key(owner, repo, strconv.Itoa(number), head))
 	if err != nil {
 		if !errors.Is(err, nats.ErrKeyNotFound) {
 			r.note("read the CI record of #%d at %.12s: %v", number, head, err)
@@ -151,20 +118,20 @@ func (rec statesRecord) holding(id int64) []string {
 	want := strconv.FormatInt(id, 10)
 	var places []string
 	for key, check := range rec.Checks {
-		if check.runID() == want {
+		if recordRunID(check) == want {
 			places = append(places, "checks["+key+"]")
 		}
 	}
 	for key, runs := range rec.Runs {
 		for _, run := range runs {
-			if run.runID() == want {
+			if recordRunID(run) == want {
 				places = append(places, "runs["+key+"]")
 			}
 		}
 	}
 	for name, apps := range rec.ChecksByApp {
 		for app, run := range apps {
-			if strings.Trim(string(run.CheckRunID), `"`) == want {
+			if strconv.FormatUint(uint64(run.CheckRunID), 10) == want {
 				places = append(places, "checks_by_app["+name+"]["+app+"]")
 			}
 		}
@@ -178,7 +145,7 @@ func (rec statesRecord) String() string {
 	for _, key := range slices.Sorted(maps.Keys(rec.Checks)) {
 		check := rec.Checks[key]
 		parts = append(parts, fmt.Sprintf("%s=run %s %s/%s app %s window %t bot %t verification %t",
-			key, check.runID(), check.Status, check.Conclusion, check.AppID, check.MergeWindow, check.MergeBot, check.Verification))
+			key, recordRunID(check), check.Status, check.Conclusion, check.AppID, check.MergeWindow, check.MergeBot, check.Verification))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -231,7 +198,11 @@ func settlementLines(settlements []statesSettlement) string {
 	return strings.Join(lines, "; ")
 }
 
-func anySettlement(statesSettlement) bool { return true }
+func holdsRun(id int64, conclusion string) func(statesSettlement) bool {
+	return func(s statesSettlement) bool {
+		return slices.ContainsFunc(s.runs, func(run statesSettledRun) bool { return run.ID == id && run.Conclusion == conclusion })
+	}
+}
 
 func (r *statesProof) renameFilter() {
 	issue := r.issues["filter"][0]
@@ -245,7 +216,7 @@ func (r *statesProof) renameFilter() {
 	unitPosted := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, unit))
 	r.completeSuite(pull, head, unit)
-	first := r.awaitSettlement(pull.number, head, unitPosted, "head-settles", "acme-unit's success", anySettlement)
+	first := r.awaitSettlement(pull.number, head, unitPosted, "head-settles", "acme-unit's success", holdsRun(unit.id, "success"))
 	r.note("acme-unit's success (run %d) with its workflow run and suite settled #%d: %s", unit.id, pull.number, first)
 	yes := r.awaitState(issue, head, from, "acme-unit's success", "k3-from-acme-unit", isYes)
 	r.note("k3 at %.12s is %s", head, yes)
@@ -254,7 +225,7 @@ func (r *statesProof) renameFilter() {
 	r.github.holds(head, unit, failedRun)
 	verificationDone := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, failedRun))
-	woken := r.awaitSettlement(pull.number, head, verificationDone, "verification-rearms", "Dispatch's run's failure", anySettlement)
+	woken := r.awaitSettlement(pull.number, head, verificationDone, "verification-rearms", "Dispatch's run's failure", holdsRun(failedRun.id, "failure"))
 	if slices.Contains(woken.failed, statesDispatchVerification) || slices.Contains(woken.failing, statesDispatchVerification) {
 		r.fail("verification-reddens-nothing", "the settlement after Dispatch's run failed reddens the head with it: %s", woken)
 	}
@@ -263,7 +234,7 @@ func (r *statesProof) renameFilter() {
 	}
 	r.awaitRecord(pull.number, head, "verification-marked", "Dispatch's run marked as Dispatch's own", func(rec statesRecord) bool {
 		check, held := rec.Checks[statesDispatchVerification]
-		return held && check.Verification && check.runID() == strconv.FormatInt(failedRun.id, 10)
+		return held && check.Verification && recordRunID(check) == strconv.FormatInt(failedRun.id, 10)
 	})
 	r.note("Dispatch's %s failure of App %d (run %d) re-armed the head's settlement, which a merger waiting on the head wakes on, with nothing failed and the snapshot unchanged, and the record marks it as Dispatch's own: %s",
 		statesDispatchVerification, statesVerificationAppID, failedRun.id, woken)
@@ -272,7 +243,7 @@ func (r *statesProof) renameFilter() {
 	r.github.holds(head, unit, running)
 	runningPosted := time.Now()
 	r.listener.post("check_run", checkRunHook("created", pull, head, running))
-	unheld := r.awaitSettlement(pull.number, head, runningPosted, "verification-holds-no-settlement", "Dispatch's next run's start", anySettlement)
+	unheld := r.awaitSettlement(pull.number, head, runningPosted, "verification-holds-no-settlement", "Dispatch's next run's start", holdsRun(running.id, ""))
 	if slices.Contains(unheld.running, statesDispatchVerification) || slices.Contains(unheld.failed, statesDispatchVerification) {
 		r.fail("verification-holds-no-settlement", "the settlement groups Dispatch's run in progress: %s", unheld)
 	}
@@ -282,12 +253,17 @@ func (r *statesProof) renameFilter() {
 	r.github.holds(head, unit, running, untrusted)
 	untrustedPosted := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, untrusted))
+	read := false
 	if testwait.Holds(statesHold, 200*time.Millisecond, func() bool {
-		rec, _ := r.ciRecord(pull.number, head)
+		rec, held := r.ciRecord(pull.number, head)
+		read = read || held
 		return len(rec.holding(untrusted.id)) > 0
 	}) {
 		rec, _ := r.ciRecord(pull.number, head)
 		r.fail("untrusted-dropped", "the listener's record keeps App %d's %s run %d at %s: %s", statesOtherAppID, statesDispatchVerification, untrusted.id, rec.holding(untrusted.id), rec)
+	}
+	if !read {
+		r.fail("untrusted-dropped", "UNKNOWN: for %s no read of the CI record of #%d at %.12s succeeded, so the row cannot show App %d's run dropped", statesHold, pull.number, head, statesOtherAppID)
 	}
 	for _, settlement := range r.bus.settlementsOf(pull.number, untrustedPosted) {
 		if slices.Contains(settlement.failed, statesDispatchVerification) || slices.ContainsFunc(settlement.runs, func(run statesSettledRun) bool { return run.ID == untrusted.id }) {
@@ -311,7 +287,7 @@ func (r *statesProof) renameFilter() {
 	oldPosted := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", oldPull, oldHead, oldUnit))
 	r.completeSuite(oldPull, oldHead, oldUnit)
-	oldFirst := r.awaitSettlement(oldPull.number, oldHead, oldPosted, "head-settles", "acme-unit's success", anySettlement)
+	oldFirst := r.awaitSettlement(oldPull.number, oldHead, oldPosted, "head-settles", "acme-unit's success", holdsRun(oldUnit.id, "success"))
 	r.note("opened #%d at %.12s, which acme-unit's success (run %d) settled, to read the window's run under its old name: %s", oldPull.number, oldHead, oldUnit.id, oldFirst)
 	previous := r.windowSubRows(oldPull, oldHead, statesMergeWindowCheck, oldFirst, oldUnit)
 	if !slices.Equal(order.failed, previous.failed) || !slices.Equal(order.failing, previous.failing) {
@@ -358,7 +334,7 @@ func (r *statesProof) windowSubRows(pull statesPull, head, name string, first st
 	r.github.holds(head, append(slices.Clone(held), windowFailed)...)
 	windowDone := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", pull, head, windowFailed))
-	verdict := r.awaitSettlement(pull.number, head, windowDone, "window-wakes", "the window's "+name+" run's failure", anySettlement)
+	verdict := r.awaitSettlement(pull.number, head, windowDone, "window-wakes", "the window's "+name+" run's failure", holdsRun(window.id, "failure"))
 	if !slices.Contains(verdict.failed, name) || !slices.Contains(verdict.failing, name) {
 		r.fail("window-in-failed-group", "the settlement after the window's %s run failed does not name it failed: %s", name, verdict)
 	}
@@ -367,13 +343,19 @@ func (r *statesProof) windowSubRows(pull statesPull, head, name string, first st
 	}
 	r.awaitRecord(pull.number, head, "window-marked", "the window's "+name+" run marked as the window's own", func(rec statesRecord) bool {
 		check, held := rec.Checks[name]
-		return held && check.MergeWindow && check.runID() == strconv.FormatInt(window.id, 10)
+		return held && check.MergeWindow && recordRunID(check) == strconv.FormatInt(window.id, 10)
 	})
 	r.note("the window's %s failure re-armed the head's settlement, which a merger waiting on the window wakes on, with it failed and the snapshot unchanged, and the record marks it as the window's own: %s",
 		name, verdict)
 	if slices.Contains(verdict.failed, statesDispatchVerification) || slices.Contains(verdict.failing, statesDispatchVerification) {
 		r.fail("window-in-failed-group", "the settlement after the window's %s run failed reddens the head with Dispatch's own run: %s", name, verdict)
 	}
+	passed := ownRun(name, "completed", "success", statesWindowAppID, time.Now())
+	r.github.holds(head, append(slices.Clone(held), passed)...)
+	passedPosted := time.Now()
+	r.listener.post("check_run", checkRunHook("completed", pull, head, passed))
+	released := r.awaitSettlement(pull.number, head, passedPosted, "window-pass-wakes", "the window's "+name+" run's pass, posted finished", holdsRun(passed.id, "success"))
+	r.note("the window's %s pass (run %d), posted finished as Dispatch posts it, re-armed the settled head: %s", name, passed.id, released)
 	return statesWindowVerdict{failed: windowPlaced(verdict.failed, name), failing: windowPlaced(verdict.failing, name)}
 }
 
@@ -435,17 +417,17 @@ func (r *statesProof) reconcileMark() {
 	r.note("Dispatch's CI reconcile read %.12s's check runs (%d reads under %s) and wrote the record: %s", head, len(reads), statesReconcileAgent, rec)
 
 	own := rec.Checks[statesDispatchVerification]
-	if !own.Verification || own.runID() != strconv.FormatInt(trusted.id, 10) {
+	if !own.Verification || recordRunID(own) != strconv.FormatInt(trusted.id, 10) {
 		r.fail("reconcile-marks-own", "the reconcile recorded %s as run %s, verification %t; want Dispatch's run %d marked as Dispatch's own: %s",
-			statesDispatchVerification, own.runID(), own.Verification, trusted.id, rec)
+			statesDispatchVerification, recordRunID(own), own.Verification, trusted.id, rec)
 	}
 	if places := rec.holding(untrusted.id); len(places) > 0 {
 		r.fail("reconcile-drops-other", "the reconcile kept App %d's %s run %d at %s: %s", statesOtherAppID, statesDispatchVerification, untrusted.id, places, rec)
 	}
 	if check := rec.Checks[statesMergeWindowCheck]; check.MergeWindow {
-		r.fail("reconcile-window-ordinary", "the reconcile marked the window's run %s as the window's own, which only the listener first-marks: %s", check.runID(), rec)
+		r.fail("reconcile-window-ordinary", "the reconcile marked the window's run %s as the window's own, which only the listener first-marks: %s", recordRunID(check), rec)
 	}
-	settled := r.awaitSettlement(pull.number, head, listed, "reconcile-reddens-nothing", "the reconcile's record", anySettlement)
+	settled := r.awaitSettlement(pull.number, head, listed, "reconcile-reddens-nothing", "the reconcile's record", holdsRun(trusted.id, "failure"))
 	if slices.Contains(settled.failed, statesDispatchVerification) || slices.Contains(settled.failing, statesDispatchVerification) ||
 		slices.ContainsFunc(settled.runs, func(run statesSettledRun) bool { return run.ID == untrusted.id }) {
 		r.fail("reconcile-reddens-nothing", "the settlement of the reconcile's record reddens the head with Dispatch's run or names App %d's: %s", statesOtherAppID, settled)
@@ -453,10 +435,6 @@ func (r *statesProof) reconcileMark() {
 	r.note("read back: Dispatch's run is marked as Dispatch's own, App %d's run is in no check_runs entry, the window's run is ordinary, and the settlement reddens nothing: %s",
 		statesOtherAppID, settled)
 	r.noSettlerRequests(from)
-}
-
-func statesCheckDocument(ciCheck string) string {
-	return fmt.Sprintf(":::check{#k9 when=\"before_merge\" ci_check=%q negative_control=\"A head whose check has not passed.\"}\nThe check passes at the head.\n:::\n", ciCheck)
 }
 
 func (r *statesProof) postVerification(key, content string) (int, string) {
@@ -485,13 +463,13 @@ func (r *statesProof) cyclic() {
 		r.fail("cyclic-issue", "Dispatch created the cyclic row's issue with no key")
 	}
 	for _, name := range statesDispatchWritten {
-		status, answer := r.postVerification(created.Key, statesCheckDocument(name))
+		status, answer := r.postVerification(created.Key, statesDoneCheck("k9", "before_merge", "", name))
 		if status != http.StatusBadRequest || !strings.Contains(answer, "INVALID_CI_CHECK") {
 			r.fail("cyclic-refused", "Dispatch answered a Verification check whose ci_check names %q %d %s, want 400 INVALID_CI_CHECK", name, status, answer)
 		}
 		r.note("Dispatch refused a Verification check whose ci_check names %q: %d %s", name, status, strings.TrimSpace(answer))
 	}
-	status, answer := r.postVerification(created.Key, statesCheckDocument(statesCIJob))
+	status, answer := r.postVerification(created.Key, statesDoneCheck("k9", "before_merge", "", statesCIJob))
 	if status != http.StatusCreated {
 		r.fail("cyclic-control", "Dispatch answered the same document with ci_check %q %d %s, want 201, so the refusals above may not come from the names", statesCIJob, status, answer)
 	}
@@ -512,7 +490,7 @@ func (r *statesProof) statusName() {
 	r.completeSuite(pull, head, unit)
 	r.awaitRecord(pull.number, head, "record-held", "acme-unit's success", func(rec statesRecord) bool {
 		check, held := rec.Checks[unit.name]
-		return held && check.runID() == strconv.FormatInt(unit.id, 10)
+		return held && recordRunID(check) == strconv.FormatInt(unit.id, 10)
 	})
 	r.note("acme-unit's success (run %d) gave the listener a record of #%d at %.12s", unit.id, pull.number, head)
 
@@ -561,7 +539,7 @@ func (r *statesProof) statusName() {
 	})
 	for _, name := range statesReservedStatuses {
 		if check, found := rec.Checks[name]; found {
-			r.fail("no-check-run", "the listener's record holds a check run %s of %q from a commit status: %s", check.runID(), name, rec)
+			r.fail("no-check-run", "the listener's record holds a check run %s of %q from a commit status: %s", recordRunID(check), name, rec)
 		}
 	}
 	r.note("read back: the listener's record holds each status and the checks %s", rec)

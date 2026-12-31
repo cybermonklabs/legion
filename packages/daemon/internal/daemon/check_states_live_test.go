@@ -359,6 +359,27 @@ func (r *statesProof) row(name string, body func()) (passed bool) {
 	return true
 }
 
+type statesRow struct {
+	name string
+	run  func()
+}
+
+func (r *statesProof) rows(group string, started time.Time, rows ...statesRow) {
+	failed := len(r.failed)
+	for _, row := range rows {
+		r.row(row.name, row.run)
+	}
+	r.groupEnd(group, started, failed)
+}
+
+func (r *statesProof) groupEnd(group string, started time.Time, failed int) {
+	if len(r.failed) > failed {
+		fmt.Printf("FAIL %s: the rows %s failed\n", group, strings.Join(r.failed[failed:], ", "))
+		return
+	}
+	fmt.Printf("ok %s (%ds)\n", group, int(time.Since(started).Seconds()))
+}
+
 func (r *statesProof) fail(assertion, format string, args ...any) {
 	fmt.Printf("FAIL %s at %s: %s\n", r.current, assertion, fmt.Sprintf(format, args...))
 	r.failed = append(r.failed, r.current)

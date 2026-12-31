@@ -13,8 +13,6 @@ import (
 
 const statesRenameReadersGroup = "rename-readers"
 
-var statesRenameReadersRows = []string{"window-read", "every-reader"}
-
 var statesRenameReadersIssues = []statesIssueSpec{
 	{row: "window-read", title: "The merger's texts read the window's check as Legion merge order"},
 }
@@ -33,7 +31,7 @@ const (
 
 var statesMergerWindowRead = []string{
 	"If the base requires " + statesOrderName + ",",
-	"read the newest",
+	"read the newest " + statesOrderName + " run for the head",
 	"from the required App, or any App if the rule names none.",
 	"Wait to merge if the read fails or the check has not passed.",
 	"An advisory check adds no gate.",
@@ -52,16 +50,7 @@ const (
 func (r *statesProof) renameReaders() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesRenameReadersGroup)
-	failed := len(r.failed)
-	rows := map[string]func(){"window-read": r.windowRead, "every-reader": r.everyReader}
-	for _, name := range statesRenameReadersRows {
-		r.row(name, rows[name])
-	}
-	if len(r.failed) > failed {
-		fmt.Printf("FAIL %s: the rows %s failed\n", statesRenameReadersGroup, strings.Join(r.failed[failed:], ", "))
-		return
-	}
-	fmt.Printf("ok %s (%ds)\n", statesRenameReadersGroup, int(time.Since(started).Seconds()))
+	r.rows(statesRenameReadersGroup, started, statesRow{"window-read", r.windowRead}, statesRow{"every-reader", r.everyReader})
 }
 
 func (r *statesProof) statesRolesDir() string {

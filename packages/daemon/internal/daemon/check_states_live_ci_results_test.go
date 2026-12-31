@@ -66,11 +66,7 @@ func (r *statesProof) ciResultsFromRecord() {
 		}
 		expired = r.prepareExpired()
 	}
-	if len(r.failed) > failed {
-		fmt.Printf("FAIL %s: the rows %s failed\n", statesCIResultsGroup, strings.Join(r.failed[failed:], ", "))
-		return
-	}
-	fmt.Printf("ok %s (%ds)\n", statesCIResultsGroup, int(time.Since(started).Seconds()))
+	r.groupEnd(statesCIResultsGroup, started, failed)
 }
 
 func nextRun(status, conclusion string, started time.Time) statesRun {

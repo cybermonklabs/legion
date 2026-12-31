@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -95,6 +96,23 @@ func (run statesRun) appObject() map[string]any {
 
 func (run statesRun) suiteID() int64 { return run.id + 1_000_000 }
 
+func statesSuiteID(head string, run statesRun) int64 {
+	if run.actions() {
+		return run.suiteID()
+	}
+	return 1<<40 + int64(crc32.ChecksumIEEE([]byte(head+"/"+strconv.FormatInt(run.appID(), 10))))
+}
+
+func statesSuiteRuns(head string, held []statesRun, id int64) []statesRun {
+	var runs []statesRun
+	for _, run := range held {
+		if statesSuiteID(head, run) == id {
+			runs = append(runs, run)
+		}
+	}
+	return runs
+}
+
 func (run statesRun) workflowRunID() int64 { return run.id + 2_000_000 }
 
 func (run statesRun) updatedAt() time.Time {
@@ -180,12 +198,12 @@ func (g *statesGitHub) heldAt(head string) ([]statesRun, string) {
 	return slices.Clone(g.runs[head]), g.branches[head]
 }
 
-func (g *statesGitHub) heldRun(is func(statesRun) bool) (string, statesRun, string, bool) {
+func (g *statesGitHub) heldRun(is func(head string, run statesRun) bool) (string, statesRun, string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for head, runs := range g.runs {
 		for _, run := range runs {
-			if is(run) {
+			if is(head, run) {
 				return head, run, g.branches[head], true
 			}
 		}
@@ -331,7 +349,7 @@ func (g *statesGitHub) readsOf(head string, from time.Time) []statesLoggedReques
 	objects := map[string]bool{}
 	for _, run := range held {
 		objects["check-runs/"+strconv.FormatInt(run.id, 10)] = true
-		objects["check-suites/"+strconv.FormatInt(run.suiteID(), 10)] = true
+		objects["check-suites/"+strconv.FormatInt(statesSuiteID(head, run), 10)] = true
 		objects["actions/runs/"+strconv.FormatInt(run.workflowRunID(), 10)] = true
 	}
 	var out []statesLoggedRequest
@@ -472,9 +490,11 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 			return http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs}
 		case "check-suites":
 			suites := make([]any, 0, len(held))
+			listed := map[int64]bool{}
 			for _, run := range held {
-				if run.actions() {
-					suites = append(suites, statesSuiteObject(head, branch, run))
+				if id := statesSuiteID(head, run); !listed[id] {
+					listed[id] = true
+					suites = append(suites, statesSuiteObject(head, branch, statesSuiteRuns(head, held, id)))
 				}
 			}
 			return http.StatusOK, map[string]any{"total_count": len(suites), "check_suites": suites}
@@ -500,25 +520,31 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 	}
 	if match := statesObjectRead.FindStringSubmatch(path); match != nil {
 		id, _ := strconv.ParseInt(match[2], 10, 64)
-		head, run, branch, held := g.heldRun(func(run statesRun) bool {
-			return match[1] == "check-runs" && run.id == id || match[1] == "check-suites" && run.suiteID() == id
+		head, run, branch, held := g.heldRun(func(head string, run statesRun) bool {
+			return match[1] == "check-runs" && run.id == id || match[1] == "check-suites" && statesSuiteID(head, run) == id
 		})
+		atHead, _ := g.heldAt(head)
+		suite := statesSuiteRuns(head, atHead, id)
 		switch {
 		case !held || match[1] == "check-runs" && match[3] != "":
 		case match[1] == "check-runs":
 			return http.StatusOK, statesRunObject(head, run)
 		case match[3] == "":
-			return http.StatusOK, statesSuiteObject(head, branch, run)
+			return http.StatusOK, statesSuiteObject(head, branch, suite)
 		case later:
-			return http.StatusOK, map[string]any{"total_count": 1, "check_runs": []any{}}
+			return http.StatusOK, map[string]any{"total_count": len(suite), "check_runs": []any{}}
 		default:
-			return http.StatusOK, map[string]any{"total_count": 1, "check_runs": []any{statesRunObject(head, run)}}
+			runs := make([]any, 0, len(suite))
+			for _, each := range suite {
+				runs = append(runs, statesRunObject(head, each))
+			}
+			return http.StatusOK, map[string]any{"total_count": len(suite), "check_runs": runs}
 		}
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
 	if match := statesWorkflowRunRead.FindStringSubmatch(path); match != nil {
 		id, _ := strconv.ParseInt(match[1], 10, 64)
-		head, run, branch, held := g.heldRun(func(run statesRun) bool { return run.workflowRunID() == id })
+		head, run, branch, held := g.heldRun(func(_ string, run statesRun) bool { return run.workflowRunID() == id })
 		if held && (match[3] == "" || match[3] == "1") {
 			return http.StatusOK, statesWorkflowRunObject(head, branch, run)
 		}
@@ -662,7 +688,7 @@ func statesRunObject(head string, run statesRun) map[string]any {
 		"html_url": page, "details_url": page,
 		"started_at":  run.startedAt.UTC().Format(time.RFC3339),
 		"app":         run.appObject(),
-		"check_suite": map[string]any{"id": run.suiteID()},
+		"check_suite": map[string]any{"id": statesSuiteID(head, run)},
 	}
 	if run.conclusion != "" {
 		object["conclusion"] = run.conclusion
@@ -679,15 +705,33 @@ func statesRunObject(head string, run statesRun) map[string]any {
 
 const statesWorkflowPath = ".github/workflows/ci.yaml"
 
-func statesSuiteObject(head, branch string, run statesRun) map[string]any {
+var statesConclusionOrder = []string{"action_required", "cancelled", "timed_out", "failure", "neutral", "success", "skipped", "stale"}
+
+func statesSuiteObject(head, branch string, runs []statesRun) map[string]any {
+	status, conclusion := "completed", ""
+	created, updated := runs[0].startedAt, runs[0].updatedAt()
+	for _, run := range runs {
+		if run.status != "completed" && status != "in_progress" {
+			status = run.status
+		}
+		if run.conclusion != "" && (conclusion == "" || slices.Index(statesConclusionOrder, run.conclusion) < slices.Index(statesConclusionOrder, conclusion)) {
+			conclusion = run.conclusion
+		}
+		if run.startedAt.Before(created) {
+			created = run.startedAt
+		}
+		if run.updatedAt().After(updated) {
+			updated = run.updatedAt()
+		}
+	}
 	object := map[string]any{
-		"id": run.suiteID(), "head_sha": head, "head_branch": branch, "status": run.status, "conclusion": nil,
-		"latest_check_runs_count": 1, "app": run.appObject(),
-		"created_at": run.startedAt.UTC().Format(time.RFC3339), "updated_at": run.updatedAt().UTC().Format(time.RFC3339), "pull_requests": []any{},
+		"id": statesSuiteID(head, runs[0]), "head_sha": head, "head_branch": branch, "status": status, "conclusion": nil,
+		"latest_check_runs_count": len(runs), "app": runs[0].appObject(),
+		"created_at": created.UTC().Format(time.RFC3339), "updated_at": updated.UTC().Format(time.RFC3339), "pull_requests": []any{},
 		"repository": statesRepository(liveRepo),
 	}
-	if run.conclusion != "" {
-		object["conclusion"] = run.conclusion
+	if status == "completed" && conclusion != "" {
+		object["conclusion"] = conclusion
 	}
 	return object
 }
@@ -715,7 +759,7 @@ func statesPullRefs(pull statesPull, head string) []any {
 }
 
 func checkSuiteHook(pull statesPull, head string, run statesRun) map[string]any {
-	suite := statesSuiteObject(head, pull.branch, run)
+	suite := statesSuiteObject(head, pull.branch, []statesRun{run})
 	suite["pull_requests"] = statesPullRefs(pull, head)
 	return map[string]any{
 		"action": "completed", "check_suite": suite, "repository": statesRepositoryHook(),
