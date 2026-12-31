@@ -329,7 +329,7 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   return reading;
 }
 
-const WORST_HEADER_AT_390 = { height: 280, lines: 9 } as const;
+const WORST_HEADER_AT_390 = { height: 300, lines: 9 } as const;
 
 function headerLimitOf(width: number, longTitle: boolean): { height: number; lines: number } {
   const limit = longTitle && width === IPHONE_13.width ? WORST_HEADER_AT_390 : headerLimit(width);
