@@ -32,7 +32,7 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	needsCompiler(t)
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
-	for _, name := range []string{"bin", "early/kernel", "include", "lib", "module", "parts", "x86/kernel"} {
+	for _, name := range []string{"bin", "early/kernel", "include", "lib", "module", "own", "parts", "x86/kernel"} {
 		if err := os.MkdirAll(at(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +41,7 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	if err := os.Symlink("../x86/kernel", at("include/kernel")); err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range map[string]string{"PATH": at("bin") + ":" + os.Getenv("PATH"), "C_INCLUDE_PATH": at("early") + ":" + at("include"), "LD_LIBRARY_PATH": at("lib"), "LIBRARY_PATH": at("parts")} {
+	for name, value := range map[string]string{"PATH": at("bin") + ":" + os.Getenv("PATH"), "C_INCLUDE_PATH": at("early") + ":" + at("include"), "COMPILER_PATH": at("own"), "LD_LIBRARY_PATH": at("lib"), "LIBRARY_PATH": at("parts")} {
 		t.Setenv(name, value)
 	}
 	real, err := filepath.EvalSymlinks(realCompiler)
@@ -130,6 +130,8 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 		{"a library of gcc in the directory where the go command runs", write("module/libgcc_s.so.1", "x"), true, true},
 		{"an assembler with the name of the machine", func() { copied(t, assembler, at("bin/"+strings.TrimSpace(string(machine))+"-as"), "x") }, true, true},
 		{"a file by which gcc does other things", write("lib/specs", ""), true, true},
+		// Nobody but root can write to the one of these where gcc looks, /usr/lib/gcc/<machine>.
+		{"such a file in a directory of its programs", write("own/specs", ""), true, true},
 		{"another header", write("include/count.h", "2"), true, true},
 		{"the header compiled beforehand", write("include/count.h.gch", "x"), true, true},
 		{"another header behind a link", write("x86/kernel/type.h", "2"), true, true},

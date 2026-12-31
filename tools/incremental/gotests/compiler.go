@@ -329,6 +329,18 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 			parts = append(parts, linker, sum)
 		}
 	}
+	// Beside the directories of its libraries, gcc also looks for a file specs in one of its programs, by which it does other things.
+	for _, dir := range own {
+		at := filepath.Join(dir, "specs")
+		if !exists(at) {
+			l.ask("file", at)
+			continue
+		}
+		if sum, err = l.content(at); err != nil {
+			return nil, err
+		}
+		parts = append(parts, "specs", sum)
+	}
 	_, list, _ = strings.Cut(places, "\nlibraries: =")
 	list, _, _ = strings.Cut(list, "\n")
 	if sum, err = l.linked(filepath.SplitList(list)); err != nil {
