@@ -36,7 +36,7 @@ const DefaultStatementTimeout = "dispatch.default_statement_timeout"
 // search_path the transaction set cannot put another in its place. Store's lock waits send the
 // same save and restore texts and this set_config (store.LiftDefaultStatementTimeout); a take that
 // waits in a timed batch sends the same set_config with the server's clock beside it (liftWithClock).
-const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
+const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', '20000', true) -- ` +
 	`case when coalesce(pg_catalog.current_setting('` + DefaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
 	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + DefaultStatementTimeout + `', true) ` +
 	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
