@@ -221,7 +221,7 @@ make_project() {
 tree() {
   project="D${stamp}$(printf '%02d' "$number")"
   make_project "$project"
-  send POST "/api/v1/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
+  send POST "/api/v2/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
     --argjson w "$(writer)" '{project: $p, title: $t, spec: ("The spec of " + $t + ".\n"), force: true, actor: $w}')"
   want_status 201 "$row" "create the issue of $row"
   key="$(jq -er '.key' "$work/body")" || fail "$row" "create the issue of $row" "no key: $(body)"
@@ -229,7 +229,7 @@ tree() {
 }
 
 set_status() {
-  request person PATCH "/api/v1/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
+  request person PATCH "/api/v2/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
   want_status 200 "$row" "$2"
   pass "$row" "$2"
 }
