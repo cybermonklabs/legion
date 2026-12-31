@@ -775,9 +775,11 @@ class CheckedUploadTest(LocalBuildStep):
 
     def test_no_recorder_with_check_records_uploads_an_unchecked_file(self):
         """A pull request's run takes the recorder from its base, which may have no check-records, or no recorder at all,
-        or a recorder that is stopped: no unchecked file goes up on any of these paths."""
+        or a recorder that is stopped or fails: no unchecked file goes up on any of these paths."""
+        older = '[[ $# == 3 && $1 == record ]] || { echo "usage: ci-build-and-test.sh record" >&2; exit 2; }'
         for name, body in (
-            ("older recorder", '[[ $# == 3 && $1 == record ]] || { echo "usage: ci-build-and-test.sh record" >&2; exit 2; }'),
+            ("older recorder", older),
+            ("older recorder whose record fails", '[[ $1 == record ]] && exit 23\n' + older),
             ("missing recorder", None),
             ("recorder stopped after the record", '[[ $1 == record ]] || kill -KILL $$'),
         ):
@@ -785,11 +787,11 @@ class CheckedUploadTest(LocalBuildStep):
                 runner = self.plant(name)
                 ran = self.step("Record failed targets and how Bazel ended", runner,
                                 GITHUB_WORKSPACE=self.recorder(name, body))
-                self.assertNotEqual(ran.returncode, 0, ran.stderr)
-                self.assertEqual(holding(runner / "bazel-bep", self.MARKER), ["marker.json"], "control: the marker was there")
-                self.assertEqual(self.uploaded_markers(runner), [])
+                self.assertEqual(self.uploaded_markers(runner), [], ran.stderr)
                 self.assertEqual([path for path in (runner / UPLOAD).rglob("*") if path.is_file()]
                                  if (runner / UPLOAD).exists() else [], [], "no file goes up")
+                self.assertNotEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(holding(runner / "bazel-bep", self.MARKER), ["marker.json"], "control: the marker stays")
 
     def test_main_cache_records_and_uploads_as_ci_does(self):
         self.assertEqual(UPLOAD, "bazel-bep-checked")
