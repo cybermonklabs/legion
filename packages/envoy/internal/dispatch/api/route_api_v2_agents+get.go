@@ -31,8 +31,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"from the stored copy and is never one of an older answer.",
 		Handler:  (&server{Server: s}).listAgentsV2,
 		Resource: "agents", Kind: core.KindLog, Key: "{session_id}", Position: lastSeenPosition,
-		Query:    agentsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.AgentResponse]{}},
-		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(core.PositionRefusal, agentRosterNotStoredRefusal)...),
+		Query:       agentsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.AgentResponse]{}},
+		Refusals:    core.ListRefusals(core.EnvoyListenerRefusals(core.PositionRefusal, agentRosterNotStoredRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

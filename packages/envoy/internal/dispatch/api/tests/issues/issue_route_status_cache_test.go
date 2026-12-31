@@ -733,8 +733,8 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
-		!strings.Contains(body, "GET /v1/sessions returned 503") {
-		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", response.Code, body)
+		strings.Contains(body, "GET /v1/sessions") {
+		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE without the fetch's error", response.Code, body)
 	}
 	if calls := roster.Lookups.Load() - before; calls != 3 {
 		t.Fatalf("the listener saw %d calls, want 3: the read after the expiry fetches", calls)
@@ -2049,10 +2049,12 @@ func TestTheV2AgentsPageRepeatsTheErrorOfItsOwnListenerCall(t *testing.T) {
 	if first.Code != http.StatusServiceUnavailable || !strings.Contains(first.Body.String(), "ENVOY_UNAVAILABLE") {
 		t.Fatalf("GET /api/v2/agents with the listener down: status %d: %s, want 503 ENVOY_UNAVAILABLE", first.Code, first.Body.String())
 	}
-	for _, target := range []string{"/api/v2/agents", "/api/v1/agents"} {
-		if again := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); again.Code != first.Code || again.Body.String() != first.Body.String() {
-			t.Errorf("GET %s after the failed call: status %d: %s, want the first page's %s", target, again.Code, again.Body.String(), first.Body.String())
-		}
+	if again := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice"); again.Code != first.Code || again.Body.String() != first.Body.String() {
+		t.Errorf("GET /api/v2/agents after the failed call: status %d: %s, want the first page's %s", again.Code, again.Body.String(), first.Body.String())
+	}
+	v1 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+	if got, want := apitest.DecodeBody[apitest.RefusalAnswer](t, v1), apitest.DecodeBody[apitest.RefusalAnswer](t, first); v1.Code != first.Code || got != want {
+		t.Errorf("GET /api/v1/agents after the failed call: status %d with %+v, want the first page's %d with %+v", v1.Code, got, first.Code, want)
 	}
 	if got := roster.Lookups.Load(); got != 1 {
 		t.Errorf("the listener saw %d calls, want 1 inside its silence window", got)
