@@ -147,7 +147,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 		t.Fatalf("status rows after the reopen = %d, want the stale close finished having asked nothing", rows)
 	}
 
-	recordScratchProtectedMerge(t, board.database, issue)
+	recordScratchProtectedMerges(t, board.database, issue)
 	applied := recordOf(t, pool, records, issue).LastDispatchSeq
 	architectClosesTheCurrentRoot(t, pool, engine, issue)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -239,10 +239,8 @@ func architectClosesTheCurrentRoot(t *testing.T, pool *store.Pool, engine *workf
 	}
 }
 
-// recordScratchProtectedMerge records on scratch Dispatch a merge of the issue's own pull request
-// into its repository's protected default branch, the delivery Dispatch's verified close of an
-// issue with no planned task reads.
-func recordScratchProtectedMerge(t *testing.T, database, issue string) {
+// recordScratchProtectedMerges gives each issue an attributed merge into its repository's protected default branch.
+func recordScratchProtectedMerges(t *testing.T, database string, issues ...string) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, database)
@@ -255,11 +253,13 @@ func recordScratchProtectedMerge(t *testing.T, database, issue string) {
 		values ('acme/widgets', 'main', $1, '{}', now())`, merge); err != nil {
 		t.Fatalf("record the default branch of acme/widgets on scratch Dispatch: %v", err)
 	}
-	if _, err := conn.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at, attribution_complete)
-		values ('acme/widgets', 42, $1, $2, 'main', 'merged', $3, now(), now(), $4, now(), true)`,
-		head, claim.IssueBranch(issue), issue, merge); err != nil {
-		t.Fatalf("record the merge of %s on scratch Dispatch: %v", issue, err)
+	for i, issue := range issues {
+		if _, err := conn.Exec(ctx, `insert into pull_request_heads
+			(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at, attribution_complete)
+			values ('acme/widgets', $1, $2, $3, 'main', 'merged', $4, now(), now(), $5, now(), true)`,
+			42+i, head, claim.IssueBranch(issue), issue, merge); err != nil {
+			t.Fatalf("record the merge of %s on scratch Dispatch: %v", issue, err)
+		}
 	}
 }
 
