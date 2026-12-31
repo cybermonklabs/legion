@@ -561,6 +561,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	if err != nil {
 		return nil, nil, err
 	}
+	if ctx, err = w.readOwedTaskAdmission(ctx); err != nil {
+		return nil, nil, err
+	}
 	var refused []string
 	if err := store.TransactKept(ctx, w.pool, "reconcile admission", func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
