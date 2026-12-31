@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
-import { pressHeld } from "../../__tests__/held-press";
+import { pressHeld, pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import {
@@ -697,39 +697,6 @@ test("a thread row read again with its issue unchanged draws none of the thread'
     drawnReplies.mockRestore();
   }
 });
-
-const SECOND_PRESSES = ["in the same tick", "while the first is out", "as a key repeat"] as const;
-
-async function pressSendTwice(
-  user: ReturnType<typeof userEvent.setup>,
-  target: HTMLElement,
-  second: (typeof SECOND_PRESSES)[number],
-  sent: () => number
-): Promise<void> {
-  const send = { bubbles: true, cancelable: true, code: "Enter", ctrlKey: true, key: "Enter" };
-  if (second === "in the same tick") {
-    act(() => {
-      target.dispatchEvent(new KeyboardEvent("keydown", send));
-      target.dispatchEvent(new KeyboardEvent("keydown", send));
-    });
-  } else if (second === "while the first is out") {
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(sent()).toBe(1));
-    await user.keyboard("{Control>}{Enter}{/Control}");
-  } else {
-    await user.keyboard("{Control>}{Enter>}");
-    await waitFor(() => expect(sent()).toBe(1));
-    act(() => {
-      (document.activeElement ?? target).dispatchEvent(
-        new KeyboardEvent("keydown", { ...send, repeat: true })
-      );
-    });
-    await user.keyboard("{/Enter}{/Control}");
-  }
-  await act(async () => {
-    await new Promise((settle) => setTimeout(settle, 50));
-  });
-}
 
 for (const second of SECOND_PRESSES) {
   test(`Ctrl+Enter pressed twice ${second} in the Reply box sends one reply, and a refusal gives its words back once`, async () => {
