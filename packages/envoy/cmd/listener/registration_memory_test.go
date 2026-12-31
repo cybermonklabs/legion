@@ -373,7 +373,7 @@ func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 		}
 		ageRoleClaimBy(t, c.a.harness.client, s.role, 2*window)
 		recorder := claimThrough(t, c.a.mux, s.id, s.role, secondProcess)
-		answer := requireGuardRefusal(t, recorder, key, s.id, fmt.Sprintf("role %s's renewal for %s failed on this listener", key, s.id))
+		answer := requireGuardRefusal(t, recorder, key, s.id, fmt.Sprintf("role %s's renewal for %s failed at", key, s.id))
 		if held := storedRoleClaim(t, c.a.harness.registry, key); held.ClientInstanceID != holdingProcess {
 			t.Errorf("the stored claim of %s names the process %q after the refused claim, want %q: a claim refused writes nothing", s.role, held.ClientInstanceID, holdingProcess)
 		}

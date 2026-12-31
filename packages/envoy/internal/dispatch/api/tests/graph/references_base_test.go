@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -58,11 +60,16 @@ var seedWriteTimes = []struct{ table, column string }{
 
 func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Time) {
 	t.Helper()
-	for _, column := range seedWriteTimes {
-		if _, err := database.Pool.Exec(t.Context(), `update `+column.table+` set `+column.column+` = $1 where `+column.column+` > $2`,
-			at, referencesBaseUnstamped); err != nil {
-			t.Fatalf("stamp %s.%s of %s: %v", column.table, column.column, what, err)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		for _, column := range seedWriteTimes {
+			if _, err := tx.Exec(t.Context(), `update `+column.table+` set `+column.column+` = $1 where `+column.column+` > $2`,
+				at, referencesBaseUnstamped); err != nil {
+				return fmt.Errorf("stamp %s.%s: %w", column.table, column.column, err)
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatalf("stamp %s: %v", what, err)
 	}
 }
 
