@@ -2268,6 +2268,11 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"var label = statement(os.Getenv(\"TABLE\"))\n" +
 				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, statement(\"audit\")) }\n"),
 			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a result bound to each of two calls' arguments", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func statement(table string) string { return \"delete from \" + table + \" where token = 1\" }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\t_, _ = tx.Exec(ctx, statement(\"audit\"))\n\t_, _ = tx.Exec(ctx, statement(\"claims\"))\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
 		{name: "a range over a list append builds", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports +
 				"func forget(ctx context.Context, tx pgx.Tx) {\n\ttables := []string{\"audit\"}\n\ttables = append(tables, \"claims\")\n" +
