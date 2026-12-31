@@ -12,7 +12,7 @@ type MyReplyRow struct {
 	AskType          string                 `json:"ask_type,omitempty" enum:"question,decision,approval"`
 	Ref              string                 `json:"ref"`
 	Issue            *model.OpenAskIssue    `json:"issue,omitempty"`
-	IssueStatus      *string                `json:"issue_status,omitempty"`
+	IssueStatus      *string                `json:"issue_status,omitempty" closedset:"issue_status"`
 	Document         *model.OpenAskDocument `json:"document,omitempty"`
 	ApprovalGate     []ApprovalGateLine     `json:"approval_gate,omitempty"`
 	Priority         *int                   `json:"priority,omitempty"`

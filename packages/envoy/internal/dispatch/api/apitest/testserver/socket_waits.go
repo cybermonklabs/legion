@@ -47,16 +47,32 @@ func ChecksReturnAlone(t *testing.T, served *api.ServerForTest, what string, che
 	})
 }
 
-func SocketChecksResolve(t *testing.T, served *api.ServerForTest, fake *clocktest.Fake, reads *apitest.VerifierClock, first, next time.Time, check time.Duration, open func() bool, what string) {
+func SocketChecksResolve(t *testing.T, served *api.ServerForTest, fake *clocktest.Fake, reads *apitest.VerifierClock, first, next time.Time, check time.Duration, open func() (bool, string), what string) {
 	t.Helper()
-	closed := func() bool { return open != nil && !open() }
+	closed := func() bool {
+		if open == nil {
+			return false
+		}
+		isOpen, _ := open()
+		return !isOpen
+	}
+	detail := func() string {
+		if open == nil {
+			return ""
+		}
+		_, how := open()
+		if how == "" {
+			return ""
+		}
+		return " (" + how + ")"
+	}
 	for at := first; ; at = at.Add(check) {
 		armed := testwait.Until(t, what+": its check armed for "+at.Format(time.RFC3339Nano)+", or its end (the deadlines armed)", func() ([]time.Time, bool) {
 			armed := fake.Armed()
 			return armed, closed() || slices.ContainsFunc(armed, at.Equal)
 		})
 		if closed() {
-			t.Fatalf("%s ended with its check at %s not yet taken (deadlines armed: %v), want it open: an earlier check refused its caller", what, at.Format(time.RFC3339Nano), armed)
+			t.Fatalf("%s ended%s with its check at %s not yet taken (deadlines armed: %v), want it open: an earlier check refused its caller", what, detail(), at.Format(time.RFC3339Nano), armed)
 		}
 		if !at.Before(next) {
 			return
@@ -69,7 +85,7 @@ func SocketChecksResolve(t *testing.T, served *api.ServerForTest, fake *clocktes
 		fake.Set(at)
 		ChecksReturn(t, served, fmt.Sprintf("%s: its check at %s, and the project reads it started, to return, or its end", what, at.Format(time.RFC3339Nano)), checked, 1, closed)
 		if api.ServerHeartbeatChecksForTest(served).Load() == checked {
-			t.Fatalf("%s ended with its check at %s not yet taken, want it open: an earlier check refused its caller", what, at.Format(time.RFC3339Nano))
+			t.Fatalf("%s ended%s with its check at %s not yet taken, want it open: an earlier check refused its caller", what, detail(), at.Format(time.RFC3339Nano))
 		}
 		if reads != nil {
 			apitest.WaitUntil(t, fmt.Sprintf("%s: its check at %s to read its caller's entry, or its end", what, at.Format(time.RFC3339Nano)), func() bool {
@@ -111,4 +127,13 @@ func ResolvedThrough(t testing.TB, served *api.ServerForTest, fake *clocktest.Fa
 		t.Fatalf("%d of the lookups by the %d checks the row moved through refused the socket's caller, want none: the caller has not ended", refusals, n)
 	}
 	return next
+}
+
+func LiveSocketOpen(client *SocketClient) func() (bool, string) {
+	return func() (bool, string) {
+		if client.Open() {
+			return true, ""
+		}
+		return false, fmt.Sprint(client.Err)
+	}
 }

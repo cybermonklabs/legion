@@ -64,6 +64,13 @@ Two kinds of row keep an exact count.
   The relay's own wait for a receipt, 3 s, never ends there, because that wait reads a clock that the test never moves.
   In five runs on a build machine with 16 processors, each of the two rows took 0.50 s or less, with its server's start and every acknowledgement in it.
 
+- The three tests of `packages/daemon/internal/intake/event_lines_test.go` that compare the intake's answer lines are of the first kind:
+  `TestTheIntakeWritesOneLineForEachAnswerItSends`, `TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne` and `TestAnEventForTheIssueWorkerWritesOneLineForEachAnswer`.
+  Each answer writes one line, so a message that the broker repeats would write one more.
+  They set `spec.AckWait` to `testwait.Remaining(t)`: 5 minutes, or what is left of the test binary's deadline less `testwait.Margin()` where that is sooner.
+  Each second delivery that they count follows a nak that the intake sent.
+  In five runs of the three on a pod with 2 processors that built Go beside them, the slowest took 20.8 s and most took less than 3 s, far below the window.
+
 A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
 A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.
 

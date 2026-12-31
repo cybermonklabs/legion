@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -17,7 +16,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no", Integer: poolConnections,
-			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize)},
+			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the decision step holds one shared connection for its lock while its statements take another. Where the process's roles include `worker`, the size also counts the pool of %d connections that its background index builds take their sessions and lock watches from, so its shared pool is the size less %d and its minimum is %d. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize, store.IndexBuildConnections, store.IndexBuildConnections, 2+store.IndexBuildConnections)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no", Integer: poolConnections,
 			Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no", Integer: poolConnections,
@@ -43,19 +42,12 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_PPROF_PORT", Required: "no",
 			Integer:     &integerRule{Min: 0, Max: 65535, Expected: "a port number 1-65535, or 0 for a port the kernel chooses"},
 			Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
-		{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no", Integer: positiveInteger,
-			Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer." +
-				" The limit is per process. Admission reserves a room before loading it. It counts loaded rooms and " +
-				"rooms reserved by pending sockets, each room once. Admission uses counters rather than scanning " +
-				"rooms. At startup, `dispatch: document rooms' limits` logs `max_live_rooms`, `max_doc_connections` " +
-				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
-				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
-					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
-		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no", Integer: positiveInteger,
-			Description: "Most socket connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
-				" The limit is per process. Admission reserves a connection before loading the room. It counts open " +
-				"connections and connections reserved by pending sockets. A connection or room limit returns 503 " +
-				"before the WebSocket upgrade."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 32,
+	Settings: []setting{
 		{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 			Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},
 		{Name: "DISPATCH_SERVER_URL", Default: "`dispatch.serverUrl` from `envoy.json`", Required: "no",

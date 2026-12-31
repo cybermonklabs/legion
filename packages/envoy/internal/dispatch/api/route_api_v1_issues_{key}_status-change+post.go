@@ -48,10 +48,8 @@ var routePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
 		return statusChangeReplay(&server{Server: apiMoveServer})
 	},
-	Resumes: true,
-	RefuseKey: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 error, arg3 json.RawMessage) {
-		(&server{Server: apiMoveServer}).refuseStatusChangeKey(arg0, arg1, arg2, arg3)
-	},
+	Resumes:          true,
+	RefuseKey:        refuseStatusChangeKeyOf,
 	StatusChangeForm: true,
 	Successor:        core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass:       core.ScopeProjectForAPI,
@@ -65,3 +63,7 @@ var routePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 		},
 	},
 })
+
+func refuseStatusChangeKeyOf(s *core.Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
+	(&server{Server: s}).refuseStatusChangeKey(w, r, err, recovery)
+}

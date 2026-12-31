@@ -18,6 +18,19 @@ type NewAsk struct {
 	Multiple                bool
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
+	Under                   *Under
+}
+
+// Under is the dispatch:// address that a new ask names as the node it is written under, or "" where
+// it names none and responds_to says where it stands; the address of the node right above its place
+// among the nodes under that node or nil; the address of the earlier ask or comment beside it that
+// it responds to or nil; and the reader whose sight judges them: an address of a node that reader
+// may not read names nothing.
+type Under struct {
+	Address    string
+	After      *string
+	RespondsTo *string
+	Reader     model.Actor
 }
 
 // Quoted is the anchor of a new ask, or nothing where the ask quotes nothing. VersionEvent
@@ -34,14 +47,20 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	var waitsOn string
 	var appended []*model.Event
 	named := threads.PeopleIn(ask.Question, a.Origins)
-	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, status, err := a.Server.HoldOwner(ctx, tx, ask.Owner)
-		if err != nil {
-			return err
-		}
+	var lock store.OwnerLock
+	var status *string
+	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner)
+		return err
+	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		if err != nil {
 			return err
+		}
+		if ask.Under != nil && ask.Owner.IssueKey != nil {
+			if opening.Under, err = a.Server.PlaceUnder(ctx, tx, *ask.Owner.IssueKey, *ask.Under, opening.ID, opening.At); err != nil {
+				return err
+			}
 		}
 		if read == nil {
 			waiting := asks.Ask{IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf}
@@ -70,6 +89,9 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			return err
 		}
 		written.Ask = opened
+		if opening.Under != nil {
+			written.Under = opening.Under.Address
+		}
 		if quoted.VersionEvent != nil {
 			version, err := quoted.VersionEvent()
 			if err != nil {
