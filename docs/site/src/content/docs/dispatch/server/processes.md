@@ -276,14 +276,17 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it: what a release reads anew, the next release creates.
     The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
     A build creates an element from the later of the store's number and the one in its own `pmdoc/schema/blocks.json` (`pmdoc.Install`), so each build holds back what it may not create yet, and a store can put a creation off but not bring it forward.
-    `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` opens `role`, `agent`, `model`, `fixes_defect` and `attests` of a plan task on the process that has it, from the store's number, and no other staged element.
+    `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` opens `role`, `agent`, `model`, `fixes_defect` and `attests` of a plan task on the process that has it, from the store's number, and no other staged element (`pmdoc.CreateHeldPlanFields`).
+    It is for a deployment whose open pages create the five already.
     Give it to every process of the database at once, only when the consuming daemon reads the five and no server or open page below schema version 25 is left: beside it such a page is read-only.
     A test seeds a staged element through the test hook `PUT /api/v1/artifacts/_test/create-staged` or `DISPATCH_TEST_CREATE_STAGED=1`, which only a test build has.
     Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation in `blocks.json` past an unrelated schema raise so that raise alone cannot enable the writer.
     In particular, creating `workspace` before every consuming daemon uses it would let an older daemon put the task in a working copy it chose itself.
 
-  - A migration raises the store's `version` and moves no `creatable_since` or `issue_tree_creatable_since` to stage an element.
-    A server of the release before serves those numbers at its own version, and it closes every open document connection where what it serves changes, so a moved number cuts off whoever types while `envoy-dispatch migrate` runs.
+  - A migration raises the store's `version` and leaves alone each other number that a running release serves: it moves no `creatable_since` or `issue_tree_creatable_since` to stage an element, nor to open its creation.
+    A server reads the block types again when a change of them is announced or its listener connection comes back, and installs them at its own version.
+    It closes every open document connection where what it serves changes, because an open page works by the schema that it loaded.
+    So a moved number that a server of the release before serves cuts off whoever types while `envoy-dispatch migrate` runs, and a release stages a creation, or opens it, in `blocks.json` alone.
     `TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen` runs the previous release with an open document beside this build's migrations.
     A migration that writes a block type also runs without announcing it to the servers that still run (`quietTypeMigrations` in `store/quiet_types.go`): the release in production can be older than the previous one, and one announcement makes its servers read what every migration since has written.
     `TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType` is red for a new one that is not named there.
@@ -299,11 +302,19 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - An image's `link` and `linkTitle` are read from version 26 and created from 27, so an open page of `legion-envoy-v59.3.0` goes on writing beside this build and after it, in every document that holds no linked picture.
     A page of a release that creates more than this build, such as `role` or a linked picture, is read-only once no server of that release is left, until it is loaded again.
-    In a document that holds one, that page is read-only, because it would drop the link; a page of this build writes there.
+    In a document that holds one, a page of `legion-envoy-v59.3.0` is read-only, because it would drop the link; a page of this build writes there.
     A write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
-    A write to a document that holds one keeps every link of its text.
+    A write to a document that holds one keeps every link of its text, but for three writes of this release.
+    Where an earlier operation of a request takes out the only linked picture, a later one stores the picture that it inserts without its link.
+    An upload that repairs a document outside the Proof schema stores every picture without its link.
+    The decisions step is refused where it would move a linked picture into a spec that holds none.
     The next release sets both numbers and those of the five task fields back to 26 in `blocks.json` and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
-    It then takes out `pmdoc.CreateImageLinksForTest` with its calls, and the `image_links_only` member of the test hook.
+    It then takes out what held the link back.
+    In `pmdoc` that is `dropNewImageLinks` with its calls, its count (`WriteBudget.DroppedImageLinks`, `WrittenReadBack.DroppedImageLinks`), and the branches of `isImageLink` in `manifest.go`.
+    In `docs` it is `stagedLinks` and `logStagedImageLinks`.
+    In the editor it is `createsImageLinks`, `withoutImageLinks` and `withoutImageLinkRules`, with what `packages/proof-editor/docs/copied-files.md` says of them.
+    For tests it is `pmdoc.CreateImageLinksForTest` and `createsImageLinks` with their calls, and the `image_links_only` member of the test hook.
+    In the guides it is what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields, and what [documents](/legion/dispatch/documents/) says of a new picture.
     It also takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
     A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
     Where a process of 25 replaces the whole text, the link is lost.
@@ -311,7 +322,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
-    A document socket admitted read-only does not become writable on that connection; reload to obtain a new admission after the incompatible build leaves.
+    Each process judges its open document sockets by the live builds again every live window of the registry.
+    It closes one that only they held read-only once they admit its page, which connects again by itself and is then writable.
     A page that sends no `schema_creatable` is admitted read-only: the version it presents is one it fetched, which does not say what the page itself can keep.
 
 - **Stored documents: renderings.**

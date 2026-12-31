@@ -1434,6 +1434,9 @@ What a reader sees while two servers are serving:
     Each server checks this every [registry live window](/legion/dispatch/reference/limits/) and
     closes such a socket with code 4412; the reconnect is read-only unless a server that admits
     the page serves it.
+  - The running servers admit the page's document schema again, for a session that only the schema
+    held read-only.
+    The same check closes its socket with the same code, and the reconnect can edit.
   - Its document is retired or deleted. A reconnect is refused.
 - A server keeps an edit that it took before an issue's close was saved, or up to 2 seconds after
   that, even when the edit reaches the database after the close. An edit typed while the close is

@@ -1191,11 +1191,12 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired, every document socket of a room whose store failed, or did not hold within the
-// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
-// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
-// reconnect is admitted again and reads the document the store holds.
+// on it is out, one that they alone held read-only once they admit its page, an open document
+// socket whose upgrade's Identity-Aware Proxy assertion has expired, every document socket of a
+// room whose store failed, or did not hold within the delivery limit, an edit the socket was to
+// receive, and an earlier page's socket whose document was deleted since its admission. The
+// Hocuspocus provider reconnects on the code, and the reconnect is admitted again and reads the
+// document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.

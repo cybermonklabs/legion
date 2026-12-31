@@ -187,4 +187,5 @@ Fuzz each parser the change touches for ten minutes, and fail with the inputs th
 
 To assign the role, give the task `role="fuzzer"` in the issue's `plan.md`.
 Use `needs` for its inputs and, for a checking role, `attests` for the tasks whose work it judges.
+By default, this release of Dispatch refuses the first `role` or `attests` of a plan document; it takes them where its servers run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, and the next release takes them by default.
 See [The plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) for a complete plan.
