@@ -106,7 +106,8 @@ Resume reads the transcript or journal and HostRecords from the isolated Postgre
 The root PostgreSQL connection is loopback on the VM, because the [stack helper](lib/host-records-stack.md) refuses a `LEGION_TEST_PG_DSN` whose host is not loopback before it creates and drops databases.
 So the PostgreSQL container alone publishes port 5432 on `127.0.0.1`, at a host port Docker chooses, and the run reads that port with `docker port`, an exception to [the rule for test containers](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses).
 The container gets `--cpus 2 --memory 2g --shm-size 1g` and keeps its data directory on `tmpfs`.
-Its password is generated for the run and reaches PostgreSQL through an `--env-file` written under `umask 077`, which the run removes once the container has started; the exit removes the container with `docker rm -f -v`.
+Its password is generated for the run and reaches PostgreSQL through an `--env-file` written under `umask 077`, which the run removes once the container has started.
+The exit removes the container with `docker rm -f -v` ([Exit, deadlines and cleanup](#exit-deadlines-and-cleanup)).
 Pods reach the forwarded services through the host gateway in the PostgreSQL container's `NetworkSettings.Networks.kind.Gateway` endpoint field.
 The driver's own servers and forwards listen on that address alone, because the scratch Dispatch takes the person's name from a header.
 `HOST_RECORDS_ADVERTISE_HOST` gives the address to the driver, which refuses a pod run (exit 2) where it is missing, no IPv4 address or `0.0.0.0`.
@@ -160,6 +161,36 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 
 Excluded for Oh My Pi in pods: `lost-record` (Pi records live in the conversation journal) and Claude-specific keeper schedules (`replacement-fence`, `queue-operation-only`, `periodic-save-control`).
 
+## Exit, deadlines and cleanup
+
+Each image read runs as the container `host-records-read-<pid>`.
+If a read fails, the script removes that container by name before it refuses the run.
+After the preflight, the script makes its work directory and installs its exit cleanup.
+INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
+The cleanup first removes PostgreSQL's env file, before any step that can fail.
+It saves the pods at exit, deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
+It saves the PostgreSQL container's log and removes the container with `docker rm -f -v` by its exact name.
+A listing of all containers filtered on that exact name must then show none.
+If the listing fails or still shows the container, the run fails and names the container.
+The run also fails, and names the cluster, if `kind get clusters` fails or still lists it.
+Last, the cleanup removes the work directory, and the run fails if it cannot.
+
+Each Docker, kind and kubectl command of the script, except the relay, runs under `timeout -k 10 --verbose` with its own deadline.
+A command past its deadline fails with a message that names the command and the deadline:
+
+- 1800 seconds for `docker pull` of a published image.
+
+- 600 seconds to start PostgreSQL and for `kind_sandbox_teardown`.
+
+- 120 seconds for each image read, the node's `crictl inspecti` and the pods at exit.
+
+- 60 seconds for `docker image inspect`, `docker network inspect`, `docker inspect`, `docker port`, `docker logs`, `docker rm`, `docker ps` and `kind get clusters`.
+
+- 10 seconds for each `pg_isready` probe, and never past the 90 seconds the run waits for PostgreSQL.
+
+A `docker logs` past its deadline leaves that message in `postgres.log` and does not fail the run.
+The cluster setup in `lib/kind-sandbox.sh` and `kind load docker-image` have no deadline.
+
 ## Evidence
 
 Keep the evidence directory private.
@@ -175,3 +206,25 @@ The failed verdict includes `startupFailure` and `startupLog`.
 The root report names `startupGate` and the schedules in `notRun`.
 Scenario failures after startup still aggregate.
 No production database, pod or session is used.
+
+## Unit test
+
+`bash scripts/host-records-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl`, `bun`, `git` and `timeout` commands, with no Docker.
+It keeps the real teardown helper of `lib/kind-sandbox.sh`.
+Bazel runs it as `//scripts:host_records_pod_kind_test`.
+The stand-in `timeout` records the deadline of each call and waits at most a few seconds.
+The test checks that:
+
+- the image preflight makes six reads for both hosts, three for Oh My Pi and four for Claude Code, each of the image ID with `--cpus 1 --memory 512m` and a 120-second deadline;
+
+- the preflight refuses a copy of the script that omits one read and its comparison, an image whose OCI revision is another commit, a lockfile of another Claude Code version, a lockfile that is not JSON, and another Oh My Pi build of the same release;
+
+- a hung read or pull ends at its deadline;
+
+- a passing run gives every Docker command a deadline, writes the env file with mode 600, proves the PostgreSQL container gone by an exact-name listing, and deletes the cluster and the work directory;
+
+- a `docker rm` that fails, leaves the container or ignores TERM, and a container listing that fails, fail the run and name the container;
+
+- a hung `docker logs`, readiness probe, PostgreSQL start or kind delete ends at its deadline;
+
+- TERM during the relay, and a second TERM during the cleanup, leave no container, cluster or work directory.

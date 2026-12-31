@@ -276,6 +276,57 @@ func TestProofCheckoutRootRejectsUnrelatedModule(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The child that waits selects its claim listings through the process environment.
+func TestAwaitReadyNamesTheLastListedStateOfAClaimThatLeaves(t *testing.T) {
+	const childEnv = "LEGION_TEST_AWAIT_READY_LEAVES"
+	const token = claim.Token("claim-that-leaves")
+	if os.Getenv(childEnv) == "1" {
+		other := api.OperatorClaim{Token: "claim-that-stays", State: string(api.ClaimRunning)}
+		listings := [][]api.OperatorClaim{
+			{{Token: token, State: string(api.ClaimQueued)}},
+			{{Token: token, State: string(api.ClaimStarting)}, other},
+			{other},
+		}
+		var mu sync.Mutex
+		reads := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method != http.MethodGet || req.URL.Path != "/legion/v1/operator/claims" {
+				http.Error(w, "not the operator's claim listing", http.StatusNotFound)
+				return
+			}
+			mu.Lock()
+			listing := listings[min(reads, len(listings)-1)]
+			reads++
+			mu.Unlock()
+			if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listing}); err != nil {
+				t.Errorf("write the claim listing: %v", err)
+			}
+		}))
+		t.Cleanup(server.Close)
+		r := &liveAgentProof{liveProof: liveProof{t: t, d: &daemon{t: t, client: server.Client(), base: server.URL}}}
+		r.awaitReady(token)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, "-test.run=^TestAwaitReadyNamesTheLastListedStateOfAClaimThatLeaves$", "-test.count=1")
+	child.Env = append(os.Environ(), childEnv+"=1", "LEGION_TEST_PG_DSN=")
+	out, err := child.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the wait accepted a claim that left the inventory:\n%s", out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 {
+		t.Fatalf("the waiting process failed without a test failure: %v\n%s", err, out)
+	}
+	want := fmt.Sprintf("claim %s left the operator's inventory (1 shown) before its pane reported ready; it was %s", token, api.ClaimStarting)
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("the wait's failure does not name the claim's last listed state; want %q in:\n%s", want, out)
+	}
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
