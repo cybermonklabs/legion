@@ -152,11 +152,16 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 }
 
 // VisibleTaskSlots includes closed generated work so its release can be opened explicitly.
-func (w *TaskWorkflow) VisibleTaskSlots() []TaskSlot {
+func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	slots := make([]TaskSlot, 0, len(w.Tasks))
 	for _, slot := range w.Tasks {
-		if _, generated := generatedTaskOf(slot.Key); generated && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
-			continue
+		if _, generated := generatedTaskOf(slot.Key); generated {
+			if slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
+				continue
+			}
+			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
+				slot.TakeRepository = w.TaskSourceRepository(*w.generatedPlanTask(slot.ID))
+			}
 		}
 		slots = append(slots, slot)
 	}
