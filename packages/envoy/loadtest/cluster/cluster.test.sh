@@ -4617,7 +4617,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals server-log-forms "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.

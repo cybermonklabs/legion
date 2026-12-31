@@ -16,10 +16,11 @@ const (
 
 const compactionSweepMessage = "dispatch: document compaction sweep"
 
-var (
-	compactionSweepCounts   = []string{"candidates", "compacted", "rows_deleted", "left_to_queue", "left_to_owner", "forgotten"}
-	compactionSweepMsgField = "msg=" + strconv.Quote(compactionSweepMessage)
-)
+var compactionSweepCounts = []string{"candidates", "compacted", "rows_deleted", "left_to_queue", "left_to_owner", "forgotten"}
+
+func carriesMessage(text, start string) bool {
+	return strings.Contains(text, `msg="`+start) || strings.Contains(text, `"message":"`+start)
+}
 
 type compactionSweepPass struct {
 	At          time.Time `json:"at"`

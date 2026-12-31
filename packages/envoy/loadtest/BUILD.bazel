@@ -741,6 +741,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/httpoutage",
@@ -1214,6 +1215,7 @@ go_test(
         "search_times_test.go",
         "seed_asks_test.go",
         "seed_tree_test.go",
+        "server_log_forms_test.go",
         "sessions_listed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
@@ -3852,6 +3854,7 @@ filegroup(
         [
             "cluster/**",
             "cluster_parts*.bzl",
+            "testdata/server-log/*",
         ],
         exclude = ["cluster/*.test.sh"],
     ) + [

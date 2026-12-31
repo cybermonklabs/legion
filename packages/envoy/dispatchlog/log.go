@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"iter"
-	"strconv"
 	"strings"
 )
 
@@ -140,79 +139,116 @@ func isServerLine(raw string) bool {
 	return false
 }
 
-// HasRawMessage reports whether raw carries message as its exact message field in slog's text form,
-// slog's JSON form, or the Cloud JSON form, even when the line does not parse whole.
+// HasRawMessage reports whether raw carries message as its exact message: a JSON member message
+// (the Cloud form) or msg (slog's JSON form), or the msg field of slog's text form. It is for a
+// line that does not parse whole. It looks where RawField looks, and where the line holds two
+// messages it is enough that one of them matches.
 func HasRawMessage(raw, message string) bool {
-	if strings.HasPrefix(raw, "{") {
-		return hasJSONStringMember(raw, "message", message) || hasJSONStringMember(raw, "msg", message)
-	}
-	return hasTextField(raw, "msg", message)
+	return hasValue(rawValues(raw, "msg", "message", "msg"), message)
 }
 
-// HasRawField reports whether raw carries key with exact string value in slog's text form or a JSON
-// log form, even when the line does not parse whole.
+// HasRawField reports whether raw carries key with exactly value. It looks where RawField looks,
+// and where the line holds key twice it is enough that one of the values matches.
 func HasRawField(raw, key, value string) bool {
-	if strings.HasPrefix(raw, "{") {
-		return hasJSONStringMember(raw, key, value)
-	}
-	return hasTextField(raw, key, value)
+	return hasValue(rawValues(raw, key, key), value)
 }
 
-func hasTextField(raw, key, value string) bool {
-	if key == "" {
-		return false
-	}
-	prefix := key + "="
-	for rest := raw; ; {
-		at := strings.Index(rest, prefix)
-		if at < 0 {
-			return false
+// RawField is the value of key in what is left of a damaged line: that of a JSON member, a string
+// unquoted and a number, true or false as its text, or else that of a text field. It looks for both
+// wherever the line begins, since a line that lost its front, or that lies behind another writer's
+// partial line, does not begin as its form does. A mention inside another value is not found, and
+// neither is a value that the damage cut: a string with no closing quote, or a JSON number that the
+// line ends in. The damage can have taken one quote of any other value, so only the quote nearest
+// to a bare text field says whether that field lies inside a value. A line that holds key twice
+// holds two writers' lines, and nothing says whose value is asked for, so it answers none.
+func RawField(raw, key string) (value string, found bool) {
+	for each := range rawValues(raw, key, key) {
+		if found {
+			return "", false
 		}
-		if at == 0 || rest[at-1] == ' ' {
-			after := rest[at+len(prefix):]
-			if strings.HasPrefix(after, `"`) {
-				if quoted, err := strconv.QuotedPrefix(after); err == nil {
-					if unquoted, err := strconv.Unquote(quoted); err == nil && unquoted == value {
-						return true
-					}
+		value, found = each, true
+	}
+	return value, found
+}
+
+func hasValue(values iter.Seq[string], want string) bool {
+	for value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func rawValues(raw, field string, members ...string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, member := range members {
+			name := `"` + member + `"`
+			for at := range indexes(raw, name) {
+				if at > 0 && raw[at-1] == '\\' {
+					continue
 				}
-			} else {
-				bare, _, _ := strings.Cut(after, " ")
-				if bare == value {
-					return true
+				if value, ok := memberValue(raw[at+len(name):]); ok && !yield(value) {
+					return
 				}
 			}
 		}
-		rest = rest[at+len(prefix):]
+		for at := range indexes(raw, field+"=") {
+			start := at + len(field) + 1
+			if at > 0 && raw[at-1] != ' ' || insideQuotes(raw, start) {
+				continue
+			}
+			if value, _, err := TextValue(raw[start:], " "); err == nil && !yield(value) {
+				return
+			}
+		}
 	}
 }
 
-func hasJSONStringMember(raw, key, value string) bool {
-	if key == "" {
-		return false
+func indexes(raw, part string) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for start := 0; ; {
+			at := strings.Index(raw[start:], part)
+			if at < 0 || !yield(start+at) {
+				return
+			}
+			start += at + len(part)
+		}
 	}
-	quotedKey, err := jsontext.AppendQuote(nil, key)
+}
+
+func memberValue(after string) (string, bool) {
+	after, found := strings.CutPrefix(strings.TrimLeft(after, " \t"), ":")
+	if !found {
+		return "", false
+	}
+	decoder := jsontext.NewDecoder(strings.NewReader(after))
+	token, err := decoder.ReadToken()
 	if err != nil {
-		return false
+		return "", false
 	}
-	needle := string(quotedKey)
-	for rest := raw; ; {
-		at := strings.Index(rest, needle)
-		if at < 0 {
-			return false
-		}
-		if at == 0 || rest[at-1] != '\\' {
-			after := strings.TrimLeft(rest[at+len(needle):], " \t")
-			if strings.HasPrefix(after, ":") {
-				after = strings.TrimLeft(after[1:], " \t")
-				if strings.HasPrefix(after, `"`) {
-					tok, err := jsontext.NewDecoder(strings.NewReader(after)).ReadToken()
-					if err == nil && tok.Kind() == '"' && tok.String() == value {
-						return true
-					}
-				}
+	switch token.Kind() {
+	case '"', 't', 'f':
+		return token.String(), true
+	case '0':
+		return token.String(), decoder.InputOffset() < int64(len(after))
+	}
+	return "", false
+}
+
+func insideQuotes(raw string, start int) bool {
+	inside := false
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '\\':
+			i++
+		case '"':
+			opens := i > 0 && strings.IndexByte("=:{", raw[i-1]) >= 0
+			if i >= start {
+				return !opens
 			}
+			inside = opens
 		}
-		rest = rest[at+len(needle):]
 	}
+	return inside
 }

@@ -8,8 +8,8 @@ PREWINDOW_ROOMS_DIR='phase-rooms'
 PREWINDOW_ROOMS_FILE='phase-rooms.json'
 PR_SUBSCRIBERS_FILE=pr-subscribers.json
 PR_SUBSCRIBERS_TRIES=100
-SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
-SETTLER_CI_READ='msg="dispatch: read the CI record of a head whose check states are owed'
+SETTLER_LOG_RE='(level=(WARN|ERROR) msg=|"severity":"(WARNING|ERROR)","message":)"[^"]*check states'
+SETTLER_CI_READ_RE="$SERVER_LOG_MESSAGE_RE"'dispatch: (read the CI record of a head whose check states are owed|check states CI read failed)'
 PREWINDOW_SINCE=""
 BACKGROUND_CANCELS=()
 PREWINDOW_PROBES_DIR=""
@@ -146,8 +146,8 @@ replay_settler_log() {
       note "replay-mix $name: kubectl could not read $pod's log, so its check states settler's failures are not printed"
     fi
   done
-  n_reads=$(grep -cF -- "$SETTLER_CI_READ" <<<"$lines") || true
-  n_others=$(grep -vF -- "$SETTLER_CI_READ" <<<"$lines" | grep -c .) || true
+  n_reads=$(grep -cE -- "$SETTLER_CI_READ_RE" <<<"$lines") || true
+  n_others=$(grep -vE -- "$SETTLER_CI_READ_RE" <<<"$lines" | grep -c .) || true
   note "replay-mix $name: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at $PREWINDOW_SINCE: $n_reads failed reads of a head's CI record and $n_others other lines"
   ((n_reads + n_others > 0)) || return 0
   sort -s -k1,1 <<<"$lines" | grep . >"$log" || die "replay-mix $name: writing $log failed"

@@ -1801,10 +1801,10 @@ func (rl *requestLines) read(r io.Reader) error {
 		text := strings.TrimSpace(sc.Text())
 		fields, err := parseLineFields(text)
 		if err != nil {
-			if strings.Contains(text, compactionSweepMsgField) {
+			if carriesMessage(text, compactionSweepMessage+`"`) {
 				rl.unreadSweep(n, time.Time{}, err)
 			}
-			if strings.Contains(text, `msg="`+upkeepRecountMessage) {
+			if carriesMessage(text, upkeepRecountMessage) {
 				rl.unreadRecount(n, time.Time{}, err)
 			}
 			continue

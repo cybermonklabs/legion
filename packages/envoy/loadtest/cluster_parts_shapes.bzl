@@ -92,6 +92,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-swap-index-ends",
     "shape-swap-log",
     "shape-round-trip",
+    "server-log-forms",
     "shape-start-by",
     "shape-start-by-passed",
     "shape-start-by-walkable",

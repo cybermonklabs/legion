@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,17 +13,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const (
 	latencyP95LimitMs = 300
 	latencyP99LimitMs = 1000
 	slowRequestMs     = 1000
-)
-
-const (
-	requestLineMarker     = `msg="dispatch: request"`
-	jsonRequestLineMarker = `"message":"dispatch: request"`
 )
 
 const unmatchedRoute = "unmatched"
@@ -43,22 +42,7 @@ type latencyLine struct {
 	agent     string
 }
 
-func isRequestLine(line string) bool {
-	if isJSONLine(line) {
-		return strings.Contains(line, jsonRequestLineMarker)
-	}
-	for rest := line; ; {
-		i := strings.Index(rest, requestLineMarker)
-		if i < 0 {
-			return false
-		}
-		end := i + len(requestLineMarker)
-		if (i == 0 || rest[i-1] == ' ') && (end == len(rest) || rest[end] == ' ') {
-			return true
-		}
-		rest = rest[end:]
-	}
-}
+func isRequestLine(line string) bool { return dispatchlog.HasRawMessage(line, accesslog.Message) }
 
 func eachField(line string, fn func(key, value string, quoted bool) error) error {
 	rest := strings.TrimSpace(line)
@@ -111,7 +95,12 @@ func eachRequestLineField(line string, fn func(key, value string, quoted bool) e
 	if !isJSONLine(line) {
 		return eachField(line, fn)
 	}
-	fields, err := jsonFields(line)
+	fields, err := cloudFields(line)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		if at, ok := dispatchlog.RawField(line, "time"); ok {
+			return cmp.Or(fn("time", at, false), err)
+		}
+	}
 	if err != nil {
 		return err
 	}

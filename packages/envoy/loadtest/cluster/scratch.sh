@@ -1491,8 +1491,7 @@ go_duration_seconds() {
   }'
 }
 
-PREPARE_GRAPH_BUILT_LINE='msg="dispatch: built a meaning vector index"'
-PREPARE_GRAPH_BUILT_LINE_PER_KIND='msg="dispatch: built a meaning graph"'
+PREPARE_GRAPH_BUILT_RE="$SERVER_LOG_MESSAGE_RE"'dispatch: built a meaning (vector index|graph)"'
 
 prepare_largest_graph() {
   local counts index="" bytes="" pods pod log took="" s
@@ -1507,14 +1506,14 @@ prepare_largest_graph() {
     for pod in $pods; do
       log=$RUN_DIR/logs/graph-builds-$pod.log
       kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
-      grep -F -e "$PREPARE_GRAPH_BUILT_LINE" -e "$PREPARE_GRAPH_BUILT_LINE_PER_KIND" "$log.all" >"$log" || :
+      grep -E -- "$PREPARE_GRAPH_BUILT_RE" "$log.all" >"$log" || :
       rm -f -- "$log.all"
-      took=$(awk -v i="index=$index" '{ hit = 0; t = ""; for (f = 1; f <= NF; f++) { if ($f == i) hit = 1; if ($f ~ /^took=/) t = substr($f, 6) } }
-        hit && t != "" { print t; exit }' "$log")
+      took=$(awk -v i="$index" '(index($0 " ", " index=" i " ") || index($0, "\"index\":\"" i "\"")) && match($0, /( took=|"took":")[^ ",}]+/) {
+        t = substr($0, RSTART, RLENGTH); sub(/^( took=|"took":")/, "", t); print t; exit }' "$log")
       [ -z "$took" ] || break
     done
     if [ -z "$took" ]; then
-      PREPARE_LARGEST_GRAPH_NOTE="no line '$PREPARE_GRAPH_BUILT_LINE' of the copy's Dispatch pods ($(tr '\n' ' ' <<<"$pods" | sed 's/ $//')) names index=$index, the largest meaning graph at the multiple: a build that logs no such line, or a pod that restarted after the build"
+      PREPARE_LARGEST_GRAPH_NOTE="no line 'dispatch: built a meaning graph' of the copy's Dispatch pods ($(tr '\n' ' ' <<<"$pods" | sed 's/ $//')) names index=$index, the largest meaning graph at the multiple: a build that logs no such line, or a pod that restarted after the build"
     elif ! s=$(go_duration_seconds "$took"); then
       PREPARE_LARGEST_GRAPH_NOTE="the line that names index=$index gives took=$took, which is no Go duration"
     else

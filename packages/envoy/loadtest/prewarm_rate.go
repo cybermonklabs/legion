@@ -138,7 +138,7 @@ func readPrewarmLog(r io.Reader, blockBytes int64) (prewarmLog, error) {
 		if strings.HasPrefix(rest, "{") {
 			var fields prewarmJSONFields
 			if err := json.Unmarshal([]byte(rest), &fields); err != nil {
-				return l, fmt.Errorf("line %d is not slog's JSON form: %w", n, err)
+				return l, fmt.Errorf("line %d is no JSON object: %w", n, err)
 			}
 			f = fields
 		} else {
@@ -349,8 +349,12 @@ func (f prewarmTextFields) number(key string) (float64, error) {
 type prewarmJSONFields map[string]json.RawMessage
 
 func (f prewarmJSONFields) msg() string {
+	raw, cloud := f["message"]
+	if !cloud {
+		raw = f["msg"]
+	}
 	var m string
-	_ = json.Unmarshal(f["msg"], &m)
+	_ = json.Unmarshal(raw, &m)
 	return m
 }
 
@@ -511,9 +515,9 @@ func runPrewarmRate(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen prewarm-rate -log <file> -out <file> [-block-bytes <n>]")
 		_, _ = fmt.Fprintln(fs.Output(), `Reads the rate at which Dispatch's meaning-vector prewarm read its partitions and graphs into
 shared buffers, from the prewarm's own lines in -log: the bytes every pod read over the time from
-the earliest read's start to the latest read's end. A line is in slog's text form (key=value
-pairs, as Dispatch's default handler writes it) or in its JSON form (a line that begins with {),
-as Dispatch wrote it or after its pod's name and ": ", as cluster.sh's prewarm-log.txt holds it.
+the earliest read's start to the latest read's end. A line is one JSON object, or key=value pairs
+as a build from before that form writes it, as Dispatch wrote it or after its pod's name and ": ",
+as cluster.sh's prewarm-log.txt holds it. The msg of a JSON line is its message, or its msg.
 The prewarm writes its reads in one of two forms, one build one form:
   - pass-end (form "pass-end"), the prewarm at pull request #9339's head (d1c6e72b), whose
     names #10524 will change. Each line whose msg is

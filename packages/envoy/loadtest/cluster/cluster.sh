@@ -2281,6 +2281,9 @@ ENVOY_DIR=$(cd -- "$here/../.." && pwd)
 REPO_DIR=$(cd -- "$ENVOY_DIR/../.." && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/../common.sh"
+# Dispatch logs one JSON object a line. A build from before that form logs slog's key=value text, and a
+# run can hold both builds.
+SERVER_LOG_MESSAGE_RE='(msg=|"message":)"'
 # shellcheck source=packages/envoy/loadtest/cluster/standins.sh disable=SC1091 # followed under shellcheck -x
 source "$here/standins.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/prewindow.sh disable=SC1091 # followed under shellcheck -x
@@ -2399,9 +2402,9 @@ SQL_POD_SERVICE_ACCOUNT=default
 SQL_POD_PSQL_SECONDS=86400
 PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' else 'filling' end from public.meaning_vectors_fill where singleton"
 PREPARE_SEARCH_BUILD_SQL="select (select count(*) from pg_locks l where l.locktype = 'advisory' and l.database = d.oid and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = x'5352434849445842'::bigint), (select count(*) from pg_stat_progress_create_index p where p.datid = d.oid and p.relid = to_regclass('public.search_items')) from pg_database d where d.datname = current_database()"
-PREPARE_SEARCH_BUILD_START_RE='msg="dispatch: [^"]*(builds|building) (them|the search indexes) in the background'
-PREPARE_SEARCH_BUILD_END_RE='msg="dispatch: (built the search indexes in the background|another process built the search indexes)'
-PREPARE_SEARCH_BUILD_FAILED_RE='msg="dispatch: the background build of the search indexes failed'
+PREPARE_SEARCH_BUILD_START_RE="$SERVER_LOG_MESSAGE_RE"'dispatch: [^"]*(builds|building) (them|the search indexes) in the background'
+PREPARE_SEARCH_BUILD_END_RE="$SERVER_LOG_MESSAGE_RE"'dispatch: (built the search indexes in the background|another process built the search indexes)'
+PREPARE_SEARCH_BUILD_FAILED_RE="$SERVER_LOG_MESSAGE_RE"'dispatch: the background build of the search indexes failed'
 PREPARE_SEARCH_BUILD_FAILURES=3
 PREPARE_SEARCH_INDEX_SQL="select pg_get_indexdef(to_regclass('public.search_items_search'))"
 PREPARE_SEARCH_LEFT_SQL="select to_regclass('public.search_items_search_next') is not null, to_regclass('public.search_items_search_old') is not null"
@@ -2483,9 +2486,9 @@ SWAP_POLL_SECONDS=30
 SWAP_REPLAY_DURATION=100m
 SWAP_KILL_AT=5m
 SWAP_MAIN_READ='CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)|t'
-SWAP_BUILT_RE='msg="dispatch: built the search indexes in the background'
-SWAP_BUILDING_RE='msg="dispatch: building a search index"'
-SWAP_START_RE="$SWAP_BUILDING_RE index=search_items_search_next"
+SWAP_BUILT_RE="$SERVER_LOG_MESSAGE_RE"'dispatch: built the search indexes in the background'
+SWAP_BUILDING_RE="$SERVER_LOG_MESSAGE_RE"'dispatch: building a search index"'
+SWAP_START_RE="$SWAP_BUILDING_RE"'( index=|,"index":")search_items_search_next'
 HUB_STORE_RESERVE=hub-store-reserve.txt
 read -r -d '' SWAP_INDEX_BACK_SQL <<'SQL' || true
 \timing on
@@ -7059,9 +7062,9 @@ server_log_typed() {
   awk '{
     said = ""
     if (match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][.0-9]*(Z|[-+][0-9][0-9]:[0-9][0-9])/)) said = " " substr($0, RSTART, RLENGTH)
-    if (match($0, /(search index |index=)search_items_[a-z0-9_]+/)) {
+    if (match($0, /(search index |index=|"index":")search_items_[a-z0-9_]+/)) {
       name = substr($0, RSTART, RLENGTH)
-      sub(/^(search index |index=)/, "", name)
+      sub(/^(search index |index=|"index":")/, "", name)
       said = said " index=" name
     }
     if (match($0, /migrate database: (apply migration )?[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9](_[a-z0-9_]+)?/)) {

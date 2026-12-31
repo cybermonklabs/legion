@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The load test reads Dispatch's log in the form that the server writes now, one JSON object a line,
+  and still reads the key=value text of an older build, so a run can hold both. `cluster.sh` looked
+  for `msg="..."` and found no line of the search indexes' background build, of a meaning graph's
+  build or of the check states settler's failures. `loadgen prewarm-rate` found no read of the
+  prewarm, and `loadgen judge-input` passed over a compaction sweep or an upkeep recount whose line
+  was cut short.
+time: 2026-12-31T19:50:00Z
+custom:
+  Issue: INFRA-9586
