@@ -1689,10 +1689,11 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 }
 
 // TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates reads the stream of each
-// schema run with testdb's "migrated template" lines, and the names file through readReplayDatabases.
-// testdb draws the template's name through RandomName before it prints that line, so a run with M
-// such lines and fewer than M names lost names on the way: the check says UNKNOWN and refuses. It
-// prints the count of names and of templates on every run.
+// schema run with testdb's "migrated template <prefix>" lines, and the names file through
+// readReplayDatabases. testdb draws <prefix>_template_<16 hex> through RandomName before it prints that
+// line, so a run with fewer such names than lines for one prefix lost names on the way: the check says
+// UNKNOWN for that prefix and refuses, even when the other package's names fill the file. It prints the
+// count of names and of templates on every run.
 func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -1718,25 +1719,36 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 		}
 		return stream.String()
 	}
-	names := func(count int) string {
+	names := func(store, record, clones int) string {
 		var file strings.Builder
-		for i := range count {
+		for i := range store {
+			fmt.Fprintf(&file, "legion_store_test_template_%016x\n", i)
+		}
+		for i := range record {
+			fmt.Fprintf(&file, "legion_record_test_template_%016x\n", i)
+		}
+		for i := range clones {
 			fmt.Fprintf(&file, "legion_store_test_%016x\n", i)
 		}
 		return file.String()
+	}
+	unknown := func(drawn int, pkg, schema string) string {
+		return fmt.Sprintf("UNKNOWN: the database hook wrote %d legion_%s_test_template_ names for 1 migrated legion_%s_test templates on the %s schema", drawn, pkg, pkg, schema)
 	}
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name                string
 		templates           bool
 		untouched, migrated string
-		wantUnknown         string
+		wantUnknown         []string
 	}{
-		{name: "an empty file", templates: true, untouched: "", migrated: names(5),
-			wantUnknown: "UNKNOWN: the database hook wrote 0 names for 2 migrated templates on the untouched schema"},
-		{name: "fewer names than templates", templates: true, untouched: names(5), migrated: names(1),
-			wantUnknown: "UNKNOWN: the database hook wrote 1 names for 2 migrated templates on the candidate-migrated schema"},
-		{name: "one name for each template", templates: true, untouched: names(2), migrated: names(2)},
+		{name: "an empty file", templates: true, untouched: "", migrated: names(1, 1, 5),
+			wantUnknown: []string{unknown(0, "store", "untouched"), unknown(0, "record", "untouched")}},
+		{name: "fewer names than templates", templates: true, untouched: names(1, 1, 5), migrated: names(1, 0, 0),
+			wantUnknown: []string{unknown(0, "record", "candidate-migrated")}},
+		{name: "one package's names fill the file and the other package's are missing", templates: true, untouched: names(1, 0, 500), migrated: names(1, 1, 0),
+			wantUnknown: []string{unknown(0, "record", "untouched")}},
+		{name: "one name for each template", templates: true, untouched: names(1, 1, 0), migrated: names(1, 1, 3)},
 		{name: "no migrated template and no name", untouched: "", migrated: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1758,11 +1770,16 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 			}
 			var out strings.Builder
 			err := compareReplay(&out, "v41.29.0", suites["untouched"], suites["candidate-migrated"])
-			switch {
-			case tc.wantUnknown == "" && err != nil:
+			if len(tc.wantUnknown) == 0 && err != nil {
 				t.Errorf("compareReplay = %v, want nil", err)
-			case tc.wantUnknown != "" && (err == nil || !strings.Contains(err.Error(), tc.wantUnknown)):
-				t.Errorf("compareReplay = %v, want it to hold %q", err, tc.wantUnknown)
+			}
+			for _, want := range tc.wantUnknown {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("compareReplay = %v, want it to hold %q", err, want)
+				}
+			}
+			if err != nil && strings.Count(err.Error(), "UNKNOWN: the database hook") != len(tc.wantUnknown) {
+				t.Errorf("compareReplay = %v, want exactly %d UNKNOWN lines about the hook", err, len(tc.wantUnknown))
 			}
 			templates := map[bool]int{true: 2}[tc.templates]
 			for schema, contents := range map[string]string{"untouched": tc.untouched, "candidate-migrated": tc.migrated} {
