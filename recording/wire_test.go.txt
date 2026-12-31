@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -328,9 +329,9 @@ func TestZZWire(t *testing.T) {
 		map[string]any{"delivery": "btw"})
 	premortem := apitest.DecodeBody[artifactMade](t, person("pre-mortem created by a person", http.StatusCreated, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 		map[string]any{"name": "graph-premortem.md", "content": apitest.ReadPremortemCapture(t).Document.Markdown})).Artifact
-	risks := make([]api.PremortemEntry, 0, 11)
+	risks := make([]documents.PremortemEntry, 0, 11)
 	for risk := range 11 {
-		risks = append(risks, api.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
+		risks = append(risks, documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
 	}
 	person("pre-mortem converted and retired by a person", http.StatusOK, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+premortem.Slug+"/premortem-convert",
 		map[string]any{"prevented_by": risks, "dry_run": false})
