@@ -49,27 +49,31 @@ func TestAVerifyingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T
 
 func testWaitingProductionChecker(t *testing.T, standing string) {
 	t.Helper()
-	var names []string
-	plans := map[string]idleRigPlan{}
+	var seeds []idleRigSeed
+	roles := []claim.Role{claim.RoleImplementer}
 	parents := map[string]string{}
 	if standing == "done" {
-		names = append(names, "running-tree")
+		seeds = append(seeds, idleRigSeed{name: "running-tree", roles: roles, withoutTask: true})
 	}
 	for _, ending := range []string{"pending", "pass", "fail"} {
 		name := standing + "-" + ending
-		names = append(names, name)
-		plans[name] = idleRigPlan{TakeTurn: true}
+		seeds = append(seeds, idleRigSeed{name: name, roles: roles, withoutTask: true})
 		if standing == "done" {
 			parents[name] = "running-tree"
 		}
 	}
 	clock := &checkerWaitClock{}
 	var board *scratchDispatch
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
+	var parentSlot time.Time
+	rig := newIdleRigWith(t, idleRigOptions{Clock: clock, Parents: parents, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
+		if standing == "done" {
+			checkerWaitMirrorChildren(t, r, r.issues[1:])
+			parentSlot = checkerWaitSlot(t, r, r.issues[0])
+		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
 		for _, issue := range r.issues {
 			var made struct {
 				Key string `json:"key"`
@@ -81,7 +85,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				t.Fatalf("Dispatch made %s, want the rig's issue %s", made.Key, issue.key)
 			}
 		}
-	}}, plans, names...)
+	}}, seeds...)
 	cases := rig.issues
 	if standing == "done" {
 		cases = cases[1:]
@@ -241,7 +245,43 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	}) {
 		return
 	}
+	if standing == "done" {
+		if parent := rig.issues[0]; !checkerWaitSlot(t, rig, parent).Equal(parentSlot) {
+			t.Fatalf("the parent %s gave up the slot it held at boot and took another, want it to keep that slot while its children are open", parent.key)
+		}
+	}
 	rig.kube.requireServed(t)
+}
+
+func checkerWaitSlot(t *testing.T, r *idleWakeRig, issue idleRigIssue) time.Time {
+	t.Helper()
+	var admitted time.Time
+	if err := r.pool.QueryRow(t.Context(), `select admitted_at from slots where issue = $1`, issue.key).Scan(&admitted); err != nil {
+		t.Fatalf("read the slot that %s holds: %v", issue.key, err)
+	}
+	return admitted
+}
+
+func checkerWaitMirrorChildren(t *testing.T, r *idleWakeRig, children []idleRigIssue) {
+	t.Helper()
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, child := range children {
+			issue, err := r.records.Issue(ctx, tx, child.key)
+			if err != nil {
+				return err
+			}
+			if issue == nil {
+				return fmt.Errorf("the rig did not seed child %s", child.key)
+			}
+			if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: issue.Project,
+				Seq: issue.LastDispatchSeq, Status: record.Carry(issue.DispatchStatus), Parent: record.Carry(child.tree)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mirror the parent's children: %v", err)
+	}
 }
 
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
@@ -260,12 +300,6 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	} else {
 		r.board.place(issue.key, status, issue.tree, false)
 	}
-	r.board.mu.Lock()
-	if r.board.unreadChecks == nil {
-		r.board.unreadChecks = map[string]bool{}
-	}
-	r.board.unreadChecks[issue.key] = standing == "verifying"
-	r.board.mu.Unlock()
 	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, linger_until = $4 where key = $1`, issue.key, string(at), status, until); err != nil {
 		t.Fatal(err)
 	}

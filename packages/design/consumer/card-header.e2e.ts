@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { windowOfThePage } from "./rows";
 
 async function open(page: Page, width: number, surface = "") {
   await page.setViewportSize({ width, height: 900 });
@@ -738,6 +739,7 @@ test.describe("coarse pointer", () => {
 for (const width of [1440, 1024, 390]) {
   test(`a status change moves no place or first action at ${width} px`, async ({ page }) => {
     const card = await open(page, width);
+    await windowOfThePage(page, width);
     const room = card.locator("[data-card-badge-room]");
     const issue =
       width === 390 ? card.getByRole("navigation").getByRole("link") : place(card, "issue");

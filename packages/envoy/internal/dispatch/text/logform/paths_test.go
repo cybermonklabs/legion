@@ -26,6 +26,10 @@ func TestAPathShowsNoNameOfItsRoute(t *testing.T) {
 		"the paths beneath a route":              {"/api/github/rest/", "/api/github/rest/repos/acme/quillwort", "/api/github/rest/{path}"},
 		"one path beneath a route":               {"/api/github/rest/", "/api/github/rest/quillwort", "/api/github/rest/{path}"},
 		"a route of its trailing slash":          {"/api/github/rest/", "/api/github/rest/", "/api/github/rest/"},
+		"a file of the dashboard's build":        {"/assets/", "/assets/index-BqX3_a-1.js", "/assets/index-BqX3_a-1.js"},
+		"a path of another kind beneath assets":  {"/assets/", "/assets/quillwort/plan.js", "/assets/{path}"},
+		"another file beneath assets":            {"/assets/", "/assets/quillwort-plan.md", "/assets/{path}"},
+		"a built file's name beneath a route":    {"/api/github/rest/", "/api/github/rest/quillwort.js", "/api/github/rest/{path}"},
 		"a route that ends in a wildcard":        {"/files/{path...}", "/files/quillwort/plan", "/files/{path}"},
 		"a path of another shape than its route": {"/api/v1/issues/{key}", "/api/v1/issues/ACME-1/quillwort", "/{name}/{name}/{name}/{name}/{name}"},
 	} {

@@ -1,0 +1,16 @@
+# nats-routes-check-of-a-hub-that-stages-restart: routes check reads the restart of a stage as a password that was read.
+# package: ./infra/routes/
+# must fail: TestRoutesRefusesAHubThatEachStageRestarts/check
+--- a/packages/envoy/infra/routes/command.go
++++ b/packages/envoy/infra/routes/command.go
+@@ -191,10 +191,6 @@ func check(ctx context.Context, target Target, recordPath string, stdout, stderr
+ 		stderrf(stderr, "envoy-infra routes check: %s %v\n", recordPath, err)
+ 		return 2
+ 	}
+-	if err := refuseRestartedByStages(ctx, src, target); err != nil {
+-		stderrf(stderr, "envoy-infra routes check: %v\n", err)
+-		return 2
+-	}
+ 	report := Check(ctx, src, rec)
+ 	verdict := report.Verdict()
+ 	var printErr error

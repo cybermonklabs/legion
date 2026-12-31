@@ -94,9 +94,7 @@ func (i *Importer) importPushes(source EnabledSource) {
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
 		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
-		if i.afterPushSync != nil {
-			i.afterPushSync()
-		}
+		i.runAfterPushSync()
 		var refused *contentFailure
 		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
 		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)

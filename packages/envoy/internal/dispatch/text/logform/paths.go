@@ -5,6 +5,7 @@ package logform
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -13,11 +14,14 @@ import (
 )
 
 const (
-	name = "{name}"
-	rest = "{path}"
+	name   = "{name}"
+	rest   = "{path}"
+	assets = "/assets/"
 
 	pathBytes = 1 << 10
 )
+
+var builtFile = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)*\.(?:js|css|map|svg|png|woff2)$`)
 
 // Words are the fixed words of a set of routes, and which of them a name follows.
 type Words struct {
@@ -68,8 +72,9 @@ func (v *Words) Path(path string) string {
 }
 
 // Path is the form of a path that the route of pattern served. A value stands as it was sent only
-// where shownAs names its parameter as an id or a key: every other parameter can hold a name. Of a
-// path that pattern does not serve, it shows keys and ids alone.
+// where shownAs names its parameter as an id or a key: every other parameter can hold a name. What
+// follows a route that ends in a slash stands only where it is a file's name as the dashboard's build
+// writes one, beneath assets. Of a path that pattern does not serve, it shows keys and ids alone.
 func Path(pattern, path string) string {
 	route := strings.Split(pattern, "/")
 	segments, last := strings.SplitN(path, "/", len(route)+1), len(route)-1
@@ -85,8 +90,11 @@ func Path(pattern, path string) string {
 			shown[i] = segments[i]
 		}
 	}
-	if subtree && strings.Trim(strings.Join(segments[last:], "/"), "/") != "" {
+	if beneath := strings.Join(segments[last:], "/"); subtree && strings.Trim(beneath, "/") != "" {
 		shown[last] = rest
+		if pattern == assets && builtFile.MatchString(beneath) {
+			shown[last] = beneath
+		}
 	}
 	return strings.Join(shown, "/")
 }

@@ -93,7 +93,7 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := store.WithBeforeWrite(context.WithoutCancel(ctx), nil)
+	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err
@@ -243,7 +243,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			case errors.Is(importErr, notes.ErrSetTooLarge):
 				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
 			default:
-				githubreads.NoteFailure(ctx, importErr)
+				githubreads.NoteFailure(ctx, loggedFailure(importErr))
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 		}
@@ -305,7 +305,7 @@ func loggedFailure(err error) error {
 		return errors.New("the component notes are refused: " + cause)
 	}
 	if file, unread := errors.AsType[*githubapp.FileError](err); unread {
-		return errors.New(file.Unnamed())
+		return file.Unnamed()
 	}
 	return err
 }

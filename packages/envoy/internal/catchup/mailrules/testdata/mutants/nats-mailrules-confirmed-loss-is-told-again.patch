@@ -1,0 +1,10 @@
+# nats-mailrules-confirmed-loss-is-told-again: a confirmed gap forgets that the unread number was already noted when the copy returns and is lost again.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -193,3 +193,3 @@
+-		if GapAlreadyNoted(cause) {
++		if GapAlreadyNoted(cause) && len(record.Gaps) != 0 {
+ 			continue
+ 		}

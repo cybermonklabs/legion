@@ -220,15 +220,21 @@ type roomCursor struct {
 	above                []int64
 	unpublished          []int64
 	inFlight             []int64
-	waiting              int
+	resolutionWaits      resolutionWaits
 	settled              wakeSignal
 	replaced, closeTaken bool
 	refusalDropped       atomic.Bool
 	deletes              int64
+	othersTaken          atomic.Int64
+	othersMeasured       atomic.Int64
 }
 
 func (cursor *roomCursor) outlivedDelete(deletes int64) bool {
 	return cursor != nil && cursor.deletes < deletes
+}
+
+func (cursor *roomCursor) tookOthersAfter(version int64) bool {
+	return cursor.othersTaken.Load() > version
 }
 
 func (cursor *roomCursor) dropRefused() {
@@ -389,31 +395,16 @@ func (cursor *roomCursor) resolved(ctx context.Context) error {
 			return nil
 		}
 		settled := cursor.settled.wait()
-		cursor.waiting++
+		cursor.resolutionWaits.begin()
 		cursor.mu.Unlock()
 		select {
 		case <-settled:
 		case <-ctx.Done():
-			cursor.endWait()
+			cursor.resolutionWaits.end()
 			return ctx.Err()
 		}
-		cursor.endWait()
+		cursor.resolutionWaits.end()
 	}
-}
-
-func (cursor *roomCursor) endWait() {
-	cursor.mu.Lock()
-	defer cursor.mu.Unlock()
-	cursor.waiting--
-}
-
-func (cursor *roomCursor) resolutionWaiters() int {
-	if cursor == nil {
-		return 0
-	}
-	cursor.mu.Lock()
-	defer cursor.mu.Unlock()
-	return cursor.waiting
 }
 
 func (cursor *roomCursor) heldThrough() int64 {

@@ -33,7 +33,11 @@ func TestAClaudeOpeningMetadataRefusalKeepsTheFileWithoutAPendingSave(t *testing
 				content += "{\"n\":2}\n"
 			}
 			if f.path == "" {
-				f.path = c.k.find()
+				found, err := c.k.find()
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.path = found
 			}
 			infoBefore, err := os.Stat(path)
 			if err != nil {

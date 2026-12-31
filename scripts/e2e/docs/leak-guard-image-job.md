@@ -21,7 +21,9 @@
     So the harness waits for that placement with no bound of its own but `kubectl wait`'s longest, a week, since a Job in the manager's queue has not failed.
     It reads the pod through the context named exactly as the worker, or through one context ending in `_<worker>` when no exact name exists.
     It watches the pod's states there and follows its log while its container runs, and it creates, reads and deletes the Job on the manager.
-    A worker with no context, with multiple suffix matches but no exact match, or whose selected context is the manager's own is refused with exit 2.
+    A worker with no context is refused with exit 2, unless `--log-project` names the project whose Cloud Logging holds the workers' logs.
+    Then the harness reads no pod: it waits for the Job's end on the manager and takes the verdict from the log in Cloud Logging, where a log without its `JOB-RESULT` line decides nothing.
+    A worker with multiple suffix matches but no exact match, or whose selected context is the manager's own is refused with exit 2.
     A Job managed by another controller is also refused.
     The Job is then deleted, and no pod is read anywhere else.
     Under a manager, run it as `KUBECONFIG=<manager kubeconfig>:<worker kubeconfigs> bash scripts/e2e/leak-guard-image-job.sh --namespace <build namespace> …`, with the manager's kubeconfig first, so that its context is the current one.

@@ -50,6 +50,7 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 	fresh := openMigratedTestStore(t, latestVersion)
 	seedPlansBeforeTheChange(t, fresh)
 	seedPlansAfterTheChange(t, fresh)
+	seedSearchItemsExec(t, fresh, "the issue's words, which only a write of its title builds", `update issues set title = title`)
 	drainSearchItems(t, fresh)
 	want := planSearchRows(t, fresh)
 	placesWithoutATask := []string{"function", "notes version 2", "notes version 4", "notes document_search", "notes item text", "notes item search"}

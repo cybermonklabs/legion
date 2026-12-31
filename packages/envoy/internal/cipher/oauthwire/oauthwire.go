@@ -79,6 +79,9 @@ const (
 	// FormReplaces is the sessions that the request's session replaces, the newest first, joined by
 	// one space.
 	FormReplaces = "envoy_replaces"
+	// FormMember is "true" in the request of a program that knows the word member of its rights
+	// (native.TokenAnswer.Member). Without it the answer's rights have no such word.
+	FormMember = "envoy_member"
 	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
 	// FormPaths are answered it and ExtraPathProblem.
 	ExtraPath = "envoy_path"
@@ -496,8 +499,12 @@ type Introspection struct {
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
 	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
 	Projects []string `json:"projects,omitzero"`
-	// IssuedProjects is the token's original project list when the listener requests effective
-	// projects. It preserves the issued identity while Projects reflects current authorization.
+	// IssuedProjects is every project that the token's trade named, also one that the broker left
+	// out of Projects at the trade already, since the token's person or service may not reach it. It
+	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
+	// explicit empty list where no project is left. A project here that Projects leaves out is one
+	// that the token lost. The listener gets the member by asking for the effective projects. No
+	// answer to another reader has it yet: it is for one whose token's trade left a project out.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project

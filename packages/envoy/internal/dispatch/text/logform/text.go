@@ -8,14 +8,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 const (
 	slug = "{slug}"
 
 	separator = `(?:/|%2[Ff])`
-	owner     = `(?:` + text.IssueKeyShape + `|` + text.ProjectKeyShape + `|agent/[^\s/]+)`
+	owner     = `(?:` + keyshape.IssueKeyShape + `|` + keyshape.ProjectKeyShape + `|agent/[^\s/]+)`
 	segment   = `[^\s"'` + "`" + `\\/#@?,;:)\]]*[^\s"'` + "`" + `\\/#@?,;:)\].]`
 )
 
