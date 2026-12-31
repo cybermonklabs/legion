@@ -189,10 +189,24 @@ func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebo
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	c, ok := g.commits[sha]
-	if !ok {
-		return mergebot.Commit{}, fmt.Errorf("no commit %s", sha)
+	if number := 0; !ok {
+		if _, err := fmt.Sscanf(sha, "sha-%d", &number); err != nil || g.pulls[number] == nil {
+			return mergebot.Commit{}, fmt.Errorf("no commit %s", sha)
+		}
+		return g.commits[g.pulls[number].mergeCommit], nil
 	}
 	return c, nil
+}
+
+func (g *landingGitHub) treeOn(base string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, pr := range g.pulls {
+		if c, ok := g.commits[pr.mergeCommit]; ok && slices.Equal(c.Parents, []string{base}) {
+			return c.Tree
+		}
+	}
+	return ""
 }
 
 func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
@@ -441,6 +455,7 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 		o.Rules.Checks.CheckApps[checknames.MergeBotCheck] = []int64{mergewindow.MergeBotApp}
 	}
 	g.members = len(r.group.Members)
+	r.builder.changeOn = g.treeOn
 	r.b.StagingGitHub, r.b.Writes = g, g
 	r.b.WindowLease = landingLease(r.p)
 	mergebot.RestartForTest(r.b)

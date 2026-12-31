@@ -73,8 +73,43 @@ func TestALandingComparesItsLastTreeWithNoReadOfGitHub(t *testing.T) {
 	delete(w.g.commits, "member-commit-1")
 	w.g.wrongTree = true
 	w.landSteps(t, w.g, 2)
-	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree"); len(got) != 1 || !landed(t, w.stagingRig) {
-		t.Fatalf("landed=%t, %d errors name #2, want 1:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree"); len(got) != 1 {
+		t.Fatalf("%d errors name #2, want 1:\n%s", len(got), w.logs.String())
+	}
+	w.requireOpen(t, "with a merge that is not compared,")
+	w.stepAfter(t, mergebot.MergeCallWait)
+	if !landed(t, w.stagingRig) || len(logLines(w.logs.String(), untestedTreeLine)) != 1 {
+		t.Fatalf("a minute later the landing did not end, or the difference was logged again:\n%s", w.logs.String())
+	}
+}
+
+// A comparison that fails at the last merge gets another try before the landing ends.
+func TestALandingComparesItsMergesBeforeItEnds(t *testing.T) {
+	w := newTreeLanding(t, "tested-1", "tree")
+	tested := w.g.commits["member-commit-1"]
+	delete(w.g.commits, "member-commit-1")
+	w.landSteps(t, w.g, 2)
+	if got := w.g.merges(); len(got) != 2 {
+		t.Fatalf("setup: merges=%v\n%s", got, w.logs.String())
+	}
+	w.requireOpen(t, "with a merge that is not compared,")
+	w.g.commits["member-commit-1"] = tested
+	w.step(t)
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=1"); len(got) != 1 || !landed(t, w.stagingRig) {
+		t.Fatalf("landed=%t, %d errors name #1, want 1:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
+	}
+}
+
+// One layer of a stack whose staging commit GitHub does not answer hides no difference of another.
+func TestAStacksUnreadLayerHidesNoDifferenceOfAnother(t *testing.T) {
+	r := newStagingRig(t)
+	r.builder.memberCommits = true
+	r, g := finishLandingRig(t, r, 2, 1, 2)
+	w := waitingLandingOn(t, r, g)
+	g.wrongTree = true
+	w.landSteps(t, g, 2)
+	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=2", "tree=another-tree", "tested=tree"); len(got) != 1 {
+		t.Fatalf("%d errors name #2, want 1: calls=%v\n%s", len(got), g.calls, w.logs.String())
 	}
 }
 

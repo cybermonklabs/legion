@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -183,9 +184,10 @@ type stagingBuilder struct {
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
+	memberCommits bool             // each member gets a commit member-commit-<n>, the last the staging's; else the last is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
-	changeTree    string           // the tree of a request with no push, where set
+	changeTree    string           // the tree of a member built alone on a merge's parent, where set
+	changeOn      func(base string) string
 	last          conflicts.StageRequest
 }
 
@@ -197,6 +199,9 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	commits := make([]string, len(req.Members))
 	for i := range commits {
 		commits[i] = "sha"
+		if i < len(commits)-1 {
+			commits[i] = fmt.Sprintf("sha-%d", req.Members[i].Number)
+		}
 		if g.memberCommits {
 			commits[i] = fmt.Sprintf("member-commit-%d", i+1)
 		}
@@ -205,8 +210,10 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	if g.memberCommits && len(commits) > 0 {
 		out.SHA = commits[len(commits)-1]
 	}
-	if !req.Push && g.changeTree != "" {
-		out.Tree = g.changeTree
+	if !req.Push && g.changeOn != nil {
+		if tree := cmp.Or(g.changeTree, g.changeOn(req.Base)); tree != "" {
+			out.Tree = tree
+		}
 	}
 	if req.Push {
 		g.sent = append(g.sent, req)

@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -134,6 +135,79 @@ func TestAMemberThatGitHubRefusesTwiceLeavesAndTheOthersMerge(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A landing whose members all left merged nothing, so its staging does not stand for them: they can be
+// tested again at the same heads on the same base. After GitHub's refusals they wait first, since the
+// merge window still reads them ready.
+func TestALandingThatMergedNothingLetsItsMembersBeTestedAgain(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		leave, comes  func(*testing.T, *waitingLanding)
+		verdict       mergebot.StagingVerdict
+		waitsCooldown bool
+	}{
+		{"GitHub refused it twice", func(t *testing.T, w *waitingLanding) {
+			w.g.refuse[1] = notMergeable
+			w.step(t)
+			w.stepAfter(t, mergebot.MergeCallWait)
+		}, func(_ *testing.T, w *waitingLanding) { delete(w.g.refuse, 1) }, mergebot.StagingStalled, true},
+		{"it was not ready", func(t *testing.T, w *waitingLanding) {
+			w.pull(1).Draft = true
+			w.step(t)
+		}, func(_ *testing.T, w *waitingLanding) { w.pull(1).Draft = false }, mergebot.StagingNotReady, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 1)
+			row.leave(t, w)
+			first := w.first(t)
+			if left := departures(t, w.stagingRig, w.staging); len(left) != 1 || first.EndedAt.IsZero() || first.Verdict != row.verdict || landed(t, w.stagingRig) {
+				t.Fatalf("left %+v, staging %+v; want #1 out and the staging ended %s\n%s", left, first, row.verdict, w.logs.String())
+			}
+			row.comes(t, w)
+			w.step(t)
+			if row.waitsCooldown {
+				if n := len(w.all(t)); n != 1 {
+					t.Fatalf("%d stagings before the cooldown ended, want 1", n)
+				}
+				if _, err := w.p.Exec(t.Context(), `update merge_bot_stagings set ended_at=ended_at-interval '31 minutes' where repo=$1`, stagingRepo); err != nil {
+					t.Fatal(err)
+				}
+				w.step(t)
+			}
+			if again := w.all(t); len(again) != 2 || again[1].BaseSHA != first.BaseSHA || len(again[1].Members) != 1 || again[1].Members[0].Head != "head-1" {
+				t.Fatalf("stagings = %+v; want #1 tested again at the same head on the same base\n%s", again, w.logs.String())
+			}
+		})
+	}
+}
+
+// A merge call that never reaches GitHub says nothing of the member, so the member stays, also where
+// the next group goes without it.
+func TestAMemberDoesNotLeaveForACallThatDidNotReachGitHub(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	writes := w.b.Writes
+	w.b.Writes = unsentMerges{landingGitHub: w.g}
+	w.step(t)
+	w.nextGroup(t, 2)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.requireOpen(t, "after the limit, with no call that reached GitHub,")
+	if w.warnings("the merge call of #1 did not reach GitHub") != 1 || len(w.g.merges()) != 0 {
+		t.Fatalf("calls=%v, and the log does not say once what the landing waits for:\n%s", w.g.calls, w.logs.String())
+	}
+	w.b.Writes = writes
+	w.now = w.now.Add(mergebot.MergeCallWait)
+	w.landSteps(t, w.g, 2)
+	if !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+		t.Fatalf("the landing did not go on: calls=%v\n%s", w.g.calls, w.logs.String())
+	}
+}
+
+type unsentMerges struct{ *landingGitHub }
+
+func (unsentMerges) SquashMerge(context.Context, string, int, string, string, bool) (string, error) {
+	return "", &mergebot.MergeNotSent{Reason: "no route to the proxy"}
 }
 
 // A stack that GitHub refuses twice leaves whole, and the pull request after it merges.

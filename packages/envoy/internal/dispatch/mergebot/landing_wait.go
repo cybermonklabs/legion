@@ -30,6 +30,7 @@ type landWait struct {
 	reason   string
 	cause    error
 	atGitHub bool
+	stays    bool
 }
 
 func (w *landWait) Error() string {
@@ -155,7 +156,7 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, l.failure)
 		return err
 	}
-	if m := wait.member; m != nil && l.failure == "" {
+	if m := wait.member; m != nil && !wait.stays && l.failure == "" {
 		without, readErr := l.nextGroupGoesWithout(ctx, *m)
 		if readErr != nil {
 			return errors.Join(err, readErr)
@@ -226,7 +227,7 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 		}
 	case refusals == 0:
 		if now.Sub(l.clock.notDone) < MergeCallWait {
-			return memberWait(top, mergeCallNotSent(top), nil)
+			return mergeCallNotSent(top, nil)
 		}
 	case now.Sub(l.clock.notDone) < MergeCallWait:
 		return memberWait(top, last.refusal(), nil)
@@ -246,8 +247,10 @@ func refusalsOf(merges []MergeAction, unit []Member) (int, MergeAction) {
 	return refusals, last
 }
 
-func mergeCallNotSent(top Member) string {
-	return fmt.Sprintf("the merge call of #%d did not reach GitHub", top.Number)
+func mergeCallNotSent(top Member, cause error) *landWait {
+	wait := memberWait(top, fmt.Sprintf("the merge call of #%d did not reach GitHub", top.Number), cause)
+	wait.stays = true
+	return wait
 }
 
 func (l *landing) memberHead(number int) string {

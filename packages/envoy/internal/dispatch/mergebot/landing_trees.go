@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -13,7 +14,8 @@ func (l *landing) untestedTree(number int, commit, tree, tested string) {
 		"repo", l.s.Repo, "staging", l.s.ID, "number", number, "commit", commit, "tree", tree, "tested", tested)
 }
 
-func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) {
+func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) bool {
+	compared := true
 	differs := func(layer MergeLayer) bool { return layer.TestedTree != "" && layer.Tree != layer.TestedTree }
 	known := slices.ContainsFunc(merges, func(a MergeAction) bool { return slices.ContainsFunc(a.Layers, differs) })
 	for _, a := range merges {
@@ -28,29 +30,33 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 				l.untestedTree(layer.Number, layer.Commit, layer.Tree, layer.TestedTree)
 			}
 		}
-		if err == nil {
-			err = l.store.RecordTestedTrees(ctx, a.ID, layers, owed)
-		}
-		if err != nil {
+		if err = errors.Join(err, l.store.RecordTestedTrees(ctx, a.ID, layers, owed)); err != nil {
+			compared = false
 			l.b.log().Warn("dispatch: merge bot: a merge is not compared with the tree that its staging tested", "repo", l.s.Repo, "staging", l.s.ID, "merge", a.ID, "error", err)
 		}
 	}
+	return compared
 }
 
 func (l *landing) withTestedTrees(ctx context.Context, merged []MergeLayer) ([]MergeLayer, error) {
 	layers := slices.Clone(merged)
+	var unread []error
 	for i := range layers {
+		if layers[i].TestedTree != "" {
+			continue
+		}
 		at := slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == layers[i].Number })
 		if at < 0 || at >= len(l.s.Commits) {
-			return nil, fmt.Errorf("the staging holds no commit of #%d", layers[i].Number)
+			unread = append(unread, fmt.Errorf("the staging holds no commit of #%d", layers[i].Number))
+			continue
 		}
 		tree, err := l.testedTree(ctx, at, layers[i])
 		if err != nil {
-			return nil, err
+			unread = append(unread, err)
 		}
 		layers[i].TestedTree = tree
 	}
-	return layers, nil
+	return layers, errors.Join(unread...)
 }
 
 func (l *landing) memberLeftBefore(number int) bool {

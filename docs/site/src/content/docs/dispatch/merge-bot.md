@@ -867,7 +867,8 @@ the two trees. A difference stops nothing: the bot logs the error
 `dispatch: merge bot: a merge gave an untested tree`, tells that pull request's issue, and merges the
 rest of the group. One different tree makes the trees of the later merges different too, so the bot
 reports the first one alone, and each difference that it finds in a member's own change. A
-comparison that the bot cannot make holds no merge, and the next step makes it.
+comparison that the bot cannot make holds no merge, and the next step makes it. After the last merge
+the landing stays open for it for at most one minute.
 
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
@@ -969,6 +970,10 @@ A member leaves:
 - after 10 minutes without a merge (`mergebot.LandingWaitLimit`), where the landing waits for that
   member alone and the group that the bot recorded last, in the same mode and on the same base, goes
   without it.
+
+Where every member left and none merged, the bot discards the staging, so the same heads can be tested
+again on the same base. Where GitHub refused one of them, the staging ends `stalled`, and the members
+wait the cooldown of a stalled staging first. Else it ends `not_ready`, and they wait for no cooldown.
 
 ### Waits
 

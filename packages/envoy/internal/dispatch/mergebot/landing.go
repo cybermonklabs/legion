@@ -180,7 +180,13 @@ func (l *landing) advance(ctx context.Context) error {
 	if merges, err = l.store.Merges(ctx, l.s.Repo, l.s.ID); err != nil {
 		return err
 	}
-	l.compareTestedTrees(ctx, merges)
+	if lastMerge == "" {
+		return l.endWithNoMerge(ctx, merges)
+	}
+	justMerged := l.settled != l.clock.settled
+	if compared := l.compareTestedTrees(ctx, merges); !compared && (justMerged || l.b.now().Sub(l.clock.at) < MergeCallWait) {
+		return &landWait{reason: "the merge bot has not compared each merge with the change that its staging tested"}
+	}
 	return l.finish(ctx, lastMerge, seen.snapshot.DefaultBranch)
 }
 
@@ -943,7 +949,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 			return false, "", revokeErr
 		}
 		l.clock.notDone = l.b.now()
-		return false, "", memberWait(top, mergeCallNotSent(top), notSent)
+		return false, "", mergeCallNotSent(top, notSent)
 	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr
@@ -1365,25 +1371,34 @@ func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
 		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
 }
 
-func (l *landing) finish(ctx context.Context, lastMerge, branch string) error {
-	if lastMerge != "" {
-		head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
-		if err != nil {
+func (l *landing) endWithNoMerge(ctx context.Context, merges []MergeAction) error {
+	const reason = "every pull request of the group left the landing, and none merged"
+	if slices.ContainsFunc(merges, func(a MergeAction) bool { return a.refusedByGitHub() }) {
+		if err := l.store.PauseLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
 			return err
-		}
-		if head != lastMerge {
-			return l.fail(ctx, fmt.Sprintf("main moved past the group's last merge: it is at %s, not %s", head, lastMerge))
-		}
-		commit, err := l.reads.Commit(ctx, l.s.Repo, lastMerge)
-		if err != nil {
-			return err
-		}
-		if len(commit.Parents) != 1 || commit.Parents[0] == "" {
-			return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", lastMerge))
 		}
 	}
+	_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
+	return err
+}
+
+func (l *landing) finish(ctx context.Context, lastMerge, branch string) error {
+	head, err := l.reads.BranchHead(ctx, l.s.Repo, branch)
+	if err != nil {
+		return err
+	}
+	if head != lastMerge {
+		return l.fail(ctx, fmt.Sprintf("main moved past the group's last merge: it is at %s, not %s", head, lastMerge))
+	}
+	commit, err := l.reads.Commit(ctx, l.s.Repo, lastMerge)
+	if err != nil {
+		return err
+	}
+	if len(commit.Parents) != 1 || commit.Parents[0] == "" {
+		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", lastMerge))
+	}
 	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
-	if err == nil && !finished && l.s.Tester == TesterBuild && lastMerge != "" {
+	if err == nil && !finished && l.s.Tester == TesterBuild {
 		return l.fail(ctx, fmt.Sprintf("the staging of %s could not be closed after its confirmed merge", lastMerge))
 	}
 	return err
@@ -1491,6 +1506,9 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	units := StagingUnits(members)
+	if len(units) == 0 {
+		return false, nil
+	}
 	mainAt := l.s.BaseSHA
 	for i, unit := range units {
 		if action, confirmed := confirmedIn(merges, unit); confirmed {
