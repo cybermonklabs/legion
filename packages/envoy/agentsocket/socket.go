@@ -202,7 +202,7 @@ func (c *Client) try(ctx context.Context, method, path string, payload []byte, o
 	tracked := &countedConn{Conn: conn}
 	reader := bufio.NewReader(conn)
 	var session Session
-	if err := exchange(tracked, reader, http.MethodGet, "/session", nil, &session); err != nil {
+	if err := exchange(tracked, reader, c.options.UserAgent, http.MethodGet, "/session", nil, &session); err != nil {
 		return Session{}, err
 	}
 	if _, ok := agentsession.SessionID(session.Session); !ok {
@@ -226,7 +226,7 @@ func (c *Client) try(ctx context.Context, method, path string, payload []byte, o
 			return Session{}, err
 		}
 	}
-	return session, exchange(tracked, reader, method, path, payload, output)
+	return session, exchange(tracked, reader, c.options.UserAgent, method, path, payload, output)
 }
 
 type countedConn struct {
@@ -240,10 +240,13 @@ func (c *countedConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func exchange(conn *countedConn, reader *bufio.Reader, method, path string, payload []byte, output any) error {
+func exchange(conn *countedConn, reader *bufio.Reader, userAgent, method, path string, payload []byte, output any) error {
 	req, err := http.NewRequest(method, "http://envoy"+path, bytes.NewReader(payload))
 	if err != nil {
 		return &Error{Code: "invalid", Applied: "no", Detail: "cannot build the socket request"}
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
 	}
 	if len(payload) > 0 {
 		req.Header.Set("Content-Type", "application/json")
