@@ -258,7 +258,10 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - While a release has no answer no claim goes, since a claim would renew the epoch, and the late release would then free the role.
   Where every try was told to wait, nothing can come late, so the claim goes at once and the role stays held.
+  Only a release that still goes again holds the claims back: that of the hold, or that of an epoch that the service still names.
+  An earlier one that never gets its answer would hold them back for good.
   A `done` leaves the session no lease, so no release of another epoch has to go after it, neither of an older one nor of a newer one.
+  Where a `read` went out after that release, a restore can have brought the lease back before the `done` arrives, so one more `read` goes.
 
 - A claim by force for which the host names no epoch takes the role only where nobody has it.
   A `read` goes first, and the claim goes directly after the answer that nobody has the role, with no other call or word between.
@@ -303,7 +306,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Only where the refusal and what the library knows both name another session that keeps the role is the wish over.
 
 - After a `not_allowed` the host hears neither `held` nor `pending` and gets no mail until an answer under new rights shows that they reach the role.
-  A `read` that names a lease of this session does not show it, also not one of another process, since the service names such a lease under any rights.
+  A `read` that names a lease of this session does not show it, also not one of another process or one that is handed back, since the service names such a lease under any rights.
   The next claim shows it, so it goes without the pauses of a pending role, which begin with the `pending` that the host hears.
 
 - A refusal in the name of this session and process says nothing of another holder, so it ends no wish.
