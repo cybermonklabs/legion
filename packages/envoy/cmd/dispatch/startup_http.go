@@ -17,9 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -363,6 +363,9 @@ func (state *startupState) serve() {
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})
+	testerWaitsStopped := runner.startTrackedJob(jobTesterWaitNotices, func() {
+		api.RunTesterWaitNotices(ctx, appCtx.APIDeps(), 0)
+	})
 	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
 		case <-ctx.Done():
@@ -383,6 +386,7 @@ func (state *startupState) serve() {
 		{jobs[jobMergeGroupCancel].name, waitCancel},
 		{jobs[jobMergeStateReads].name, state.waitMergeReads},
 		{jobs[jobSearchUpkeep].name, func() { waitForJob(upkeepStopped) }},
+		{jobs[jobTesterWaitNotices].name, func() { waitForJob(testerWaitsStopped) }},
 		{jobs[jobEmbeddingQueue].name, func() { waitForJob(embeddingStopped) }},
 		{jobs[jobPushSender].name, state.waitPush},
 	}, state.intakeStops)

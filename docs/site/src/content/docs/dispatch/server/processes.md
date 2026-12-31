@@ -249,9 +249,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
   An `/api/v1` route is the exception: it may go in the release that moves its last caller.
   A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
-  Once only the new build serves, such a page shows the notice of a newer build when it gets the focus.
-  It asks for a newer build at most once a minute, so after an earlier ask the notice shows at the first focus after that minute.
-  `GET /api/v1/dashboard/builds` cannot go this way, because the notice itself reads it.
+  Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
+  While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
+  Once only the new build serves, the next ask shows the notice of a newer build.
+  `GET /api/v1/dashboard/builds` cannot go this way: a page of an earlier build that does not yet ask `GET /api/v2/dashboard-builds` reads it for the notice itself.
   `packages/dispatch/e2e/two-builds.multiprocess.e2e.ts` excuses the content of such a visit alone, and only in an earlier release's page.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
 
@@ -355,7 +356,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
 - **Stored documents: the room-state row.**
-  The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; this build's readers then read the stored history (`docs.ReadRoomHead` answers `Recorded` false).
+  The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; a reader must then read the stored history (`docs.ReadRoomHead`, which only a build with the tag `testhooks` holds, answers `Recorded` false).
   Keep the bounds rule (`historyReplaced`) beside the generation while such a build serves: it catches that build's rebuilds and history deletes, and its prunes while the head stays below a room's.
   One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell.
   `docs.ReadRoomHead` then answers `Recorded` true with the generation from before that prune, until this build prunes, rebuilds or deletes the history.
