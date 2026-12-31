@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"sync"
@@ -19,6 +20,8 @@ import (
 
 var errSevered = errors.New("bus: the connection was severed")
 
+var errOlderServer = fmt.Errorf("bus: a fast batch can still write on this connection: %w", ErrServerTakesNoBatch)
+
 type severableDialer struct {
 	*natsconn.ClientDialer
 	dial     func(ctx context.Context, network, address string) (net.Conn, error)
@@ -31,6 +34,7 @@ type severableDialer struct {
 	marks     uint64
 	unwritten int
 	marking   bool
+	batches   int
 }
 
 func newSeverableDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) *severableDialer {
@@ -51,7 +55,7 @@ func (d *severableDialer) connect(_ context.Context, network, address string) (n
 	if socket == nil {
 		socket = conn
 	}
-	kept := &severableConn{Conn: conn, socket: socket}
+	kept := &severableConn{Conn: conn, socket: socket, dialer: d}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	kept.marked = d.marking
@@ -81,6 +85,26 @@ func (d *severableDialer) sever() {
 			reset(conn.socket)
 		}
 	}
+}
+
+func (d *severableDialer) holdForBatch() (release func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.batches++
+	return sync.OnceFunc(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.batches--
+	})
+}
+
+func (d *severableDialer) admits(server *serverINFO) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.batches > 0 && !takesFastBatch(server.Version) {
+		return errOlderServer
+	}
+	return nil
 }
 
 func (d *severableDialer) mark() (written func()) {
@@ -136,6 +160,7 @@ func (d *severableDialer) marked() bool {
 type severableConn struct {
 	net.Conn
 	socket net.Conn
+	dialer *severableDialer
 
 	// first is read only by Read, which nats.go calls from one goroutine at a time; info is
 	// written once, from first, and read by a HubGate.
@@ -148,10 +173,18 @@ type severableConn struct {
 	connected   bool
 }
 
+// Read gives nats.go what the socket holds. Where a fast batch can still write on the connection
+// (holdForBatch), it answers an error in place of the INFO of a server before 2.14, so nats.go counts
+// a failed connect and lets its lock go: a publish of the batch that waits for that lock then finds
+// no connection, where such a server would store its message as a plain one, past the ones the batch
+// lost. It reads no version from a server that sends TLS before its INFO.
 func (c *severableConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if !c.first.done && n > 0 {
 		if info := c.first.add(b[:n]); info != nil {
+			if refused := c.dialer.admits(info); refused != nil {
+				return 0, refused
+			}
 			c.info.Store(info)
 		}
 	}

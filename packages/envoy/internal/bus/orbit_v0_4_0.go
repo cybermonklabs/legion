@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 )
 
@@ -44,4 +48,32 @@ func endBatchLocally(publisher fastPublisher) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, _ = publisher.CommitMsg(ctx, nats.NewMsg(jsAPI("STREAM.INFO", Stream)))
+}
+
+// writeReporter is the JetStream that a fast publisher sends on. It closes asked at the first call
+// of Conn after made. orbit.go v0.4.0's AddMsg takes the publisher's lock, asks Conn for the
+// connection to subscribe on, publishes, and only then lets the lock go, so once asked is closed,
+// IsClosed, which takes the same lock, returns after the first message's write.
+type writeReporter struct {
+	jetstream.JetStream
+	made  atomic.Bool
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (j *writeReporter) Conn() *nats.Conn {
+	if j.made.Load() {
+		j.once.Do(func() { close(j.asked) })
+	}
+	return j.JetStream.Conn()
+}
+
+// orbitAckTimeout is past every wait that the bus bounds itself, since orbit.go v0.4.0 counts it in
+// real time and pings a third of it into a wait. Where the acknowledgement clock is a test's, no
+// real time may end a wait.
+func (w *window) orbitAckTimeout() time.Duration {
+	if w.client.customAcknowledgementClock() {
+		return time.Hour
+	}
+	return publishAcknowledgementTimeout + time.Second
 }

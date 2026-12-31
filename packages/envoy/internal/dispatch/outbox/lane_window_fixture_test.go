@@ -288,9 +288,13 @@ func (s *laneScene) scan(t *testing.T) *laneScan {
 }
 
 func (s *laneScene) scanUntil(ctx context.Context) *laneScan {
+	return s.scanUnder(ctx, unfenced{})
+}
+
+func (s *laneScene) scanUnder(ctx context.Context, hold fence) *laneScan {
 	run := &laneScan{done: make(chan struct{})}
 	go func() {
-		run.end = s.outbox.scan(ctx, unfenced{})
+		run.end = s.outbox.scan(ctx, hold)
 		close(run.done)
 	}()
 	return run

@@ -30,8 +30,8 @@ type BatchOutcome struct {
 
 // BatchSends is one fast batch's answers, as PublishBatchAsync gives them. An item's answer is nil
 // once the bus read the stream's acknowledgement covering it before the window stopped
-// (Sender.Stop). Past what was covered, it is given once the batch has ended: as BatchItemAnswer
-// reads the batch's outcome, or, where the window stopped before the batch's end, ErrWindowStopped
+// (Sender.Stop). Past what was covered, it is given once the batch has ended, which can be before
+// the answer to its first message: as BatchItemAnswer reads the batch's outcome, or, where the window stopped before the batch's end, ErrWindowStopped
 // for an item the batch handed off and ErrUnsent wrapping ErrWindowStopped for one it never did.
 type BatchSends struct {
 	Answers []<-chan error      // one per item, given once
@@ -230,8 +230,10 @@ func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 // it, a flow-control answer's or the commit's, or the close's of a batch that stopped. Every other
 // item answers once the batch has ended, its close included, as BatchItemAnswer reads the outcome:
 // the batch's Err, or ErrBatchStopped where Err is nil, wrapped in ErrUnsent for an item the batch
-// never handed off. The outcome comes once, after every item's answer. ctx's end, or the window's
-// stop, stops the batch: nothing is handed off after it, and the commit's wait ends. Once the
+// never handed off. The outcome comes once, after every item's answer. ctx's end, the window's
+// stop, or the loss of its connection stops the batch: nothing is handed off after it, and the
+// batch's wait ends, for the answer to its first message or for its commit's. Each of the two lasts
+// publishAcknowledgementTimeout at most, and the window's deadline ends the first alone. Once the
 // window has stopped, no answer the batch reads decides an item: each item without an answer then
 // answers ErrWindowStopped where the batch handed it off and ErrUnsent wrapping ErrWindowStopped
 // where it never did, and the outcome keeps what the batch came to, for counting. A batch whose
@@ -328,8 +330,7 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, err
 	}
 	version, versionRead := c.batchVersion, c.batchVersionRead
 	c.batchVersionMu.Unlock()
-	major, minor, patch, prerelease, ok := natsversion.Parse(version)
-	if !ok || major < 2 || (major == 2 && (minor < 14 || (minor == 14 && patch == 0 && prerelease))) {
+	if !takesFastBatch(version) {
 		return versionRead, ErrServerTakesNoBatch
 	}
 	w.batchGateMu.Lock()
@@ -354,4 +355,9 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, err
 		w.batchGateSet = true
 	}
 	return w.batchGateRead, w.batchGateErr
+}
+
+func takesFastBatch(version string) bool {
+	major, minor, patch, prerelease, ok := natsversion.Parse(version)
+	return ok && (major > 2 || (major == 2 && (minor > 14 || (minor == 14 && (patch > 0 || !prerelease)))))
 }

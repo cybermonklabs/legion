@@ -271,27 +271,64 @@ func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
 	scene.assertStored(t, append(first, waiting...), "")
 }
 
+type fencedAt struct{ deadline time.Time }
+
+func (f fencedAt) Deadline() time.Time { return f.deadline }
+
+func (fencedAt) TakeID() uuid.UUID { return uuid.Nil }
+
 func TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
-	scene.scan(t).await(t)
-	written := scene.append(t, 20, 0, 0, 0)
-	lost := scene.proxy.Withhold(laneSubjects()[0], "lane-event-001-only")
-	defer lost.Drop()
-	run := scene.scan(t)
-	testwait.Receive(t, "the batch's first message lost on the way", lost.Held())
-	run.await(t)
-	calls, singles := scene.publisher.snapshot()
-	if len(calls) != 1 || len(calls[0].items) != 40 || calls[0].outcome.Sent != 1 || calls[0].outcome.Stored != 0 || len(singles) != 0 {
-		t.Fatalf("setup: the pass made batches %+v and %d single publishes, want one batch of 40 that handed NATS its first message alone", calls, len(singles))
+	start := time.Now()
+	deadline := start.Add(time.Minute)
+	for _, row := range []struct {
+		name string
+		end  func(t *testing.T, stop context.CancelFunc, acknowledgements, holds *clocktest.Fake)
+		want scanEnd
+	}{
+		{"no answer within its wait", func(t *testing.T, _ context.CancelFunc, acknowledgements, _ *clocktest.Fake) {
+			expireAcknowledgement(t, acknowledgements, "the first message's acknowledgement wait")
+		}, scanEnd{}},
+		{"the pass's stop", func(_ *testing.T, stop context.CancelFunc, _, _ *clocktest.Fake) { stop() }, scanEnd{}},
+		{"the hold's deadline", func(t *testing.T, _ context.CancelFunc, _, holds *clocktest.Fake) {
+			holds.AwaitArmedAt(t, "the batch's wait for the hold's deadline", deadline)
+			holds.Set(deadline)
+		}, scanEnd{fenced: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			acknowledgements, holds := clocktest.New(start), clocktest.New(start)
+			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements), bus.WithWindowClock(holds))
+			scene.outbox.holdClock = holds
+			scene.scan(t).await(t)
+			written := scene.append(t, 20, 0, 0, 0)
+			lost := scene.proxy.Withhold(laneSubjects()[0], "lane-event-001-only")
+			defer lost.Drop()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			run := scene.scanUnder(ctx, fencedAt{deadline})
+			testwait.Receive(t, "the batch's first message lost on the way", lost.Held())
+			row.end(t, stop, acknowledgements, holds)
+			testwait.Receive(t, "the pass whose batch had no first answer to return", run.done)
+			if run.end != row.want {
+				t.Fatalf("the pass whose batch %s ended = %+v, want %+v", row.name, run.end, row.want)
+			}
+			calls, singles := scene.publisher.snapshot()
+			if len(calls) != 1 || len(calls[0].items) != 40 || calls[0].outcome.Sent != 1 || calls[0].outcome.Stored != 0 || len(singles) != 0 {
+				t.Fatalf("setup: the pass made batches %+v and %d single publishes, want one batch of 40 that handed NATS its first message alone", calls, len(singles))
+			}
+			if row.want.fenced {
+				scene.requireUnmarked(t, written)
+			}
+			lost.Drop()
+			scene.makeDue(t)
+			before := scene.mark()
+			scene.scan(t).await(t)
+			scene.requireSentAlone(t, before, written[:1])
+			scene.requireOneCoveredBatch(t, 1, written[1:])
+			scene.assertStored(t, written, "")
+		})
 	}
-	lost.Drop()
-	scene.makeDue(t)
-	before := scene.mark()
-	scene.scan(t).await(t)
-	scene.requireSentAlone(t, before, written[:1])
-	scene.requireOneCoveredBatch(t, 1, written[1:])
-	scene.assertStored(t, written, "")
 }
 
 func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {

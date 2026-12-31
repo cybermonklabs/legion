@@ -15,6 +15,8 @@ const ReconnectRecheck = reconnectRecheck
 
 const LeaderReadTry = leaderReadTry
 
+const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
+
 const (
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff

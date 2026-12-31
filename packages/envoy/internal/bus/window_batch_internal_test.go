@@ -408,7 +408,7 @@ func TestAFastBatchGateKeepsAnUnansweredStreamReadForItsWindow(t *testing.T) {
 	}
 }
 
-func pinnedThroughProxy(t *testing.T) (*window, *testnats.Proxy) {
+func pinnedThroughProxy(t *testing.T, options ...ConnectOption) (*window, *testnats.Proxy) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	owner, err := ConnectOwningStream([]string{url})
@@ -418,7 +418,7 @@ func pinnedThroughProxy(t *testing.T) (*window, *testnats.Proxy) {
 	t.Cleanup(owner.Close)
 	setStreamAllowsBatches(t, owner.Conn, true)
 	proxy := testnats.StartProxy(t, url)
-	client, err := Connect([]string{proxy.URL()})
+	client, err := Connect([]string{proxy.URL()}, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,10 +804,11 @@ func TestAFastBatchWhoseServerFallsSilentAnswersNotAcknowledgedAfterItsWait(t *t
 		return time.Now().Add(time.Minute)
 	}
 	sends := client.WindowUntil(deadline).PublishBatchAsync(t.Context(), internalBatchItems())
-	waitEnds := acknowledgements.Now().Add(publishAcknowledgementTimeout)
-	acknowledgements.AwaitArmedAt(t, "the commit's wait for its answer", waitEnds)
-	acknowledgements.Set(waitEnds)
-	outcome := testwait.Receive(t, "batch past the first answer", sends.Outcome)
+	testwait.Until(t, "the first answer, and the server silent after it", func() (bool, bool) {
+		silent := silenced.Load() != nil
+		return silent, silent
+	})
+	outcome := endsOnlyAt(t, acknowledgements, acknowledgements.Now().Add(publishAcknowledgementTimeout), "the commit's wait for its answer", sends.Outcome)
 	if !errors.Is(outcome.Err, ErrNotAcknowledged) || outcome.Sent != 20 {
 		t.Fatalf("batch whose server fell silent = %+v, want not acknowledged with all 20 sent", outcome)
 	}
@@ -986,7 +987,8 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 		t.Run(fmt.Sprintf("unanswered=%t", unanswered), func(t *testing.T) {
 			_, url := testnats.Start(t)
 			proxy := testnats.StartProxy(t, url)
-			client, err := ConnectOwningStream([]string{proxy.URL()})
+			acknowledgements := clocktest.New(time.Now())
+			client, err := ConnectOwningStream([]string{proxy.URL()}, WithPublishAcknowledgementClock(acknowledgements))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1001,14 +1003,21 @@ func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
 			}
 			items := internalBatchItems()
 			want := ErrBatchStopped
+			ended := func(outcome <-chan BatchOutcome) BatchOutcome {
+				return testwait.Receive(t, "the first hand-off's refusal", outcome)
+			}
 			if unanswered {
 				held := proxy.Withhold(items[0].Topic, "")
 				defer held.Release()
 				want = ErrNotAcknowledged
+				ended = func(outcome <-chan BatchOutcome) BatchOutcome {
+					testwait.Receive(t, "the first hand-off withheld", held.Held())
+					return endsOnlyAt(t, acknowledgements, acknowledgements.Now().Add(publishAcknowledgementTimeout), "the first hand-off's wait", outcome)
+				}
 			} else {
 				setStreamAllowsBatches(t, client.Conn, false)
 			}
-			result := testwait.Receive(t, "the first hand-off's failed answer", w.PublishBatchAsync(t.Context(), items).Outcome)
+			result := ended(w.PublishBatchAsync(t.Context(), items).Outcome)
 			if result.Sent != 1 || result.Stored != 0 || !errors.Is(result.Err, want) {
 				t.Fatalf("outcome = %+v, want Sent=1 Stored=0 and %v", result, want)
 			}

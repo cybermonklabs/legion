@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -950,6 +951,65 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 		return working.outbox.Publishing() && publishedAt(t, database, event.ID) != nil
 	})
 	requireNoTakeBackWhileSilent(t, recorder, silent, working, probes)
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	bustest.SetStreamAllowsBatches(t, conn, true)
+	proxy := testnats.StartProxy(t, url)
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	seedIssue(t, database, "T-2", nil)
+	counter := &sendCounter{}
+	fake := clocktest.New(time.Time{})
+	ack := clocktest.New(time.Time{})
+	probes := &probeClock{Clock: fake, fake: fake}
+	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock(t),
+		envoybustest.WithWindowClock(probes), envoybustest.WithPublishAcknowledgementClock(ack))
+	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
+	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
+
+	openBatch := func(issue string) (written []model.Event, waitEnd time.Time) {
+		t.Helper()
+		held := proxy.Withhold(contracts.LegacyDispatchIssueSubject(issue, "message.created"), "")
+		t.Cleanup(held.Drop)
+		written = make([]model.Event, 2)
+		for i := range written {
+			written[i] = model.Event{
+				IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-message-%d", issue, i), IssueKey: &issue, Body: "in a batch"}},
+			}
+		}
+		written = appendEvents(t, working.store, working.broker, written...)
+		testwait.Receive(t, "the first message of "+issue+"'s batch held", held.Held())
+		waitEnd = ack.Now().Add(windowAckWait)
+		ack.AwaitArmedAt(t, "the wait for the first answer of "+issue+"'s batch", waitEnd)
+		return written, waitEnd
+	}
+	first, firstEnd := openBatch("T-1")
+	ack.Advance(time.Second)
+	second, _ := openBatch("T-2")
+	proxy.Freeze()
+	t.Cleanup(proxy.Restore)
+	ack.Set(firstEnd)
+	probeEnd := fake.Now().Add(probeTimeout)
+	fake.AwaitArmedAt(t, "the silent holder's probe after its first batch went unanswered", probeEnd)
+	fake.Set(probeEnd)
+	waitFor(t, "the working process publishing the events of both batches", func() bool {
+		for _, event := range append(slices.Clone(first), second...) {
+			if publishedAt(t, database, event.ID) == nil {
+				return false
+			}
+		}
+		return working.outbox.Publishing()
+	})
+	requireReleasedForNATSLost(t, recorder, silent)
 }
 
 // A killed holder cannot notify the standby. The standby must arm its own timer

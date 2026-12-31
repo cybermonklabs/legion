@@ -10,6 +10,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 type batchSend struct {
@@ -20,9 +22,16 @@ type batchSend struct {
 	messages  []*nats.Msg
 	answers   []*answerSlot
 	covered   int
+	js        *writeReporter
 	publisher fastPublisher
+	givenUp   bool
 	reported  batchReport
 	outcome   BatchOutcome
+}
+
+type firstAnswer struct {
+	ack *jetstreamext.FastPubAck
+	err error
 }
 
 type batchReport struct {
@@ -35,6 +44,11 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	b := &batchSend{w: w, ctx: ctx, cancel: cancel, life: w.lifeEnded(), messages: messages, answers: answers}
+	defer w.keepOldServersOut()()
+	if followedLife(w.conn) != b.life {
+		b.outcome.Err = b.lost()
+		return b.outcome
+	}
 	b.watch()
 	if err := b.open(); err != nil {
 		b.outcome.Err = err
@@ -108,12 +122,14 @@ func (b *batchSend) open() error {
 	if err != nil {
 		return &BatchStopError{Cause: err}
 	}
-	b.publisher, err = b.w.newFastPublisher(js,
-		jetstreamext.FastPublishFlowControl{AckTimeout: publishAcknowledgementTimeout + time.Second, MaxOutstandingAcks: uint16(len(b.messages))},
+	b.js = &writeReporter{JetStream: js, asked: make(chan struct{})}
+	b.publisher, err = b.w.newFastPublisher(b.js,
+		jetstreamext.FastPublishFlowControl{AckTimeout: b.w.orbitAckTimeout(), MaxOutstandingAcks: uint16(len(b.messages))},
 		jetstreamext.WithFastPublisherErrorHandler(func(err error) { b.reported.take(err, b.w.client) }))
 	if err != nil {
 		return &BatchStopError{Cause: err}
 	}
+	b.js.made.Store(true)
 	return b.w.fenced()
 }
 
@@ -147,10 +163,16 @@ func (b *batchSend) handOff() error {
 		}
 		b.outcome.Sent++
 		var err error
-		if i < last {
-			err = b.add(i, msg)
-		} else {
+		switch i {
+		case 0:
+			err = b.first(msg)
+		case last:
 			err = b.commit(msg)
+		default:
+			err = b.add(msg)
+		}
+		if b.givenUp {
+			return err
 		}
 		if err != nil {
 			if (i == 0 && !b.publisher.IsClosed()) || orbitUnsent(err) {
@@ -162,14 +184,78 @@ func (b *batchSend) handOff() error {
 	return nil
 }
 
-func (b *batchSend) add(i int, msg *nats.Msg) error {
+func (b *batchSend) first(msg *nats.Msg) error {
 	began := time.Now()
+	ack, err := b.firstAnswer(msg)
+	if ack != nil {
+		b.store(int(ack.AckSequence))
+		b.w.client.observeAcknowledgedSend(time.Since(began))
+	}
+	return err
+}
+
+func (b *batchSend) firstAnswer(msg *nats.Msg) (*jetstreamext.FastPubAck, error) {
+	answered := make(chan firstAnswer, 1)
+	go func() {
+		ack, err := b.publisher.AddMsg(msg)
+		answered <- firstAnswer{ack, err}
+	}()
+	ctx, cancel := b.w.batchAckContext(b.ctx)
+	defer cancel()
+	var due <-chan time.Time
+	var timer clock.Timer
+	if b.w.deadline != nil {
+		timer = b.w.client.windowTime().NewTimerAt(b.w.deadline())
+		defer timer.Stop()
+		due = timer.C()
+	}
+	for {
+		select {
+		case got := <-answered:
+			return got.ack, got.err
+		case <-ctx.Done():
+		case <-due:
+		}
+		select {
+		case got := <-answered:
+			return got.ack, got.err
+		default:
+		}
+		ended := b.check()
+		if ended == nil && ctx.Err() == nil {
+			timer.ResetAt(b.w.deadline())
+			continue
+		}
+		return b.giveUp(answered, ended)
+	}
+}
+
+func (b *batchSend) giveUp(answered <-chan firstAnswer, ended error) (*jetstreamext.FastPubAck, error) {
+	select {
+	case got := <-answered:
+		return got.ack, got.err
+	case <-b.js.asked:
+	}
+	if b.publisher.IsClosed() {
+		got := <-answered
+		return got.ack, got.err
+	}
+	b.givenUp = true
+	go func() {
+		<-answered
+		b.w.finishClose(b.publisher, b.life, publishAcknowledgementTimeout)
+	}()
+	b.outcome.Err = ended
+	if ended == nil {
+		return nil, fmt.Errorf("the batch's first message: %w", context.DeadlineExceeded)
+	}
+	return nil, nil
+}
+
+func (b *batchSend) add(msg *nats.Msg) error {
 	ack, err := b.publisher.AddMsg(msg)
 	if ack != nil {
 		b.store(int(ack.AckSequence))
-		if i == 0 {
-			b.w.client.observeAcknowledgedSend(time.Since(began))
-		}
 	}
 	return err
 }
@@ -246,14 +332,14 @@ func (b *batchSend) settle(err error) {
 }
 
 func (b *batchSend) end() {
-	if b.outcome.Err == nil || b.outcome.Sent == 0 || b.publisher.IsClosed() {
+	if b.givenUp || b.outcome.Err == nil || b.outcome.Sent == 0 || b.publisher.IsClosed() {
 		return
 	}
 	if b.w.answers.isStopped() {
 		go b.w.finishClose(b.publisher, b.life, publishAcknowledgementTimeout)
 		return
 	}
-	if ack := b.w.closeBatch(b.publisher, b.life, publishAcknowledgementTimeout); ack != nil {
+	if ack := b.w.closeBatch(b.w.answers.halting(), b.publisher, b.life, publishAcknowledgementTimeout); ack != nil {
 		b.store(min(len(b.messages), int(ack.BatchSize)))
 	}
 	if !b.publisher.IsClosed() {
@@ -261,14 +347,23 @@ func (b *batchSend) end() {
 	}
 }
 
+func (w *window) keepOldServersOut() (release func()) {
+	dialer, ours := w.conn.Opts.CustomDialer.(*severableDialer)
+	if !ours {
+		return func() {}
+	}
+	return dialer.holdForBatch()
+}
+
 // closeBatch closes the batch only within life, its wait for the answer included: orbit.go v0.4.0
 // pings as it waits, and the close and each ping are empty messages on the batch's first subject,
 // which a server before 2.14, reached by a reconnect, would store as messages of their own.
-func (w *window) closeBatch(publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {
-	if CurrentLife(w.conn) != life {
+func (w *window) closeBatch(parent context.Context, publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {
+	defer w.keepOldServersOut()()
+	if followedLife(w.conn) != life {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	ctx, cancel := context.WithTimeout(parent, wait)
 	defer cancel()
 	go func() {
 		select {
@@ -293,7 +388,7 @@ func (w *window) finishClose(publisher fastPublisher, original <-chan struct{}, 
 			return
 		}
 		if life == original {
-			w.closeBatch(publisher, original, wait)
+			w.closeBatch(context.Background(), publisher, original, wait)
 		} else {
 			endBatchLocally(publisher)
 		}

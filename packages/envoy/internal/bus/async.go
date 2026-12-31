@@ -59,9 +59,10 @@ var ErrNotCaptured = errors.New("the stream does not capture the topic")
 // ErrWindowDeadline is the outcome of a send of a window with a deadline (Client.WindowUntil) that
 // would write at or past it: the deadline had passed when the send began, while its first send
 // waited for a connection, or by the moment it would write. The stream holds nothing of such a
-// send, which is answered, wrapped in ErrUnsent, before anything is sent. It is neither
-// ErrUnavailable nor ErrRefused: the window's owner may no longer send at all, whatever the
-// connection does.
+// send, which is answered, wrapped in ErrUnsent, before anything is sent. A fast batch whose first
+// message still waits for its answer at the deadline ends with it too: that message's item answers
+// it without ErrUnsent, and the stream may hold the message. It is neither ErrUnavailable nor
+// ErrRefused: the window's owner may no longer send at all, whatever the connection does.
 var ErrWindowDeadline = errors.New("the window's deadline has passed")
 
 // ErrWindowStopped answers each single send and request of a window that had no answer when the
@@ -94,7 +95,7 @@ type Sender interface {
 	Probe(timeout time.Duration) error
 	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
 	// wrapping ErrWindowStopped. Each fast batch the window started hands off nothing more and
-	// ends; once it has ended, each of its items without an answer before the call answers
+	// ends, with no wait for an answer; once it has ended, each of its items without an answer before the call answers
 	// ErrWindowStopped where the batch handed it off, and ErrUnsent wrapping ErrWindowStopped where
 	// it never did, whatever the batch read after the call: its outcome keeps that, for counting.
 	// Then every other answer not given before the call is ErrWindowStopped, wrapped in ErrUnsent
@@ -247,11 +248,12 @@ func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msg
 
 // Stop ends the window: every send asked after it is refused with ErrUnsent wrapping
 // ErrWindowStopped, answered at once with nothing sent. It ends each fast batch the window
-// started, which reads the stop before each hand-off, and waits for it to end and give its items
-// their answers: no answer the batch reads after the call decides an item, so each item not
-// covered before the call answers ErrWindowStopped where the batch handed it off, wrapped in
-// ErrUnsent where it never did. It waits too for each single send and request that passed its stop
-// check before the call to make its write, so nothing of the window is written after it returns.
+// started, which reads the stop before each hand-off and waits for no answer after it, and waits
+// for it to end and give its items their answers: no answer the batch reads after the call decides
+// an item, so each item not covered before the call answers ErrWindowStopped where the batch
+// handed it off, wrapped in ErrUnsent where it never did. It waits too for each message that a
+// batch, a single send or a request was already writing, so no envelope of the window is written
+// after it returns; the empty message that closes a batch still open can be.
 // Then every answer of a single send or request not given before the call is ErrWindowStopped,
 // wrapped in ErrUnsent for one refused before its write, and an answer that comes after the call
 // is dropped. No time bounds these waits. Probe still answers as the connection does.

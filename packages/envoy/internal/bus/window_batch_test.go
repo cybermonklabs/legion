@@ -12,18 +12,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type batchWait struct{ wait time.Duration }
-
-func (c batchWait) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, c.wait)
-}
 
 func batchClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
@@ -343,12 +338,14 @@ func TestAFastBatchWhoseCommitAnswerIsLostAnswersNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	client := batchClient(t, proxy.URL(), bus.WithPublishAcknowledgementClock(batchWait{300 * time.Millisecond}))
+	acknowledgements := clocktest.New(time.Now())
+	client := batchClient(t, proxy.URL(), bus.WithPublishAcknowledgementClock(acknowledgements))
 	items := batchItems(20)
 	held := proxy.WithholdPublishAck(bus.Stream, 20)
 	defer held.Release()
-	outcome := testwait.Receive(t, "unanswered commit", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
-	testwait.Receive(t, "commit answer held", held.Held())
+	sends := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items)
+	testwait.Receive(t, "the commit's answer held", held.Held())
+	outcome := bus.EndsOnlyAt(t, acknowledgements, acknowledgements.Now().Add(bus.PublishAcknowledgementTimeout), "the commit's wait", sends.Outcome)
 	if !errors.Is(outcome.Err, bus.ErrNotAcknowledged) {
 		t.Fatalf("lost commit outcome = %+v, want not acknowledged", outcome)
 	}

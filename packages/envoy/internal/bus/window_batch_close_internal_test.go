@@ -306,6 +306,121 @@ func TestALostFastBatchIsEndedWithNoWriteOnItsSubject(t *testing.T) {
 	}
 }
 
+type interruptedMessage struct {
+	jetstreamext.FastPublisher
+	at        int
+	atClose   bool
+	interrupt func()
+	added     int
+}
+
+func (p *interruptedMessage) AddMsg(msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
+	p.added++
+	if !p.atClose && p.added == p.at {
+		p.interrupt()
+	}
+	return p.FastPublisher.AddMsg(msg, opts...)
+}
+
+func (p *interruptedMessage) CommitMsg(ctx context.Context, msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
+	p.added++
+	switch {
+	case p.added != p.at:
+	case p.atClose:
+		return nil, errors.New("ack timeout")
+	default:
+		p.interrupt()
+	}
+	return p.FastPublisher.CommitMsg(ctx, msg, opts...)
+}
+
+func (p *interruptedMessage) Close(ctx context.Context) (*jetstreamext.BatchAck, error) {
+	if p.atClose {
+		p.interrupt()
+	}
+	return p.FastPublisher.Close(ctx)
+}
+
+func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		at      int
+		atClose bool
+		want    error
+	}{
+		{"before its second message", 2, false, ErrUnavailable},
+		{"before its commit", 3, false, ErrUnavailable},
+		{"before its close", 3, true, ErrNotAcknowledged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			owner, err := ConnectOwningStream([]string{url})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(owner.Close)
+			setStreamAllowsBatches(t, owner.Conn, true)
+			_, older := testnats.StartAnnouncing(t, "2.10.29")
+			items := internalBatchItems()[:3]
+			observer := testnats.Connect(t, older)
+			arrived := make(chan *nats.Msg, 16)
+			if _, err := observer.ChanSubscribe(items[0].Topic, arrived); err != nil {
+				t.Fatal(err)
+			}
+			if err := observer.Flush(); err != nil {
+				t.Fatal(err)
+			}
+
+			proxy := testnats.StartProxy(t, url)
+			var failed atomic.Int32
+			client, err := Connect([]string{proxy.URL(), older}, WithReconnectWait(10*time.Millisecond), WithReconnectErrClock(func() time.Time {
+				failed.Add(1)
+				return time.Now()
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			w := client.WindowUntil(nil).(*window)
+			if err := w.pinToSend(); err != nil {
+				t.Fatal(err)
+			}
+			conn, life := w.conn, w.lifeEnded()
+			publisher := &interruptedMessage{at: row.at, atClose: row.atClose, interrupt: func() {
+				proxy.Cut()
+				<-life
+				failed.Store(0)
+				testwait.Until(t, "both servers refused, or the connection to return", func() (int32, bool) {
+					attempts := failed.Load()
+					return attempts, attempts >= 2 || conn.IsConnected()
+				})
+			}}
+			w.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+				fast, err := jetstreamext.NewFastPublisher(js, opts...)
+				publisher.FastPublisher = fast
+				return publisher, err
+			}
+			outcome := testwait.Receive(t, "the batch whose connection was lost", w.PublishBatchAsync(t.Context(), items).Outcome)
+			if !errors.Is(outcome.Err, row.want) {
+				t.Fatalf("the batch cut %s = %+v, want %v", row.name, outcome, row.want)
+			}
+			testwait.Until(t, "the connection to come up on the older server", func() (string, bool) {
+				version := conn.ConnectedServerVersion()
+				return version, version == "2.10.29"
+			})
+			later := items[0]
+			later.EventID, later.DedupeKey = "after-the-batch", "after-the-batch"
+			client.WindowUntil(nil).PublishAsync(later)
+			first := testwait.Receive(t, "the single publish to reach the older server", arrived)
+			if !strings.Contains(string(first.Data), later.EventID) {
+				t.Fatalf("the older server took a message of the batch, with reply %q, before the single publish", first.Reply)
+			}
+		})
+	}
+}
+
 type refusedClose struct {
 	fastPublisher
 	refused atomic.Int32
@@ -460,7 +575,7 @@ func TestAFastBatchIsNotClosedOnALifeNatsGoReportedLostBeforeItsListenerTookIt(t
 	go func() {
 		defer close(answered)
 		ids <- goroutinetest.ID()
-		w.closeBatch(publisher, life, publishAcknowledgementTimeout)
+		w.closeBatch(context.Background(), publisher, life, publishAcknowledgementTimeout)
 	}()
 	id := testwait.Receive(t, "the closer's goroutine", ids)
 	testwait.Until(t, "the close to wait for the report, or to be made", func() (string, bool) {

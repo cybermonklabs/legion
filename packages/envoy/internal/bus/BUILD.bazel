@@ -164,6 +164,7 @@ go_test(
         "api_error_line_test.go",
         "async_error_test.go",
         "async_test.go",
+        "batch_send_test.go",
         "bound_jetstream_places_hooks_test.go",
         "bound_jetstream_places_test.go",
         "bound_kv_places_test.go",
