@@ -423,6 +423,7 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 		want := []int64{
 			rig.append(t, comment(rig, vaultAgent, vaultTitle, nil)),
 			rig.append(t, comment(rig, vaultAgent, vaultTitle, new("VAULT"))),
+			rig.append(t, comment(rig, vaultAgent, vaultTitle, new("OPEN"))),
 			rig.append(t, comment(rig, openAgent, openTitle, nil)),
 		}
 		for login, page := range pages {
