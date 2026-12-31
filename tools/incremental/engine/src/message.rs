@@ -6,6 +6,7 @@
 //! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
 //! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
 
+use crate::ability::Ability;
 use crate::clock::Said;
 use crate::place::Below;
 use crate::reason::{Excluded, Missing};
@@ -526,6 +527,10 @@ pub enum Reply {
         /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         load: Option<Load>,
+        /// What it hears and checks that an earlier plug-in of the same version did not. Each record has their names, and one that was
+        /// made without an ability that concerns it is not used.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        abilities: Vec<Ability>,
     },
     /// The next questions of the plug-in that have numbers.
     Names(Vec<Question>),

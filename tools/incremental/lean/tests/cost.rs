@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 #![allow(missing_docs)]
 
+use incremental::ability::ABILITIES;
 use incremental::message::Question;
 use incremental::store::{Maker, Record, Store};
 use leanplug::{opens, plug};
@@ -17,6 +18,9 @@ use std::rc::Rc;
 
 /// The size of the shared library that each module of `Use` loads.
 const LIBRARY: u64 = 1 << 20;
+
+/// The ability that each record of this version has.
+const COMPARES: &str = "compares-the-bytes-read";
 
 /// A project with the module `Fast`, which is compiled to a shared library, and modules `Use.M<n>` that load it. Every four
 /// of these import each other in a row, so that more modules are only more of the same.
@@ -91,7 +95,8 @@ impl Project {
 
     /// Writes each result down once more as if this version of the program had made it, and it had found that the module opened
     /// this directory: with the answer of now, whatever the compile got.
-    fn say_made_by(&self, version: &str, opened: &str) {
+    /// `abilities` are the names of those with which that version made it, or nothing for one that had none.
+    fn say_made_by(&self, version: &str, abilities: &str, opened: &str) {
         let dir = self.0.join("store");
         let mut store = Store::open(&dir).unwrap();
         let answer = opens::answer(&self.0.join("root").join(opened));
@@ -104,7 +109,10 @@ impl Project {
         let records: Vec<Record> = store.units().flat_map(|unit| store.records(unit)).map(with_note).collect();
         fs::remove_dir_all(dir.join("records")).unwrap();
         fs::create_dir(dir.join("records")).unwrap();
-        let maker = Maker { plugin: "lean".to_owned(), version: version.to_owned(), ..Maker::default() };
+        let mut maker = Maker { plugin: "lean".to_owned(), version: version.to_owned(), ..Maker::default() };
+        if !abilities.is_empty() {
+            maker.by.insert(ABILITIES.to_owned(), abilities.to_owned());
+        }
         store.write(&Rc::new(maker), records).unwrap();
     }
 
@@ -347,9 +355,9 @@ fn what_an_older_version_said_of_a_directory_is_not_believed() {
     let project = Project::new("older", "-- one\n", 4);
     let (first, _) = project.run();
     assert_eq!(first.len(), 5);
-    project.say_made_by(plug::VERSION, "Use");
+    project.say_made_by(plug::VERSION, COMPARES, "Use");
     assert_eq!(project.run().0, BTreeMap::new(), "nothing changed, and this version made it");
-    project.say_made_by("4", "Use");
+    project.say_made_by("4", COMPARES, "Use");
     assert_eq!(project.run().0, first, "another version made it");
     assert_eq!(project.run().0, BTreeMap::new(), "it is made anew");
 }
@@ -471,6 +479,151 @@ fn a_module_that_looks_for_a_path_through_a_file_is_kept_while_that_is_one() {
     let ran = project.run_after(|_| fs::remove_dir_all(&item).unwrap());
     assert_eq!(names(&ran), ["Use.M0"], "nothing is on the way now");
     kept(&project);
+}
+
+/// An earlier version did not compare the bytes that a compile read, and its records say nothing of that. Such a record of a module
+/// whose own code read a file is not used, and the module compiles once more. One whose code found nothing there is kept, and so is
+/// one that looked for nothing.
+#[test]
+fn a_module_whose_own_code_read_a_file_compiles_once_more_where_nobody_compared_the_bytes() {
+    let project = Project::new("compares", "-- one\n", 3);
+    fs::write(project.0.join("root/item"), "a file").unwrap();
+    project.write("Use.M0", "import Fast\n-- looks for item\n");
+    project.write("Use.M1", "import Fast\n-- looks for nothing\n");
+    assert_eq!(names(&project.run().0), ["Fast", "Use.M0", "Use.M1", "Use.M2"], "all of them compile from nothing");
+    assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+    let dir = project.0.join("store");
+    let mut store = Store::open(&dir).unwrap();
+    let records: Vec<Record> =
+        store.units().flat_map(|unit| store.records(unit)).map(|record| Record::clone(record)).collect();
+    assert!(records.iter().all(|record| record.maker.by[ABILITIES] == COMPARES), "each record says it");
+    fs::remove_dir_all(dir.join("records")).unwrap();
+    fs::create_dir(dir.join("records")).unwrap();
+    let maker = Maker { plugin: "lean".to_owned(), version: plug::VERSION.to_owned(), ..Maker::default() };
+    store.write(&Rc::new(maker), records).unwrap();
+    let (is_good, ran, _, [ends, said]) = project.try_with(&[]);
+    assert!(is_good, "{said}");
+    assert_eq!(names(&ran), ["Use.M0"]);
+    let lacks = "an earlier version could miss that somebody changed a file after the own code of a module had read it";
+    let why = |line: &&str| line.contains("Use.M0") && line.contains(lacks);
+    assert_eq!((ends.lines().filter(why).count(), ends.matches(lacks).count()), (1, 1), "{ends}");
+    assert_eq!(said.matches(&format!("1 unit started once more: {lacks}")).count(), 1, "{said}");
+    let (_, ran, _, said) = project.try_with(&[]);
+    assert!(ran.is_empty() && !said.concat().contains(lacks), "{said:?}");
+}
+
+/// Somebody has a file mapped for writing, and closed it. After the first change no later one moves the time of the file, until the kernel
+/// wrote it out to the disk.
+struct Map(*mut u8);
+
+impl Map {
+    fn new(path: &Path) -> Self {
+        let file = fs::File::options().read(true).write(true).open(path).unwrap();
+        let (rights, how) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), 1, rights, how, std::os::fd::AsRawFd::as_raw_fd(&file), 0) };
+        assert_ne!(at, libc::MAP_FAILED);
+        Self(at.cast())
+    }
+
+    fn put(&self, letter: u8) {
+        unsafe { self.0.write_volatile(letter) };
+    }
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.0.cast(), 1) };
+    }
+}
+
+/// The own code of a module opens a file, and that is known only once its compile ended. Somebody changes the file while the compile
+/// runs and after it read it, in one of these ways. The module compiles again, and it is kept where nothing changed.
+#[test]
+fn a_module_compiles_again_where_a_file_changed_after_its_compile_read_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        No,
+        Write,
+        AnotherFile,
+        /// The time of its bytes is the one from before.
+        TimeSetBack,
+        /// All of its times are the ones from before.
+        ThroughMap,
+    }
+    let once = |change: Change, is_known: bool| {
+        let project = Project::new(&format!("read-{change:?}-{is_known}"), "-- one\n", 1);
+        let [item, other] = ["item", "other"].map(|name| project.0.join("root").join(name));
+        let gate = project.0.join("gate");
+        let source = format!("import Fast\n-- reads item and waits for {}\n", gate.display());
+        // Builds it. The change comes once the compile has read the file.
+        let build = |change: &dyn Fn()| {
+            std::thread::scope(|scope| {
+                let run = scope.spawn(|| project.run().0);
+                let mut is_changed = false;
+                while !run.is_finished() {
+                    if gate.exists() {
+                        if !std::mem::replace(&mut is_changed, true) {
+                            change();
+                        }
+                        fs::remove_file(&gate).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                names(&run.join().unwrap()).into_iter().map(str::to_owned).collect::<Vec<_>>()
+            })
+        };
+        let nothing = || ();
+        fs::write(&item, "1").unwrap();
+        project.write("Use.M0", &source);
+        if is_known {
+            build(&nothing);
+            project.write("Use.M0", &format!("{source}-- once more\n"));
+        }
+        let map = Map::new(&item);
+        map.put(b'1');
+        let map = std::cell::Cell::new((change == Change::ThroughMap).then_some(map));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let stamp = || fs::metadata(&item).map(|is| (is.ctime(), is.ctime_nsec(), is.ino())).unwrap();
+        let is_unmoved = std::cell::Cell::new(false);
+        let ran = build(&|| {
+            let before = stamp();
+            match change {
+                Change::No => {}
+                Change::Write => fs::write(&item, "2").unwrap(),
+                Change::AnotherFile => {
+                    fs::write(&other, "2").unwrap();
+                    fs::rename(&other, &item).unwrap();
+                }
+                Change::TimeSetBack => {
+                    let was = fs::metadata(&item).unwrap().modified().unwrap();
+                    fs::write(&item, "2").unwrap();
+                    fs::File::options().write(true).open(&item).unwrap().set_modified(was).unwrap();
+                }
+                Change::ThroughMap => map.take().unwrap().put(b'2'),
+            }
+            is_unmoved.set(stamp() == before);
+        });
+        assert!(ran.contains(&"Use.M0".to_owned()), "{change:?}: {ran:?}");
+        if change == Change::ThroughMap && !is_unmoved.get() {
+            return false;
+        }
+        let next = build(&nothing);
+        let read = fs::read_to_string(gate.with_extension("read")).unwrap();
+        assert_eq!(
+            read,
+            fs::read_to_string(&item).unwrap(),
+            "{change:?}, known {is_known}: kept with what it read before"
+        );
+        assert!(change != Change::No || next.is_empty(), "nothing changed, and {next:?} compiled");
+        assert_eq!(build(&nothing), Vec::<String>::new(), "{change:?}: nothing changed since");
+        true
+    };
+    for change in [Change::No, Change::Write, Change::AnotherFile, Change::TimeSetBack, Change::ThroughMap] {
+        for is_known in [false, true] {
+            let is_shown = (0..10).any(|_| once(change, is_known));
+            assert!(is_shown, "the write moved the time in each of ten scenes, so this shows nothing");
+        }
+    }
 }
 
 /// A file comes while the project is built, and nobody says so. The run finds it when it looks once more at the end, and then a

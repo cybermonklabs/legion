@@ -21,6 +21,7 @@ use crate::native::{self, Input, Load, Step};
 use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
+use incremental::ability::{Ability, Sign};
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
@@ -772,6 +773,21 @@ impl Plugin for Lake {
 
     fn version(&self) -> &str {
         VERSION
+    }
+
+    fn abilities(&self) -> Vec<Ability> {
+        let opened = Sign {
+            asked: format!("{{\"own\":[\"{}\",", opens::OPENS),
+            answered: opens::CAN_READ.to_owned(),
+            ..Sign::default()
+        };
+        vec![Ability {
+            name: "compares-the-bytes-read".to_owned(),
+            lacks:
+                "an earlier version could miss that somebody changed a file after the own code of a module had read it"
+                    .to_owned(),
+            concerns: vec![opened],
+        }]
     }
 
     fn takes(&self) -> usize {

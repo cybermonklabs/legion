@@ -6,6 +6,7 @@
 /// The commit from which this program was built, with `+dirty` where its tree differed from it, or `unknown` (`build.rs`).
 pub const COMMIT: &str = env!("INCREMENTAL_BUILT_COMMIT");
 
+pub mod ability;
 pub mod accept;
 mod alone;
 pub mod apart;

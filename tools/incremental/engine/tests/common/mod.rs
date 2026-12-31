@@ -180,6 +180,8 @@ pub struct Closures<'a> {
     pub endless: Vec<String>,
     events: VecDeque<Event>,
     last: VecDeque<Event>,
+    /// What it hears and checks, beside its version.
+    pub abilities: Vec<incremental::ability::Ability>,
 }
 
 impl<'a> Closures<'a> {
@@ -225,6 +227,7 @@ impl<'a> Closures<'a> {
             asked_by_slowest: None,
             events: VecDeque::new(),
             last: VecDeque::new(),
+            abilities: Vec::new(),
         }
     }
 
@@ -262,6 +265,10 @@ impl Plugin for Closures<'_> {
 
     fn version(&self) -> &str {
         self.version
+    }
+
+    fn abilities(&self) -> Vec<incremental::ability::Ability> {
+        self.abilities.clone()
     }
 
     fn takes(&self) -> usize {

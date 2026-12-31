@@ -1,5 +1,6 @@
 //! What both ways to run the engine share: which units hold, and the records of what ran.
 
+use crate::ability::Abilities;
 use crate::alone::Alone;
 use crate::back;
 use crate::clock::{self, Clock};
@@ -126,6 +127,10 @@ pub struct Engine<'a> {
     store: Store,
     plugin: Option<&'a mut dyn Plugin>,
     maker: Rc<Maker>,
+    /// What the plug-in of now hears and checks ([`Plugin::abilities`]).
+    abilities: Abilities,
+    /// How many units this run started as their record lacks an ability, by what a version without it could do wrong.
+    once_more: BTreeMap<String, usize>,
     today: Today,
     given: Vec<(Option<String>, Question, Given)>,
     held: HashMap<String, Held>,
@@ -645,6 +650,9 @@ impl<'a> Engine<'a> {
             Some(ready) if ready.maker == maker => ready,
             _ => Ready::of(&mut store, maker.clone())?,
         };
+        let abilities = plugin.as_ref().map_or_else(Vec::new, |plugin| plugin.abilities());
+        let abilities = Abilities::new(abilities)?;
+        abilities.note(&mut maker);
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
         store.clean(world.root())?;
@@ -658,6 +666,8 @@ impl<'a> Engine<'a> {
             store,
             plugin,
             maker: Rc::new(maker),
+            abilities,
+            once_more: BTreeMap::new(),
             today,
             given: Vec::new(),
             held: HashMap::new(),
@@ -931,6 +941,7 @@ impl<'a> Engine<'a> {
         self.stay.clear();
         self.told_old.clear();
         self.later.clear();
+        self.once_more.clear();
         self.struck.clear();
         self.raced.clear();
         self.wrote_first = Some(HashMap::new());
@@ -945,6 +956,10 @@ impl<'a> Engine<'a> {
     pub(crate) fn end_run(&mut self) -> Result<()> {
         self.alone.end();
         self.wrote_first = None;
+        for (lacks, count) in std::mem::take(&mut self.once_more) {
+            let units = if count == 1 { "1 unit" } else { &format!("{count} units") };
+            crate::aside::tell(&format!("{units} started once more: {lacks}"));
+        }
         let starts = self.later.iter().filter(|(_, later)| later.starts);
         let starts: Vec<StartsLater> = starts
             .map(|(unit, Later { why, news, .. })| StartsLater {
@@ -960,7 +975,7 @@ impl<'a> Engine<'a> {
         for (unit, later) in self.later.iter().filter(|(_, later)| !(later.starts && is_told)) {
             let starts = self.starts.get(unit).filter(|_| self.had_all_starts(unit));
             let last = starts.map(|starts| (*starts, !self.stay_failed.contains(unit)));
-            if let Some(line) = crate::say::later(later, last) {
+            if let Some(line) = crate::say::later(later, self.starts.contains_key(unit), last) {
                 crate::aside::tell(&format!("{unit}: {line}"));
             }
         }
@@ -3812,6 +3827,9 @@ impl<'a> Engine<'a> {
             let what = format!("{} {} made it, and this is {} {}", then.plugin, then.version, now.plugin, now.version);
             return Some(Excluded::new(NotUsed::Version, what));
         }
+        if let Some(ability) = self.abilities.lacked(record, &self.store.facts) {
+            return Some(Excluded::new(NotUsed::Version, ability.lacks.clone()));
+        }
         withdrawn.forbids(record.first()).map(|why| Excluded::new(NotUsed::Withdrawn, why))
     }
 
@@ -5110,7 +5128,12 @@ impl<'a> Engine<'a> {
         let id = self.next;
         self.next += 1;
         let names = units.iter().map(|(unit, _)| unit.clone()).collect();
-        for (unit, _) in &units {
+        for (unit, why) in &units {
+            if let Why::Excluded(Excluded { kind: NotUsed::Version, why }) = why
+                && self.abilities.is_of_one(why)
+            {
+                *self.once_more.entry(why.clone()).or_default() += 1;
+            }
             self.races.starts(unit);
             *self.starts.entry(unit.clone()).or_default() += 1;
         }

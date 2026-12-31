@@ -1,5 +1,6 @@
 //! A plug-in, and the program that is one.
 
+use crate::ability::Ability;
 use crate::clock::Clock;
 use crate::drive::End;
 use crate::foreseen::Entry;
@@ -29,6 +30,10 @@ pub trait Plugin {
     fn name(&self) -> &str;
     /// Its version. Nothing that another version made is used.
     fn version(&self) -> &str;
+    /// What it hears and checks that an earlier one of the same version did not ([`Reply::Plugin::abilities`]).
+    fn abilities(&self) -> Vec<Ability> {
+        Vec::new()
+    }
     /// How many `run` requests it can have open.
     fn takes(&self) -> usize;
     /// The places that it names, each with its path from the root ([`Reply::Plugin::places`]).
@@ -361,6 +366,7 @@ pub struct Program {
     askers: bool,
     places: BTreeMap<String, String>,
     load: Option<Load>,
+    abilities: Vec<Ability>,
     ended: u64,
     /// When this process of the program started, and how many processes of it started: its first line has to come within
     /// [`greeting_limit`] of its start.
@@ -418,6 +424,7 @@ impl Program {
             places: BTreeMap::new(),
             ended: 0,
             load: None,
+            abilities: Vec::new(),
             launched,
             launched_at,
             starts: 1,
@@ -453,12 +460,12 @@ impl Program {
             );
         };
         match first {
-            Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, hears, load } => {
+            Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, hears, load, abilities } => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
                 let mut named = Places::new(self.root.clone());
                 named.name(places.clone())?;
                 self.process.greeted(named.locations(), hears);
-                (self.places, self.load) = (places, load);
+                (self.places, self.load, self.abilities) = (places, load, abilities);
                 self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
@@ -610,6 +617,10 @@ impl Plugin for Program {
 
     fn takes(&self) -> usize {
         self.takes
+    }
+
+    fn abilities(&self) -> Vec<Ability> {
+        self.abilities.clone()
     }
 
     fn places(&self) -> BTreeMap<String, String> {
