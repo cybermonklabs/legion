@@ -302,9 +302,9 @@ The four share one module, which pins their dependency versions, and one image; 
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer shows its attempt as it was at the commit and names no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
-  The answers of a session are the exception: they close only for a session that `session_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
+  The answers of a session are the exception: they close only for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
-  An agent of a private project that none of the three names yet therefore still answers there to everyone.
+  An agent of a private project that none of the four names yet therefore still answers there to everyone.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
 
 - `internal/dispatch/asks/routes` answers the requests for asks.

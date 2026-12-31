@@ -123,7 +123,8 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing.T) {
 	t.Parallel()
 	for placed, seed := range map[string]string{
-		"by a recorded project": `insert into session_projects (session_id, project_key) values ($1, 'ANS')`,
+		"by a recorded project":        `insert into session_projects (session_id, project_key) values ($1, 'ANS')`,
+		"by a project that it reached": `insert into session_reached_projects (session_id, project_key) values ($1, 'ANS')`,
 		"by the listener's list": `insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
 			jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('ANS'))), now(), now() + interval '1 hour')`,
 		"by a credential that names the project": `insert into agent_sessions (id, target_project_keys) values ($1, '{ANS}')
