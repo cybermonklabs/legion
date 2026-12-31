@@ -105,12 +105,11 @@ function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
   };
 }
 
-function renderThread(children: ReactNode, app = false) {
+function renderThread(children: ReactNode) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const options = {
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  };
-  const client = app ? new DispatchQueryClient(options) : new QueryClient(options);
+  });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter>
@@ -549,8 +548,8 @@ function subjectTree(row: MyReplyRow): ReactNode {
   );
 }
 
-function drawSubject(row: MyReplyRow, app = false) {
-  return renderThread(subjectTree(row), app);
+function drawSubject(row: MyReplyRow) {
+  return renderThread(subjectTree(row));
 }
 
 function shownWords(pane: HTMLElement): string {
@@ -631,7 +630,7 @@ for (const kind of ["comment", "message", "agent"] as const) {
 
   test(`an opened ${kind} on screen stays when a later read of it fails${kind === "comment" ? ", under a note above its first post that it could not be refreshed" : ""}`, async () => {
     const read = holdRead(kind);
-    const { client, view } = drawSubject(subjectRow(kind), true);
+    const { client, view } = drawSubject(subjectRow(kind));
     try {
       const pane = await screen.findByTestId("inbox-pane");
       await read.answer(LONGER);
@@ -698,7 +697,7 @@ for (const kind of ["comment", "message", "agent"] as const) {
 test("an opened comment found gone by a later read, retried without a connection, hands the focus on once the read lands", async () => {
   const read = holdRead("comment");
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const { client, view } = renderThread(<main>{subjectTree(subjectRow("comment"))}</main>, true);
+  const { client, view } = renderThread(<main>{subjectTree(subjectRow("comment"))}</main>);
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await read.answer(SUBJECT);

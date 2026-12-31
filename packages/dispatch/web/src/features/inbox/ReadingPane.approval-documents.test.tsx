@@ -12,8 +12,10 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
+import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -315,39 +317,51 @@ function HandOnWrites({ children }: { children: ReactNode }): ReactNode {
   return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
 }
 
+function Pane({ ask }: { readonly ask: InboxRow }): ReactNode {
+  return <ReadingPane onAnswered={() => {}} row={{ ask, kind: "ask" }} viewer="alice" />;
+}
+
+function PaneOfTheList({ ask }: { readonly ask: InboxRow }): ReactNode {
+  const { data } = useQuery({ ...inboxQuery(), initialData: [ask] });
+  return <Pane ask={data.find(({ id }) => id === ask.id) ?? ask} />;
+}
+
+function PaneInMain({ ask }: { readonly ask: InboxRow }): ReactNode {
+  return (
+    <main>
+      <Pane ask={ask} />
+    </main>
+  );
+}
+
 function renderApproval(
   ask: InboxRow,
   fake = fakeDocumentRuntime({ text: "The live document" }),
-  inMain = false
+  Shown = Pane
 ) {
   const runtime = { ...fake.runtime, createEditor: paintChanges(fake.runtime.createEditor) };
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const pane = (row: InboxRow) => (
-    <QueryClientProvider client={client}>
-      <DocumentRuntime.Provider value={runtime}>
-        <MarginProvider>
-          <AnswerWrites>
-            <HandOnWrites>
-              <SnoozeWrites>
-                <AskAssignWritesProvider>
-                  <ReadingPane
-                    onAnswered={() => {}}
-                    row={{ ask: row, kind: "ask" }}
-                    viewer="alice"
-                  />
-                </AskAssignWritesProvider>
-              </SnoozeWrites>
-            </HandOnWrites>
-          </AnswerWrites>
-        </MarginProvider>
-      </DocumentRuntime.Provider>
-    </QueryClientProvider>
-  );
   const tree = (row: InboxRow) => (
-    <MemoryRouter>{inMain ? <main>{pane(row)}</main> : pane(row)}</MemoryRouter>
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DocumentRuntime.Provider value={runtime}>
+          <MarginProvider>
+            <AnswerWrites>
+              <HandOnWrites>
+                <SnoozeWrites>
+                  <AskAssignWritesProvider>
+                    <Shown ask={row} />
+                  </AskAssignWritesProvider>
+                </SnoozeWrites>
+              </HandOnWrites>
+            </AnswerWrites>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   const view = render(tree(ask));
   return { client, rerender: (row: InboxRow) => view.rerender(tree(row)), view };
@@ -1158,7 +1172,7 @@ test("a pick of a version that holds a file, not text, retried without a connect
       : seededText(id, number)
   );
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const { view } = renderApproval(unmarkedSpecApproval(), undefined, true);
+  const { view } = renderApproval(unmarkedSpecApproval(), undefined, PaneInMain);
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
