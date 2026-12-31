@@ -1043,7 +1043,7 @@ var unindexedWriteRelations = []string{"search_items_queue", "search_term_queue"
 // postWriteRelations are the relations that the triggers unindexedWriteTriggers adds for the posts
 // alone write: the comment lists' marks and watermarks, the blocks and references a post owes, and
 // the sessions of an issue.
-var postWriteRelations = []string{"comment_list_marks", "comment_watermarks", "comment_block_state", "message_block_state", "refs_forms_owed", "refs_grammar_owed", "issue_sessions"}
+var postWriteRelations = []string{"comment_list_marks", "comment_watermarks", "comment_block_state", "message_block_state", "refs_forms_owed", "refs_grammar_owed", "issue_sessions", "comment_deliveries"}
 
 var unindexedWriteTriggers = map[string][]string{
 	"asks": {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
