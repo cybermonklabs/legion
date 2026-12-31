@@ -267,6 +267,7 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"an enum of the migration after a domain of its name in pg_temp", "create type probe as enum ('ok'); create domain pg_temp.probe as integer check (value > 0); alter table issues add column x probe;", "adds public.issues.x of type probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
 		{"a domain in pg_temp before an enum of the migration of its name", "create domain pg_temp.probe as integer check (value > 0); create type probe as enum ('ok'); alter table issues add column x probe;", "adds public.issues.x of type probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
 		{"an enum of the migration renamed, and a domain created under its old name", "create type public.probe as enum ('ok'); alter type public.probe rename to renamed_probe; create domain public.probe as integer check (value > 0); alter table issues add column x public.probe;", "adds public.issues.x of type public.probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
+		{"a column of a built-in type name after a DO block, which can create a domain of that name in pg_temp", "do $$ begin create domain pg_temp.int8 as bigint check (value is not null); end $$; alter table issues add column x int8;", "adds public.issues.x of type int8, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
 		{"control: an enum the migration creates, by its schema and name", "create type public.probe_mood as enum ('a'); alter table issues add column x public.probe_mood default 'a';", ""},
 		{"control: columns of built-in types, arrays and a composite type the migration creates", "create type probe_pair as (a integer, b integer); alter table issues add column x jsonb default '{}', add column y uuid, add column z text[] default '{}', add column w pg_catalog.varchar(5) default 'abc', add column v probe_pair, add column u positive_int[];", ""},
 		{"control: serial columns, which PostgreSQL makes integer columns before it looks up a type", "alter table issues add column s bigserial, add column t serial, add column u smallserial, add column v serial8;", ""},
@@ -2359,6 +2360,8 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 	const refused = "alter table issues add column x public.positive_int, enable row level security;"
 	const two = "alter table issues add column x positive_int, add column y public.positive_int;"
 	const risk = "adds public.issues.x of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"
+	const builtin = "alter table issues add column x int8;"
+	const set = "set local lock_timeout = '1s';"
 	for _, tc := range []struct {
 		name, sql string
 		findings  []string
@@ -2380,6 +2383,11 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 		{"two columns of types that can be domains, with no record", two, nil,
 			"adds public.issues.x of type positive_int, public.issues.y of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it\nrecord finding: ALTER TABLE sha256:" + fileSum(two)},
 		{"two columns of types that can be domains, under one record of their statement's finding", two, []string{"ALTER TABLE sha256:" + fileSum(two)}, ""},
+		{"a column of a built-in type name after a DO block, under a record of the DO alone", doBlock + "\n" + builtin, []string{"DO sha256:" + fileSum(doBlock)},
+			"adds public.issues.x of type int8, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it\nrecord finding: ALTER TABLE sha256:" + fileSum(builtin)},
+		{"a column of a built-in type name after a DO block, under a record of both findings", doBlock + "\n" + builtin,
+			[]string{"DO sha256:" + fileSum(doBlock), "ALTER TABLE sha256:" + fileSum(builtin)}, ""},
+		{"control: a column of a built-in type name after a SET, under a record of the SET alone", set + "\n" + builtin, []string{"SET sha256:" + fileSum(set)}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
@@ -2397,6 +2405,13 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("check = %v, want the refusal %q", err, tc.want)
+			}
+			// A record that lists another statement's finding accepts that statement alone.
+			if tc.findings != nil && strings.Contains(tc.want, "\nrecord finding: ") {
+				if !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
+					t.Errorf("output = %q, want the record to accept the statement it lists", out.String())
+				}
+				return
 			}
 			if tc.findings != nil && err != nil && strings.Contains(err.Error(), "record finding:") {
 				t.Errorf("check = %v, want no record finding", err)
