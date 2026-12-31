@@ -365,6 +365,30 @@ class RequiredTest(RequiredFixture):
                     self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
                     base = head
 
+    def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        cases = (
+            ('packages/daemon/internal/daemon/child_adoption_live_test.go', True),
+            ('packages/daemon/internal/daemon/test_parts.bzl', True),
+            ('packages/daemon/internal/daemon/BUILD.bazel', True),
+            ('packages/daemon/internal/runtime/tmux/shared_review_live_test.go', True),
+            ('packages/envoy/cmd/dispatch/issue-create.sh', True),
+            ('scripts/e2e/lib/proofs.bzl', True),
+            ('scripts/e2e/lib/unrelated.sh', False),
+            ('packages/daemon/internal/daemon/daemon.go', False),
+        )
+        for path, _ in cases:
+            self.write(str(Path(path).parent / 'BUILD.bazel'))
+            self.write(path)
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path, selects in cases:
+                with self.subTest(path=path):
+                    self.write(path, 'changed')
+                    head = self.commit()
+                    self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-1])
+                    base = head
+
     def test_broker_launcher_and_runfiles_declarations_select_their_checks(self):
         selector = runpy.run_path(str(SCRIPT))
         (self.root / 'bazel').unlink()

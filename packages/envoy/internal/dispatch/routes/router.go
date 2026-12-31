@@ -32,8 +32,11 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -254,7 +257,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentsDepsInput:    opts.AgentsDepsInput,
 		PostsDepsInput:     opts.PostsDepsInput,
 		ProjectsDepsInput:  opts.ProjectsDepsInput,
-		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)},
+		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -318,13 +321,13 @@ type apiAssets struct {
 func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, error) {
 	_, content, err := a.store.GetAsset(ctx, []string{key})
 	if errors.Is(err, ErrAssetNotFound) {
-		return nil, api.ErrDashboardAssetNotFound
+		return nil, platform.ErrDashboardAssetNotFound
 	}
 	return content, err
 }
 
 // APIDeps is the API's dependencies that BuildAppContext parsed and New registers the routes
-// with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
+// with. A pass that does what a route does outside a request (usecases.RunIssueAskRepair, which
 // restores the approval requests a reopen restores) runs on these, so it holds every field the
 // routes hold, the roots of The Spec among them.
 func (ctx *AppContext) APIDeps() core.Deps {
@@ -393,7 +396,7 @@ type APIMount func(api.RouteMux, context.Context, core.Deps) api.Background
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
 // publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
-// delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
+// delivery-resume lease (conversations.RunDeliveryResume). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it. The API's routes
 // are the ones mount mounts (APIMount).
 func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Background) {
@@ -659,7 +662,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		if req.Context().Err() == nil {
 			slog.Warn("dispatch: whoami could not read the event log's head", apirefusal.LogFields(err)...)
 		}
-		if errors.Is(err, api.ErrEventHeadUnproven) {
+		if errors.Is(err, access.ErrEventHeadUnproven) {
 			apirefusal.Write(w, req, apirefusal.V1, apicode.EventHeadUnavailable, "no event id is proven final yet; ask again")
 			return
 		}
@@ -676,7 +679,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if database := r.ctx.apiDeps.Store; database != nil {
-		restricted, err := api.RestrictedMember(req.Context(), database, login)
+		restricted, err := access.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
@@ -693,7 +696,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
-	login, err := api.TimeSignIn(r.ctx.Identity, req)
+	login, err := access.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		core.ForgetEndedCaller(req.Context(), w.Header(), err)
 		writeSignInRefusal(w, req, err)
