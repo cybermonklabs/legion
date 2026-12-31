@@ -150,7 +150,7 @@ func startRepeatKeyRace(t *testing.T, database *store.Store) *repeatKeyRace {
 		race.sessions = append(race.sessions, connect())
 	}
 	recorded := map[string]string{}
-	for _, file := range []string{"arms.sql", "values.sql", "frame.sql"} {
+	for _, file := range []string{"arms.sql", "values.sql", "frame.sql", "old.sql"} {
 		sent, err := os.ReadFile(statementsOfTheReleaseBefore + file)
 		if err != nil {
 			t.Fatalf("read a statement of the release before: %v", err)
@@ -175,7 +175,7 @@ func (r *repeatKeyRace) run(ctx context.Context, recorded map[string]string) err
 		if !before.smallValid && before.olderUsable != 2 {
 			return fmt.Errorf("before event %d the keys are %+v: an older key is gone while the small one is not valid", event, before)
 		}
-		facts, longest, err := r.round(ctx, recorded, event)
+		facts, longest, err := r.round(ctx, recorded, event, before.phase() == withTheSmallKeyAlone)
 		if err != nil {
 			return fmt.Errorf("event %d, with the keys %+v before it: %w", event, before, err)
 		}
@@ -195,7 +195,7 @@ func (r *repeatKeyRace) run(ctx context.Context, recorded map[string]string) err
 	}
 }
 
-func (r *repeatKeyRace) round(ctx context.Context, recorded map[string]string, event int64) (facts int, longest time.Duration, err error) {
+func (r *repeatKeyRace) round(ctx context.Context, recorded map[string]string, event int64, alone bool) (facts int, longest time.Duration, err error) {
 	stated, err := statedAt(event)
 	if err != nil {
 		return 0, 0, err
@@ -210,6 +210,9 @@ func (r *repeatKeyRace) round(ctx context.Context, recorded map[string]string, e
 		sql, sender := stated.sql, "this build"
 		if index%2 == 0 {
 			sql, sender = recorded[stated.file], "the release before"
+			if alone && stated.file == "values.sql" {
+				sql = recorded["old.sql"]
+			}
 		}
 		go func() {
 			<-start
