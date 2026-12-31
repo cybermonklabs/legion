@@ -1,6 +1,31 @@
 // Package codex is the file of the agent program Codex: how it starts behind its ACP adapter
 // (@agentclientprotocol/codex-acp), and what the messages of the two mean. Codex starts no turn itself
 // over ACP version 1, so each turn is a prompt and its answer.
+//
+// The code relies on what Codex 0.171.0 did behind codex-acp 2.18.0:
+//
+// The row token_usage_record says that the model answered a request, which had each message before that row. At the end
+// of a turn, Codex writes the messages that wait and asks the model nothing more. The request for the summary of a
+// compaction writes the same row, and the row of the compaction comes some milliseconds later.
+//
+// When a command ends in the background, Codex tells the model with its next request only that it can collect the
+// output. Codex 0.180.0 also names the commands that run on and those that ended, 16 at the most. Codex writes the end
+// of a command into the conversation before it says that the command ended. It gives the code -1 to a command that it
+// ended itself.
+//
+// codex-acp shows a command that searches, reads or lists files without a terminal, and its end has the output in the
+// place of the exit code. When a turn starts, codex-acp forgets the terminal of each command, and then says only a
+// status at its end.
+//
+// The result of a subagent is a row whose author is the path of the subagent, which the first row of its own file
+// gives. Codex writes it before a request of the turn that runs, or of a later one. An idle agent gets it after the
+// first tool call of its next turn, and some models make one up before that. The tool wait_agent gives no result
+// itself, and some models let it wait for an hour. A person's stop also ends each subagent, and Codex does not tell the
+// model.
+//
+// When Codex dies, codex-acp lives on and starts it again with the next request. It then says unknown of each subagent
+// and failed of each command of the turn that ran, and ends that turn with an error of its own. It says nothing of the
+// other commands.
 package codex
 
 import (
