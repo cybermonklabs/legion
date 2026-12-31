@@ -9,6 +9,8 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  AGENT_STREAM_WORK_LIMITS,
 } from "../src/agent-stream";
 import {
   ASSIGNEE_ACCEPTANCE_GENERATION,
@@ -154,7 +156,6 @@ import {
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
-import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -930,17 +931,6 @@ var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
 
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-${DISPATCH_EVENT_TYPES.filter((type) => EVENT_TYPE_MEMBERS[type] === "changes_text")
-  .map((type) => `\t${JSON.stringify(type)},`)
-  .join("\n")}
-}
-
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
@@ -1385,11 +1375,12 @@ const DispatchAsOfFilledThroughHeader = ${JSON.stringify(DISPATCH_AS_OF_FILLED_T
 // HistoryIdentityRule is the rule every projection-only identity of a stored version's block
 // follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
 // for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
-// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
-// first two, and no store address of a block matches the third. Generated from
-// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
-// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
-// identities the server builds and the ones a client reads are spelled once.
+// whole projection-only identity. docs.BuildLegacySourceView, which only a build with the tag
+// testhooks holds, builds every such identity from the first two, and no store address of a block
+// matches the third. Generated from HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and
+// HISTORY_PROJECTION_ID_PATTERN in packages/contracts, whose schema of the issue tree at a stored
+// version reads them, so the identities that function builds and the ones a client reads are
+// spelled once.
 const HistoryIdentityRule = ${JSON.stringify(HISTORY_IDENTITY_RULE)}
 const HistoryBlockIDPrefix = ${JSON.stringify(HISTORY_BLOCK_ID_PREFIX)}
 const HistoryProjectionIDPattern = ${JSON.stringify(HISTORY_PROJECTION_ID_PATTERN.source)}
@@ -1717,6 +1708,25 @@ const (
 	AgentStreamHistoryCursorBytes = ${AGENT_STREAM_HISTORY_CURSOR_BYTES}
 	AgentStreamHistoryMessages = ${AGENT_STREAM_LIMITS.historyMessages}
 	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
+)
+
+// The live stream's limits on one row and on the lists beside the rows. Characters are UTF-16 code units,
+// as the page counts them.
+const (
+	AgentStreamPartChars = ${AGENT_STREAM_LIMITS.partChars}
+	AgentStreamToolChars = ${AGENT_STREAM_LIMITS.toolChars}
+	AgentStreamToolTitleChars = ${AGENT_STREAM_LIMITS.toolTitleChars}
+	AgentStreamModelChars = ${AGENT_STREAM_LIMITS.modelChars}
+	AgentStreamCommands = ${AGENT_STREAM_LIMITS.commands}
+	AgentStreamCommandNameChars = ${AGENT_STREAM_LIMITS.commandNameChars}
+	AgentStreamCommandDescriptionChars = ${AGENT_STREAM_LIMITS.commandDescriptionChars}
+	AgentStreamImages = ${AGENT_STREAM_LIMITS.images}
+	AgentStreamImageTypeChars = ${AGENT_STREAM_LIMITS.imageTypeChars}
+	AgentStreamSnapshotIntervalMS = ${AGENT_STREAM_LIMITS.snapshotIntervalMs}
+	AgentStreamPlanEntries = ${AGENT_STREAM_WORK_LIMITS.planEntries}
+	AgentStreamSubagents = ${AGENT_STREAM_WORK_LIMITS.subagents}
+	AgentStreamWorkTextChars = ${AGENT_STREAM_WORK_LIMITS.textChars}
+	AgentStreamTruncationSuffix = ${JSON.stringify(AGENT_STREAM_TRUNCATION_SUFFIX)}
 )
 
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages

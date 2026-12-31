@@ -248,7 +248,7 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 		}
 		return nil
 	}
-	r.tuning.beforeCommit.Store(&held)
+	setBeforeCommit(t, r.tuning, &held)
 	r.start()
 	t.Cleanup(func() {
 		for _, gate := range gates {
