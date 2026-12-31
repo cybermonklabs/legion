@@ -3,8 +3,11 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
+
+var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPositionOutsideDismissed, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
@@ -51,6 +54,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
 				"listMyThreadsV2 calls).",
 		},
-		Refusals: core.ListRefusals(core.PositionRefusal),
+		Refusals:    core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
