@@ -49,6 +49,18 @@ func (c Catalogue) Lists(record string) []Operation {
 	return lists
 }
 
+// ListsOf is every read of the catalogue that lists records of the noun, so a path value that a
+// route names by that word is found among them.
+func (c Catalogue) ListsOf(noun string) []Operation {
+	var lists []Operation
+	for _, operation := range c.operations {
+		if !operation.Writes() && noun != "" && operation.Noun == noun {
+			lists = append(lists, operation)
+		}
+	}
+	return lists
+}
+
 // Noun is what the value of one placeholder of a path pattern names, in a person's words: the noun
 // of the reads that list such records, else an issue or a project by the segment before it, else "".
 func (c Catalogue) Noun(pattern, placeholder string) string {

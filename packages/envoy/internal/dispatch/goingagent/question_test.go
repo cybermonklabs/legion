@@ -4,25 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
-func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
+// TestAQuestionsReadIsOneDispatchCallOfItsPath: a question's read is sent, and saved as its step,
+// as a call of the one dispatch tool a plan row names too: method GET, the path, and the query.
+func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/issues/DEMO-1/comments?limit=5&offset=10"
 	const label = "Read the comments on DEMO-1"
+	const call = `{"method":"GET","path":"/api/v2/issues/DEMO-1/comments","query":{"limit":"5","offset":"10"}}`
 	comments := `{"items":[{"body":"It shipped."}],"total":11}`
 	wire := &fakeWire{}
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
-		if request.Read != path {
-			t.Errorf("a read of %q, want %q", request.Read, path)
+		if request.Tool != agentwire.ToolDispatch || string(request.Arguments) != call {
+			t.Errorf("a read sent as %q %s, want %q %s", request.Tool, request.Arguments, agentwire.ToolDispatch, call)
 			return agentwire.CallAnswer{Status: 500}, nil
 		}
 		return agentwire.CallAnswer{Status: 200, Body: []byte(comments), Unsaved: true}, nil
@@ -51,23 +56,19 @@ func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var arguments map[string]any
-	if err := json.Unmarshal(saved.Arguments, &arguments); err != nil {
-		t.Fatal(err)
+	if saved.Tool != agentwire.ToolDispatch || saved.Call != 1 || saved.Status != 200 || string(saved.Body) != comments {
+		t.Errorf("the saved result = %+v, want the comments as call 1 of %s", saved, agentwire.ToolDispatch)
 	}
-	if saved.Tool != agentwire.ReadTool || saved.Call != 1 || saved.Status != 200 || string(saved.Body) != comments {
-		t.Errorf("the saved result = %+v, want the comments as call 1 of %s", saved, agentwire.ReadTool)
-	}
-	if arguments["path"] != "/api/v2/issues/DEMO-1/comments" || arguments["limit"] != 5.0 || arguments["offset"] != 10.0 || len(arguments) != 3 {
-		t.Errorf("the saved arguments = %s, want the path with its limit and offset as numbers", saved.Arguments)
+	if string(saved.Arguments) != call {
+		t.Errorf("the saved arguments = %s, want the call %s", saved.Arguments, call)
 	}
 	before := len(wire.seen())
 	for _, refused := range []string{
 		"https://example.com/api/v2/issues",
 		"//example.com/api/v2/issues",
 		"/web/issues/DEMO-1",
-		"/api/v2/issues?limit=five",
-		"/api/v2/issues?offset=-x",
+		"/api/v2/issues?limit=5&limit=6",
+		"/api/v2/issues?q=%zz",
 		"%zz",
 	} {
 		_, err := asked.Get(t.Context(), label, refused)
@@ -81,7 +82,7 @@ func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
 	}
 }
 
-func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing.T) {
+func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunOrOfNoRouteEndsIt(t *testing.T) {
 	t.Parallel()
 	const label = "Read the saved views"
 	for _, c := range []struct {
@@ -91,8 +92,6 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing
 		unread string
 		status int
 	}{
-		{name: "a read the server does not know", code: apicode.AgentUnknownTool.FrameName(), unread: "Dispatch does not serve this read"},
-		{name: "a read the server cannot take", code: apicode.AgentBadRequest.FrameName(), unread: "Dispatch does not serve this read"},
 		{name: "an answer too large to keep", code: apicode.AgentTooLarge.FrameName(), unread: "its answer is too large to read"},
 		{name: "a call that failed", code: apicode.AgentCallFailed.FrameName(), unread: "Dispatch could not answer it now"},
 		{name: "a call that was refused", code: apicode.AgentCallRefused.FrameName(), unread: "Dispatch refused it"},
@@ -153,7 +152,8 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing
 			}
 		}
 	}
-	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName()} {
+	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName(),
+		apicode.AgentUnknownTool.FrameName(), apicode.AgentBadRequest.FrameName()} {
 		wire := &fakeWire{}
 		wire.answer = func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: code, Message: "refused for the test"}
@@ -276,15 +276,16 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 		name    string
 		line    string
 		words   string
+		wants   string
 		yes     map[string]bool
 		settled string
 		plans   bool
 		replies bool
 	}{
-		{"no line and words that ask only for a change", "", "label DEMO-1 wontfix", change, agentwire.LineDo, true, false},
-		{"no line and words that ask", "", "what is DEMO-1 about", asks, agentwire.LineAsk, false, true},
-		{"the line ask and words that ask", agentwire.LineAsk, "what is DEMO-1 about", asks, "", false, true},
-		{"the line ask and words that ask and change", agentwire.LineAsk, "what is DEMO-1 about, and label it wontfix", both, agentwire.LineDo, true, true},
+		{"no line and words that ask only for a change", "", "label DEMO-1 wontfix", question.LineDo, change, agentwire.LineDo, true, false},
+		{"no line and words that ask", "", "what is DEMO-1 about", question.LineAsk, asks, agentwire.LineAsk, false, true},
+		{"the line ask and words that ask", agentwire.LineAsk, "what is DEMO-1 about", question.LineAsk, asks, "", false, true},
+		{"the line ask and words that ask and change", agentwire.LineAsk, "what is DEMO-1 about, and label it wontfix", question.LineDo, both, agentwire.LineDo, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -292,13 +293,13 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, nil, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, map[string]string{"wants": tc.wants}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case request.Kind == agentwire.KindGrant && request.Prose:
 					return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
-				case request.Read != "":
-					if answer, known := reads[request.Read]; known {
+				case readOf(request) != "":
+					if answer, known := reads[readOf(request)]; known {
 						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
 					}
 					return agentwire.CallAnswer{Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
@@ -326,6 +327,60 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			if tc.plans && !tc.replies && slices.ContainsFunc(wire.seen(), func(e event) bool { return e.frames != nil }) {
 				t.Errorf("a run whose words ask only for a change showed frames:\n%s", strings.Join(said, "\n"))
 			}
+			first := slices.IndexFunc(wire.seen(), func(e event) bool { return e.call != nil && e.call.Kind == agentwire.KindDecision })
+			if first < 0 {
+				t.Fatalf("the run made no typed decision:\n%s", strings.Join(said, "\n"))
+			}
+			asked := wire.seen()[first].call.Decision.Questions
+			for _, id := range []string{"wants", "acts", "op:create", "beyond", "records", "general"} {
+				if _, held := asked[id]; !held {
+					t.Errorf("the run's first typed decision asked %v, want %q among the questions of the line, the writes and the answer", slices.Sorted(maps.Keys(asked)), id)
+				}
+			}
 		})
+	}
+}
+
+func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
+	t.Parallel()
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindDecision:
+			answer := decided(nil, nil, request.Decision)
+			answer.CallsUsed = 4
+			return agentwire.CallAnswer{Status: 200, Decision: answer}, nil
+		case request.Kind == agentwire.KindGrant && request.Prose:
+			return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	agent := &Agent{Wire: wire, Writer: &boundWriter{written: changeplan.Written{Words: "The ferry leaves at noon."}}}
+	run := agentwire.ClaimedRun{ID: "run-calls", LeaseToken: "lease-calls", Words: "when does the ferry leave", Person: "person@example.com",
+		CallLimit: 6, BudgetUsed: agentwire.Budget{Calls: 1}}
+	asked := NewWork(agent, run).Question()
+	left := func(step string, want int) {
+		t.Helper()
+		if got, bounded := asked.CallsLeft(); !bounded || got != want {
+			t.Errorf("%s, the run has %d calls left (bounded %t), want %d", step, got, bounded, want)
+		}
+	}
+	left("as it is claimed after one call", 5)
+	state, questions := json.RawMessage(`{"request":"when does the ferry leave"}`), map[string]agentloop.Question{"asks": {Type: "noul", Instructions: "Does it ask?"}}
+	if _, err := asked.Decide(t.Context(), state, questions); err != nil {
+		t.Fatal(err)
+	}
+	left("after a decision the server counts as the fourth call", 2)
+	if _, err := asked.Decide(t.Context(), state, questions); err != nil {
+		t.Fatal(err)
+	}
+	left("after one more decision", 1)
+	if _, err := asked.Write(t.Context(), "Answer.", "when does the ferry leave", func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	left("after the answer's prose call", 0)
+	run.CallLimit = 0
+	if _, bounded := NewWork(agent, run).Question().CallsLeft(); bounded {
+		t.Error("a run that names no bound of calls says it has one")
 	}
 }

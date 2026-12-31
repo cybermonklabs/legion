@@ -81,29 +81,44 @@ type Source interface {
 
 // Request is what the person asked, on which page, and what they asked before it in the same
 // conversation, the oldest first. Path is the page's path, Block the block selected on it, and
-// Session the agent session shown on it.
+// Session the agent session shown on it. Selected are the issues ticked in a list on the page.
+// Selection is the text the person selected in a document, given only where the person may read
+// every block that it touches and those blocks show the same words; nothing else of those blocks
+// is given. Blocks are the references of those blocks, given with Selection alone and never shown
+// to a model.
 type Request struct {
-	Words   string
-	Earlier []Turn
-	Issue   string
-	Project string
-	Path    string
-	Block   string
-	Session string
-	Person  string
-	Now     time.Time
+	Words     string
+	Earlier   []Turn
+	Issue     string
+	Project   string
+	Path      string
+	Block     string
+	Selected  []string
+	Selection string
+	Blocks    []string
+	Session   string
+	Person    string
+	Now       time.Time
+}
+
+func (r Request) selectionInto(input map[string]any) {
+	if r.Selection != "" {
+		input["selected_text"] = r.Selection
+	}
 }
 
 // Turn is an earlier request of the conversation. Reply is what the bar asked back. Done says that
 // its plan was carried out, and Dropped that the person rejected or undid it, so nothing of it is
 // to be planned again. Outside says that it read GitHub or the web, so that its reply holds words
-// from outside Dispatch, which a plan never takes.
+// from outside Dispatch, which a plan never takes. Question says that the bar took its words as a
+// question and answered it, so that it asked for no change and Reply is the answer.
 type Turn struct {
-	Words   string
-	Reply   string
-	Done    bool
-	Dropped bool
-	Outside bool
+	Words    string
+	Reply    string
+	Done     bool
+	Dropped  bool
+	Outside  bool
+	Question bool
 }
 
 func (r Request) whole() (words, said string, done []string) {
@@ -117,7 +132,7 @@ func (r Request) whole() (words, said string, done []string) {
 		}
 	}
 	var b strings.Builder
-	var own []string
+	var own, answered []string
 	asked := ""
 	add := func(words string) {
 		own = append(own, words)
@@ -131,6 +146,10 @@ func (r Request) whole() (words, said string, done []string) {
 		b.WriteString(words)
 	}
 	for _, turn := range r.Earlier[open:] {
+		if turn.Question {
+			answered = append(answered, answeredTurn(turn))
+			continue
+		}
 		add(turn.Words)
 		asked = turn.Reply
 		if turn.Outside {
@@ -138,7 +157,19 @@ func (r Request) whole() (words, said string, done []string) {
 		}
 	}
 	add(r.Words)
-	return b.String(), strings.Join(own, "\n"), done
+	words = b.String()
+	if len(answered) != 0 {
+		words = "Before this request, the person asked questions, which asked for no change: " + strings.Join(answered, "; ") +
+			". They only show what the request means by words such as it, that or them.\n\nThe request: " + words
+	}
+	return words, strings.Join(own, "\n"), done
+}
+
+func answeredTurn(turn Turn) string {
+	if turn.Reply == "" || turn.Outside {
+		return fmt.Sprintf("%q", turn.Words)
+	}
+	return fmt.Sprintf("%q (answered: %q)", turn.Words, turn.Reply)
 }
 
 // Outcome is what planning gave: a proposal, or a question for the person. NoChange says the words
@@ -213,6 +244,9 @@ type planner struct {
 	created   []draftIssue
 	texts     map[string]string
 	changes   []agentwire.PlanChange
+	ticked    map[string]*Issue
+	selected  []string
+	unseen    []string
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -315,6 +349,23 @@ func (p *planner) read() error {
 			p.request.Issue = ""
 		}
 	}
+	p.ticked = make(map[string]*Issue, len(p.request.Selected))
+	for _, key := range p.request.Selected {
+		if issue := p.issues[key]; issue != nil {
+			p.ticked[key] = issue
+		} else if issue, found, err := p.source.Issue(p.ctx, key); err != nil {
+			return err
+		} else if found {
+			p.ticked[key] = &issue
+		} else {
+			p.unseen = append(p.unseen, key)
+			continue
+		}
+		p.selected = append(p.selected, key)
+	}
+	if len(p.selected) != 0 {
+		return p.source.Note(p.ctx, "Read "+counted(len(p.selected), "selected issue"))
+	}
 	return nil
 }
 
@@ -330,7 +381,7 @@ func (p *planner) load(key string) (bool, error) {
 	return true, p.source.Note(p.ctx, "Read "+key)
 }
 
-func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {
+func (p *planner) stated(state map[string]any) map[string]any {
 	state["request"] = p.request.Words
 	if len(p.done) != 0 {
 		state["already_done"] = p.done
@@ -340,7 +391,12 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 	} else if p.request.Project != "" {
 		state["this_project"] = p.request.Project
 	}
-	raw, err := json.Marshal(state)
+	p.request.selectionInto(state)
+	return state
+}
+
+func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {
+	raw, err := json.Marshal(p.stated(state))
 	if err != nil {
 		return nil, err
 	}

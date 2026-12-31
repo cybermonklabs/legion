@@ -60,14 +60,23 @@ function Page(): ReactNode {
   );
 }
 
-function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
-  const [barOpen, setBarOpen] = useState(true);
+function Shell({
+  bar,
+  onBarClose,
+}: {
+  readonly bar: boolean;
+  readonly onBarClose: () => void;
+}): ReactNode {
+  const [barOpen, setBarOpen] = useState(bar);
   return (
     <>
       <Routes>
         <Route element={<Page />} path="*" />
       </Routes>
       <Link to={OTHER_PAGE}>Another page</Link>
+      <button onClick={() => setBarOpen(true)} type="button">
+        Open the bar
+      </button>
       <SearchPalette
         onClose={() => {
           setBarOpen(false);
@@ -83,6 +92,7 @@ function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
 
 export function openShell({
   asks = true,
+  bar = true,
   canChange = true,
   path = PAGE,
   saved = [],
@@ -90,6 +100,7 @@ export function openShell({
   tab = new Map(),
 }: {
   readonly asks?: boolean;
+  readonly bar?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
   readonly saved?: readonly ChangeRun[];
@@ -172,7 +183,7 @@ export function openShell({
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <Shell onBarClose={onBarClose} />
+          <Shell bar={bar} onBarClose={onBarClose} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

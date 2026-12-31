@@ -21,12 +21,9 @@ const (
 	CallEnd    = "end"
 )
 
-const (
-	ReadRoster       = "read_roster"
-	ReadProgress     = "read_progress"
-	ReadArchitecture = "read_architecture"
-	ToolDispatch     = "dispatch"
-)
+// ToolDispatch is the one tool of a command-bar run: each read and each write of the run is a
+// call of it, {method, path, query, body}, and a saved step and a plan row name it alike.
+const ToolDispatch = "dispatch"
 
 const (
 	KindRoute = "route"
@@ -281,19 +278,25 @@ type ClaimedRun struct {
 
 // RunPage is the page the person had open when they asked: its path, the issue and project it
 // resolves to, the block selected on it and the agent session it shows, which the planner reads as
-// what words such as "this block" and "this agent" name.
+// what words such as "this block" and "this agent" name. Issues are the issues ticked in a list on
+// the page. Selection is the text the person selected in a document, and Blocks the references of
+// the blocks it touches, in document order, with Block the first of them.
 type RunPage struct {
-	Path    string `json:"path,omitempty"`
-	Issue   string `json:"issue,omitempty"`
-	Project string `json:"project,omitempty"`
-	Block   string `json:"block,omitempty"`
-	Session string `json:"session,omitempty"`
+	Path      string   `json:"path,omitempty"`
+	Issue     string   `json:"issue,omitempty"`
+	Project   string   `json:"project,omitempty"`
+	Block     string   `json:"block,omitempty"`
+	Blocks    []string `json:"blocks,omitempty"`
+	Selection string   `json:"selection,omitempty"`
+	Issues    []string `json:"issues,omitempty"`
+	Session   string   `json:"session,omitempty"`
 }
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
 // person approved its plan and did not undo it all, whether the person dropped it, whether its
-// reply is withheld because the person can no longer see what it was made from, and whether it
-// read GitHub or the web, so that its reply holds words from outside Dispatch.
+// reply is withheld because the person can no longer see what it was made from, whether it
+// read GitHub or the web, so that its reply holds words from outside Dispatch, and whether the bar
+// took its words as a question and answered it, so that it asked for no change.
 type EarlierTurn struct {
 	Words    string `json:"words"`
 	Reply    string `json:"reply,omitempty"`
@@ -301,6 +304,7 @@ type EarlierTurn struct {
 	Dropped  bool   `json:"dropped,omitempty"`
 	Withheld bool   `json:"withheld,omitempty"`
 	Outside  bool   `json:"outside,omitempty"`
+	Question bool   `json:"question,omitempty"`
 }
 
 // PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:
@@ -309,10 +313,6 @@ const (
 	PlanWaiting = "waiting"
 	PlanMade    = "made"
 )
-
-// ReadTool is the tool that a saved read of one of the server's routes names: its arguments hold
-// the route's path, and its limit and offset as numbers.
-const ReadTool = "dispatch_get"
 
 const EarlierTurns = 8
 
@@ -433,11 +433,13 @@ type CallRequest struct {
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
-	Read       string           `json:"read,omitempty"`
 	Line       string           `json:"line,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
 	Prose      bool             `json:"prose,omitempty"`
+	// Untried marks the Last call of an approved change that a run's last try reached after its
+	// time ran out. The server keeps the change as failed for that reason and does not try it.
+	Untried bool `json:"untried,omitempty"`
 	// WithinMS bounds a call of an approved change: the server ends it within so many
 	// milliseconds. The write of a Last call ends early enough in that time for the server to
 	// store its outcome, and the server keeps the change as failed when the call itself failed.

@@ -28,7 +28,7 @@ var keptMembers = map[string]string{
 	"needs": "blocked_by", "blocked_by": "blocked_by", "needs_add": "blocked_by", "needs_remove": "blocked_by",
 }
 
-var keptMadeMembers = []string{"title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date"}
+var keptMadeMembers = []string{"title", "spec", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date"}
 
 func keptUnshown(operation goingapi.Operation, call goingapi.Call) error {
 	var unshown []string
@@ -36,7 +36,7 @@ func keptUnshown(operation goingapi.Operation, call goingapi.Call) error {
 		_, field := keptMembers[member]
 		switch {
 		case operation.Kept == goingapi.KeptFields && field:
-		case operation.Kept == goingapi.KeptMade && (slices.Contains(keptMadeMembers, member) || member == "project" || member == "unassigned"):
+		case operation.Kept == goingapi.KeptMade && (slices.Contains(keptMadeMembers, member) || member == goingapi.KeptMadeProject || member == "unassigned"):
 		case operation.Kept == goingapi.KeptClaim && call.Method == http.MethodPut && member == "force":
 		default:
 			unshown = append(unshown, member)
@@ -138,7 +138,7 @@ func keptNamed(ctx context.Context, lookups Lookups, body map[string]any) error 
 }
 
 func keptProject(ctx context.Context, lookups Lookups, call goingapi.Call) (string, error) {
-	named, _ := call.Body["project"].(string)
+	named, _ := call.Body[goingapi.KeptMadeProject].(string)
 	if !hasText(named) {
 		return "", refusal("a new issue names its project")
 	}

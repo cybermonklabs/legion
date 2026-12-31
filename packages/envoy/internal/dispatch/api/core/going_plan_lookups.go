@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -27,37 +26,11 @@ type PlanBackend struct {
 	Writer        IssueWriter       `json:"-" dispatch:"private"`
 	Lookups       goingplan.Lookups `json:"-" dispatch:"private"`
 	issues        map[string]model.Issue
-	Holders       map[string]PlanHolder `json:"-" dispatch:"private"`
-	Unjudged      []PlanClaim           `json:"-" dispatch:"private"`
-	Run           string                `json:"-" dispatch:"private"`
+	Run           string `json:"-" dispatch:"private"`
 	mentions      []string
 	mentionsKnown bool
-}
-
-type PlanHolder struct {
-	judged Judgement
-	err    error
-}
-
-type PlanClaim struct {
-	issue  string
-	holder model.IssueClaim
-}
-
-type PlanClaimsUnjudged struct {
-	Claims []PlanClaim `json:"-" dispatch:"private"`
-}
-
-func (PlanClaimsUnjudged) Error() string {
-	return "the plan's claims have holders the call has not read"
-}
-
-func (b *PlanBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
-	plan, err := goingplan.Build(ctx, run, proposal, b)
-	if len(b.Unjudged) != 0 {
-		return goingplan.Plan{}, PlanClaimsUnjudged{Claims: b.Unjudged}
-	}
-	return plan, err
+	ticked        []string
+	tickedKnown   bool
 }
 
 func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {

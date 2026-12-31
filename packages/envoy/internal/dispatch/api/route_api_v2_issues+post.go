@@ -67,7 +67,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		Going:    goingapi.Declared{Kept: goingapi.KeptMade, Auto: true},
+		Going:    goingapi.Declared{Kept: goingapi.KeptMade, Auto: true, Row: "Create an issue"},
 		Handler:  (&server{Server: s}).createIssueV2,
 		Resource: "issues", Kind: core.KindCollectionForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateIssueInput{}},

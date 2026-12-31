@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -38,12 +39,20 @@ func NewGoingRunEventSignal() *core.GoingRunEventSignal {
 	return &core.GoingRunEventSignal{Runs: map[string]*core.GoingRunWaiters{}}
 }
 
+const (
+	goingContextBlocksMax    = 20
+	goingContextSelectionMax = 4000
+)
+
 type goingContextInput struct {
-	Path    string `json:"path"`
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Block   string `json:"block"`
-	Session string `json:"session"`
+	Path      string   `json:"path"`
+	Project   string   `json:"project"`
+	Issue     string   `json:"issue"`
+	Block     string   `json:"block" description:"The reference of the block of a document that holds the start of the selected text, such as dispatch://KEY/spec#b-c1. When blocks is sent too, block must be the first of blocks."`
+	Blocks    []string `json:"blocks" maxItems:"20" description:"The references of the blocks of documents that the selected text touches, in document order, at most 20; a longer list is refused. Each is at most 2,000 UTF-16 code units. The blocks are what the person sees: Dispatch reads each as the person and leaves out a block the person may not read."`
+	Selection string   `json:"selection" maxLength:"4000" description:"The text the person selected, at most 4,000 UTF-16 code units; longer text is refused, and so is a selection without blocks. Dispatch keeps it only when the person may read every block in blocks and those blocks still hold the text."`
+	Issues    []string `json:"issues"`
+	Session   string   `json:"session"`
 }
 
 type goingRunInput struct {
@@ -60,23 +69,62 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 	if input == nil {
 		return nil, nil
 	}
+	if len(input.Issues) > goingplan.MaxRows {
+		return nil, core.Errorf(apicode.GoingInput, "context.issues holds %d issues, and one plan changes at most %d; select fewer", len(input.Issues), goingplan.MaxRows)
+	}
+	if len(input.Blocks) > goingContextBlocksMax {
+		return nil, core.Errorf(apicode.GoingInput, "context.blocks holds %d blocks, and a selection touches at most %d; select less text", len(input.Blocks), goingContextBlocksMax)
+	}
+	if text.Units16(input.Selection) > goingContextSelectionMax {
+		return nil, core.Errorf(apicode.GoingInput, "context.selection is longer than %d characters; select less text", goingContextSelectionMax)
+	}
 	chip := goingrun.Context{Path: strings.TrimSpace(input.Path), Project: strings.TrimSpace(input.Project),
-		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block), Session: strings.TrimSpace(input.Session)}
+		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block), Selection: strings.TrimSpace(input.Selection),
+		Session: strings.TrimSpace(input.Session)}
+	for _, key := range input.Issues {
+		if key = strings.TrimSpace(key); !slices.Contains(chip.Issues, key) {
+			chip.Issues = append(chip.Issues, key)
+		}
+	}
+	for _, ref := range input.Blocks {
+		if ref = strings.TrimSpace(ref); !slices.Contains(chip.Blocks, ref) {
+			chip.Blocks = append(chip.Blocks, ref)
+		}
+	}
 	switch {
-	case chip == (goingrun.Context{}):
+	case chip.Block != "" && len(chip.Blocks) != 0 && chip.Block != chip.Blocks[0]:
+		return nil, core.Errorf(apicode.GoingInput, "context.block must be the first of context.blocks, or empty")
+	case len(chip.Blocks) == 0 && chip.Block != "":
+		chip.Blocks = []string{chip.Block}
+	case len(chip.Blocks) != 0:
+		chip.Block = chip.Blocks[0]
+	}
+	switch {
+	case chip.Path == "" && chip.Project == "" && chip.Issue == "" && chip.Block == "" && chip.Selection == "" && len(chip.Issues) == 0 && chip.Session == "":
 		return nil, nil
 	case chip.Project != "" && !core.ProjectKeyPattern.MatchString(chip.Project):
 		return nil, core.Errorf(apicode.InvalidProject, "%s", core.ProjectKeyProblem("context.project", chip.Project))
 	case chip.Issue != "" && !text.IsIssueKey(chip.Issue):
 		return nil, core.Errorf(apicode.GoingInput, "context.issue must be an issue key or empty")
+	case slices.ContainsFunc(chip.Issues, func(key string) bool { return !text.IsIssueKey(key) }):
+		return nil, core.Errorf(apicode.GoingInput, "context.issues must hold issue keys only")
 	case chip.Session != "" && !text.IsSessionID(chip.Session):
 		return nil, core.Errorf(apicode.GoingInput, "context.session must be an agent session id or empty")
 	case text.Units16(chip.Path) > 2000:
 		return nil, core.Errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
-	case text.Units16(chip.Block) > 200:
-		return nil, core.Errorf(apicode.GoingInput, "context.block is longer than 200 characters")
+	case slices.ContainsFunc(chip.Blocks, func(ref string) bool { return text.Units16(ref) > 2000 }):
+		return nil, core.Errorf(apicode.GoingInput, "context.block and context.blocks hold references of at most 2000 characters")
+	case slices.ContainsFunc(chip.Blocks, func(ref string) bool { return !documentBlockRef(ref) }):
+		return nil, core.Errorf(apicode.GoingInput, "context.block and context.blocks must hold references of blocks of documents, such as dispatch://KEY/spec#b-<block id>")
+	case chip.Selection != "" && len(chip.Blocks) == 0:
+		return nil, core.Errorf(apicode.GoingInput, "context.selection needs context.blocks, the blocks that hold the selected text")
 	}
 	return &chip, nil
+}
+
+func documentBlockRef(value string) bool {
+	ref, ok := text.CanonicalBlockRef(value)
+	return ok && text.InBound(ref)
 }
 
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
@@ -159,6 +207,22 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if again, err := goingrun.Repeated(ctx, tx, run, goingNewIssueRepeat); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	} else if again != "" {
+		made, err := goingrun.Read(ctx, tx, again, grant.Login)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, made)
+		return
+	}
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.Kind, Login: grant.Login,
 		Generation: grant.Generation, Expires: grant.Expires, Token: grant.Token})
 	switch {

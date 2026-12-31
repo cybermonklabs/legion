@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -131,8 +130,10 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if err := a.S.HideLostPlaces(ctx, caller.Actor, &page); err != nil {
 		return nil, err
 	}
-	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "") {
-		claimed.Page = &agentwire.RunPage{Path: page.Path, Issue: page.Issue, Project: page.Project, Block: page.Block, Session: page.Session}
+	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "" ||
+		len(page.Blocks) != 0 || page.Selection != "" || len(page.Issues) != 0) {
+		claimed.Page = &agentwire.RunPage{Path: page.Path, Issue: page.Issue, Project: page.Project, Block: page.Block, Blocks: page.Blocks,
+			Selection: page.Selection, Issues: page.Issues, Session: page.Session}
 	}
 	lease := &goingLease{token: run.LeaseToken, stop: func() {}}
 	lease.sources.record(goingPlaceSources(page))
@@ -145,7 +146,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	for _, turn := range turns {
 		claimed.Earlier = append(claimed.Earlier, agentwire.EarlierTurn{Words: turn.Words, Reply: turn.Reply,
-			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld, Outside: turn.Outside})
+			Done: turn.Changed, Dropped: turn.Dropped, Withheld: turn.Withheld, Outside: turn.Outside, Question: turn.Question})
 	}
 	return lease, nil
 }
@@ -201,24 +202,17 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 	}
 }
 
-func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	asked, err := url.Parse(request.Read)
-	if err != nil || asked.Scheme != "" || asked.Host != "" || !strings.HasPrefix(asked.Path, "/api/") {
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a read names a path of this server")
-	}
-	path := asked.RequestURI()
-	if a.readPattern(ctx, path) == "" {
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentUnknownTool, "%q is no read of this server", asked.Path)
-	}
+func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, path string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	var origin searchorigin.Origin
+	var err error
 	if lease != nil {
 		origin = lease.origin
 	} else if origin, err = goingrun.OriginOf(ctx, a.S.Deps.Store.Pool, request.Run); err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if lease == nil {
-		return a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path), nil
+		return a.unleasedRead(searchorigin.WithAnswerer(ctx, origin), request, caller, path)
 	}
 	before, err := a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
@@ -325,10 +319,14 @@ func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string,
 // keepFailed keeps an approved change whose final try failed as failed, with the words of the
 // refusal its tries met, so that the last try gives each change a result.
 func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	code, told := try.refusal()
+	return a.keepFailedAs(run, request, code, told, refusal)
+}
+
+func (a *AgentListener) keepFailedAs(run context.Context, request agentwire.CallRequest, code apicode.Code, told string, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if refusal.Code != apicode.AgentCallFailed.FrameName() || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
 		return agentwire.CallAnswer{}, refusal
 	}
-	code, told := try.refusal()
 	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
 	defer done()
 	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
@@ -342,4 +340,11 @@ func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRe
 		return agentwire.CallAnswer{}, refusal
 	}
 	return kept, nil
+}
+
+func (a *AgentListener) keepUntried(ctx context.Context, request agentwire.CallRequest, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	if !try.final || request.Row == nil {
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "only a run's last try leaves an approved change untried")
+	}
+	return a.keepFailedAs(ctx, request, apicode.AgentLastTryTime, goingRowUntriedWords, GoingAgentRefusal(apicode.AgentCallFailed, "%s", goingRowUntriedWords))
 }

@@ -50,6 +50,8 @@ type fakeRun struct {
 	records  []string
 	states   []string
 	refused  map[string]string
+	inTurn   map[string][]string
+	lists    []func(path string) (string, bool)
 
 	holding     bool
 	held        []shownFrame
@@ -57,6 +59,27 @@ type fakeRun struct {
 	readFirst   chan struct{}
 	readOnce    sync.Once
 	judgedAlone bool
+
+	limit   int
+	calls   int
+	decided [][]string
+}
+
+var errCallBudget = errors.New("the run has spent its model calls")
+
+func (r *fakeRun) CallsLeft() (int, bool) {
+	if r.limit == 0 {
+		return 0, false
+	}
+	return max(r.limit-r.calls, 0), true
+}
+
+func (r *fakeRun) call() error {
+	r.calls++
+	if r.limit > 0 && r.calls > r.limit {
+		return errCallBudget
+	}
+	return nil
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
@@ -64,6 +87,16 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 		r.readOnce.Do(func() { close(r.readFirst) })
 	}
 	body, found := r.reads[path]
+	if answers := r.inTurn[path]; len(answers) != 0 {
+		body, found = answers[0], true
+		r.inTurn[path] = answers[1:]
+	}
+	for _, list := range r.lists {
+		if found {
+			break
+		}
+		body, found = list(path)
+	}
 	status := cmp.Or(r.statuses[path], 200)
 	if !found {
 		body, status = `{"code":"NOT_FOUND"}`, 404
@@ -112,6 +145,10 @@ func (r *fakeRun) denies(state json.RawMessage) bool {
 }
 
 func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	if err := r.call(); err != nil {
+		return nil, err
+	}
+	r.decided = append(r.decided, slices.Sorted(maps.Keys(questions)))
 	answers := map[string]agentloop.Decision{}
 	if r.asked == nil {
 		r.asked = map[string]agentloop.Question{}
@@ -180,6 +217,9 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 }
 
 func (r *fakeRun) Write(_ context.Context, system, input string, onText func(string) error) (string, error) {
+	if err := r.call(); err != nil {
+		return "", err
+	}
 	r.systems = append(r.systems, system)
 	r.inputs = append(r.inputs, input)
 	written := r.written[min(len(r.inputs), len(r.written))-1]
@@ -238,7 +278,7 @@ func ferryRun(written ...string) *fakeRun {
 		reads: map[string]string{
 			"/api/v2/issues/FERRY-7":                          ferryIssue,
 			"/api/v2/issues/FERRY-7/comments?limit=100":       `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The winter timetable starts with 3 sailings a day.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`,
-			"/api/v2/projects?limit=200":                      `{"items":[{"key":"FERRY","name":"Ferry"}],"total":1}`,
+			"/api/v2/projects?limit=200&offset=0":             `{"items":[{"key":"FERRY","name":"Ferry"}],"total":1}`,
 			"/api/v2/issues?limit=250&parent=FERRY-7":         `{"items":[],"total":0}`,
 			"/api/v2/issues?limit=200&offset=0&project=FERRY": `{"items":[` + ferryIssue + `],"total":1}`,
 		},
@@ -529,8 +569,8 @@ func TestAnAskListingReadsTheAsksOfTheProjectInPagesTheRouteTakes(t *testing.T) 
 
 func TestARefusedReadIsSaidAndTheAnswerGoesOnAndAReadOfNothingIsNotSaid(t *testing.T) {
 	refused := ferryRun("FERRY-7 is about the winter timetable.")
-	refused.reads["/api/v2/projects?limit=200"] = `{"code":"INVALID_LIMIT","error":"limit must be one integer from 1 to 200"}`
-	refused.statuses = map[string]int{"/api/v2/projects?limit=200": 400}
+	refused.reads["/api/v2/projects?limit=200&offset=0"] = `{"code":"INVALID_LIMIT","error":"limit must be one integer from 1 to 200"}`
+	refused.statuses = map[string]int{"/api/v2/projects?limit=200&offset=0": 400}
 	if _, err := Answer(t.Context(), refused, Request{Words: "what is FERRY-7 about", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatalf("a read refused with 400 ends the answer with %v, want an answer without it", err)
 	}
@@ -685,7 +725,7 @@ func (r drawingRun) Draw(_ context.Context, block going.RunBlock) (going.BlockDa
 	}
 	saved := make([]going.Result, len(block.Steps))
 	for at, ref := range block.Steps {
-		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch_get", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
+		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
 	}
 	data, err := parsed.Draw(saved)
 	if err != nil {
@@ -883,7 +923,7 @@ func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: the table is refused: %v", c.words, err)
 		}
-		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch_get", Status: 200, Body: saved}})
+		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch", Status: 200, Body: saved}})
 		if err != nil {
 			t.Errorf("%q: the table is not drawn: %v", c.words, err)
 			continue
@@ -1124,14 +1164,14 @@ func TestARunJudgesItsLineBesideTheFirstReads(t *testing.T) {
 	read := make(chan struct{})
 	run.yes, run.readFirst = map[string]bool{aspectRecords: true}, read
 	besideRead := false
-	settle := func(context.Context) (Settled, error) {
+	settle := &Settle{Read: func(context.Context, map[string]agentloop.Decision) (Settled, error) {
 		select {
 		case <-read:
 			besideRead = true
 		case <-time.After(time.Second):
 		}
 		return Settled{Answers: true}, nil
-	}
+	}}
 	if _, err := Answer(t.Context(), run, Request{Words: "why is FERRY-7 late", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle}); err != nil {
 		t.Fatal(err)
 	}
@@ -1146,7 +1186,9 @@ func TestARunJudgesItsLineBesideTheFirstReads(t *testing.T) {
 func TestWordsThatAskOnlyForAChangeShowAndWriteNothing(t *testing.T) {
 	run := ferryRun("FERRY-7 is late.")
 	run.yes = map[string]bool{aspectRecords: true}
-	settle := func(context.Context) (Settled, error) { return Settled{ThenPlan: true}, nil }
+	settle := &Settle{Read: func(context.Context, map[string]agentloop.Decision) (Settled, error) {
+		return Settled{ThenPlan: true}, nil
+	}}
 	_, err := Answer(t.Context(), run, Request{Words: "close FERRY-7", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle})
 	if !errors.Is(err, ErrUnasked) {
 		t.Fatalf("an answer to words that ask only for a change ended with %v, want ErrUnasked", err)
@@ -1159,7 +1201,9 @@ func TestWordsThatAskOnlyForAChangeShowAndWriteNothing(t *testing.T) {
 func TestAnAnswerThatAPlanFollowsSaysSo(t *testing.T) {
 	run := ferryRun("FERRY-7 is late.")
 	run.yes = map[string]bool{aspectRecords: true}
-	settle := func(context.Context) (Settled, error) { return Settled{Answers: true, ThenPlan: true}, nil }
+	settle := &Settle{Read: func(context.Context, map[string]agentloop.Decision) (Settled, error) {
+		return Settled{Answers: true, ThenPlan: true}, nil
+	}}
 	if _, err := Answer(t.Context(), run, Request{Words: "why is FERRY-7 late, and close it", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle}); err != nil {
 		t.Fatal(err)
 	}

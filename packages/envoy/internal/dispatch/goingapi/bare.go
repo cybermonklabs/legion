@@ -3,16 +3,22 @@ package goingapi
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var wordlessFormats = []string{"date", "date-time", "email", "uuid"}
 
+var projectKeyShape = regexp.MustCompile(contracts.ProjectKeyPattern)
+
 // Bare is the call with every string of its query and its body replaced by hidden, except a string
 // that the operation's own schema or declaration makes a key, an id or one of a fixed set: a body
-// member the arm picks or that Records or People names, a value the schema fixes with an enum or a
-// const or gives a format that holds no words (a date, a time, an email or a uuid), a query value
-// the schema makes no text, and a reference to an earlier row's record. The place of a string
+// member the arm picks or that Records or People names, the project a KeptMade route makes its
+// issue in where the value has the shape of a project's key, a value the schema fixes with an enum
+// or a const or gives a format that holds no words (a date, a time, an email or a uuid), a query
+// value the schema makes no text, and a reference to an earlier row's record. The place of a string
 // decides, never its member's name: a member the schema does not declare holds words wherever it
 // stands. The method and the path stay, since the path names the records the row shows as its
 // item. A call the catalogue does not hold keeps no string of its query or its body.
@@ -116,7 +122,7 @@ func (c Catalogue) bareBody(operation Operation, body map[string]any, hidden str
 	}
 	bare, _ := c.bare(schemas, body, hidden, 0).(map[string]any)
 	for name, value := range body {
-		if operation.namesRecord(name) {
+		if operation.namesRecord(name) || operation.madeIn(name, value) {
 			bare[name] = value
 		}
 	}
@@ -127,6 +133,11 @@ func (o Operation) namesRecord(member string) bool {
 	_, picked := o.Picks[member]
 	_, record := o.Records[member]
 	return picked || record || slices.Contains(o.People, member)
+}
+
+func (o Operation) madeIn(member string, value any) bool {
+	key, _ := value.(string)
+	return o.Kept == KeptMade && member == KeptMadeProject && projectKeyShape.MatchString(key)
 }
 
 func (c Catalogue) bare(schemas []map[string]any, value any, hidden string, depth int) any {

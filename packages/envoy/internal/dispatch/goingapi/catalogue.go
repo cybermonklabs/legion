@@ -101,6 +101,10 @@ const (
 	KeptMade   Kept = "create_plain"
 )
 
+// KeptMadeProject is the body member of a KeptMade route that names the project its new issue is
+// made in. The row shows that project as its item.
+const KeptMadeProject = "project"
+
 // Undo is the call that takes a change of this route back. Earlier names the body members whose
 // value, as the row read it before the change, the call writes back. Answer names the member of
 // the route's answer that holds the whole body of the call, for a route that answers how to put

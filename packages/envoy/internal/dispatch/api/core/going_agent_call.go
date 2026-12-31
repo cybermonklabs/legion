@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"runtime/debug"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // call runs one call of the agent within the time the agent gives it. A final try's write ends
@@ -31,6 +29,9 @@ import (
 // stored as failed.
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	try := a.tryOf(ctx, request)
+	if request.Untried {
+		return a.keepUntried(ctx, request, try)
+	}
 	calling := ctx
 	if request.WithinMS > 0 {
 		var cancel context.CancelFunc
@@ -270,87 +271,29 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	if request.Row != nil {
 		return a.callApprovedRow(ctx, request, caller, try)
 	}
-	if request.Read != "" {
-		return a.plannerRead(ctx, request, caller)
+	if request.Tool != agentwire.ToolDispatch {
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentUnknownTool, "%q is no tool of this server: every read and write is a call of %s", request.Tool, agentwire.ToolDispatch)
 	}
-	if request.Tool == agentwire.ToolDispatch {
-		return a.dispatchToolCall(ctx, request, caller)
-	}
-	if request.Tool == agentwire.ReadRoster {
-		answer, err := a.S.goingRosterTold(ctx, caller)
-		return answer, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	path, refusal := a.readPath(ctx, request)
-	if refusal != nil {
-		return agentwire.CallAnswer{}, refusal
-	}
-	before, err := a.S.ViewerOf(ctx, caller.Actor)
-	if err != nil {
-		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	answer := a.serveRead(ctx, caller, path)
-	if refusal := a.keepWorkerRead(ctx, request, caller.Actor, before, path, answer); refusal != nil {
-		return agentwire.CallAnswer{}, refusal
-	}
-	return answer, nil
+	return a.dispatchToolCall(ctx, request, caller)
 }
 
-func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
-	var path string
-	switch request.Tool {
-	case agentwire.ToolDispatch:
-		call, err := goingapi.ParseCall(request.Arguments)
-		if err != nil {
-			return "", GoingAgentRefusal(apicode.AgentBadRequest, "%s", err.Error())
-		}
-		operation, _, err := a.S.GoingAPI.Resolve(call)
-		if err != nil || operation.Writes() {
-			return "", GoingAgentRefusal(apicode.AgentBadRequest, "a saved dispatch call is no read this server offers")
-		}
-		path = call.Target(operation)
-	case questionReadTool:
-		return questionReadPath(request.Arguments)
-	case agentwire.ReadProgress, agentwire.ReadArchitecture:
-		var args goingrun.Context
-		if len(request.Arguments) != 0 && json.Unmarshal(request.Arguments, &args) != nil {
-			return "", GoingAgentRefusal(apicode.AgentBadRequest, "a read's arguments must be a JSON object")
-		}
-		if err := a.S.goingPageArguments(ctx, request.Run, request.Tool, &args); err != nil {
-			return "", a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-		}
-		switch {
-		case request.Tool == agentwire.ReadProgress && text.IsIssueKey(args.Issue):
-			path = "/api/v2/issues/" + url.PathEscape(args.Issue)
-		case args.Issue == "" && ProjectKeyPattern.MatchString(args.Project):
-			suffix := "/issues"
-			if request.Tool == agentwire.ReadArchitecture {
-				suffix = "/architecture"
-			}
-			path = "/api/v2/projects/" + url.PathEscape(args.Project) + suffix
-		default:
-			return "", GoingAgentRefusal(apicode.AgentBadRequest, "name an issue or project this read can use")
-		}
-	default:
+func (a *AgentListener) readPath(request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
+	if request.Tool != agentwire.ToolDispatch {
 		return "", GoingAgentRefusal(apicode.AgentUnknownTool, "%q is no read tool of this server", request.Tool)
 	}
-	return path, nil
+	call, err := goingapi.ParseCall(request.Arguments)
+	if err != nil {
+		return "", GoingAgentRefusal(apicode.AgentBadRequest, "%s", err.Error())
+	}
+	operation, _, err := a.S.GoingAPI.Resolve(call)
+	if err != nil || operation.Writes() {
+		return "", GoingAgentRefusal(apicode.AgentBadRequest, "a saved dispatch call is no read this server offers")
+	}
+	return call.Target(operation), nil
 }
 
-func (a *AgentListener) checkSavedRead(ctx context.Context, caller ResolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *apirefusal.AgentRefusal {
-	if tool == agentwire.ReadRoster {
-		answer, err := a.S.goingRosterTold(ctx, caller)
-		if err != nil {
-			return a.S.GoingAgentFailed(agentwire.CallCall, err)
-		}
-		if refusal := a.savedReadAnswered(ctx, answer); refusal != nil {
-			return refusal
-		}
-		if answer.Cut || !sameGoingRoster(saved, answer.Body) {
-			return GoingAgentRefusal(apicode.AgentCallRefused, "the saved view of roster claims cannot be reused; read the current roster")
-		}
-		return nil
-	}
-	path, refusal := a.readPath(ctx, agentwire.CallRequest{Run: run, Tool: tool, Arguments: args})
+func (a *AgentListener) checkSavedRead(ctx context.Context, caller ResolvedCaller, run, tool string, args json.RawMessage, checked map[string]bool) *apirefusal.AgentRefusal {
+	path, refusal := a.readPath(agentwire.CallRequest{Run: run, Tool: tool, Arguments: args})
 	if refusal != nil {
 		if refusal.Code != apicode.AgentBadRequest.FrameName() && refusal.Code != apicode.AgentUnknownTool.FrameName() {
 			return refusal
