@@ -118,7 +118,8 @@ Keep the original records with the capture so the operator can check their authe
   Use empty lists only when the relevant source was read and had no records.
   Keep the selected plan version and its author, the implementation publication, the next launch's instructions and model, and the original answer, delivery and consumption records for the parked issues.
 
-- Keep the restart, pause and resume receipts with the operator, project, Deployment UID and serving Pod UID. Keep the daemon's answer to the pause and to the resume request: the HTTP status and the `pause` it started or ended, and `released` for the resume.
+- Keep the restart, pause and resume receipts with the operator, project, Deployment UID and serving Pod UID.
+  Keep the daemon's answer to the pause and to the resume request: the HTTP status and the `pause` it started or ended, and `released` for the resume.
   Save the Kubernetes Pod and ReplicaSet JSON for both daemon Pods while the objects are available.
   Use the Pod's controlling `ownerReferences` entry to find its ReplicaSet, then record the ReplicaSet's controlling reference to the authorized Deployment.
   Preserve the names, namespace and UIDs as returned by Kubernetes.
