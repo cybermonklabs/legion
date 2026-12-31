@@ -905,9 +905,11 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	copies := r.throughThreeCopies()
 	copies.nameTrueEnd()
 	intake, _ := r.newLane(ciRigDurable)
-	hold := intake.tryBind(ctx)
-	if hold == nil {
-		t.Fatal("bind the intake on the true end")
+	hold, err := duty.TryHold(ctx, intake.leases, intakeHoldName(intake.positionKey), intake.holder, duty.HoldOptions{
+		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin,
+	})
+	if err != nil || hold == nil {
+		t.Fatalf("take the intake's hold on the true end: hold %v, error %v", hold, err)
 	}
 	defer intake.releaseNow(hold)
 	if err := intake.watch(ctx, intake.seen); err != nil {
