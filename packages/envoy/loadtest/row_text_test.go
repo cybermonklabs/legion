@@ -13,7 +13,8 @@ import (
 
 // TestACommandPrintsNoValueThatPostgreSQLQuotes: where a command ends with errors of PostgreSQL,
 // loadgen prints each one's SQLSTATE and the names of its table, column, constraint and COPY line in
-// place of its message, which can quote a row's value, and prints the command's own words as they are.
+// place of its message, which can quote a row's value, and prints the command's own words as they are. It
+// leaves PostgreSQL's detail out of the words that a caller put it into.
 //
 //nolint:paralleltest // it replaces the package variable loadgenCommands.
 func TestACommandPrintsNoValueThatPostgreSQLQuotes(t *testing.T) {
@@ -26,12 +27,14 @@ func TestACommandPrintsNoValueThatPostgreSQLQuotes(t *testing.T) {
 	loadgenCommands = slices.Clone(was)
 	loadgenCommands[0].name = "row-text"
 	loadgenCommands[0].run = func([]string) error {
-		return errors.Join(fmt.Errorf("write issue RST-1: %w", cast), fmt.Errorf("read issue RST-2: %w", check))
+		return errors.Join(fmt.Errorf("write issue RST-1: %w", cast), fmt.Errorf("read issue RST-2: %w", check),
+			fmt.Errorf("%w: %s The build left the index INVALID", check, check.Detail))
 	}
 	var stdout, stderr bytes.Buffer
 	code, _ := runLoadgen([]string{"row-text"}, &stdout, &stderr)
 	const want = "loadgen row-text: write issue RST-1: database error (SQLSTATE 22P02) at COPY items, line 3, column id\n" +
-		"read issue RST-2: database error (SQLSTATE 23514), table items, constraint items_check\n"
+		"read issue RST-2: database error (SQLSTATE 23514), table items, constraint items_check\n" +
+		"database error (SQLSTATE 23514), table items, constraint items_check: (PostgreSQL's detail is left out.) The build left the index INVALID\n"
 	if code != 1 || stdout.String() != "" || stderr.String() != want {
 		t.Errorf("loadgen ended with %d and printed %q and %q; want 1 and %q", code, stdout.String(), stderr.String(), want)
 	}

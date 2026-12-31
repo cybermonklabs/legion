@@ -38,7 +38,8 @@ var flattenedCauses = []error{
 
 // withoutRowText returns err with a text that a log may hold. PostgreSQL's message can quote the
 // value that it refused, so the text gives in its place the SQLSTATE and the table, column,
-// constraint or line that PostgreSQL names. The returned error wraps err.
+// constraint or line that PostgreSQL names. The migrations' runner writes PostgreSQL's detail, a key's
+// values, into its own words, which stay without it. The returned error wraps err.
 func withoutRowText(err error) error {
 	text := withoutFlattenedCause(err)
 	for _, server := range serverErrors(err) {
@@ -54,6 +55,9 @@ func withoutRowText(err error) error {
 			safe += " at " + place
 		}
 		text = strings.ReplaceAll(text, server.Error(), safe)
+		if server.Detail != "" {
+			text = strings.ReplaceAll(text, server.Detail, "(PostgreSQL's detail is left out.)")
+		}
 	}
 	return rowTextError{text: text, err: err}
 }

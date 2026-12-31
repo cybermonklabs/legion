@@ -427,7 +427,7 @@ func (d *copyDocumentText) image(block, attribute, raw string, draw func(fill fu
 			return image, nil
 		}
 	}
-	return "", fmt.Errorf("block %q holds more texts of %d bytes than the copy makes up others for", block, len(raw))
+	return "", fmt.Errorf("block %s holds more texts of %d bytes than the copy makes up others for", rowTextHash(block), len(raw))
 }
 
 type copyEdit struct {
@@ -655,7 +655,7 @@ func verifyCopiedVersion(original pmdoc.VersionSpans, ids []string, copied strin
 			typed++
 		}
 		if got.Path != block.Path || got.Type != block.Type || got.SavedID != want {
-			return fmt.Errorf("its copy reads block %s as %s %s %q, where it read a %s whose copied id is %q", block.Path, got.Path, got.Type, got.SavedID, block.Type, want)
+			return fmt.Errorf("its copy reads block %s as %s %s %s, where it read a %s whose copied id is %s", block.Path, got.Path, got.Type, rowTextHash(got.SavedID), block.Type, rowTextHash(want))
 		}
 		if block.Typed == nil {
 			continue
@@ -743,7 +743,7 @@ func (h *copyHistory) copiedBlock(block string, number int) (string, error) {
 	}
 	copied, held := texts[h.mapped(block)]
 	if !held {
-		return "", fmt.Errorf("block %s of version %d of document %s is in no block of its copy", block, number, h.document)
+		return "", fmt.Errorf("block %s of version %d of document %s is in no block of its copy", rowTextHash(block), number, h.document)
 	}
 	return copied, nil
 }

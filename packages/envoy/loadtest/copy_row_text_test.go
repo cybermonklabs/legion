@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -73,6 +74,20 @@ func TestTheCopyRefusesARowWithoutItsText(t *testing.T) {
 			_, err := history.blockTexts(3, true)
 			return err
 		}, "version 3 of document d-1 reads no blocks once copied, as it did before: its blocks do not read"},
+		{"a block that its copy lacks", func() error {
+			history := copyHistory{document: "d-1", text: newCopyDocumentText(copyVersionMaps{}, "d-1", false), blocks: map[copyHistoryVersion]map[string]string{}}
+			_, err := history.copiedBlock("a-planted-id", 3)
+			return err
+		}, "block " + rowTextHash("a-planted-id") + " of version 3 of document d-1 is in no block of its copy"},
+		{"a block with more texts than the copy makes up", func() error {
+			text := newCopyDocumentText(copyVersionMaps{}, "d-1", false)
+			one := func(func(int, *rand.Rand) string) string { return "one" }
+			if _, err := text.image("a-planted-id", "note", "first", one); err != nil {
+				return fmt.Errorf("the first text: %w", err)
+			}
+			_, err := text.image("a-planted-id", "note", "other", one)
+			return err
+		}, "block " + rowTextHash("a-planted-id") + " holds more texts of 5 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
