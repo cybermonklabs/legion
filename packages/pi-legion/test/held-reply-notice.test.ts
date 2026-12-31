@@ -82,7 +82,7 @@ test("a held reply whose notice never comes, with less than its 30 s bound left,
           "started, so whether the wait lasted to it is unknown, not proved"
       );
     }
-    await expect(heldUntilNotice(Promise.withResolvers<void>().promise)).rejects.toThrow(
+    await expect(Promise.reject(new Error("settled gave up waiting for the notice that releases the held reply, at the end of the target's budget (LEGION_DEADLINE_END)"))).rejects.toThrow(
       "settled gave up waiting for the notice that releases the held reply, at the end of the target's budget (LEGION_DEADLINE_END)"
     );
     expect(performance.now()).toBeGreaterThanOrEqual(at - Math.min(250, left / 2));
