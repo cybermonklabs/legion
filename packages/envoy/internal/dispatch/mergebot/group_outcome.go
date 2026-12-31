@@ -10,7 +10,8 @@ import (
 // GroupResult is what one ended run of a staging showed. NoResult marks a run that gave no
 // result, which runs again at the same commit; OutsideCancel marks such a run as stopped outside
 // the bot (PushOutsideCancel). Stalled says why a run gave no verdict in its time, which ends the
-// group. Cause is read only for a failed run. NotReady holds each member not ready at the run's
+// group. Cause is read only for a failed run that leaves a member ready to take its outcome, by
+// the one step both testers end a run with. NotReady holds each member not ready at the run's
 // end.
 // PriorUnknown counts the earlier ends of the same unit, or of the lower layers of its stack, at
 // the same heads, whose cause no run proved; a one-unit group with one such end has already run
@@ -66,11 +67,8 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	if r.Stalled != "" {
 		return GroupOutcome{Verdict: StagingStalled, Stalled: r.Stalled}
 	}
-	notReady := withLayersAbove(s, r.NotReady, run)
-	rest := slices.DeleteFunc(slices.Clone(s.Members), func(m Member) bool {
-		return slices.ContainsFunc(notReady, func(l StagingLeft) bool { return l.Number == m.Number })
-	})
-	if len(notReady) > 0 && (r.NoResult || len(rest) == 0) {
+	notReady, rest, ends := notReadyEnd(s, r)
+	if ends {
 		return GroupOutcome{Verdict: StagingNotReady, Left: notReady}
 	}
 	runAgain := func(o GroupOutcome, works []string) GroupOutcome {
@@ -167,8 +165,45 @@ func noResultRuns(s Staging, n int) int {
 	return runs
 }
 
+func notReadyEnd(s Staging, r GroupResult) ([]StagingLeft, []Member, bool) {
+	notReady := withLayersAbove(s, r.NotReady, r.Push.Run)
+	rest := slices.DeleteFunc(slices.Clone(s.Members), func(m Member) bool {
+		return slices.ContainsFunc(notReady, func(l StagingLeft) bool { return l.Number == m.Number })
+	})
+	return notReady, rest, len(notReady) > 0 && (r.NoResult || len(rest) == 0)
+}
+
 func (b *Bot) endRun(ctx context.Context, s Staging, r GroupResult) (bool, error) {
 	return b.applyGroupOutcome(ctx, s, r, DecideGroupOutcome(s, r))
+}
+
+func (b *Bot) endTestedRun(ctx context.Context, s Staging, r GroupResult, readCause func() (Cause, error), recordCause bool) (bool, error) {
+	notReady, _, judged, pending := b.notReadyAtConclusion(ctx, s, r.Push.Run)
+	if pending {
+		return false, errPeerReadPending
+	}
+	if !judged {
+		return false, nil
+	}
+	r.NotReady = notReady
+	_, _, ends := notReadyEnd(s, r)
+	failed := !ends && !r.Passed && !r.NoResult
+	if failed {
+		var err error
+		if r.Cause, err = readCause(); err != nil {
+			return false, err
+		}
+		if r.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
+			return false, err
+		}
+	}
+	o := DecideGroupOutcome(s, r)
+	if failed && recordCause {
+		if _, err := b.Store.RecordRunCause(ctx, o.Record); err != nil {
+			return false, err
+		}
+	}
+	return b.applyGroupOutcome(ctx, s, r, o)
 }
 
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {

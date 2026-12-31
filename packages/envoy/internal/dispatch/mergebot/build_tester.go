@@ -714,30 +714,16 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if read.State != BuildPassed && read.State != BuildFailed && read.State != BuildNoResult {
 		return read.Moved, nil
 	}
-	notReady, _, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
-	if pending {
-		return false, errPeerReadPending
-	}
-	if !judged {
-		return false, nil
-	}
-	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed}
+	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, Passed: read.State == BuildPassed, NoResult: read.State == BuildNoResult}
 	if read.State != BuildPassed {
 		result.RunAgain, result.RunAgainNamed = []string{BuildServiceWork}, []int{}
 	}
-	switch read.State {
-	case BuildFailed:
-		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache); err != nil {
-			return false, err
-		}
-		if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
-			return false, err
-		}
-	case BuildNoResult:
+	if result.NoResult && !read.Replayed {
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
-		result.NoResult = true
 	}
-	return b.endRun(ctx, s, result)
+	return b.endTestedRun(ctx, s, result, func() (Cause, error) {
+		return t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache)
+	}, false)
 }
 
 func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, dbNow time.Time, cache *causeCache) (Cause, error) {
