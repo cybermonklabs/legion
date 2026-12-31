@@ -154,19 +154,40 @@ hub's NATS auth service. Unset, the app and the listener connect as the NATS use
 `natsSeedSecret` holds. Set, each pod presents a projected token of its own ServiceAccount for that
 audience instead, the app's `<hostname>` and the listener's `<hostname>-listener`, as user
 `service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed`
-and no grant of the seed, by name or by uid (The pods). Both pods connect as Dispatch
-of machine id `<hostname>`, with the one grant they share as they share the seed
-(`natsgrant.Dispatch`), so the broker that runs the hub's auth service lists both accounts in its
-`BROKER_NATS_SERVICES`, each with `*`:
+and no grant of the seed, by name or by uid (The pods).
+The broker that runs the hub's auth service lists both accounts in its `BROKER_NATS_SERVICES`, for one machine id, `<hostname>`, and each with `*`:
 
 ```text
 dispatch/<hostname>/*=system:serviceaccount:<namespace>:<hostname>
-dispatch/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-listener
+dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-listener
 ```
 
-Each entry is of kind `dispatch`, the listener's account's too: a `listener` entry would grant the
-listener pod the session consumers' calls, which Dispatch's listener never had. With `-` in place
-of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
+The app gets Dispatch's grant (`natsgrant.Dispatch`).
+The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
+Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
+Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
+A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
+With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
+
+A stack whose listener still has a `dispatch` entry runs as before: that listener gets Dispatch's whole grant, and no right to read who serves a role.
+Change the entry in this order:
+
+1. Move every program of the stack that reads `BROKER_NATS_SERVICES` to a release that knows the kind `dispatch-listener`.
+   An older one refuses the whole setting and does not start, and then no program that signs in through it can connect to the hub.
+
+2. Where the stack runs the [audit reader](../../cmd/audit-reader/README.md), add `--maker dispatch-listener/<hostname>` to it, beside `--maker dispatch/<hostname>`.
+   This listener raises the copies of streams, and its name at the hub changes with its entry.
+
+3. Change the listener's entry from `dispatch` to `dispatch-listener`, and let the auth service roll out with it.
+   The listener gets the new grant when it next signs in, within 15 minutes, or at once after a restart.
+   Where the stack places its `dispatch` clients in a NATS account of their own, name `dispatch-listener` in that setting in the same deploy.
+   Otherwise this listener signs in to the hub's default account, `$G`, apart from the streams that it reads.
+
+4. Only then deploy a listener that reads who serves a role: without the right, it ends at its start.
+   `listener-grant.json` of each release holds the rights of a `dispatch-listener` entry, so a deployment can compare the listener's release with the auth service's first.
+
+Go back in the other order: first the listener, then the old entry, and the auth service's release last.
+
 `natsAudience` must be the broker's `BROKER_NATS_K8S_AUDIENCE`, the broker's
 `BROKER_K8S_OIDC_ISSUER` must be the issuer of the cluster Dispatch runs in, the
 `serviceAccountIssuer` output, since the auth service picks a token's verifier by the token's own
@@ -873,8 +894,8 @@ Look for pods on an older image of each writer, and replace them before both wai
 A changed setting that moves a writer to another subject starts both waits again, as a new build does.
 Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and send its role messages by another way than the listener's role publish route, which refuses them with `400`.
 This release of Dispatch has no setting that changes that way, so the check cannot be turned on beside it yet.
-A Dispatch message that the role service hands to a listener is refused with `400` too: the check judges it on the role's topic, where `dispatch` may not publish.
-Turn the check on for a stack only once that hand-over carries its send subject as the origin.
+A Dispatch message that the role service hands to a listener passes the check, which judges it on the subject that Dispatch sent it on.
+A listener of an earlier release judges it on the role's topic and answers `400`, so update every listener of the stack before you turn the check on.
 
 - **Messages to a role: wait 75 hours** from the latest of: the end of the last Dispatch process that stored role messages itself instead of sending them through the role service; the last role message stored without its origin header under a publisher's source; and the last request to a role under source `envoy`, shown by `listener send` or `listener publish` with `source` and `role` or `topic`.
 - **Messages to one session: wait 72 hours** from the latest of: the last message a publisher, including the listener's own notices, wrote on a session's agent subject; the last such copy handed over to a successor, logged at INFO as `listener handed over a publisher's copy that was first published on an agent subject`; and the last such message stored without its origin header under a publisher's source.

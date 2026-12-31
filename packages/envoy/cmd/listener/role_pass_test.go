@@ -1172,36 +1172,46 @@ func TestASessionsHandOverIsReadByItsExactlyNamedMembers(t *testing.T) {
 	}
 }
 
-func TestTheStoredCopyOfAHandOverNamesItsRolesTopicAsItsOrigin(t *testing.T) {
+func TestTheStoredCopyOfAHandOverNamesTheSubjectItsCallerSentItOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		caller native.VerifiedDelegatedCaller
 		item   contracts.Envelope
+		origin string
+		keeps  bool
 	}{
-		{"a session's message", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "origin-"+id.New(), "from a session")},
-		{"Dispatch's post", passDispatch(), passPost(passRole)},
-		{"Dispatch's event", passDispatch(), passEvent(passRole)},
+		{"a session's message", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "origin-"+id.New(), "from a session"), contracts.RoleTopicPrefix + passRole, true},
+		{"a daemon's notice", passDaemon("INFRA"), passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "from a daemon"), contracts.RoleTopicPrefix + passRole, false},
+		{"Dispatch's post", passDispatch(), passPost(passRole), passDispatchSends, true},
+		{"Dispatch's event", passDispatch(), passEvent(passRole), passDispatchSends, true},
 	} {
-		for _, held := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, held %t", row.name, held), func(t *testing.T) {
-				t.Parallel()
-				rig := newPassRig(t)
-				subject, status := bus.KeptRoleSubject(passRole), http.StatusAccepted
-				if held {
-					subject, status = contracts.LegacyAgentSubject(passHolder), http.StatusOK
-					rig.claimed(t, passHolder, passRole, "INFRA")
-				}
-				rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", status)
-				stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
-				if err != nil || len(stored) != 1 {
-					t.Fatalf("%s holds %d copies (%v), want 1", subject, len(stored), err)
-				}
-				if origin := stored[0].Keep.Origin; origin != row.item.Topic {
-					t.Fatalf("the copy on %s names the origin %q, want %q", subject, origin, row.item.Topic)
-				}
-			})
+		requireOrigin := func(t *testing.T, rig *passRig, subject string) {
+			t.Helper()
+			stored := rig.stored(t, subject)
+			if len(stored) != 1 || stored[0].Keep.Origin != row.origin {
+				t.Fatalf("%s holds %+v, want one copy from the origin %s", subject, stored, row.origin)
+			}
 		}
+		t.Run(row.name+" for a live holder", func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", http.StatusOK)
+			requireOrigin(t, rig, contracts.LegacyAgentSubject(passHolder))
+		})
+		if !row.keeps {
+			continue
+		}
+		t.Run(row.name+" kept for the next holder", func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", http.StatusAccepted)
+			requireOrigin(t, rig, bus.KeptRoleSubject(passRole))
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			testwait.Eventually(t, "the holder to be sent the kept message", func() bool { return len(rig.forwards(t, passHolder)) == 1 })
+			requireOrigin(t, rig, contracts.LegacyAgentSubject(passHolder))
+		})
 	}
 }
 
