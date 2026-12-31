@@ -343,7 +343,7 @@ class _SearchDispatch(ReadOnlyDispatch):
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def search(self, parameters, *, result_hook=None):
-        path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
+        path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
         request = urllib.request.Request(self.base + path, method="GET", headers={
             "Authorization": "Bearer " + self.token, "User-Agent": self.user_agent,
         })
@@ -365,7 +365,7 @@ class _SearchDispatch(ReadOnlyDispatch):
         if status == 200 and not isinstance(body, dict):
             raise RunRefused("search answered 200 without an object")
         body = body or {}
-        results = body.get("results") or []
+        results = body.get("items") or []
         candidate_receipt = None
         if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
             results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)

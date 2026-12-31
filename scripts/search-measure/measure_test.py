@@ -14,15 +14,18 @@ from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
+from stand_in_dispatch import problem
 
 
 SCRIPTS = Path(__file__).resolve().parent
 ARTIFACT = "00000000-0000-0000-0000-000000000001"
 ASK = "00000000-0000-0000-0000-000000000002"
-DOCUMENT_PATH = f"/api/v1/artifacts/{ARTIFACT}/versions/1"
-SEARCH_PATH = "/api/v1/search/results"
+DOCUMENT_PATH = f"/api/v2/artifacts/{ARTIFACT}/versions/1"
+ASK_PATH = f"/api/v2/asks/{ASK}"
+SEARCH_PATH = "/api/v2/search-results"
 MARKDOWN = "# Shipping\n\n- Check the `parcel` label.\n"
 DOCUMENT_QUERY = "Check the parcel label."
+QUESTION = "Which parcel label is checked?"
 
 
 class FakeClock:
@@ -43,7 +46,7 @@ class StandInDispatch(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != "Bearer stand-in-token":
             status, answer = 401, {"error": "missing bearer"}
         else:
-            status, answer = self.server.routes.get(url.path, (404, {"error": "not found"}))
+            status, answer = self.server.routes.get(url.path, (404, problem(404, "NO_ROUTE")))
         body = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -55,6 +58,12 @@ class StandInDispatch(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+
+def ask_case(case_id):
+    return {"case_id": case_id, "source": {"kind": "ask", "ask_id": ASK, "offset": 0, "length": len(QUESTION)},
+            "kind": 2, "issue": "ACME-1", "answer_kind": "ask", "answer_id": ASK,
+            "sha256": hashlib.sha256(QUESTION.encode()).hexdigest()}
 
 
 def case(case_id):
@@ -72,8 +81,9 @@ class MeasureTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.server = self.start_server({
             DOCUMENT_PATH: (200, {"markdown": MARKDOWN}),
-            SEARCH_PATH: (200, {"results": [{"kind": "issue", "id": "ACME-1"},
-                                            {"kind": "ask", "id": ASK}],
+            ASK_PATH: (200, {"id": ASK, "question": QUESTION}),
+            SEARCH_PATH: (200, {"items": [{"kind": "issue", "id": "ACME-1"},
+                                          {"kind": "ask", "id": ASK}],
                                 "total": 2, "took_ms": 120}),
         })
 
@@ -111,6 +121,22 @@ class MeasureTest(unittest.TestCase):
     def rows(self):
         return {row["case_id"]: row for row in map(json.loads, (self.directory / "run.jsonl").read_text().splitlines())}
 
+    def test_a_document_case_and_an_ask_case_each_find_their_answers_rank(self):
+        rows = self.measure([case("document"), ask_case("ask")])
+        self.assertEqual({name: (row["rank"], row["total"], row["took_ms"]) for name, row in rows.items()},
+                         {"document": (1, 2, 120), "ask": (2, 2, 120)})
+
+    def test_a_version_dispatch_does_not_hold_is_refused_and_a_route_it_lacks_ends_the_run(self):
+        self.server.routes[DOCUMENT_PATH] = (404, problem(404, "VERSION_NOT_FOUND"))
+        self.assertEqual(self.measure([case("document")])["document"]["refused"],
+                         "the deployment holds no such document version")
+        del self.server.routes[DOCUMENT_PATH]
+        (self.directory / "run.jsonl").unlink()
+        result = self.run_search([case("document")])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("NO_ROUTE", result.stderr)
+        self.assertFalse((self.directory / "run.jsonl").exists())
+
     def test_a_search_error_row_has_its_mode_and_its_status_alone(self):
         for status, label, searches in ((429, "DispatchRefused 429", 1), (503, "DispatchUnanswered 503", 2)):
             with self.subTest(status=status):
@@ -127,7 +153,7 @@ class MeasureTest(unittest.TestCase):
     def test_a_full_search_row_says_when_the_server_kept_the_fused_order(self):
         for fallback in (None, "timed_out", "failed"):
             with self.subTest(fallback=fallback):
-                answer = {"results": [{"kind": "issue", "id": "ACME-1"}], "total": 1, "took_ms": 120}
+                answer = {"items": [{"kind": "issue", "id": "ACME-1"}], "total": 1, "took_ms": 120}
                 if fallback:
                     answer["rerank_fallback"] = fallback
                 self.server.routes[SEARCH_PATH] = (200, answer)

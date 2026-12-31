@@ -1,6 +1,5 @@
 """Exercise quality_candidates.py against a stand-in Dispatch and dispatch CLI."""
 
-import hashlib
 import json
 import os
 import subprocess
@@ -18,6 +17,7 @@ from quality_dispatch import SetArtifacts
 from quality_judge_test import STAND_IN
 from quality_set import ClassRule, SetRefused, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, agent, data, header, held_out, person
+from stand_in_dispatch import directory_routes, serve
 
 DAY = "2026-11-30"
 DOC_UUID = "11111111-1111-4111-8111-111111111111"
@@ -143,17 +143,7 @@ class CandidatesTest(unittest.TestCase):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
                 parts = urlsplit(self.path)
-                prefix = f"/api/v1/issues/{ISSUE}/artifacts"
-                if parts.path == prefix:
-                    self.respond(200, fixture.index())
-                elif parts.path.startswith(prefix + "/"):
-                    slug, _, number = parts.path.removeprefix(prefix + "/").split("/")
-                    match = next((entry for entry in fixture.index() if entry.get("slug") == slug), None)
-                    if match is None:
-                        self.respond(404, {})
-                        return
-                    self.respond(200, (fixture.directory / f"{ISSUE}.{number}.{match['name']}").read_bytes())
-                elif parts.path == "/api/v2/search-records":
+                if parts.path == "/api/v2/search-records":
                     params = parse_qs(parts.query, keep_blank_values=True)
                     fixture.search_queries.append(params)
                     window_from = datetime.fromisoformat(params["from"][0]) if "from" in params else None
@@ -174,7 +164,8 @@ class CandidatesTest(unittest.TestCase):
                     fixture.search_pages.append(page)
                     self.respond(200, {"items": page, "total": len(records), "limit": limit, "offset": 0})
                 else:
-                    self.respond(404, {})
+                    status, body, _ = serve(directory_routes(fixture.directory, ISSUE), self.path)
+                    self.respond(status, body)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
@@ -189,15 +180,6 @@ class CandidatesTest(unittest.TestCase):
 
     def put(self, name, contents):
         (self.directory / f"{ISSUE}.1.{name}").write_bytes(contents)
-
-    def index(self):
-        files = {}
-        for path in sorted(self.directory.glob(f"{ISSUE}.*")):
-            _, number, name = path.name.split(".", 2)
-            slug = name.replace(".", "-")
-            file = files.setdefault(name, {"name": name, "slug": slug, "kind": "file", "versions": []})
-            file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
-        return list(files.values())
 
     def command(self, *args, expected=0):
         completed = subprocess.run([sys.executable, "quality_candidates.py", *args], env=self.env,
