@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  In a Claude Code or Codex session with host records, when Dispatch refuses for good the answer to a
+  person's side question or the outcome of their command, a notice in the session holds its text and
+  the command that sends it again, now also for a direct message and a mention. While Dispatch does not
+  answer, the session sends the answer again until Dispatch stores it or the session ends, and gives no
+  notice. If Dispatch does not accept the session's sign-in for ten minutes, or only an older build of
+  Dispatch answers for that long, a notice says that the answer waits and is sent by itself.
+time: 2026-12-28T15:30:00Z
+custom:
+  Issue: INFRA-8612
