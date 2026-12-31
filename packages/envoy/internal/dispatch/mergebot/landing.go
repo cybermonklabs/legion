@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -70,9 +71,6 @@ func (l *landing) step(ctx context.Context) error {
 	if !finishesLanding(mode) {
 		return nil
 	}
-	if mode == ModeLand && l.s.Tester != TesterBuild {
-		return l.stop(ctx, "a GitHub-tested staging cannot merge")
-	}
 	found, err := l.settle(ctx)
 	if err != nil {
 		return err
@@ -127,20 +125,16 @@ func (l *landing) step(ctx context.Context) error {
 			return l.end(ctx, drainReason)
 		}
 		if !proved {
-			tester := l.b.BuildTester
-			if tester == nil || tester.Journal == nil {
-				return errBuildTesterMissing
+			if l.s.Tester != TesterBuild && !seen.snapshot.Rules.Read {
+				// The GitHub tester's proof needs the Apps the rules take each required check from.
+				return nil
 			}
-			push, _ := stagingPushPosition(l.s.Pushes)
-			events, err := tester.Journal.BuildEvents(ctx, l.s.Repo, l.s.ID, push)
+			reason, err := l.proveTested(ctx, seen.snapshot)
 			if err != nil {
 				return err
 			}
-			read, ok := replayResult(events)
-			if !ok || !read.reportsRecorded || read.MissingTestOutput != "" ||
-				l.s.Verdict == StagingPassed && read.State != BuildPassed ||
-				l.s.Verdict == StagingLands && read.State != BuildFailed {
-				return l.fail(ctx, "the staging has no accepted build result with complete report evidence")
+			if reason != "" {
+				return l.fail(ctx, reason)
 			}
 			proved = true
 		}
@@ -155,6 +149,67 @@ func (l *landing) step(ctx context.Context) error {
 		mainAt = commit
 	}
 	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch)
+}
+
+// proveTested answers why the staging's test does not let its group merge, or "" when it does.
+// The build tester's proof is its accepted result with complete reports. GitHub's verdict reads the
+// bot's own run at the staging commit, so the GitHub tester's proof also holds each required check
+// of the rules the bot judged with, less the window's own (mergewindow.RequiredHeadChecks), at the
+// staging commit to the window's rule for a head (mergewindow.FirstUnsuccessfulCheck): a success
+// from each App the rules take the check from, else a strict success.
+func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot) (string, error) {
+	if l.s.Tester != TesterBuild {
+		required := mergewindow.RequiredHeadChecks(snapshot.RequiredChecks)
+		runs, statuses, err := l.reads.ChecksAt(ctx, l.s.Repo, l.s.SHA, required)
+		if err != nil {
+			return "", err
+		}
+		at := mergewindow.PullRequest{CheckRuns: runs, Statuses: statuses, SuccessfulChecks: strictSuccesses(runs, statuses)}
+		if name, failed := mergewindow.FirstUnsuccessfulCheck(at, required, snapshot.Rules.CheckApps); failed {
+			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", name, l.s.SHA), nil
+		}
+		return "", nil
+	}
+	tester := l.b.BuildTester
+	if tester == nil || tester.Journal == nil {
+		return "", errBuildTesterMissing
+	}
+	push, _ := stagingPushPosition(l.s.Pushes)
+	events, err := tester.Journal.BuildEvents(ctx, l.s.Repo, l.s.ID, push)
+	if err != nil {
+		return "", err
+	}
+	read, ok := replayResult(events)
+	if !ok || !read.reportsRecorded || read.MissingTestOutput != "" ||
+		l.s.Verdict == StagingPassed && read.State != BuildPassed ||
+		l.s.Verdict == StagingLands && read.State != BuildFailed {
+		return "the staging has no accepted build result with complete report evidence", nil
+	}
+	return "", nil
+}
+
+// strictSuccesses names each check whose every run and status at a commit succeeded strictly, as
+// the window's view counts one (delivery's windowCheckResults): a neutral, skipped, running or
+// failed one is not a success.
+func strictSuccesses(runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus) []string {
+	passed := map[string]bool{}
+	pass := func(name string, ok bool) {
+		earlier, seen := passed[name]
+		passed[name] = ok && (earlier || !seen)
+	}
+	for _, run := range runs {
+		pass(run.Name, cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass)
+	}
+	for _, status := range statuses {
+		pass(status.Context, status.State == "success")
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(passed)) {
+		if passed[name] {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 const drainReason = "drain: the merge bot merges nothing new"
@@ -1135,7 +1190,7 @@ func (l *landing) finish(ctx context.Context, mainAt, branch string) error {
 	if err != nil {
 		return err
 	}
-	if l.s.Tester == TesterBuild && (len(commit.Parents) != 1 || commit.Parents[0] == "") {
+	if len(commit.Parents) != 1 || commit.Parents[0] == "" {
 		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", mainAt))
 	}
 	if commit.Tree != l.s.Tree {

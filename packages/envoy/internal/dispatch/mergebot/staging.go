@@ -241,8 +241,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		sameMode := mode != ModeLand || last.StartedMode == ModeLand &&
-			(last.EndedMode == ModeLand || tester == TesterGitHub && last.EndedMode == ModeStage)
+		sameMode := mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand
 		if found && sameMode && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) && last.Tester == tester {
 			return false, nil
 		}
@@ -624,9 +623,6 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
 	mode := b.endMode(s)
-	if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {
-		mode = ModeStage
-	}
 	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, mode))
 }
 

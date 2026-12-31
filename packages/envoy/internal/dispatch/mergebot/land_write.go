@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
@@ -52,6 +53,9 @@ type LandReads interface {
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
 	CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	// ChecksAt reads, at the commit sha, the newest check run of each of names from each App, and
+	// the newest status of each context, for the GitHub tester's landing proof.
+	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergewindow.CheckRun, []mergewindow.CommitStatus, error)
 }
 
 type HeadCheck struct {

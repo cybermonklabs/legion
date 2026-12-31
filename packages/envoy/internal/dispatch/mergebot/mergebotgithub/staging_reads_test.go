@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -421,4 +422,46 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 		}
 	}
 	t.Fatalf("complete failed drill target not found: %+v", failures.Jobs)
+}
+
+// ChecksAt keeps, of every attempt GitHub lists at the commit, the newest run of each asked name
+// from each App, whatever order the listing gives them in, and the asked contexts' statuses.
+func TestChecksAtReadsTheNewestRunOfEachNameFromEachApp(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/commits/" + head + "/check-runs":
+			if r.URL.Query().Get("filter") != "all" {
+				t.Errorf("check runs read without filter=all: %s", r.URL)
+			}
+			_, _ = fmt.Fprint(w, `{"total_count":6,"check_runs":[`+
+				`{"id":10,"name":"ci-ok","status":"completed","conclusion":"failure","app":{"id":15368}},`+
+				`{"id":12,"name":"ci-ok","status":"completed","conclusion":"success","app":{"id":15368}},`+
+				`{"id":11,"name":"ci-ok","status":"completed","conclusion":"success","app":{"id":99}},`+
+				`{"id":13,"name":"pr-title","status":"in_progress","app":{"id":15368}},`+
+				`{"id":9,"name":"pr-title","status":"completed","conclusion":"success","app":{"id":15368}},`+
+				`{"id":14,"name":"lint","status":"completed","conclusion":"failure","app":{"id":15368}}]}`)
+		case "/repos/acme/widgets/commits/" + head + "/status":
+			_, _ = fmt.Fprint(w, `{"state":"failure","statuses":[`+
+				`{"id":21,"context":"legion-verdict","state":"success"},`+
+				`{"id":22,"context":"coverage","state":"failure"}]}`)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	runs, statuses, err := mergebotgithub.New(client).ChecksAt(t.Context(), repo, head, []string{"ci-ok", "pr-title", "legion-verdict"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRuns := []mergewindow.CheckRun{
+		{Name: "ci-ok", Conclusion: "success", App: 99},
+		{Name: "ci-ok", Conclusion: "success", App: 15368},
+		{Name: "pr-title", App: 15368, Running: true},
+	}
+	if !slices.Equal(runs, wantRuns) {
+		t.Fatalf("runs = %+v, want %+v: the newest run of each asked name from each App", runs, wantRuns)
+	}
+	if want := []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}; !slices.Equal(statuses, want) {
+		t.Fatalf("statuses = %+v, want %+v", statuses, want)
+	}
 }
