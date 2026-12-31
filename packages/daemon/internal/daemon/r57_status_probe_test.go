@@ -136,10 +136,10 @@ func TestR57EachStopCycleReopensUnderOneNewAttempt(t *testing.T) {
 	}
 }
 
-func r57RunningRoot(t *testing.T) (*ownerStepsRig, *stepClaimant) {
+func r57RunningRoot(t *testing.T, configure ...func(*ownerStepsRig)) (*ownerStepsRig, *stepClaimant) {
 	t.Helper()
 	natsURL := workflowNATS(t)
-	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{}, configure...)
 	t.Cleanup(func() { r57LogDaemon(t, r) })
 	if status, body := r.registerPlan(r.document("plan.md", implementedThenReviewed(r.key)), 1); status != http.StatusOK {
 		t.Fatalf("register the root plan: %d %s", status, body)
