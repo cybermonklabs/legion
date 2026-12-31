@@ -40,8 +40,10 @@ const (
 // take, matches no case.
 //
 // The roster's start is counted as the fake runtime's Spawn and Resume calls whose spec names the architect's claim.
-// A take goes to a fake Dispatch that opens the slot's next attempt by Dispatch's own rule, and the roster's second
-// pass reads the snapshot Dispatch returns after it.
+// The roster's side runs as the next boot does: the boot ends the project's releases (EndProjectReleasesAtBoot), and
+// the issue's reconcile opens again each task grant a project release closed (resumeProjectTaskReleases) before its
+// pass over the snapshot it read. A take goes to a fake Dispatch that opens the slot's next attempt by Dispatch's own
+// rule, and the roster's second pass reads the snapshot Dispatch returns after the first.
 func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.T) {
 	t.Parallel()
 	const repository = "acme/widgets"
@@ -66,11 +68,12 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 	ready := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", Ready: true, ReadinessRevision: 1}
 
 	for _, tc := range []struct {
-		name        string
-		stopMark    bool
-		wantBoots   bool
-		wantUnknown bool
-		work        func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
+		name          string
+		stopMark      bool
+		releaseClosed bool
+		wantBoots     bool
+		wantUnknown   bool
+		work          func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
 	}{
 		{
 			name: "settled_plan",
@@ -81,6 +84,14 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 		{
 			name:      "launch_ready_slot_whose_attempt_ran_on_the_architect",
 			wantBoots: true,
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				return plan(task), []dispatch.WorkflowTaskSlot{launchReady(team)}, []dispatch.WorkflowAttempt{native(team)}
+			},
+		},
+		{
+			name:          "launch_ready_slot_on_the_architect_whose_grant_the_release_closed",
+			releaseClosed: true,
+			wantUnknown:   true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
 				return plan(task), []dispatch.WorkflowTaskSlot{launchReady(team)}, []dispatch.WorkflowAttempt{native(team)}
 			},
@@ -181,6 +192,18 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Status: "in_progress", Revision: 1, Open: true,
 				Labeled: true, Repository: new(repository)}
 			snapshot.Plan, snapshot.Tasks, snapshot.Attempts = tc.work(team)
+			var release int64
+			if err := st.Pool().QueryRow(ctx, `insert into project_releases (project, started_at, bound_at) values ($1, now(), now())
+				returning id`, r.project).Scan(&release); err != nil {
+				t.Fatalf("record the project release: %v", err)
+			}
+			if tc.releaseClosed {
+				closed := time.Now()
+				for i := range snapshot.Tasks {
+					snapshot.Tasks[i].ClosedAt = &closed
+					snapshot.Tasks[i].ReleaseID = taskReleaseID("project", release, owner.Issue, owner.Issue, snapshot.Tasks[i])
+				}
+			}
 			board := newRosterParityDispatch(t, snapshot)
 			architectStarts := func() (mine int, others []claim.Token) {
 				for _, method := range []string{"Spawn", "Resume"} {
@@ -198,8 +221,8 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 				t.Fatalf("the premise: no process started before the forecast and the roster: architect %d, others %v", mine, others)
 			}
 
-			forecaster := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", taskStore: st, now: time.Now,
-				log: quietLogger(), dispatch: board}
+			forecaster := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", project: r.project, taskStore: st,
+				now: time.Now, log: quietLogger(), dispatch: board}
 			forecast, err := forecaster.bootLeaves(ctx, []store.ProjectReleaseClaim{{Token: owner.Token, Tree: owner.Tree,
 				Issue: owner.Issue, Role: owner.Role, Session: owner.Session, State: supervise.StateWorking}})
 			if err != nil {
@@ -207,10 +230,25 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			}
 			boots, unknown := forecast.starts(owner.Token)
 
+			if _, err := st.EndProjectReleasesAtBoot(ctx, r.project, time.Now()); err != nil {
+				t.Fatalf("the boot ends the project's releases: %v", err)
+			}
+			ended, err := st.EndedProjectReleaseIDs(ctx, r.project)
+			if err != nil || !slices.Contains(ended, release) {
+				t.Fatalf("the premise: the boot ended release %d; it ended %v, %v", release, ended, err)
+			}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-				log: quietLogger(), outbox: &outbox{supervisor: r.sup}, requestClose: board.requestClose}
+				log: quietLogger(), outbox: &outbox{supervisor: r.sup}, requestClose: board.requestClose,
+				releaseStopped: &releaseStoppedClaims{projectReleaseIDs: ended}}
 			w.overSupervisor.Store(r.sup)
 			first := board.current()
+			if err := w.resumeProjectTaskReleases(ctx, board, first); err != nil {
+				t.Fatalf("the boot opens again the task grants a project release closed: %v", err)
+			}
+			if reopened := board.reopenedGrants(); reopened != len(first.Tasks) && tc.releaseClosed || reopened != 0 && !tc.releaseClosed {
+				t.Fatalf("the boot opened %d task grants again, want the grant of each of the %d tasks the release closed: %t",
+					reopened, len(first.Tasks), tc.releaseClosed)
+			}
 			passes := []error{w.applyTaskSnapshot(ctx, first, board, nil)}
 			second := board.current()
 			passes = append(passes, w.applyTaskSnapshot(ctx, second, board, nil))
@@ -252,6 +290,7 @@ type rosterParityDispatch struct {
 	snapshot dispatch.WorkflowSnapshot
 	takes    int
 	opened   []dispatch.WorkflowAttempt
+	reopened int
 }
 
 func newRosterParityDispatch(t *testing.T, snapshot dispatch.WorkflowSnapshot) *rosterParityDispatch {
@@ -283,6 +322,12 @@ func (d *rosterParityDispatch) taken() (int, []dispatch.WorkflowAttempt) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.takes, slices.Clone(d.opened)
+}
+
+func (d *rosterParityDispatch) reopenedGrants() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.reopened
 }
 
 func (d *rosterParityDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -376,6 +421,37 @@ func (d *rosterParityDispatch) RetireReportLaunch(_ context.Context, issue, atte
 		}
 	}
 	return report.Retirement{}, fmt.Errorf("the fake Dispatch holds no launch %d of %s attempt %s", number, issue, attempt)
+}
+
+func (d *rosterParityDispatch) CloseTaskRelease(_ context.Context, issue, task string, input dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := &d.snapshot
+	at := slices.IndexFunc(s.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == task })
+	if issue != s.Issue || at == -1 || input.ReleaseID == "" || s.Tasks[at].TeamRun != input.TeamRun || s.Tasks[at].Attempt != input.Attempt {
+		return dispatch.TaskRelease{}, fmt.Errorf("the fake Dispatch holds no grant of %s task %s for %+v", issue, task, input)
+	}
+	slot := &s.Tasks[at]
+	if slot.ClosedAt == nil {
+		closed := time.Now()
+		slot.ClosedAt, slot.ReleaseID = &closed, input.ReleaseID
+		s.Revision++
+	}
+	return dispatch.TaskRelease{Task: task, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: []dispatch.TaskLaunchEnd{}}, nil
+}
+
+func (d *rosterParityDispatch) OpenTaskRelease(_ context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := &d.snapshot
+	at := slices.IndexFunc(s.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == task })
+	if issue != s.Issue || at == -1 || s.Tasks[at].ClosedAt == nil || s.Tasks[at].ReleaseID != input.ReleaseID || s.Tasks[at].TeamRun != input.TeamRun {
+		return dispatch.TaskRelease{}, fmt.Errorf("the fake Dispatch holds no closed grant of %s task %s for %+v", issue, task, input)
+	}
+	s.Tasks[at].ClosedAt, s.Tasks[at].ReleaseID = nil, ""
+	s.Revision++
+	d.reopened++
+	return dispatch.TaskRelease{Task: task, ReleaseID: input.ReleaseID}, nil
 }
 
 func (d *rosterParityDispatch) requestClose(_ context.Context, issue string, _ dispatch.CloseRequest) (dispatch.CloseRecord, error) {
