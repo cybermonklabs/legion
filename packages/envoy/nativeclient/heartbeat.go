@@ -31,19 +31,35 @@ func (u *unfit) Error() string {
 	return fmt.Sprintf("the presence's %s, of %d bytes, does not fit", u.field, u.bytes)
 }
 
-func (s *Session) heartbeat(end bool) (id string, body []byte, err error) {
+func (s *Session) heartbeat(end bool) (id string, body []byte, was mailBeat, err error) {
 	request := native.HeartbeatRequest{RequestID: newRequestID()}
 	if end {
 		request.End = s.cfg.ClientInstanceID
 	} else {
 		presence, bad := s.presence()
 		if bad != nil {
-			return "", nil, bad
+			return "", nil, mailBeat{}, bad
 		}
 		request.Presence = &presence
+		if s.mail != nil {
+			s.shows(&presence)
+			request.Mail, was = s.mail.beat()
+		}
 	}
 	body, err = native.EncodeHeartbeatRequest(request)
-	return request.RequestID, body, err
+	return request.RequestID, body, was, err
+}
+
+func (s *Session) shows(p *native.Presence) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastShown = p
+}
+
+func (s *Session) shownPresence() *native.Presence {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastShown
 }
 
 func (s *Session) presence() (native.Presence, *unfit) {
@@ -154,10 +170,7 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	l.s.sending.Lock()
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
-	over := !end && (l.s.saidEnd || l.change != l.s.changes)
-	if !over {
-		l.s.saidEnd = end
-	}
+	over := !end && (l.s.leaving || l.change != l.s.changes)
 	if end {
 		l.s.openAtEnd = l.s.openBeat
 	}
@@ -169,7 +182,9 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	if err == nil {
 		l.s.mu.Lock()
 		l.s.shown = true
-		if !end {
+		if end {
+			l.s.saidEnd = true
+		} else {
 			l.s.openBeat = make(chan struct{})
 		}
 		l.s.mu.Unlock()
@@ -190,11 +205,17 @@ func beaten(ctx context.Context, pending Pending, id string) (answer native.Hear
 }
 
 func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
-	tries := 0
+	tries, regular := 0, time.Time{}
 	for ctx.Err() == nil {
 		at := s.clock.Now()
+		if !at.Before(regular) {
+			regular = at.Add(s.times.Heartbeat)
+			if s.mail != nil {
+				s.mail.beatGoes()
+			}
+		}
 		var pending Pending
-		id, body, err := s.heartbeat(false)
+		id, body, was, err := s.heartbeat(false)
 		if err == nil {
 			pending, err = l.heartbeat(id, body, false)
 		}
@@ -247,7 +268,17 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 		} else {
 			s.refused("", "")
 		}
-		_ = s.clock.Sleep(ctx, at.Add(s.times.Heartbeat).Sub(s.clock.Now()))
+		next := at.Add(s.times.Heartbeat)
+		if s.mail != nil && answer.Refusal == nil {
+			s.mail.beaten(l, at, was, answer.Mail)
+			if mail := answer.Mail; mail != nil && mail.State == native.HeartbeatMailStateUnknown {
+				again := s.clock.Now().Add(max(s.times.PauseLeast, namedWait(waitOf(mail.RetryAfterMs).wait, s.spread)))
+				if again.Before(next) {
+					next = again
+				}
+			}
+		}
+		_ = s.clock.Sleep(ctx, next.Sub(s.clock.Now()))
 	}
 	if sent != nil {
 		close(sent)
@@ -325,48 +356,72 @@ type goodbye struct {
 	open    <-chan struct{}
 }
 
-func (s *Session) farewell(ctx context.Context, d time.Duration) {
+const endPauseLeast = 250 * time.Millisecond
+
+func endPause(left time.Duration) time.Duration {
+	return min(endPauseMost, max(endPauseLeast, left/4))
+}
+
+func (s *Session) farewell(ctx context.Context, share, pause time.Duration) {
+	s.mu.Lock()
+	if by := s.clock.Now().Add(share); by.Before(s.endsBy) {
+		s.endsBy = by
+	}
+	s.mu.Unlock()
 	var tries sync.WaitGroup
 	defer tries.Wait()
-	bound, cancel := s.clock.WithTimeout(ctx, d)
+	bound, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer context.AfterFunc(s.ctx, cancel)()
+	tries.Go(func() {
+		s.within(bound, &s.endsBy, nil)
+		cancel()
+	})
 	answers := make(chan goodbye)
+	var newest <-chan struct{}
 	for {
-		s.sending.Lock()
 		s.mu.Lock()
-		l, shown := s.link, s.shown
-		s.openAtEnd = nil
-		s.saidEnd = s.saidEnd || !shown
+		l, shown, saidEnd := s.link, s.shown, s.saidEnd
 		s.mu.Unlock()
-		s.sending.Unlock()
 		if !shown {
 			return
 		}
+		isOut := false
 		if l != nil {
-			l.sayGoodbye(bound, &tries, answers)
+			var open <-chan struct{}
+			if open, isOut = l.sayGoodbye(bound, &tries, answers); isOut {
+				newest = open
+			}
 		}
-		next := s.clock.NewTimer(min(time.Second, d/2))
-		over := hearsGoodbye(bound, answers, next.C())
+		var linked <-chan struct{}
+		if !isOut && saidEnd {
+			linked = s.linked
+		}
+		next, least := s.clock.NewTimer(pause), s.clock.NewTimer(endPauseLeast)
+		over := hearsGoodbye(bound, answers, newest, next.C(), least.C(), linked)
 		next.Stop()
+		least.Stop()
 		if over {
 			return
 		}
 	}
 }
 
-func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan time.Time) (over bool) {
-	var written <-chan struct{}
+func hearsGoodbye(bound context.Context, answers <-chan goodbye, newest <-chan struct{}, again, least <-chan time.Time, linked <-chan struct{}) (over bool) {
+	var open <-chan struct{}
 	for {
 		select {
 		case a := <-answers:
-			if a.refused || a.open == nil {
+			switch {
+			case a.refused || a.open == nil:
 				return true
+			case a.open == newest:
+				again, linked, open = nil, nil, a.open
 			}
-			again, written = nil, a.open
+		case <-open:
+			again, open = least, nil
 		case <-again:
 			return false
-		case <-written:
+		case <-linked:
 			return false
 		case <-bound.Done():
 			return true
@@ -374,14 +429,14 @@ func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan ti
 	}
 }
 
-func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) {
-	id, body, err := l.s.heartbeat(true)
+func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) (open <-chan struct{}, isOut bool) {
+	id, body, _, err := l.s.heartbeat(true)
 	if err != nil {
-		return
+		return nil, false
 	}
 	pending, err := l.heartbeat(id, body, true)
 	if err != nil {
-		return
+		return nil, false
 	}
 	l.s.mu.Lock()
 	said := goodbye{open: l.s.openAtEnd}
@@ -400,4 +455,5 @@ func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers ch
 		case <-ctx.Done():
 		}
 	})
+	return said.open, true
 }
