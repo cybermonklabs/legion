@@ -64,18 +64,35 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	q.d.stop()
 
 	p.seedPhase("FP-11", phase.Implementing)
+	state, _ := settled(t, p.d, "FP-11 holds its slot before the link", func(state api.State) bool { return holdsSlot(state, "FP-11") })
+	committed := *state.Issues["FP-11"].Slot
+	keepsSlot := func(when string) {
+		t.Helper()
+		state, body := settled(t, p.d, "FP-11 "+when, func(api.State) bool { return true })
+		slot := state.Issues["FP-11"].Slot
+		if !holdsSlot(state, "FP-11") || slot.Index != committed.Index || !slot.AdmittedAt.Equal(committed.AdmittedAt) {
+			t.Fatalf("FP-11 %s shows slot %+v, active = %v; want slot %d admitted at %s: a slot reserves capacity for its issue "+
+				"through its waits\nstate %s", when, slot, state.Admission.Active, committed.Index, committed.AdmittedAt.Format(time.RFC3339Nano), body)
+		}
+		if waits, listed := blockedOn(state, "FP-11"); listed {
+			t.Fatalf("FP-11 %s holds its slot and the state lists it blocked by %v\nstate %s", when, waits, body)
+		}
+	}
 	p.board.place("FP-99", "in_progress", "", false)
 	p.move(11, "in_progress", "FP-99")
-	p.waitState("FP-11 waits on FP-99 with no slot", func(state api.State) bool {
-		waits, listed := blockedOn(state, "FP-11")
-		return listed && slices.Equal(waits, []string{"FP-99"}) && !holdsSlot(state, "FP-11")
+	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
+		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
 	})
-	p.wantInFlight("slot released for a wait", r11, r12, r13, r14)
-	p.wantDelivered("slot released for a wait", initial...)
+	keepsSlot("while it waits on FP-99")
+	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
+	p.wantDelivered("slot kept through a wait", initial...)
 	p.move(11, "in_progress")
-	p.waitSlot("FP-11")
-	p.wantInFlight("slot returned after a wait", r11, r12, r13, r14)
-	p.wantDelivered("slot returned after a wait", initial...)
+	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on nothing", func(api.State) bool {
+		return len(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys) == 0
+	})
+	keepsSlot("once its link is gone")
+	p.wantInFlight("slot kept after a wait", r11, r12, r13, r14)
+	p.wantDelivered("slot kept after a wait", initial...)
 
 	p.pull(11, 11, record.PullRequestOpen)
 	p.pull(12, 12, record.PullRequestOpen)
