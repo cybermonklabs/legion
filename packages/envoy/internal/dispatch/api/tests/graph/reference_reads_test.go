@@ -192,10 +192,13 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		"https://dispatch.internal.example/api/v2/issues/"+issue.Key,
 		"/api/v2/asks",
 		"/api/v2/asks?state=open",
+		"/api/v2/asks?source=",
 		"/api/v2/agents/"+apitest.AgentSession+"/artifacts",
+		"/api/v2/agents/"+apitest.AgentSession+"/artifacts?slug=",
 		"/api/v2/projects/CORE/artifacts",
 		"/api/v2/projects/CORE/artifacts?slug=design-notes",
 		"/api/v2/projects/CORE/artifacts?issue=none",
+		"/api/v2/projects/CORE/artifacts?issue=none&slug=",
 		"/api/v2/projects/CORE/artifacts?issue="+issue.Key+"&slug=spec",
 		"/api/v2/projects/CORE/artifacts?issue=none&issue="+issue.Key+"&slug=spec",
 	)
@@ -206,7 +209,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		named   []string
 	}{
 		{"v1", summary, append(slices.Clone(refused), "/api/v2/issues/"+issue.Key), graph.ReferenceReadRoutes},
-		{"v2", "/api/v2/issues/" + issue.Key, refusedByV2, slices.Concat(graph.ReferenceReadRoutes, graph.ReferenceReadRoutesV2)},
+		{"v2", "/api/v2/issues/" + issue.Key, refusedByV2, slices.Concat(graph.ReferenceReadRoutes, graph.ReferenceReadNames())},
 	} {
 		response := testserver.ListRead(t, handler, apitest.ReferenceReadsOf(mount.version, append([]string{mount.taken}, mount.refused...)...), apitest.ListReadOptions{})
 		if response.Code != http.StatusOK {
