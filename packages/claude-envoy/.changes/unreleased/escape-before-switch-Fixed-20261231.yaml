@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An Escape no longer holds back a message in the session that `/clear` or `/resume` opens after it.
+  Where the first save of such a message failed, it waited there until a person typed.
+time: 2026-12-31T08:30:00Z
+custom:
+  Issue: INFRA-8612
