@@ -31,8 +31,6 @@ const (
 	expiryUndelivered = "undelivered"
 )
 
-var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped, expiryCarried, expiryUndelivered}
-
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
@@ -372,6 +370,11 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 	if event.item, err = envelope(event.event, event.slug, nil); err != nil {
 		return nil, false, err
 	}
+	var notices placedNotices
+	if err := notices.add(event); err != nil {
+		return nil, false, err
+	}
+	notices.hideOrigins(ctx, deps)
 	event.item.Topic = subjectnames.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
 	if !carriesMentionIntents(event.event) {
