@@ -116,7 +116,7 @@ export function natsConnectionOptions(input: {
   };
 }
 
-export const BROKER_REDIAL_FIRST_MS = 4_000;
+export const BROKER_REDIAL_FIRST_MS = 3_000;
 export const BROKER_REDIAL_CAP_MS = 20_000;
 
 export const BROKER_REDIAL_OUTAGE_GAP_MS = 60_000;
