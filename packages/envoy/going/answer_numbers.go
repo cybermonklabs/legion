@@ -11,6 +11,16 @@ import (
 
 func answerNumbers(text string) iter.Seq[int64] {
 	return func(yield func(int64) bool) {
+		for number := range numbersEnding(text) {
+			if !yield(number) {
+				return
+			}
+		}
+	}
+}
+
+func numbersEnding(text string) iter.Seq2[int64, int] {
+	return func(yield func(int64, int) bool) {
 		dates := wordDates.FindAllStringIndex(text, -1)
 		for start := 0; start < len(text); {
 			if !digitAt(text, start) {
@@ -27,13 +37,38 @@ func answerNumbers(text string) iter.Seq[int64] {
 				!joinsDigits(after) && (!strings.ContainsRune("-.:", after) || !digitAt(text, end+size)) &&
 				(len(dates) == 0 || start < dates[0][0])
 			if alone {
-				if number, ok := wholeNumber(text[start:end]); ok && !yield(number) {
+				if number, ok := wholeNumber(text[start:end]); ok && !yield(number, end) {
 					return
 				}
 			}
 			start = end
 		}
 	}
+}
+
+// AnswerUnits yields each whole number that text writes on its own, as AnswerNumbers does, with
+// its unit: a percent sign that follows it, or else the word that follows it, in lower case, or ""
+// when no word follows on its line.
+func AnswerUnits(text string) iter.Seq2[int64, string] {
+	return func(yield func(int64, string) bool) {
+		for number, end := range numbersEnding(text) {
+			if !yield(number, unitAt(text[end:])) {
+				return
+			}
+		}
+	}
+}
+
+func unitAt(rest string) string {
+	rest = strings.TrimLeft(rest, " \t\u00a0")
+	if strings.HasPrefix(rest, "%") {
+		return "%"
+	}
+	end := strings.IndexFunc(rest, func(c rune) bool { return !unicode.IsLetter(c) })
+	if end < 0 {
+		end = len(rest)
+	}
+	return strings.ToLower(rest[:end])
 }
 
 func digitAt(text string, at int) bool { return at < len(text) && '0' <= text[at] && text[at] <= '9' }
