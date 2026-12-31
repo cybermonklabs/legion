@@ -941,7 +941,10 @@ A time less than 60 seconds ahead becomes 60 seconds ahead.
 A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
-A boot can reissue the current look if its only saved task cannot reach the role that reports it.
+A boot that runs another release than the project's last boot, or a release either boot did not record,
+can reissue the current look with a new look identifier: when the open look has none, as the first look
+of a check that an upgrade made from a saved wait has, or when its only saved task cannot reach the role
+that reports it.
 No time ends a look:
 it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
 or when the check closes,
