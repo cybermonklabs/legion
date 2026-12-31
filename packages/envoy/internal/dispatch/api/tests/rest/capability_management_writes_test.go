@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -219,7 +220,9 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 // the close request that the command sends. The nearest tree architect's close of an issue with an
 // open child is denied CLOSE_CHILD_OPEN, as its call is; a session with no architect role in the
 // tree is denied CLOSE_CALLER_FORBIDDEN, as its call is; and once the child is closed, the check
-// leaves the close to its call, which closes the issue.
+// leaves the close to its call, which closes the issue. A personal token with no session acts as its
+// person, as its call does: its close with a reason is denied CLOSE_CALLER_FORBIDDEN, and its close
+// without a reason is left to the call's verification.
 func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.ListedProject.Serving)
@@ -227,20 +230,22 @@ func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
 	issue := rig.Issue(t, nil, tree.Child, "in_progress")
 	open := rig.Issue(t, nil, issue, "in_progress")
 	const reason = "The work was superseded."
-	judge := func(t *testing.T, as apitest.LegionCredential, key string, want apitest.MatrixWant) {
+	judge := func(t *testing.T, as apitest.LegionCredential, key, reason string, want apitest.MatrixWant) {
 		t.Helper()
 		sequence := apitest.IssueLastSeq(t, rig.Database, key)
+		policy := map[string]any{"status": "done", "ended": true, "expected_sequence": sequence}
+		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": sequence}
+		if reason != "" {
+			policy["reason"], body["reason"] = reason, reason
+		}
 		asked := as.Send(t, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
-			"command": "dispatch_issue_update", "targets": map[string]any{"issue": key},
-			"policy": map[string]any{"status": "done", "ended": true, "reason": reason, "expected_sequence": sequence},
+			"command": "dispatch_issue_update", "targets": map[string]any{"issue": key}, "policy": policy,
 		})
 		if asked.Code != http.StatusOK {
 			t.Fatalf("the check of the ended close of %s answered %d %s", key, asked.Code, asked.Body)
 		}
 		step := apitest.OneStep(t, key, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
-		answered := as.Send(t, http.MethodPost, "/api/v2/issues/"+key+"/close", map[string]any{
-			"request_id": uuid.NewString(), "expected_revision": sequence, "reason": reason,
-		})
+		answered := as.Send(t, http.MethodPost, "/api/v2/issues/"+key+"/close", body)
 		call := apitest.CallResult{Status: answered.Code, Body: answered.Body.String()}
 		if answered.Code != http.StatusOK {
 			call.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, answered).Code
@@ -252,11 +257,19 @@ func TestAnEndedCloseIsJudgedAsTheCloseItSends(t *testing.T) {
 		apitest.RequireStepAsCall(t, key, step, call, want)
 	}
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	judge(t, architect, issue, apitest.WantDenied("CLOSE_CHILD_OPEN"))
-	judge(t, rig.ProvenSession(t, "ses-no-architect-in-the-tree"), open, apitest.WantDenied("CLOSE_CALLER_FORBIDDEN"))
-	judge(t, architect, open, apitest.WantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK))
-	judge(t, architect, issue, apitest.WantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK))
+	judge(t, architect, issue, reason, apitest.WantDenied("CLOSE_CHILD_OPEN"))
+	judge(t, rig.ProvenSession(t, "ses-no-architect-in-the-tree"), open, reason, apitest.WantDenied("CLOSE_CALLER_FORBIDDEN"))
+	judge(t, architect, open, reason, apitest.WantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK))
+	judge(t, architect, issue, reason, apitest.WantRuleAtCallAnswering("PARENT_STATUS_CONFLICT", http.StatusOK))
 	testserver.RuleRig{Database: rig.Database}.RequireIssue(t, issue, "done", tree.Child)
+
+	token := testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson)
+	person := apitest.LegionCredential{Name: "a personal token with no session", Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+		return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+token, ""))
+	}}
+	lone := rig.Issue(t, nil, tree.Child, "in_progress")
+	judge(t, person, lone, reason, apitest.WantDenied("CLOSE_CALLER_FORBIDDEN"))
+	judge(t, person, lone, "", apitest.WantRuleAtCall("CLOSE_CHECK_PENDING"))
 }
 
 // TestAResumeOfAParkedChildIsJudgedAsItsCall: the architect who parked a child resumes it, and the

@@ -33,6 +33,17 @@ func IssueWriterOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *
 	return caller.Writing(actor.Recorded()), nil
 }
 
+func issueCloseWriterOf(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (IssueWriter, error) {
+	if caller.Human || CredentialProvesSession(caller.Actor) {
+		return IssueWriterOf(ctx, q, caller, nil)
+	}
+	person, err := ActingPersonOf(ctx, q, caller.Actor, step.Decoded.SessionSent())
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	return caller.Writing(person.Recorded()), nil
+}
+
 func (s *Server) judgeIssueClose(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
 	input := step.Decoded.Body.(IssueCloseInput)
 	key := step.Path.PathValue("key")
@@ -46,7 +57,7 @@ func (s *Server) judgeIssueClose(ctx context.Context, q Queryer, caller RuleCall
 	if err := closeInputProblem(input); err != nil {
 		return nil, err
 	}
-	writer, err := IssueWriterOf(ctx, q, caller, nil)
+	writer, err := issueCloseWriterOf(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
