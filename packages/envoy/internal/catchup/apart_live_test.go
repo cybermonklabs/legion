@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -213,7 +214,7 @@ func TestARenewalInheritsHowLongTheReplicaTakesEveryHeartbeat(t *testing.T) {
 			r := startReplica(t, s.url)
 			r.advance(t, r.untilRenewal()-row.after-time.Second)
 			r.lose(t, s.url, s.server)
-			lost, old := r.clock.Now(), r.service.Standing()
+			lost, old, login := r.clock.Now(), r.service.Standing(), r.service.AnsweringLogin()
 			require.Equal(t, row.after, r.untilRenewal())
 			if row.after > catchup.ApartFor {
 				r.share(t)
@@ -223,6 +224,9 @@ func TestARenewalInheritsHowLongTheReplicaTakesEveryHeartbeat(t *testing.T) {
 			require.NotSame(t, old, r.service.Standing())
 			require.Equal(t, row.queues, r.service.Queues())
 			require.True(t, r.service.ApartUntil().Equal(lost.Add(catchup.ApartFor)))
+			if row.after < catchup.ApartFor {
+				loseOnly(t, s.url, login, s.awaitNext(t, 1))
+			}
 			r.advance(t, overlap)
 			r.awaitClosed(t, 2)
 			r.requireHeld(t, s.admin, 1)
@@ -232,6 +236,253 @@ func TestARenewalInheritsHowLongTheReplicaTakesEveryHeartbeat(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (s *timedStore) awaitNext(t *testing.T, standing int) (oldest connection) {
+	t.Helper()
+	return testwait.Until(t, "the next answering login to take heartbeats beside those that the server holds already", func() (connection, bool) {
+		logins := connectionsOf(t, []*testnats.Server{s.server}, natsgrant.KindCatchupAnswer)
+		held := testnats.Subscriptions(t, s.admin, heartbeatSubject(t, sessionA))
+		return slices.MinFunc(logins, func(a, b connection) int { return cmp.Compare(a.cid, b.cid) }), len(logins) == standing+1 && len(held) == standing+1
+	})
+}
+
+func startRefusing(t *testing.T) (url string) {
+	t.Helper()
+	lacking := natsgrant.CatchupAnswer()
+	lacking.Subscribe = []string{"nowhere"}
+	_, url = testnats.StartConfig(t, hubUsers(t, lacking), nil, true)
+	return url
+}
+
+func loseOnly(t *testing.T, url string, login *natsgo.Conn, connection connection) {
+	t.Helper()
+	before := login.Stats().Reconnects
+	kickOnly(t, url, connection)
+	testwait.Until(t, "the client that was cut to be back", func() (uint64, bool) {
+		reconnects := login.Stats().Reconnects
+		return reconnects, reconnects > before && login.IsConnected()
+	})
+}
+
+func TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue(t *testing.T) {
+	t.Parallel()
+	for name, renewAndLose := range map[string]func(*testing.T, *timedStore, *deafDoor, *replica){
+		"the old login, heard before the renewal": func(t *testing.T, _ *timedStore, door *deafDoor, r *replica) {
+			door.die(natsgrant.KindCatchupAnswer, r.clock.Now())
+			door.notice()
+			r.awaitBack(t)
+			r.advance(t, time.Second)
+			r.awaitOverlap(t)
+			r.advance(t, overlap)
+			r.awaitClosed(t, 2)
+		},
+		"the old login, heard while the next one waits to take over": func(t *testing.T, s *timedStore, _ *deafDoor, r *replica) {
+			hear := r.service.HoldAttendance()
+			r.clock.Advance(time.Second)
+			oldest := s.awaitNext(t, 1)
+			loseOnly(t, s.url, r.service.AnsweringLogin(), oldest)
+			swallowShare(t, s.url)
+			hear()
+			r.awaitOverlap(t)
+			r.clock.Advance(overlap)
+			r.awaitClosed(t, 2)
+		},
+		"the old login, whose loss is dealt with just before the next one takes over": func(t *testing.T, s *timedStore, _ *deafDoor, r *replica) {
+			hear := r.service.HoldAttendance()
+			r.clock.Advance(time.Second)
+			s.awaitNext(t, 1)
+			r.service.BreakNow()
+			swallowShare(t, s.url)
+			hear()
+			r.awaitOverlap(t)
+			r.clock.Advance(overlap)
+			r.awaitClosed(t, 2)
+		},
+		"the old login, which is back before it leaves": func(t *testing.T, s *timedStore, _ *deafDoor, r *replica) {
+			old := r.service.AnsweringLogin()
+			r.advance(t, time.Second)
+			r.awaitOverlap(t)
+			loseOnly(t, s.url, old, s.awaitNext(t, 1))
+			swallowShare(t, s.url)
+			r.clock.Advance(overlap)
+			r.awaitClosed(t, 2)
+		},
+		"the old login, which nobody hears of": func(t *testing.T, _ *timedStore, door *deafDoor, r *replica) {
+			door.die(natsgrant.KindCatchupAnswer, r.clock.Now())
+			door.shut.Store(false)
+			r.advance(t, time.Second)
+			r.awaitOverlap(t)
+			r.advance(t, overlap)
+			r.awaitClosed(t, 2)
+		},
+		"a login before the old one, which the old one has not read of when it leaves": func(t *testing.T, s *timedStore, _ *deafDoor, r *replica) {
+			old := r.service.Standing()
+			r.advance(t, time.Second)
+			r.awaitOverlap(t)
+			old.StopWatching()
+			swallowShare(t, s.url)
+			r.clock.Advance(overlap)
+			r.awaitClosed(t, 2)
+		},
+		"the next login, before it takes over": func(t *testing.T, s *timedStore, door *deafDoor, r *replica) {
+			hear := r.service.HoldAttendance()
+			r.clock.Advance(time.Second)
+			s.awaitNext(t, 1)
+			door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
+			hear()
+			r.awaitLine(t, "the renewal to fail", "cannot renew its logins", "does not answer")
+		},
+		"the next login, which another server refuses before it takes over": func(t *testing.T, s *timedStore, door *deafDoor, r *replica) {
+			refusing := startRefusing(t)
+			hear := r.service.HoldAttendance()
+			r.clock.Advance(time.Second)
+			s.awaitNext(t, 1)
+			door.leadTo(refusing)
+			door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
+			door.notice()
+			r.awaitLine(t, "the next login to be refused the heartbeats", "envoy nats async error", "Permissions Violation for Subscription")
+			hear()
+			r.awaitLine(t, "the renewal to fail", "cannot renew its logins", "refuses the heartbeats")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startTimedStore(t)
+			door := openDeafDoor(t, s.url)
+			r := startReplica(t, door.url)
+			r.share(t)
+			r.advance(t, r.untilRenewal()-time.Second)
+			require.Equal(t, shares, r.service.Queues())
+			attends := r.service.AttendsSince()
+
+			renewAndLose(t, s, door, r)
+			r.awaitQueues(t, apart...)
+			require.Greater(t, r.service.ApartUntil().Sub(r.clock.Now()), catchup.ApartFor-3*time.Second)
+			r.awaitAttending(t, true)
+			require.True(t, r.service.AttendsSince().After(attends), "the service's own record goes on as if no heartbeat had been lost")
+			require.NoError(t, r.service.AnsweringLogin().FlushWithContext(testnats.Context(t)))
+			stored := s.takePresences(t)
+			session := signIn(t, s.url, sessionA)
+			const heartbeats = 40
+			for range heartbeats {
+				_, _, err := session.postBeat(t, "a1")
+				require.NoError(t, err)
+			}
+			testwait.Until(t, "the write of every heartbeat, though a dead connection has a share of the queue", func() (int, bool) {
+				return stored.count(), stored.count() == heartbeats
+			})
+		})
+	}
+}
+
+func TestAnOldLoginThatIsLostWhileItJoinsTheQueueIsABreak(t *testing.T) {
+	t.Parallel()
+	s := startTimedStore(t)
+	door := openDeafDoor(t, s.url)
+	r := startReplica(t, door.url)
+	const joinsAfter = overlap / 2
+	r.advance(t, r.untilRenewal()+joinsAfter-catchup.ApartFor-time.Second)
+	r.lose(t, s.url, s.server)
+	old := r.service.Standing()
+	r.advance(t, r.untilRenewal())
+	r.awaitOverlap(t)
+	s.awaitNext(t, 1)
+	door.oldestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
+	r.clock.Advance(joinsAfter)
+	testwait.Until(t, "both logins to join the queue", func() (string, bool) {
+		queues := [][]string{old.Queues(), r.service.Queues()}
+		return fmt.Sprintf("%q", queues), len(queues[0]) == 2 && len(queues[1]) == 2
+	})
+	r.clock.Advance(overlap - joinsAfter)
+	testwait.Until(t, "the old logins to leave", func() (bool, bool) { return old.Leaving(), old.Leaving() })
+	door.notice()
+	r.awaitClosed(t, 2)
+	r.awaitQueues(t, apart...)
+	require.True(t, r.service.ApartUntil().Equal(r.clock.Now().Add(catchup.ApartFor)))
+}
+
+func TestLoginsThatNobodyConfirmsAreOneBreakBetweenThem(t *testing.T) {
+	t.Parallel()
+	s := startTimedStore(t)
+	door := openDeafDoor(t, s.url)
+	r := startReplica(t, door.url)
+	r.share(t)
+	r.advance(t, r.untilRenewal()-renewAgain)
+	require.Equal(t, shares, r.service.Queues())
+	attends := r.service.AttendsSince()
+	failOnce := func(try int) {
+		hear := r.service.HoldAttendance()
+		r.clock.Advance(renewAgain)
+		s.awaitNext(t, try)
+		door.newestDies(natsgrant.KindCatchupAnswer, r.clock.Now())
+		hear()
+		r.awaitClosed(t, 2*try)
+	}
+	failOnce(1)
+	r.awaitQueues(t, apart...)
+	r.awaitBack(t)
+	broken, until := r.service.AttendsSince(), r.service.ApartUntil()
+	require.True(t, broken.After(attends))
+	for _, try := range []int{2, 3} {
+		failOnce(try)
+		r.awaitAtRest(t)
+	}
+	require.Equal(t, broken, r.service.AttendsSince())
+	require.Equal(t, until, r.service.ApartUntil())
+	require.Equal(t, apart, r.service.Queues())
+}
+
+func TestALoginThatTheHubRefusesTheQueueIsNoBreak(t *testing.T) {
+	t.Parallel()
+	s := startTimedStore(t)
+	door := openDeafDoor(t, s.url)
+	r := startReplica(t, door.url)
+	r.share(t)
+	r.advance(t, r.untilRenewal()-renewAgain)
+	attends, until := r.service.AttendsSince(), r.service.ApartUntil()
+	door.leadTo(startRefusing(t))
+	r.advance(t, renewAgain)
+	r.awaitClosed(t, 2)
+	r.awaitLine(t, "the replica to say why it cannot renew its logins", "cannot renew its logins", "refuses the heartbeats")
+
+	door.leadTo(s.url)
+	r.awaitAtRest(t)
+	r.advance(t, renewAgain)
+	r.awaitOverlap(t)
+	r.advance(t, overlap)
+	r.awaitClosed(t, 4)
+	require.Equal(t, attends, r.service.AttendsSince())
+	require.Equal(t, until, r.service.ApartUntil())
+	require.Equal(t, shares, r.service.Queues())
+}
+
+func TestARenewalWithASlowStoreIsNoBreak(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	r := startReplica(t, s.url)
+	r.share(t)
+	session := signIn(t, s.url, sessionA)
+	r.step(t, r.untilRenewal()-time.Second)
+	session.begin(t, "a1")
+	testwait.Receive(t, "the old login's write that stays unconfirmed", s.writes)
+	r.step(t, time.Second)
+	r.awaitOverlap(t)
+	attends, until := r.service.AttendsSince(), r.service.ApartUntil()
+	const heartbeats = 16
+	for i := range heartbeats {
+		session.begin(t, fmt.Sprint(i))
+	}
+	for range heartbeats {
+		testwait.Receive(t, "the write that stays unconfirmed", s.writes)
+	}
+	r.clock.Advance(overlap)
+	r.awaitLine(t, "the old logins to leave with writes under way", "closed a login with heartbeats unanswered", "answer the heartbeats that were taken")
+	r.awaitClosed(t, 2)
+	require.Equal(t, attends, r.service.AttendsSince())
+	require.Equal(t, until, r.service.ApartUntil())
+	require.Equal(t, shares, r.service.Queues())
+	r.clock.Advance(storeTimeout)
 }
 
 func TestAReplicaThatIsLostWhileItJoinsTheQueueLeavesItAgain(t *testing.T) {
