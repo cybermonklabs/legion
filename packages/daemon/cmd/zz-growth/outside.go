@@ -87,9 +87,9 @@ func splitOutside(values originSet, why string, pos token.Pos) originSet {
 
 // listResult gives the result of a function of slices or maps that gives the list or map it is
 // given, or its elements: a copy is the list it copies, which over-approximates, since a write to
-// the copy then counts as one to the list; a sort, delete or concatenation gives its lists in an
-// order the check cannot tell; and maps.Keys, maps.Values and slices.Values give their members.
-// False for any other function.
+// the copy then counts as one to the list; a sort or delete gives its list in an order the check
+// cannot tell; slices.Concat gives one list of every list's elements, in such an order; and
+// maps.Keys, maps.Values and slices.Values give their members. False for any other function.
 func (flow *goFlow) listResult(name string, call *ast.CallExpr, env flowEnv) (originSet, bool) {
 	if len(call.Args) == 0 || call.Ellipsis.IsValid() {
 		return nil, false
@@ -102,11 +102,8 @@ func (flow *goFlow) listResult(name string, call *ast.CallExpr, env flowEnv) (or
 		"slices.Delete", "slices.DeleteFunc", "slices.Compact", "slices.CompactFunc":
 		return loosen(arg), true
 	case "slices.Concat":
-		values := originSet{}
-		for _, a := range call.Args {
-			values.add(loosen(flow.eval(a, env)))
-		}
-		return values, true
+		// One list holds every list's elements: a join of it reads them as one loose string.
+		return one(origin{kind: seqOrigin, text: "concat", node: call, pos: call.Pos(), loose: true}), true
 	case "maps.Keys":
 		return one(origin{kind: seqOrigin, text: "keys", node: call, pos: call.Pos()}), true
 	case "maps.Values", "slices.Values":

@@ -1199,7 +1199,8 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 
 // reachable gives each list and map literal values hold, and each one those literals hold: by
 // their literals, by what an append writes into their room, and by what element writes store.
-// The values maps.Values or slices.Values gives reach the list or map they come from.
+// The values maps.Values or slices.Values gives reach the list or map they come from, and the
+// elements slices.Concat joins reach each list it joins.
 func (flow *goFlow) reachable(values originSet) originSet {
 	found := originSet{}
 	seen := map[ast.Node]bool{}
@@ -1215,8 +1216,14 @@ func (flow *goFlow) reachable(values originSet) originSet {
 		// A map's keys are comparable, so they hold no list or map.
 		queue = append(queue, listsOf(flow.storedValues(o, false))...)
 		if o.kind == seqOrigin {
-			if o.text == "values" {
-				queue = append(queue, listsOf(flow.eval(o.node.(*ast.CallExpr).Args[0], nil))...)
+			call := o.node.(*ast.CallExpr)
+			switch o.text {
+			case "values":
+				queue = append(queue, listsOf(flow.eval(call.Args[0], nil))...)
+			case "concat":
+				for _, arg := range call.Args {
+					queue = append(queue, listsOf(flow.eval(arg, nil))...)
+				}
 			}
 			continue
 		}

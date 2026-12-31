@@ -33,6 +33,12 @@ type columnChange struct {
 	column   column
 	renameTo string
 	risk     string
+	finding  string
+}
+
+type statementRefusal struct {
+	finding string
+	err     error
 }
 
 type indexCheck struct {
@@ -46,14 +52,19 @@ type indexCheck struct {
 	EarlierTempTable bool
 }
 
+// triggerCheck is a trigger the replay judges; Record is the reason of the accepted-migration
+// record that takes it, if one does.
 type triggerCheck struct {
 	Migration string
 	SQL       string
 	Name      string
 	Schema    string
 	Table     string
+	Record    string
 }
 
+// foreignKeyCheck is a foreign key the replay judges; Record is the reason of the
+// accepted-migration record that takes it, if one does.
 type foreignKeyCheck struct {
 	Migration     string
 	SQL           string
@@ -62,6 +73,7 @@ type foreignKeyCheck struct {
 	ParentSchema  string
 	ParentTable   string
 	ParentColumns []string
+	Record        string
 }
 
 // named is the relation an unqualified name means under the default search path.
@@ -80,6 +92,11 @@ func (trigger triggerCheck) refusal(problem string) error {
 	return fmt.Errorf("migration %s: trigger %s on %s: %s: %s", trigger.Migration, trigger.Name, trigger.table(), problem, trigger.SQL)
 }
 
+// finding is how an accepted-migration record names the trigger.
+func (trigger triggerCheck) finding() string {
+	return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.Name, trigger.table())
+}
+
 func (fk foreignKeyCheck) child() column {
 	return column{relation: named(fk.Schema, fk.Table)}
 }
@@ -90,6 +107,11 @@ func (fk foreignKeyCheck) parent() column {
 
 func (fk foreignKeyCheck) refusal(problem string) error {
 	return fmt.Errorf("migration %s: %s adds a FOREIGN KEY referencing %s: %s: %s", fk.Migration, fk.child(), fk.parent(), problem, fk.SQL)
+}
+
+// finding is how an accepted-migration record names the foreign key.
+func (fk foreignKeyCheck) finding() string {
+	return fmt.Sprintf("FOREIGN KEY %s REFERENCES %s (%s)", fk.child(), fk.parent(), strings.Join(fk.ParentColumns, ", "))
 }
 
 func (index indexCheck) table() column {
@@ -160,7 +182,9 @@ func classifyMigration(sql string) (migration, error) {
 		}
 		text := strings.TrimSpace(sql[start:end])
 		if refusal != nil {
-			problems = append(problems, fmt.Errorf("%w: %s", refusal, text))
+			problem := fmt.Errorf("%w: %s", refusal, text)
+			problems = append(problems, problem)
+			result.refusals = append(result.refusals, statementRefusal{err: problem})
 		}
 		for _, index := range part.indexes {
 			index.SQL = text

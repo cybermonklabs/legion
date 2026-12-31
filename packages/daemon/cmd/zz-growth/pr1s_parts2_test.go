@@ -50,7 +50,6 @@ var partTargets = []partTarget{
 	{"internal/daemon/daemon_tmux.go", "checkPaneRoleOverlays", "value.Files"},
 }
 
-
 // TestPR1sParts2 is a scratch run for INFRA-10310 PR 1 (not for merge): it scans PR 1s's head and
 // prints the refusals of the os/exec calls in internal/capabilities, then each value of each
 // expression of partTargets with the place that makes it.

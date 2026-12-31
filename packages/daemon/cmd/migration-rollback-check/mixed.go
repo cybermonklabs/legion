@@ -798,12 +798,17 @@ func lastElement(o origin, pos token.Pos) originSet {
 	if text == "." || text == ".." || len(parts) < 2 {
 		return unresolved
 	}
-	for _, names := range []map[string]bool{sqlClients, commandWrappers} {
-		for name := range names {
+	var names []string
+	for _, known := range []map[string]bool{sqlClients, commandWrappers} {
+		for name := range known {
 			if strings.HasSuffix(name, text) {
-				return unknownAt(fmt.Sprintf("a program whose name an outside input and the text %q make, which can be %s", text, name), pos)
+				names = append(names, name)
 			}
 		}
+	}
+	if len(names) > 0 {
+		slices.Sort(names)
+		return unknownAt(fmt.Sprintf("a program whose name an outside input and the text %q make, which can be %s", text, strings.Join(names, " or ")), pos)
 	}
 	before := parts[len(parts)-2]
 	return one(origin{kind: outsideOrigin, text: before.text, pos: before.pos})

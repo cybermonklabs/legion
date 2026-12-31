@@ -263,7 +263,7 @@ const (
 	programOrigin                    // the path of the running program, which os.Executable gives
 	unknownOrigin                    // a value the check cannot resolve, for the reason in text
 	outsideOrigin                    // a value an outside input gives: an environment variable, or a field a decoded message sets; text says which; loose when code the check cannot follow sets it, so that it can be any value the release holds
-	seqOrigin                        // the keys or values of each list or map the argument of a call of maps.Keys, maps.Values or slices.Values gives, as text says: node is the call; loose for a list slices.Collect or slices.Sorted makes of them, in any order
+	seqOrigin                        // the keys or values of each list or map the argument of a call of maps.Keys, maps.Values or slices.Values gives, or the elements of each list slices.Concat joins, as text says: node is the call; loose for a list, in any order
 	mixedOrigin                      // a string the release builds from its own text and outside inputs: text holds its parts as encodeParts writes them; loose when they come in any order and number
 	callOrigin                       // a call a function value reaches, in the values valueCalls computes: node is the call; pos is the function's
 )
@@ -446,6 +446,7 @@ const (
 	nodeStored
 	nodeValueCalls
 	nodeEscapedFuncs
+	nodeMembers
 )
 
 // goScope is what the scan reads beside the Go files: each file a //go:embed directive can name,
@@ -1342,6 +1343,9 @@ func (flow *goFlow) call(info *types.Info, call *ast.CallExpr, stack []ast.Node)
 				readOnly = true
 			} else {
 				readOnly = readOnlyCall(name.Imported().Path(), f.Sel.Name)
+				if path := name.Imported().Path(); path == "flag" || strings.HasSuffix(path, "/pflag") {
+					flow.bindFlag(info, call, f.Sel.Name)
+				}
 			}
 		} else {
 			flow.byName[f.Sel.Name] = append(flow.byName[f.Sel.Name], call)
@@ -4143,11 +4147,24 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 }
 
 // members gives what a range or an index reads of the keys or values a call of maps.Keys,
-// maps.Values or slices.Values gives. A range over the iterator gives each member to its one
+// maps.Values or slices.Values gives, or of the elements of the lists slices.Concat joins. A range over the iterator gives each member to its one
 // variable; a list slices.Collect or slices.Sorted makes of them holds the members in an order the
 // check cannot tell, so its index is unknown. Element writes to that list add what they store;
 // any other write refuses.
 func (flow *goFlow) members(o origin, pos token.Pos, keys bool) originSet {
+	index := 0
+	if keys {
+		index = 1
+	}
+	if o.loose {
+		index += 2
+	}
+	// A node, so that a list built from its own members, as x = slices.Concat(x, y) builds it,
+	// reaches a fixed point.
+	return flow.node(flowNode{what: nodeMembers, key: o.node, index: index, pos: pos}, func() originSet { return flow.readMembers(o, pos, keys) })
+}
+
+func (flow *goFlow) readMembers(o origin, pos token.Pos, keys bool) originSet {
 	written := flow.changed(o, pos)
 	if written != nil && flow.changedOther(o) {
 		return written
@@ -4155,7 +4172,15 @@ func (flow *goFlow) members(o origin, pos token.Pos, keys bool) originSet {
 	if keys && o.loose {
 		return unknownAt("an index of a list the check cannot read in order", pos)
 	}
-	found := flow.elements(flow.eval(o.node.(*ast.CallExpr).Args[0], nil), pos, o.text == "keys")
+	call := o.node.(*ast.CallExpr)
+	sources := call.Args[:1]
+	if o.text == "concat" {
+		sources = call.Args
+	}
+	found := originSet{}
+	for _, source := range sources {
+		found.add(flow.elements(flow.eval(source, nil), pos, o.text == "keys"))
+	}
 	if written != nil {
 		found.add(flow.storedValues(o, false))
 	}
