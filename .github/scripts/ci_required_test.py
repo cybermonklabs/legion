@@ -6,6 +6,7 @@ import math
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -139,18 +140,27 @@ def github_if(expression, context, results=(), cancelled=False):
 
 
 class RequiredFixture(unittest.TestCase):
-    def setUp(self):
-        work = tempfile.TemporaryDirectory()
-        self.addCleanup(work.cleanup)
-        self.root = Path(work.name)
-        self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-                        BAZEL=str(self.root / 'bazel'))
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.seed = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.seed_commit = cls.make_seed(cls.seed)
+
+    @staticmethod
+    def fixture_env(root):
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_AUTHOR_NAME='test', GIT_AUTHOR_EMAIL='test@example.com',
+                   GIT_COMMITTER_NAME='test', GIT_COMMITTER_EMAIL='test@example.com',
+                   BAZEL=str(root / 'bazel'))
         for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD'):
-            self.env.pop(name, None)
-        self.git('init', '-q')
-        self.git('config', 'user.email', 'test@example.com')
-        self.git('config', 'user.name', 'test')
-        self.write('bazel', r'''#!/bin/sh
+            env.pop(name, None)
+        return env
+
+    @classmethod
+    def make_seed(cls, root):
+        env = cls.fixture_env(root)
+        cls.git_in(root, env, 'init', '-q', '--template=')
+        (root / 'bazel').write_text(r'''#!/bin/sh
 set -eu
 printf "%s\n" "$@" > query
 case "$*" in
@@ -195,24 +205,42 @@ case "$*" in
 esac
 exit "${STATUS:-0}"
 ''')
-        (self.root / 'bazel').chmod(0o755)
+        (root / 'bazel').chmod(0o755)
         selector = SCRIPT.read_text().replace(
             'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
-        self.write('.github/scripts/ci-required.py', selector)
-        self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
+        cls.write_file(root / '.github/scripts/ci-required.py', selector)
+        cls.write_file(root / '.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
-            self.write(path)
-        self.base = self.commit()
+            cls.write_file(root / path, '')
+        cls.git_in(root, env, 'add', '-A')
+        cls.git_in(root, env, 'commit', '-qm', 'fixture')
+        return cls.git_in(root, env, 'rev-parse', 'HEAD')
 
-    def write(self, path, data=''):
-        file = self.root / path
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # Copy the index and refs too. Cases change the base's branches and worktrees.
+        shutil.copytree(self.seed, self.root, dirs_exist_ok=True)
+        self.base = self.seed_commit
+        self.env = self.fixture_env(self.root)
+
+    @staticmethod
+    def write_file(file, data):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(data)
 
+    def write(self, path, data=''):
+        self.write_file(self.root / path, data)
+
+    @staticmethod
+    def git_in(root, env, *args):
+        # These repositories are discarded before they need Git maintenance.
+        return subprocess.check_output(['git', '-c', 'maintenance.auto=false', *args],
+                                       env=env, cwd=root, text=True).strip()
+
     def git(self, *args):
-        return subprocess.check_output(['git', *args], env=self.env, cwd=self.root, text=True).strip()
+        return self.git_in(self.root, self.env, *args)
 
     def commit(self):
         self.git('add', '-A')
