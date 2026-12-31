@@ -82,7 +82,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
-	st.reconciliation.logCopiedBlocks(s.logger, room)
+	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
 	}
