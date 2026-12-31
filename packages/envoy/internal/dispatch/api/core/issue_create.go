@@ -289,6 +289,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		// Take the project owner lock before authorizing against its controller row. A
 		// publication or clear takes these locks in the same order.
+		// PLANTED SWAP (control, not for delivery): main's order, the rank key before the owners.
+		if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		rankOrdersBefore, err = s.LockRankOrders(r.Context(), tx, blockers, actor, input.Project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
