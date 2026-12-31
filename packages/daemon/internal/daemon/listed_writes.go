@@ -80,7 +80,7 @@ type todoProof struct {
 // (intake.DispatchIssue.TodoMoveSeq), or zero where the event log up to the listing shows no such
 // move.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
-	if recorded.StoppedBy != "" && w.taskIssues != nil && listed.Status == "todo" {
+	if recorded.StoppedBy != "" && w.taskIssues != nil {
 		held, err := w.listingHoldsStoppedTodo(ctx, *recorded, listed.Seq)
 		if err != nil || len(held) > 0 {
 			return nil, todoProof{held: held}, err
@@ -528,7 +528,7 @@ func (w *workflowRuntime) unappliedTodoFrom(ctx context.Context, recorded record
 	if recorded.DispatchStatus != "todo" || recorded.LastDispatchSeq <= 0 {
 		return recorded.LastDispatchSeq, nil
 	}
-	if w.taskIssues != nil && recorded.StoppedBy != "" && recorded.StopSeq > 0 && recorded.StopSeq < recorded.LastDispatchSeq {
+	if w.taskIssues != nil && recorded.StoppedBy != "" && recorded.StopSeq < 0 && recorded.StopSeq < recorded.LastDispatchSeq {
 		return recorded.StopSeq, nil
 	}
 	var applied int64
