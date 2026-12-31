@@ -87,15 +87,16 @@ type schemaAdmissionKey struct {
 }
 
 // schemaAdmission is one document socket's admission: what its page presented, the liveSince
-// it was admitted against, whether it was admitted writable, and the cancel of the socket's own
-// context, which ygo serves it on. revoked is set once a re-check has closed the socket
-// (revokeUnless). It travels on the socket's own context (connectionState), which is how the
-// answer to that socket's token finds it and no other's.
+// it was admitted against, whether it was admitted writable, whether the fleet alone held it
+// read-only (held), and the cancel of the socket's own context, which ygo serves it on. revoked is
+// set once a re-check has closed the socket (closeWhere). It travels on the socket's own context
+// (connectionState), which is how the answer to that socket's token finds it and no other's.
 type schemaAdmission struct {
 	key         schemaAdmissionKey
 	page        schemaPage
 	liveSince   int
 	writable    bool
+	held        bool
 	revoked     bool
 	editor      bool
 	canWrite    SocketWriteCheck
@@ -128,10 +129,10 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.sockets[admission] = struct{}{}
 }
 
-func (a *schemaAdmissions) decide(admission *schemaAdmission, key schemaAdmissionKey, page schemaPage, writable bool) {
+func (a *schemaAdmissions) decide(admission *schemaAdmission, key schemaAdmissionKey, page schemaPage, writable, held bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	admission.key, admission.page, admission.writable = key, page, writable
+	admission.key, admission.page, admission.writable, admission.held = key, page, writable, held
 }
 
 func (a *schemaAdmissions) remove(admission *schemaAdmission) {
@@ -202,28 +203,43 @@ func (a *schemaAdmissions) editors() int64 {
 // answered read-only from then on and a later pass leaves it as it is: its connection is closing.
 // It returns the sockets it closed.
 func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
+	return a.closeWhere(func(admission *schemaAdmission) bool {
+		return admission.writable && !fleet.admits(admission.page, admission.liveSince)
+	})
+}
+
+func (a *schemaAdmissions) closeHeld(fleet schemaFleet) []*schemaAdmission {
+	return a.closeWhere(func(admission *schemaAdmission) bool {
+		return admission.held && fleet.admits(admission.page, admission.liveSince)
+	})
+}
+
+func (a *schemaAdmissions) closeWhere(judgedOtherwise func(*schemaAdmission) bool) []*schemaAdmission {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var revoked []*schemaAdmission
+	var closed []*schemaAdmission
 	for admission := range a.sockets {
-		if admission.writable && !admission.revoked && !fleet.admits(admission.page, admission.liveSince) {
+		if !admission.revoked && judgedOtherwise(admission) {
 			admission.revoked = true
-			revoked = append(revoked, admission)
+			closed = append(closed, admission)
 		}
 	}
-	for _, admission := range revoked {
+	for _, admission := range closed {
 		admission.cancel(errSchemaRevoked)
 	}
-	return revoked
+	return closed
 }
 
 // RunSchemaAdmission checks, every live window of the registry (processes.LiveWindow), each
-// writable document socket this process serves against the live fleet again, and closes each one
-// the fleet no longer admits, until ctx ends (recheckSchemaAdmissions). A roll that follows the
-// manifest's rule never changes a decision, so editors do not flip; a process that creates what an
-// open page cannot represent, or that cannot read what it creates, ends that page's edits within
-// a window. Each pass is counted (schemaRecheckCounts), which a test reads through the test hooks
-// (SchemaRechecks) where it would otherwise wait out a window it cannot see end.
+// document socket this process serves against the live fleet again, until ctx ends
+// (recheckSchemaAdmissions). It closes each writable one the fleet no longer admits, and each one
+// the fleet alone held read-only and now admits, so its page connects again and can write. A roll
+// that follows the manifest's rule never changes a decision, so editors do not flip; a process that
+// creates what an open page cannot represent, or that cannot read what it creates, ends that page's
+// edits within a window, and its end gives them back within one. A socket that is read-only for
+// another reason stays open, since every reconnect would be answered the same. Each pass is counted
+// (schemaRecheckCounts), which a test reads through the test hooks (SchemaRechecks) where it would
+// otherwise wait out a window it cannot see end.
 func (s *Service) RunSchemaAdmission(ctx context.Context) {
 	ticker := clock.NewTicker(s.clock, processes.LiveWindow, false)
 	defer ticker.Stop()
@@ -245,7 +261,7 @@ func (s *Service) RunSchemaAdmission(ctx context.Context) {
 // contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects, and the
 // reconnect's admission decides again: read-only, unless a process that admits the page serves it.
 // A pass that cannot read the live processes closes nothing and is not counted; a pass that read
-// them is counted once it has closed what the fleet no longer admits.
+// them is counted once it has closed each socket whose page the fleet judges otherwise by now.
 func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
 	fleet, err := readSchemaFleet(ctx, s.store.Pool)
 	if err != nil {
@@ -257,13 +273,19 @@ func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
 			"room", admission.key.room, "schema_version", admission.page.version, "schema_creatable", admission.page.creatable,
 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
 	}
-	s.schemaRechecks.closed.Add(int64(len(revoked)))
+	admitted := s.schemaAdmissions.closeHeld(fleet)
+	for _, admission := range admitted {
+		s.log().Info("dispatch: close a document socket that the live server processes held read-only and now admit; the provider reconnects",
+			"room", admission.key.room, "schema_version", admission.page.version, "schema_creatable", admission.page.creatable,
+			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
+	}
+	s.schemaRechecks.closed.Add(int64(len(revoked) + len(admitted)))
 	s.schemaRechecks.passes.Add(1)
 	return nil
 }
 
 // schemaRecheckCounts is what RunSchemaAdmission's passes did since the service started: the
-// passes that read the live fleet and closed what it no longer admits, and the sockets they
+// passes that read the live fleet and closed what it judges otherwise by now, and the sockets they
 // closed. A pass adds its closed sockets before it adds itself, so a reader that reads passes
 // first, then closed, reads every socket the passes it counted closed.
 type schemaRecheckCounts struct {
@@ -276,7 +298,7 @@ var errSchemaRevoked error = schemaRevoked{}
 type schemaRevoked struct{}
 
 func (schemaRevoked) Error() string {
-	return "the live server processes no longer admit this document socket's page"
+	return "the live server processes judge this document socket's page otherwise than when it connected"
 }
 
 // CloseCode is the close frame ygo sends the peer: the Dispatch code on which the provider

@@ -298,7 +298,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
-    A document socket admitted read-only does not become writable on that connection; reload to obtain a new admission after the incompatible build leaves.
+    A document socket that only the live builds hold read-only is closed once they admit its page, at that process's next check of the registry; the page connects again by itself and is writable.
     A page that sends no `schema_creatable` is admitted read-only: the version it presents is one it fetched, which does not say what the page itself can keep.
 
 - **Stored documents: renderings.**
