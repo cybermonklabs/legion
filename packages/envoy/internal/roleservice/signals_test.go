@@ -12,10 +12,8 @@ import (
 
 const (
 	wholePassSeries  = "envoy_role_service_pass_completed_timestamp_seconds"
-	marksReadSeries  = "envoy_role_service_marks_read"
 	unreadableSeries = "envoy_role_service_unreadable_copies"
 	oldestSeries     = "envoy_role_service_oldest_unread_seconds"
-	suspendedSeries  = "envoy_role_service_suspended_oldest_unread_seconds"
 	liveSeries       = "envoy_role_service_live_oldest_unread_seconds"
 	clockSeries      = "envoy_role_service_clock_difference_seconds"
 	sideSeries       = "envoy_role_service_group_side"
@@ -37,30 +35,25 @@ func TestTheSignalOfAPassMovesOnlyWhenItWasWhole(t *testing.T) {
 	s.pass()
 	whole := s.world.Now()
 	s.wants(wholePassSeries, seconds(whole))
-	s.wants(marksReadSeries, 1)
 	s.world.Pass(time.Minute)
-	if err := s.on(storetest.Around(s.world.Stores(), refuses("Marks.Standing"))).Pass(t.Context()); err == nil {
-		t.Error("a pass that cannot read the marks is whole")
+	if err := s.on(storetest.Around(s.world.Stores(), refuses("Held.All"))).Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot read the copy of the leases is whole")
 	}
 	s.wants(wholePassSeries, seconds(whole))
-	s.wants(marksReadSeries, 0)
 }
 
 func TestTheSignalsOfWaitingMail(t *testing.T) {
 	s := newPassScene(t)
 	s.stores("author", "m1")
 	s.world.Pass(time.Hour)
-	suspendedAgent(s)
 	s.stores("reviewer", "m2")
 	s.world.Pass(time.Hour)
 	s.stores("reviewer", "m3")
 	s.pass()
 	s.wants(oldestSeries, 7200)
-	s.wants(suspendedSeries, 3600)
 	s.world.Pass(72 * time.Hour)
 	s.pass()
 	s.wants(oldestSeries, 0)
-	s.wants(suspendedSeries, 0)
 	s.wants(endedSeries+`{how="age"}`, 3)
 }
 

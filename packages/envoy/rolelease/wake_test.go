@@ -20,36 +20,19 @@ func unplaced(u rolelease.Unread) rolelease.Unread {
 
 func TestWhoIsToldThatMailWaits(t *testing.T) {
 	lines := map[string][]string{
-		"no lease":                            {"role"},
-		"a lease that only notes a gap":       {"role"},
-		"released":                            {"role"},
-		"live":                                {"push"},
-		"seen 300 s ago":                      {"push"},
-		"seen 301 s ago":                      {"role"},
-		"seen 2 h ago":                        {"role"},
-		"no presence":                         {"role"},
-		"no presence, store 300 s old":        {"push"},
-		"no presence, store 301 s old":        {"role"},
-		"presence unread":                     {"push"},
-		"handed back 299 s ago, live":         {"push"},
-		"handed back 300 s ago, live":         {"role"},
-		"suspended":                           {"nobody"},
-		"suspended, seen now":                 {"push"},
-		"suspended, presence unread":          {"push"},
-		"suspended, handed back 1 h ago":      {"nobody"},
-		"mark ended just now":                 {"role"},
-		"mark unknown, live":                  {"push"},
-		"mark unknown, no presence":           {"nobody"},
-		"mark unknown, handed back 1 h, live": {"nobody"},
-		"key, suspended":                      {"nobody"},
-		"key over a gap, suspended":           {"nobody"},
-		"key, mark unknown":                   {"nobody"},
-		"key, mark ended 299 s ago":           {"role"},
-		"key, mark ended 299 s ago, live":     {"nobody"},
-		"key, mark ended 300 s ago":           {"role"},
-		"key, no mark":                        {"role"},
-		"key of a former holder, released":    {"role"},
-		"key and lease of one, suspended":     {"nobody"},
+		"no lease":                      {"role"},
+		"a lease that only notes a gap": {"role"},
+		"released":                      {"role"},
+		"live":                          {"push"},
+		"seen 300 s ago":                {"push"},
+		"seen 301 s ago":                {"role"},
+		"seen 2 h ago":                  {"role"},
+		"no presence":                   {"role"},
+		"no presence, store 300 s old":  {"push"},
+		"no presence, store 301 s old":  {"role"},
+		"presence unread":               {"push"},
+		"handed back 299 s ago, live":   {"push"},
+		"handed back 300 s ago, live":   {"role"},
 	}
 	table(t, []string{"a message of the role's project"}, lines, func(t *testing.T, f rolelease.Facts, _, want string) {
 		wants := map[string]rolelease.Nudge{
@@ -95,8 +78,6 @@ func TestWhichMessageWakes(t *testing.T) {
 		{"nobody knows the live holder's context", facts(noContext, seen(0)), []rolelease.Unread{shown}, private, 0, ""},
 		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the holder that is gone sees the second one", facts(heldBy()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
-		{"after a loss, the key's session that is gone does not see it", facts(leaseless(), keyOfS1, markEnded(minute)), []rolelease.Unread{hidden}, private, 0, ""},
-		{"after a loss, the key's session that is gone sees the second one", facts(leaseless(), keyOfS1, markEnded(minute)), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
 	} {
 		var n rolelease.Nudge
 		if got := rolelease.NudgeFor(row.f, row.mail, row.public, secret); got != nil {

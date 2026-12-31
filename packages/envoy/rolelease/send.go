@@ -34,20 +34,18 @@ const (
 )
 
 // SendInput is a send with what the stores say about it and its role. Found says that the copy is in the
-// mailbox already, which has to be looked for before a refusal counts. KnowsStored is a daemon that can read
-// SendStored for a suspended holder: every other caller knows that answer from any holder that is away.
+// mailbox already, which has to be looked for before a refusal counts.
 type SendInput struct {
 	Facts
-	By          Caller
-	Copy        CopyRecord
-	Mode        string
-	Delivery    Delivery
-	KnowsStored bool
-	TooLarge    bool
-	Found       bool
-	Recorded    *Outcome
-	Mailbox     string
-	Public      Public
+	By       Caller
+	Copy     CopyRecord
+	Mode     string
+	Delivery Delivery
+	TooLarge bool
+	Found    bool
+	Recorded *Outcome
+	Mailbox  string
+	Public   Public
 }
 
 // Delivery is how the payload of a message asks to be given to the holder. Mode is empty if it asks in a form
@@ -81,10 +79,9 @@ type SendDecision struct {
 	Record *Outcome
 }
 
-// Send decides one send. It is delivered if a running agent holds the role, is not suspended, and sees
-// the message as far as its lease says. A repeat gets the answer of its outcome, as long as the mailbox
-// is the one that the outcome was written for. A message that is in the mailbox already is never
-// refused.
+// Send decides one send. It is delivered if a running agent holds the role and sees the message as far as its
+// lease says. A repeat gets the answer of its outcome, as long as the mailbox is the one that the outcome was
+// written for. A message that is in the mailbox already is never refused.
 func Send(in SendInput) SendDecision {
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox
@@ -125,7 +122,7 @@ func (in SendInput) choose() SendAnswer {
 		}
 	}
 	switch taken := answer.Result == SendStored || answer.Result == SendDelivered; {
-	case taken && held.Holds == Yes && in.Presence.Takes.lacks(in.Delivery):
+	case taken && held.Holds && in.Presence.Takes.lacks(in.Delivery):
 		return refuseSend(SendForbiddenMode, nil)
 	case taken && in.TooLarge:
 		return refuseSend(SendTooLarge, nil)
@@ -139,25 +136,21 @@ func (in SendInput) await(held Held) SendAnswer {
 	switch {
 	case in.Copy.From.Kind != CallerDaemon && in.Mode == ModeOrdinary && !in.Copy.From.nobody():
 		return SendAnswer{Result: SendStored}
-	case held.takes() == Unknown, held.Holds == No && in.justLost():
+	case held.takes() == Unknown, !held.Holds && in.justLost():
 		return sendLater()
 	case in.Copy.From.nobody():
 		return refuseSend(SendNoSourceSession, nil)
 	case in.Mode == ModeConnectedOnly:
 		return refuseSend(SendSessionStopped, in.answerHolder(held))
-	case held.Holds == No:
+	case !held.Holds:
 		return refuseSend(SendUnclaimed, nil)
-	case held.Holds == Unknown, in.KnowsStored && held.Suspended == Unknown:
-		return sendLater()
-	case in.KnowsStored && held.Suspended == Yes:
-		return SendAnswer{Result: SendStored}
 	}
 	return refuseSend(SendHolderLapsed, in.answerHolder(held))
 }
 
 func (h Held) takes() Answer {
 	switch {
-	case h.Holds != Yes, h.ByKey, h.Suspended == Yes:
+	case !h.Holds:
 		return No
 	case h.State == "":
 		return Unknown
@@ -168,7 +161,7 @@ func (h Held) takes() Answer {
 }
 
 func (in SendInput) answerHolder(held Held) *AnswerHolder {
-	if held.Holds != Yes {
+	if !held.Holds {
 		return nil
 	}
 	h := in.tell(held, in.By.hearsHolders())

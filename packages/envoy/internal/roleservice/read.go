@@ -25,7 +25,7 @@ func (r refused) Error() string { return "the call is answered " + string(r) }
 
 type reader struct {
 	*Engine
-	facts facts
+	facts rolelease.Facts
 	by    rolelease.Caller
 	epoch uint64
 	page  map[rolemailbox.ID]native.RoleMailCopy
@@ -48,7 +48,7 @@ func (r *reader) MayAct(ctx context.Context) error {
 			return errProject
 		}
 	}
-	switch rolelease.MayAct(r.facts.Facts, r.by, r.epoch) {
+	switch rolelease.MayAct(r.facts, r.by, r.epoch) {
 	case rolelease.StandingHeld:
 		return nil
 	case rolelease.StandingSuperseded:
@@ -185,7 +185,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	defer end()
-	f, err := e.read(ctx, group, role, false)
+	f, _, err := e.read(ctx, group, role)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

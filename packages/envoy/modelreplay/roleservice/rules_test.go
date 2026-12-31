@@ -11,15 +11,13 @@ import (
 )
 
 var compared = []string{
-	"claim: granted", "claim: held", "claim: held_by_other", "claim: the epoch", "claim: deletes the key",
+	"claim: granted", "claim: held", "claim: held_by_other", "claim: the epoch",
 	"may act: yes", "may act: superseded", "may act: claim_again",
-	"release: done", "release: superseded", "release: claim_again", "release: deletes the key", "release: frees the role",
-	"hand-back: done", "hand-back: writes the lease", "hand-back: deletes the key",
+	"release: done", "release: superseded", "release: claim_again", "release: frees the role",
+	"hand-back: done", "hand-back: writes the lease",
 	"send: delivered", "send: stored", "send: refused", "send: ended", "send: stores the copy", "send: records the outcome",
 	"push: to the holder", "push: none",
-	"pass: writes the key", "pass: leaves the key unwritten", "pass: the key that it writes", "pass: key is old", "pass: key stays",
 	"end: expired", "end: recipient_refused",
-	"a key alone: claim", "a key alone: holderCall", "a key alone: send", "a key alone: dropKey",
 }
 
 // TestTheRulesFollowTheModel asks the rule that each step of a trace stands for, with the state before
@@ -65,12 +63,6 @@ func (r *replay) same(what string, model, rules any) {
 func (r *replay) compare(was, is step) {
 	f := was.Now.facts(is.Picks.Silent, is.Picks.Over)
 	r.ask(f, was, is)
-	if f.Key != nil && f.Lease.None() {
-		r.counts["a key alone: "+is.Action]++
-	}
-	if marked := f.Mark.Stands == rolelease.Yes; marked || f.Lease.Holder == nil {
-		r.ask(was.Now.facts(true, is.Picks.Over || marked), was, is)
-	}
 }
 
 func (r *replay) ask(f rolelease.Facts, was, is step) {
@@ -81,20 +73,6 @@ func (r *replay) ask(f rolelease.Facts, was, is step) {
 		r.holderCall(f, was, is)
 	case "send":
 		r.send(f, was, is)
-	case "keepKey":
-		key, tidy := rolelease.TidyKey(f)
-		begun := is.begun(was, is.Picks.S)
-		writes := slices.Contains(begun.Todo, writeKey)
-		what := "pass: leaves the key unwritten"
-		if writes {
-			what = "pass: writes the key"
-			r.same("pass: the key that it writes", fmt.Sprint(micros(begun.Number), markID(begun.Mark)), fmt.Sprint(key.Epoch, key.Mark))
-		}
-		r.same(what, writes, tidy == rolelease.Write && key.Session == is.Picks.S)
-	case "dropKey":
-		key, tidy := rolelease.TidyKey(f)
-		goes := tidy == rolelease.Delete || tidy == rolelease.Write && key.Session != was.Now.Key.Session
-		r.same("pass: "+is.Said, is.Said == "key is old", goes)
 	case "nextWrite":
 		if is.Picks.A.Todo[0] == recordEnded {
 			r.end(was, is)
@@ -121,12 +99,9 @@ func (r *replay) claim(f rolelease.Facts, was, is step) {
 	r.same("claim: "+is.Said, is.Said, answer)
 	switch is.Said {
 	case "granted":
-		begun := is.begun(was, s)
-		r.same("claim: the epoch", micros(begun.Number), d.Answer.HolderEpoch)
-		r.same("claim: deletes the key", slices.Contains(begun.Todo, deleteKey), d.DropKey)
+		r.same("claim: the epoch", micros(is.begun(was, s).Number), d.Answer.HolderEpoch)
 	case "held":
 		r.same("claim: the epoch", f.Lease.Epoch, d.Answer.HolderEpoch)
-		r.same("claim: deletes the key", is.deletedTheKey(was), d.DropKey)
 	}
 }
 
@@ -145,13 +120,11 @@ func (r *replay) holderCall(f rolelease.Facts, was, is step) {
 	case "release":
 		d := rolelease.Release(f, by, epoch, native.RoleReleaseModeRelease)
 		r.same("release: done", native.RoleEndResultDone, d.Answer.Result)
-		r.same("release: deletes the key", is.deletedTheKey(was), d.DropKey)
 		r.same("release: frees the role", true, d.Next != nil && d.Next.Holder == nil && d.Next.Epoch == epoch)
 	case "handBack":
 		d := rolelease.Release(f, by, epoch, native.RoleReleaseModeHandBack)
 		r.same("hand-back: done", native.RoleEndResultDone, d.Answer.Result)
 		r.same("hand-back: writes the lease", !was.Now.Lease.HandedBack, d.Next != nil && d.Next.Holder != nil && !d.Next.Holder.HandedBackAt.IsZero())
-		r.same("hand-back: deletes the key", is.deletedTheKey(was), d.DropKey)
 	}
 }
 
@@ -164,7 +137,7 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	r.same("send: "+is.Said, is.Said, d.Answer.Result)
 	r.same("send: stores the copy", !x.Copy && is.Now.Mail[m].Copy, d.Store)
 	r.same("send: records the outcome", x.Outcome == "none", d.Record != nil)
-	if x.Outcome != "none" || is.Said == rolelease.SendRefused || f.Mark.Stands == rolelease.Yes {
+	if x.Outcome != "none" || is.Said == rolelease.SendRefused {
 		return
 	}
 	n := rolelease.NudgeFor(f, []rolelease.Unread{{ID: m, Mentions: in.Copy.Mentions}}, private, []byte("secret"))
