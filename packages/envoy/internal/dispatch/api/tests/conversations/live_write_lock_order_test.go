@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -66,10 +67,11 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 				})
 			}()
 			f.Persistence.WaitHeld(t)
-			f.Docs.Arm()
 			writes := make(chan *httptest.ResponseRecorder, 1)
 			go func() { writes <- test.write(f, ctx, token) }()
-			f.WaitForWriteToEngage(t)
+			if response, early := storetest.AwaitWriterInMemory(t, f.Database, test.name+" behind the upload", writes); early {
+				t.Fatalf("%s answered while the upload was held: status=%d body=%s", test.name, response.Code, response.Body.String())
+			}
 			f.Persistence.Release()
 
 			upload := apitest.AwaitWithin(t, uploads, cancel, "project document upload")
