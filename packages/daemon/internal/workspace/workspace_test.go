@@ -36,9 +36,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fixtureenv.MustGuard()
-	if os.Getenv(helperRoleEnv) == "" {
-		testwait.SkipChildTests("TestHelperProvision")
-	}
+	testwait.SkipChildTests("TestHelperProvision")
 	os.Exit(runUnderAHomeOfThePackagesOwn(m))
 }
 
