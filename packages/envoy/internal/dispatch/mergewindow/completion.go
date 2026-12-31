@@ -146,8 +146,9 @@ func (w *window) completionIndex() completionIndex {
 				counted = true
 			}
 		}
-		// A pull request whose queue place is unread may be in the queue, where it takes a place.
-		if !counted && w.queueFact(i) {
+		// A pull request whose queue place is unread may be in the queue, where it takes a place,
+		// unless the recorded queue names it, whose entry counts already.
+		if !counted && w.queueFact(i) && !w.recorded(p.Number) {
 			places++
 		}
 		// A layer that the queue holds lends its rank as read now (sources, lend), but one whose
@@ -332,17 +333,24 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	}
 	if places && w.s.QueueCap > 0 {
 		// Under a queue cap, the queue place of a pull request at this head decides whether the queue
-		// gives the head its place or the head waits for one of the cap's.
+		// gives the head its place or the head waits for one of the cap's. The entry of one that the
+		// recorded queue names counts as it stands.
 		if len(members) > 1 {
 			for _, i := range members {
-				addQueue(i)
+				if !w.recorded(w.prs[i].Number) {
+					addQueue(i)
+				}
 			}
 		}
 		// And where the places may run out, a pull request whose queue place is unread may take one
-		// in the queue, so each such queue place decides whether a place is left for this head.
+		// in the queue, so each such queue place decides whether a place is left for this head. A
+		// judged pull request on its way into the queue takes a place first in every outcome
+		// (admitHeads), so only the places of the others decide.
 		if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] || x.firstSeats[i] }) {
 			for i := range w.prs {
-				addQueue(i)
+				if !w.subject(i) && !w.recorded(w.prs[i].Number) {
+					addQueue(i)
+				}
 			}
 		}
 	}
