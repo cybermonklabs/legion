@@ -428,7 +428,7 @@ func (s *Server) readCloseChecksUnderSchema(
 	if err := authorize(ctx); err != nil {
 		return nil, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	if projection == nil {
 		if projection, err = s.closeVerification(ctx, read.Inputs); err != nil {
 			read.Refusal = err
@@ -572,7 +572,7 @@ func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key str
 	if err != nil || read == nil || read.basisRefused || read.Inputs.artifact == "" {
 		return read, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	projection, err := s.closeVerification(ctx, read.Inputs)
 	if err != nil {
 		read.Refusal = err

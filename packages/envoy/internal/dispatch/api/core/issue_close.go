@@ -848,7 +848,7 @@ func (s *Server) VerifiedCloseReader(ctx context.Context, issueKey string, input
 		repo = &inputs.basis.repo
 	}
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
-	return store.WithoutBeforeCommit(ctx), reader, release, nil
+	return store.AsideFromRequest(ctx), reader, release, nil
 }
 
 // ReadVerifiedCloseState reads the checks of issueKey as its verified close compares them, for a reader
