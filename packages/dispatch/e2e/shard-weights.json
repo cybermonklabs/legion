@@ -3194,7 +3194,7 @@
         "an agent's request of a broken statement under the root is refused with the finding, spec-form lists it, and the request of the fixed statement reaches the person": 5.94,
         "an agent's second definition of a term that the person approved under the root is refused with the term and the document that defines it, and spec-form --terms shows the definition to use": 4.58,
         "spec-form --terms lists only what the person approved: the agent's later version of terms.md changes nothing in the list, and its new term is no second definition": 3.96,
-        "the Inbox card's reason field at 390 px shows a refusal of three findings whole, and stops a refusal of twenty-five at half the window": 5.44,
+        "the Inbox card's reason field at 390 px shows a refusal of three findings whole, and stops a refusal of twenty-five at 40% of the window": 5.44,
         "the person's Approve in the Inbox's reading column of a broken statement under the root shows Dispatch's refusal, and Request changes sends the findings to the author": 5,
         "the person's Approve in the Inbox's reading column of a request whose approved spec stands beside a broken Verification text shows Dispatch's refusal": 2.48,
         "the person's Approve on the Inbox card of a broken statement under the root shows Dispatch's refusal and picks Request changes with the findings": 5.35,

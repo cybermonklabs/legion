@@ -1659,6 +1659,75 @@ async function shownLines(box: Locator): Promise<{ lines: number; scrolls: boole
   });
 }
 
+// SLOW(>=2s): one approval of a 40-step spec seeded, then a draft past the held box's six lines typed key by key.
+test("a draft that grows the held box to its six lines and past them moves no word of the reading column, at its end or in its middle", async ({
+  page,
+}) => {
+  await createProject({ key: "LDG", name: "Ledger" });
+  const steps = Array.from(
+    { length: 40 },
+    (_, step) => `Step ${step + 1}: the mirror moves one shard, and the ledger reads it back.`
+  );
+  const issue = await createIssue({
+    project: "LDG",
+    spec: `# ${SPEC_HEADING}\n\n${steps.join("\n\n")}\n`,
+    title: "Ledger cluster move",
+  });
+  const { ask } = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+  );
+  const card = await openCard(page, 1440, ask.id);
+  const column = scroller(page);
+  await expect(card.getByText(steps.at(-1) ?? "")).toHaveCount(1);
+  await expect
+    .poll(() => column.evaluate((element) => element.scrollHeight - element.clientHeight))
+    .toBeGreaterThan(300);
+  const box = card.getByRole("textbox", { name: "Note (optional)" });
+  await expect(box.locator("xpath=ancestor::*[@data-held-foot]")).toHaveCount(1);
+  const empty = await boxOf(box, "the held box");
+  await page.mouse.click((empty.left + empty.right) / 2, (empty.top + empty.bottom) / 2);
+  await expect(box).toBeFocused();
+  for (const where of ["end", "middle"] as const) {
+    await box.fill("");
+    await column.evaluate((element, atEnd) => {
+      element.scrollTop = atEnd
+        ? element.scrollHeight
+        : (element.scrollHeight - element.clientHeight) / 2;
+    }, where === "end");
+    await twoFrames(page);
+    const read = await column.evaluateHandle((element) => {
+      const frame = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        frame.left + frame.width / 2,
+        frame.top + frame.height / 3
+      );
+      if (hit === null || !element.contains(hit)) throw new Error("the column draws no word there");
+      return hit;
+    });
+    const place = async () => ({
+      column: Math.round(await column.evaluate((element) => element.scrollTop)),
+      words: Math.round(await read.evaluate((element) => element.getBoundingClientRect().top)),
+    });
+    const before = await place();
+    await page.keyboard.type("Line 1 of a long draft.");
+    for (let line = 2; line <= 8; line++) {
+      await page.keyboard.press("Shift+Enter");
+      await twoFrames(page);
+      expect(await place(), `${where}: line ${line} grows the box`).toEqual(before);
+      await page.keyboard.type(`Line ${line} of a long draft.`);
+    }
+    expect(await shownLines(box), `${where}: the box stops at six lines`).toEqual({
+      lines: 6,
+      scrolls: true,
+    });
+    for (const press of ["a", "n", "d", "Space", "m", "o", "r", "e", "Backspace", "Backspace"]) {
+      await page.keyboard.press(press);
+      await twoFrames(page);
+      expect(await place(), `${where}: ${press} in the long draft`).toEqual(before);
+    }
+  }
+});
+
 // SLOW(>=2s): one question of three paragraphs seeded, its card read in the phone's reading view.
 test("on a touch floor the card's question sits on 24 px lines in the reading view @phone @phone-only", async ({
   page,
