@@ -699,6 +699,7 @@ async function scopeBoxDrawn(box: Locator) {
 
 async function mintExpiryNoticeTokens() {
   const now = Date.now();
+  await new Promise<void>((resolve) => setTimeout(resolve, 16_000));
   const shortLived = await mintAsAlice({
     expires_at: new Date(now + 15_000).toISOString(),
     name: "Short-lived token",
