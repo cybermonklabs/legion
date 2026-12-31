@@ -29,10 +29,10 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 	return func(w http.ResponseWriter, r *http.Request) {
 		held := core.WriteCredentialOf(r.Context())
 		if held == nil || core.GoingMutation(r.Context()) != nil {
-			next(w, r.WithContext(store.WithBeforeWrite(r.Context(), nil)))
+			next(w, r.WithContext(store.WithBeforeWrite(r.Context(), nil, nil)))
 			return
 		}
-		ctx := store.WithBeforeWrite(r.Context(), func(ctx context.Context) (func(), error) {
+		check := func(ctx context.Context) (func(), error) {
 			held.Check.Lock()
 			defer held.Check.Unlock()
 			held.Mu.Lock()
@@ -45,18 +45,17 @@ func (s *server) withWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 			if fresh {
 				return held.Committed, nil
 			}
-			check := r.WithContext(store.WithoutBeforeCommit(ctx))
-			if err := s.callerResolvesAgain(check); err != nil {
+			if err := s.callerResolvesAgain(r.WithContext(store.WithoutBeforeCommit(ctx))); err != nil {
 				return nil, refuseWrite(ctx, held, err)
 			}
 			return held.Committed, nil
-		})
-		next(w, r.WithContext(s.askAtCommit(ctx, held, r)))
+		}
+		next(w, r.WithContext(store.WithBeforeWrite(r.Context(), check, s.askAtCommit(held, r))))
 	}
 }
 
-func (s *server) askAtCommit(ctx context.Context, held *core.WriteCredential, r *http.Request) context.Context {
-	return store.WithBeforeWriteCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+func (s *server) askAtCommit(held *core.WriteCredential, r *http.Request) store.BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
 		held.Mu.Lock()
 		admitted := held.Ended || held.Stored || s.Clock().Now().Sub(held.Resolved) <= s.commitCredentialAge(r)
 		held.Mu.Unlock()
@@ -68,13 +67,12 @@ func (s *server) askAtCommit(ctx context.Context, held *core.WriteCredential, r 
 		}
 		s.CredentialResolved(r)
 		return nil
-	})
+	}
 }
 
 func (s *server) askAtLinkCommit(ctx context.Context, w http.ResponseWriter, r *http.Request) context.Context {
 	held := &core.WriteCredential{Header: w.Header(), Resolved: s.Clock().Now()}
-	ctx = store.WithBeforeWrite(ctx, func(context.Context) (func(), error) { return held.Committed, nil })
-	return s.askAtCommit(ctx, held, r)
+	return store.WithBeforeWrite(ctx, func(context.Context) (func(), error) { return held.Committed, nil }, s.askAtCommit(held, r))
 }
 
 func refuseWrite(ctx context.Context, held *core.WriteCredential, refusal error) error {

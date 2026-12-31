@@ -940,7 +940,7 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
 	ran = nil
-	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx), false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
+	if err := beforeCommitOf(withoutRequestWriteCommit(ctx), false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
 		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
 	}
 	if beforeCommitOf(WithoutBeforeCommit(ctx), false) != nil {
@@ -977,7 +977,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		}
 		_ = tx.Rollback(independent)
 		return nil, refused
-	})
+	}, nil)
 	for _, begin := range []func() (pgx.Tx, error){
 		func() (pgx.Tx, error) { return database.Pool.Begin(ctx) },
 		func() (pgx.Tx, error) { return database.Pool.BeginTx(ctx, pgx.TxOptions{}) },
@@ -1009,7 +1009,7 @@ func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
 		}
 		_ = tx.Rollback(ctx)
 	}
-	for _, independent := range []context.Context{t.Context(), WithoutRequestWriteCommit(ctx), WithoutBeforeCommit(ctx)} {
+	for _, independent := range []context.Context{t.Context(), withoutRequestWriteCommit(ctx), WithoutBeforeCommit(ctx)} {
 		tx, err := database.Pool.Begin(independent)
 		if err != nil {
 			t.Fatalf("open independent work: %v", err)

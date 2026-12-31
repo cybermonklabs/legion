@@ -2477,10 +2477,8 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
-// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
-// It leaves the fence's step (WithFenceStep) too.
-func WithoutRequestWriteCommit(ctx context.Context) context.Context {
-	ctx = WithBeforeWrite(ctx, nil)
+func withoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = WithBeforeWrite(ctx, nil, nil)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
@@ -2498,7 +2496,8 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, step)
 }
 
-// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, and with
+// them the write check of WithBeforeWrite, so nothing asks about the request's credential, for a
 // transaction that writes none of the request's own work, and whose commit leaves the limit on the
 // request's waits for its turn in force (WithTurnRequest): the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
@@ -2514,7 +2513,7 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // the Legion fence before it commits. The writing-check log uses a detached context without the
 // request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(withoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
 
 type trackedTx struct {

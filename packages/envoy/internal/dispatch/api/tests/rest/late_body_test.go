@@ -1287,11 +1287,11 @@ func TestTheSharedWriteCheckAdmitsBothDeliveryWriters(t *testing.T) {
 	t.Parallel()
 	pair := testserver.NewCheckPair(t, 0)
 	refused := errors.New("refused before storage")
-	ctx := store.WithBeforeWrite(t.Context(), func(context.Context) (func(), error) { return nil, refused })
+	ctx := store.WithBeforeWrite(t.Context(), func(context.Context) (func(), error) { return nil, refused }, nil)
 	if _, err := delivery.PutSettings(ctx, pair.Database.Pool, delivery.DeliverySettings{}, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
 		t.Errorf("delivery settings answered %v, want the common check's refusal", err)
 	}
-	atCommit := store.WithBeforeWriteCommit(t.Context(), func(context.Context, pgx.Tx) error { return refused })
+	atCommit := store.WithBeforeWrite(t.Context(), nil, func(context.Context, pgx.Tx) error { return refused })
 	storable := delivery.DeliverySettings{ProductionJobNames: []string{"release"}}
 	if _, err := delivery.PutSettings(atCommit, pair.Database.Pool, storable, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
 		t.Errorf("delivery settings answered %v at their commit, want the common check's refusal", err)
@@ -1332,7 +1332,7 @@ func TestTheSharedWriteCheckLeavesIndependentWorkAlone(t *testing.T) {
 		ctx    func(context.Context) context.Context
 	}{
 		{name: "approved command change", before: true, ctx: func(ctx context.Context) context.Context {
-			ctx = store.WithBeforeWrite(ctx, func(context.Context) (func(), error) { return nil, errors.New("the outer request's check") })
+			ctx = store.WithBeforeWrite(ctx, func(context.Context) (func(), error) { return nil, errors.New("the outer request's check") }, nil)
 			return context.WithValue(ctx, core.GoingMutationKeyForTest{}, &core.GoingRouteMutationForTest{})
 		}},
 		{name: "detached work", ctx: core.DetachedFromForTest},

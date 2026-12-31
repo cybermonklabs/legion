@@ -535,7 +535,8 @@ The three share one module, which pins their dependency versions, and one image;
   This check runs outside the transaction, leaves fast requests without another identity read, and excludes background work, an architecture import that callers can share, and an approved command-bar change.
   Its credential resolution contributes to the request's one authentication-time observation; the preceding wait does not.
   Only a storing transaction that commits successfully completes this check for the request; a rollback or failed commit leaves it due after another wait.
-  The same check asks once more just before the write commits, because a write can wait for a lock with its transaction already open (`store.WithBeforeWriteCommit`, `core.CredentialStandsOn`).
+  The same check asks once more just before the write commits, because a write can wait for a lock with its transaction already open (`store.WithBeforeWrite`, `core.CredentialStandsOn`).
+  The completion of a GitHub account link is mounted beside the API's routes, so it installs this question itself (`api.Background.AskAtCommit`) and links nothing once its sign-in has ended.
   It asks only when the last answer is more than four seconds old, or one second for a broker token.
   A process can use an identity (`identity.IdentityCacheTTL`) and a broker's answer (`oauthwire.MaxValidFor`) for a time after the credential ended, and each of those times with its age here stays below the ten seconds that a revocation has.
   This question reads the database on the write's own connection: a second one, taken while the first is held, could wait on a pool that such writes fill.

@@ -52,7 +52,7 @@ func TestAWritesCommittedCallbackRunsOnceItsRowIsStored(t *testing.T) {
 						t.Errorf("the callback found %d stored rows, %v, want the write's one", stored, err)
 					}
 				}, nil
-			})
+			}, nil)
 			err := row.write(ctx, id)
 			if (err == nil) != row.stores {
 				t.Fatalf("the write answered %v, want stored=%t", err, row.stores)
@@ -124,7 +124,7 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 					t.Errorf("the check ran after %d connections were taken, want none", held)
 				}
 				return nil, refused
-			}), id); !errors.Is(err, refused) {
+			}, nil), id); !errors.Is(err, refused) {
 				t.Errorf("the refused write answered %v, want the check's refusal", err)
 			}
 			if rows := stored(); rows != 0 {
@@ -139,7 +139,7 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 						t.Errorf("the callback found %d stored rows, want the write's one", rows)
 					}
 				}, nil
-			}), id); err != nil {
+			}, nil), id); err != nil {
 				t.Fatal(err)
 			}
 			if checks != 1 || commits != 1 {
