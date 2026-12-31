@@ -104,7 +104,7 @@ func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 func TestAMovedStepIsTakenFromItsPlaceAndPutWhereTheWordsSay(t *testing.T) {
 	t.Parallel()
 	source := hearing(documentedAs(checklistMarkdown, specEntry), "")
-	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:to"] = "block:3", "move", "before:2"
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:to:3"] = "block:3", "move", "before:2"
 	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
 	want := []string{
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Write the changelog."},"body":"Moves the changelog step before the version bump.","suggestion":{"replace_with":""}}`,
@@ -121,7 +121,8 @@ func TestASwapOfTwoStepsMovesTheStepThatTheWordsPutBeforeTheOther(t *testing.T) 
 	source.choices["edit:how"] = "move"
 	source.odds = map[string]map[string]float64{
 		"edit:block": {"block:2": 0.51, "block:3": 0.44, none: 0.05},
-		"edit:to":    {"before:2": 0.52, "before:3": 0.27, "before:4": 0.03, "before:1": 0.01},
+		"edit:to:2":  {"before:4": 0.41, "before:1": 0.3, "end": 0.2},
+		"edit:to:3":  {"before:2": 0.83, "before:1": 0.1, "end": 0.04},
 	}
 	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
 	var input string
@@ -138,7 +139,7 @@ func TestASwapOfTwoStepsMovesTheStepThatTheWordsPutBeforeTheOther(t *testing.T) 
 func TestAMovedSectionIsItsHeadingWithItsWordsAndLeavesItsPlaceFirst(t *testing.T) {
 	t.Parallel()
 	source := hearing(documentedAs("# Back-links\n\n## Summary\n\nShort.\n\n## Back-link\n\nPart of DEMO-3.\n", specEntry), "")
-	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:to"] = "block:3", "move", "before:1"
+	source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:to:3"] = "block:3", "move", "before:1"
 	source.titles = `{"insert":"## Back-link\n\nPart of DEMO-3.","summary":"Puts the back-link first."}`
 	want := []string{
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","occurrence":1,"quote":"Back-link"},"body":"Puts the back-link first.","suggestion":{"replace_with":""}}`,
@@ -152,6 +153,27 @@ func TestAMovedSectionIsItsHeadingWithItsWordsAndLeavesItsPlaceFirst(t *testing.
 		if question, held := questions["edit:block"]; held && !strings.Contains(string(question.Criteria), "Part of DEMO-3.") {
 			t.Errorf("the block question offers %s; want the heading shown with the words of its section", question.Criteria)
 		}
+	}
+}
+
+func TestAMoveAsksWhereTheLikelyBlockGoesAndNotWhereAnyBlockGoes(t *testing.T) {
+	t.Parallel()
+	source := hearing(documentedAs("# Back-links\n\n## Summary\n\nEach spec links back to its issue.\n\n## Back-link\n\nPart of DEMO-3.\n", specEntry), "")
+	source.choices["edit:how"] = "move"
+	source.odds = map[string]map[string]float64{
+		"edit:block": {"block:4": 0.30, none: 0.20, "block:2": 0.18, "block:3": 0.16, "block:1": 0.1},
+		"edit:to":    {"before:2": 0.24, "before:1": 0.22, "before:4": 0.15, "before:0": 0.14},
+		"edit:to:4":  {"before:1": 0.7, "before:0": 0.2, "before:2": 0.1},
+		"edit:to:3":  {"before:1": 0.6, "before:0": 0.3},
+		"edit:to:2":  {"before:1": 0.5, "end": 0.3},
+	}
+	source.titles = `{"insert":"Part of DEMO-3.","summary":"Puts the back-link first."}`
+	want := []string{
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Part of DEMO-3."},"body":"Puts the back-link first.","suggestion":{"replace_with":""}}`,
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Back-links"},"body":"Puts the back-link first.","suggestion":{"replace_with":"Back-links\n\nPart of DEMO-3."}}`,
+	}
+	if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Fatalf("rows = %s, want %s", got, want)
 	}
 }
 
