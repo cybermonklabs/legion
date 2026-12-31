@@ -136,16 +136,30 @@ func holderNews(news News) []string {
 		return []string{strings.Join(sentences, " ")}
 	}
 	list := []string{fmt.Sprintf("The approved design of %s changed for %s, which you hold in %s:", news.Tree, news.Issue, news.Phase)}
-	for _, item := range news.Items {
+	list = append(list, changedDocuments(news.Tree, "your phase", news.Gates, news.Items)...)
+	return []string{strings.Join(list, "\n"), holderRule(news.Issue, news.Phase, news.Back)}
+}
+
+// RenderTaskNews tells the session that holds a task what changed in the approved design since it took it.
+func RenderTaskNews(tree, issue, task string, gates map[record.DesignStep]record.DesignGate, items []NewsChange) string {
+	list := []string{fmt.Sprintf("The approved design of %s changed for %s while you hold its task %s:", tree, issue, task)}
+	list = append(list, changedDocuments(tree, "your task", gates, items)...)
+	return strings.Join(list, "\n") + "\n\nRead each named section and check at the new version before you report. If your work is stale, " +
+		"bring it to the new version. If your task cannot do that, say so in its report, with the version and the change."
+}
+
+func changedDocuments(tree, taker string, gates map[record.DesignStep]record.DesignGate, items []NewsChange) []string {
+	var list []string
+	for _, item := range items {
 		if item.Changes.WorkUnchanged() {
 			list = append(list, "- "+nothingChanged(item))
 			continue
 		}
-		basis := basisWords(news.Gates, item)
-		list = append(list, fmt.Sprintf("- The %s document (%s): %s.%s", item.Step, item.artifact(), pairWords(item, "your phase", basis != ""), basis))
-		list = append(list, indented(changeLines(news.Tree, item, "your phase"))...)
+		basis := basisWords(gates, item)
+		list = append(list, fmt.Sprintf("- The %s document (%s): %s.%s", item.Step, item.artifact(), pairWords(item, taker, basis != ""), basis))
+		list = append(list, indented(changeLines(tree, item, taker))...)
 	}
-	return []string{strings.Join(list, "\n"), holderRule(news.Issue, news.Phase, news.Back)}
+	return list
 }
 
 func nothingChanged(item NewsChange) string {

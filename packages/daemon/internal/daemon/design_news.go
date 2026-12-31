@@ -45,7 +45,7 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 		return nil
 	}
 	items := record.OwedNewsItems(owed, root.Tree)
-	if len(owed.Members) == 0 && !owed.ArchitectOwed() {
+	if !owed.Due() && len(owed.Workers) == 0 {
 		return nil
 	}
 	baselines, historyErr := r.resolveBaselines(ctx, row, items)
@@ -418,7 +418,21 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			}
 			queued = append(queued, start)
 		}
+		workers, workersRaised, err := r.queueWorkerNews(ctx, tx, owed.Workers, recorded, queued, now)
+		if err != nil {
+			return err
+		}
+		raised += workersRaised
 		pg.OnCommit(ctx, func() {
+			for _, worker := range workers {
+				r.log.Info("outbox design_changes queued a news-only start", append([]any{"row", row.ID, "tree", tree}, workerAttrs(worker)...)...)
+			}
+			for _, news := range owed.Workers {
+				if news.Untold != "" {
+					r.log.Info(workerPassedOverLine, append([]any{"row", row.ID, "tree", tree, "versions", newsVersions(news.Items),
+						"reason", workerUntoldWords(news.Untold)}, workerAttrs(news.TaskWorker)...)...)
+				}
+			}
 			for _, start := range queued {
 				r.log.Info("outbox design_changes queued a news-only start", "row", row.ID, "tree", tree, "issue", start.Issue.Key,
 					"role", start.Role)
@@ -427,8 +441,8 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				r.log.Info(newsTaskOwnedLine, "row", row.ID, "tree", tree, "issue", start.Issue.Key, "role", start.Role,
 					"claim", start.Token, "reason", newsTaskOwnedReason)
 			}
-			if raised > 0 || len(queued) > 0 {
-				r.log.Info("outbox design_changes settled the news its tree is owed", "row", row.ID, "tree", tree, "raised", raised, "starts", len(queued))
+			if raised > 0 || len(queued)+len(workers) > 0 {
+				r.log.Info("outbox design_changes settled the news its tree is owed", "row", row.ID, "tree", tree, "raised", raised, "starts", len(queued)+len(workers))
 			}
 		})
 		return nil
@@ -557,6 +571,9 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 func (w *workflowRuntime) reconcileDesignNewsAtBoot(ctx context.Context, budget time.Duration) error {
 	bounded, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	if err := store.FillLaunchDesign(bounded, w.pool, w.dispatchProject); err != nil {
+		return err
+	}
 	return w.queueOwedDesignNews(bounded)
 }
 
@@ -577,7 +594,7 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if news := record.OwedNews(facts); len(news.Members) > 0 || news.ArchitectOwed() {
+			if record.OwedNews(facts).Due() {
 				owed = append(owed, root)
 			}
 		}

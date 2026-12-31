@@ -34,6 +34,14 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 	for _, item := range news.Architect {
 		items = append(items, OwedNewsItem{Told: ToldKey{root, AudienceArchitect, ""}, Item: item})
 	}
+	for _, worker := range news.Workers {
+		if worker.Untold != "" {
+			continue
+		}
+		for _, item := range worker.Items {
+			items = append(items, OwedNewsItem{Told: ToldKey{Issue: worker.Issue}, Item: item})
+		}
+	}
 	return items
 }
 

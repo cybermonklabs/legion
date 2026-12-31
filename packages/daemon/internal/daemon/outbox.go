@@ -3012,6 +3012,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return r.readAffectedIssue(ctx, row.Issue)
 	}
+	if payload.Op == "start" && payload.News {
+		if told, err := r.tellTaskWorker(ctx, row, payload); told || err != nil {
+			return err
+		}
+	}
 	if handed, err := r.handOffImportedWorkerStart(ctx, row, payload); handed || err != nil {
 		return err
 	}

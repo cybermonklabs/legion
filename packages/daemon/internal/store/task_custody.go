@@ -709,10 +709,13 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
 			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.task_key = $4 and l.team_run = $5::uuid
 			  and l.binding_id = $6::uuid and l.ended_at is null and (l.session = '' or l.session = $7) and l.claim_token = $8`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.Task, saved.TeamRun, saved.BindingID, session, saved.Claim)
-		if err == nil && tag.RowsAffected() != 1 {
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
-		return err
+		return startLaunchDesign(ctx, tx, saved, session)
 	})
 }
 
