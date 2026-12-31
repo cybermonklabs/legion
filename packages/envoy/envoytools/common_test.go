@@ -59,7 +59,6 @@ func open(t *testing.T, r *envoyopstest.Rig) *mcp.ClientSession {
 	return connect(t, envoytools.Options{Config: r.Config()})
 }
 
-// call calls a tool and returns its one text item and whether the result is an error.
 func call(t *testing.T, session *mcp.ClientSession, name string, args any) (string, bool) {
 	t.Helper()
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -79,7 +78,6 @@ func call(t *testing.T, session *mcp.ClientSession, name string, args any) (stri
 	return item.Text, result.IsError
 }
 
-// succeed calls a tool that must succeed and returns its text.
 func succeed(t *testing.T, session *mcp.ClientSession, name string, args any) string {
 	t.Helper()
 	text, failed := call(t, session, name, args)
@@ -89,7 +87,6 @@ func succeed(t *testing.T, session *mcp.ClientSession, name string, args any) st
 	return text
 }
 
-// fail calls a tool that must fail and returns its text.
 func fail(t *testing.T, session *mcp.ClientSession, name string, args any) string {
 	t.Helper()
 	text, failed := call(t, session, name, args)
@@ -99,7 +96,6 @@ func fail(t *testing.T, session *mcp.ClientSession, name string, args any) strin
 	return text
 }
 
-// sameJSON fails unless got and want hold the same JSON value.
 func sameJSON(t *testing.T, what, got, want string) {
 	t.Helper()
 	var g, w any
@@ -125,8 +121,6 @@ func decoded(t *testing.T, raw []byte) map[string]any {
 	return out
 }
 
-// socketSession is a GET /session answer of session on machine pod-3f in /work/src/legion,
-// connected, with extra members appended.
 func socketSession(session, extra string) agentsockettest.Answer {
 	return agentsockettest.Session(session, `,"title":"t","machine_id":"pod-3f","dir":"/work/src/legion","connected":true`+extra)
 }

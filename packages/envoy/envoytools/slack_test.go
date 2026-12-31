@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/slackpost/slackposttest"
 )
 
-// slackOptions is a server whose slack_post asks the fake broker for the token and runs this test
-// binary as the poster child, against the fake Slack at apiURL.
 func slackOptions(t *testing.T, r *envoyopstest.Rig, apiURL string) (envoytools.Options, *slackposttest.Broker) {
 	t.Helper()
 	broker := slackposttest.NewBroker(t)

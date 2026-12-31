@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The texts below are today's, from envoy-client's tool-contract.ts (sendConfirmationText,
-// keyTakenText, publishConfirmationText) and its tests.
-
 const todaysUnresponsiveRule = "An unresponsive session is not dead: it keeps its role claims and its issue claims, and a message sent to it is stored until it answers. " +
 	"Start no replacement for it and take no claim from it until it is gone, or until 20 minutes have passed since its last_seen, the time of its last registration."
 

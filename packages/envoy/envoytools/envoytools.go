@@ -76,32 +76,32 @@ type Options struct {
 
 // Choices switches the server's results, one row of changes from today's tool results at a time.
 // The zero value gives every change; a field set to true gives that row's alternative, which is
-// today's form where today has one.
+// today's form where today has one:
+//   - SubscribeWithoutRefusals: envoy_subscribe gives no refused member for topics Envoy refused.
+//   - ListWithoutRefusals: envoy_list gives no refused or registrationError member.
+//   - InboxBareSender: envoy_inbox gives event_id, at, from and summary only, with the session ID
+//     alone in from for a message from a session.
+//   - RoleSetWithoutRole: envoy_role_set gives no role or released member.
+//   - WhoamiSession: envoy_whoami gives the session ID, not the reply address the socket names.
+//   - TodaysErrorTexts: refused arguments give the argument issues in JSON, an unknown tool is the
+//     JSON-RPC error "Unsupported Envoy tool: <name>", and a failed operation gives one message
+//     line with no code, applied or key lines.
+//   - SendKeptAsSent: envoy_send reports a message the listener kept as sent to a live session.
+//   - BroadcastOnly: envoy_broadcast is the only tool beyond today's eleven.
+//   - LocalToolsNeedASocket: without an agent socket, the server does not list the local tools,
+//     and a call of one is an unknown tool.
+//   - UnsubscribeKeptEmpty: envoy_unsubscribe gives an empty kept, whatever the socket kept.
 type Choices struct {
-	// SubscribeWithoutRefusals: envoy_subscribe gives no refused member for topics Envoy refused.
 	SubscribeWithoutRefusals bool
-	// ListWithoutRefusals: envoy_list gives no refused or registrationError member.
-	ListWithoutRefusals bool
-	// InboxBareSender: envoy_inbox gives event_id, at, from and summary only, with the session id
-	// alone in from for a message from a session.
-	InboxBareSender bool
-	// RoleSetWithoutRole: envoy_role_set gives no role or released member.
-	RoleSetWithoutRole bool
-	// WhoamiSession: envoy_whoami gives the session id, not the reply address the socket names.
-	WhoamiSession bool
-	// TodaysErrorTexts: refused arguments give the argument issues in JSON, an unknown tool is the
-	// JSON-RPC error "Unsupported Envoy tool: <name>", and a failed operation gives one message line
-	// with no code, applied or key lines.
-	TodaysErrorTexts bool
-	// SendKeptAsSent: envoy_send reports a message the listener kept as sent to a live session.
-	SendKeptAsSent bool
-	// BroadcastOnly: envoy_broadcast is the only tool beyond today's eleven.
-	BroadcastOnly bool
-	// LocalToolsNeedASocket: without an agent socket, the server does not list the local tools, and
-	// a call of one is an unknown tool.
-	LocalToolsNeedASocket bool
-	// UnsubscribeKeptEmpty: envoy_unsubscribe gives an empty kept, whatever the socket kept.
-	UnsubscribeKeptEmpty bool
+	ListWithoutRefusals      bool
+	InboxBareSender          bool
+	RoleSetWithoutRole       bool
+	WhoamiSession            bool
+	TodaysErrorTexts         bool
+	SendKeptAsSent           bool
+	BroadcastOnly            bool
+	LocalToolsNeedASocket    bool
+	UnsubscribeKeptEmpty     bool
 }
 
 // NewServer makes the server for the caller that options.Config describes. Its error is

@@ -59,8 +59,6 @@ func (a arguments) integer(name string) *int64 {
 
 func (a arguments) raw(name string) json.RawMessage { r, _ := a[name].(json.RawMessage); return r }
 
-// issue is one way a call's arguments do not fit: a member of the wrong type, a value outside its
-// choices, a text too short or too long, or a check of the tool's own.
 type issue struct {
 	path     []any
 	code     string
@@ -80,8 +78,6 @@ const (
 	custom       = "custom"
 )
 
-// decode reads a call's arguments against the tool's fields. Members the tool does not name are
-// ignored, and absent or null arguments are an empty object.
 func decode(fields []field, raw json.RawMessage) (arguments, []issue) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
@@ -223,7 +219,6 @@ func pathText(path []any) string {
 	return strings.Join(parts, ".")
 }
 
-// line is an issue as one line of the refusal.
 func (i issue) line() string {
 	path := pathText(i.path)
 	switch i.code {
@@ -293,8 +288,6 @@ func plural(n int) string {
 	return "s"
 }
 
-// inputText is the refusal of a call whose arguments do not fit: one line naming the tool and
-// the count, then one line for each issue.
 func inputText(tool string, issues []issue) string {
 	lines := []string{fmt.Sprintf("%s was not called: %d problem%s", tool, len(issues), plural(len(issues)))}
 	for _, i := range issues {
@@ -303,8 +296,6 @@ func inputText(tool string, issues []issue) string {
 	return strings.Join(lines, "\n")
 }
 
-// schema is the JSON Schema of the fields: an object with each field's type, choices, length
-// bounds and description, and the required fields.
 func schema(fields []field) json.RawMessage {
 	properties := map[string]any{}
 	required := []string{}

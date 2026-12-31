@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// todaysToolNames reads the names of today's tools from the TypeScript tool contract.
 func todaysToolNames(t *testing.T) []string {
 	t.Helper()
 	path := filepath.Join(testcheckout.RepositoryRoot(t), "packages", "envoy-client", "src", "tool-contract.ts")
@@ -212,7 +211,6 @@ func TestAGoHarnessWithoutASocketMakesNoServer(t *testing.T) {
 	}
 }
 
-// standaloneArguments are valid arguments for each tool on the standalone path.
 var standaloneArguments = map[string]map[string]any{
 	"envoy_subscribe":    {"topics": []any{"notifications.team.example"}},
 	"envoy_unsubscribe":  {},
@@ -231,8 +229,6 @@ var standaloneArguments = map[string]map[string]any{
 	"envoy_config_check": {},
 }
 
-// allowedListenerRoute says whether an agent without a shell may call a listener route, by the
-// local contract's section "An agent without a shell".
 func allowedListenerRoute(r listenerclienttest.Request) bool {
 	switch {
 	case r.Method == http.MethodPost && (r.Path == "/v1/messages/send" || r.Path == "/v1/messages/publish"):

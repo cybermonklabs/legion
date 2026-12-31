@@ -48,8 +48,6 @@ type zodCustomIssue struct {
 	Message string `json:"message"`
 }
 
-// zodText is the refusal of a call whose arguments do not fit, in the form of today's TypeScript
-// servers: the issues as zod lists them, in JSON indented by two spaces.
 func zodText(issues []issue) string {
 	out := make([]any, 0, len(issues))
 	for _, i := range issues {
@@ -83,7 +81,6 @@ func zodText(issues []issue) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// received names the JSON type of input as zod does: undefined when absent.
 func received(input json.RawMessage) string {
 	v := bytes.TrimSpace(input)
 	if len(v) == 0 {
@@ -104,9 +101,6 @@ func received(input json.RawMessage) string {
 	return "number"
 }
 
-// messageText is a failed operation in the form of today's TypeScript servers: one message with no
-// code, applied or key lines. An envoy_send whose outcome is unknown names the key to send again
-// with, and whether the listener can know the resend for a repeat.
 func messageText(tool string, a arguments, p problem.Problem) string {
 	if tool == "envoy_send" && p.Applied == problem.AppliedUnknown && p.IdempotencyKey != "" {
 		target := a.text("session_id")

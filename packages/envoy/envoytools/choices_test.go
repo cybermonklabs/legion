@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
-// Each test here runs one row of the changes to today's tool results twice: with the change (the
-// zero Choices) and with the row's alternative. The alternatives' expected values are today's
-// results of Claude Code's server (executeEnvoyTool in envoy-channel-server.ts), and its texts
-// as zod 4.3.6 gave them for the same arguments.
-
 func openWith(t *testing.T, r *envoyopstest.Rig, choices envoytools.Choices) *mcp.ClientSession {
 	t.Helper()
 	return connect(t, envoytools.Options{Config: r.Config(), Choices: choices})
@@ -39,7 +34,6 @@ func listed(t *testing.T, session *mcp.ClientSession) []string {
 	return names
 }
 
-// protocolError calls a tool that must fail with a JSON-RPC error and returns that error.
 func protocolError(t *testing.T, session *mcp.ClientSession, name string) *jsonrpc.Error {
 	t.Helper()
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
@@ -137,8 +131,6 @@ func TestWhoamiAddressChangeAndAlternative(t *testing.T) {
 	}
 }
 
-// todaysRefusals are today's refusals of Claude Code's server for the same arguments, captured
-// from envoy-channel-server.ts's parse (zod 4.3.6) and messageFor.
 var todaysRefusals = []struct {
 	tool string
 	args any

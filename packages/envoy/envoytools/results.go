@@ -32,9 +32,6 @@ type sent struct {
 	LastSeen       int64  `json:"last_seen,omitempty"`
 }
 
-// sentOf is a direct message the listener took: its recipient (the target when the answer names
-// none), whether the answer named it, its state and the recipient's state, as the send's
-// confirmation text says them.
 func sentOf(answer listenerwire.SendResponse, target string) sent {
 	out := sent{EventID: answer.EventID, Recipient: answer.Recipient, Confirmed: answer.Recipient != ""}
 	if out.Recipient == "" {
@@ -104,8 +101,6 @@ type kept struct {
 	Holder    string `json:"holder,omitempty"`
 }
 
-// keptOf is a direct message the listener answered 202: no live session took it, and the listener
-// keeps it until kept_until.
 func keptOf(answer listenerwire.KeptSendResponse, target string) kept {
 	out := kept{EventID: answer.EventID, Recipient: answer.Recipient, State: "kept", Kept: true, KeptUntil: answer.KeptUntil, Holder: answer.Holder}
 	if out.Recipient == "" {
@@ -132,8 +127,6 @@ var keyTakenAgain = map[string]string{
 	"envoy_publish": "publish it again; Envoy gives every publish a new idempotency_key",
 }
 
-// keyTakenOf is a write whose idempotency key another sender's message holds: Envoy stored
-// nothing for the caller, and raw is the other message, scrubbed of its sender and body.
 func keyTakenOf(raw []byte, tool string) keyTaken {
 	var held listenerwire.SendResponse
 	_ = json.Unmarshal(raw, &held)
@@ -157,8 +150,6 @@ type published struct {
 	KeptUntil           int64  `json:"kept_until,omitempty"`
 }
 
-// publishedOf is a publication the listener took, kept for a role included. senderNamed says
-// whether it named a sending session, which the expiry notice of a kept message goes to.
 func publishedOf(answer listenerwire.PublishResponse, senderNamed bool) published {
 	out := published{
 		EventID: answer.EventID, Topic: answer.Topic, Holder: answer.Holder, HolderState: string(answer.HolderState),
@@ -237,8 +228,6 @@ type interestRow struct {
 	Topics    []string `json:"topics"`
 }
 
-// rowOf is the calling session's row as the agent socket names it, with extra topics added after
-// its own.
 func rowOf(session *agentsocket.Session, extra ...string) interestRow {
 	row := interestRow{Topics: []string{}}
 	if session == nil {
@@ -307,8 +296,6 @@ type delivery struct {
 	State   string `json:"state"`
 }
 
-// roleHolder is a role's holder with today's members; holder_state is the listener's state of the
-// holder when the listener names none.
 type roleHolder struct {
 	Role             string `json:"role"`
 	Holder           string `json:"holder"`
