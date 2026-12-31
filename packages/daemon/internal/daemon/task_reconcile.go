@@ -1471,7 +1471,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 			}
 			return false, err
 		}
-		if actor == "-" {
+		if actor != "" {
 			change.Actor = actor
 		}
 	}
@@ -1525,7 +1525,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 		park, actor = nil, ""
 		if provenParentPark(event, snapshot.Status) {
 			park = &later[i]
-		} else if event.RepeatedPark || event.Change.RemovedLabel {
+		} else if event.RepeatedPark {
 			actor = event.Change.Actor
 		}
 	}
