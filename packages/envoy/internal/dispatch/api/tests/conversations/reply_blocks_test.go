@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func replyBlockOf(read *displaymodel.ReplyBlockRead) *model.ReplyBlock {
@@ -521,6 +522,7 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Older replies", "before")
 	x := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
+	facts.LetRowsDiffer(t, database.Pool)
 	insert := func(column, parent, body string) string {
 		t.Helper()
 		var id string

@@ -81,7 +81,6 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 func TestTheCensusHoldsNoAuthorOfACommentPastTheBound(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	seedAgreeingStore(t, database)
 
 	if _, err := database.Pool.Exec(ctx,
