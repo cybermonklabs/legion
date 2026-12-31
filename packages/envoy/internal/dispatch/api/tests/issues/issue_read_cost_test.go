@@ -245,11 +245,57 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		values ('artifact', $1, 'artifact', $2)
 	`, citerID, issueKey+"/spec")
 
+	if shape.name == "large" {
+		var tracking string
+		if err := tx.QueryRow(ctx, `show track_functions`).Scan(&tracking); err != nil || tracking != "none" {
+			t.Fatalf("large commit probe requires function tracking initially off, got %q: %v", tracking, err)
+		}
+		if _, err := tx.Exec(ctx, `set local track_functions = 'all'`); err != nil {
+			t.Fatalf("track functions during the large seed commit: %v", err)
+		}
+	}
 	started = time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit seed %s: %v", shape.name, err)
 	}
 	record(shape.name, "commit", time.Since(started))
+	if shape.name == "large" {
+		// This pool has one connection and the request server has not started. Flush the
+		// backend that just committed before reading this database's function totals.
+		if _, err := pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush large seed commit function statistics: %v", err)
+		}
+		functions, err := pool.Query(ctx, `
+			select schemaname, funcname, pg_get_function_identity_arguments(funcid), calls, total_time, self_time
+			from pg_stat_user_functions where calls > 0
+			order by self_time desc, schemaname, funcname, funcid
+		`)
+		if err != nil {
+			t.Fatalf("read large seed commit function statistics: %v", err)
+		}
+		defer functions.Close()
+		var watermarkCalls int64
+		for functions.Next() {
+			var schema, name, args string
+			var calls int64
+			var total, self float64
+			if err := functions.Scan(&schema, &name, &args, &calls, &total, &self); err != nil {
+				t.Fatalf("scan a large seed commit function: %v", err)
+			}
+			if schema == "public" && name == "comments_watermark" {
+				watermarkCalls += calls
+			}
+			t.Logf("large seed commit function %s.%s(%s) calls=%d total_ms=%.3f self_ms=%.3f", schema, name, args, calls, total, self)
+		}
+		if err := functions.Err(); err != nil {
+			t.Fatalf("enumerate large seed commit functions: %v", err)
+		}
+		// Each of the two comment inserts queues a deferred watermark call per row.
+		if expected := int64(shape.comments + shape.backlinks); watermarkCalls != expected {
+			t.Fatalf("large seed commit probe counted %d/%d comments_watermark calls", watermarkCalls, expected)
+		}
+		t.Logf("large seed commit control saw all %d deferred comment watermarks", watermarkCalls)
+	}
 
 	cut := base.Add(989*time.Second + 500*time.Millisecond)
 	return seededCostIssue{
