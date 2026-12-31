@@ -236,6 +236,11 @@ func (l *link) unfollowed(request string, topics []string) (told func() bool) {
 	}
 }
 
+// givenBack is how long nobody must have Legion's role before the program claims it. When the agent ends, its
+// plugin gives the role back a moment before this program ends too, and a claim in that moment would keep the
+// plugin's next start waiting for the role. The next look comes after 20 seconds or more.
+const givenBack = 10 * time.Second
+
 // claimed is a role of the session with the process that claimed it.
 type claimed struct{ role, instance string }
 
@@ -248,24 +253,31 @@ func (l *link) keepRoles(ctx context.Context, own asked) error {
 		return err
 	}
 	given := own.given(listed.Roles)
-	if len(given) > 0 && given[0] != l.given.role {
-		l.given = claimed{role: given[0]}
+	role := l.given.role
+	if len(given) > 0 {
+		role, l.missing = given[0], time.Time{}
 	}
-	if l.given.role != "" && (len(given) == 0 || l.given.instance == "") {
-		holder, err := l.holder(ctx, l.given.role)
+	if role != "" && (len(given) == 0 || role != l.given.role) {
+		holder, err := l.holder(ctx, role)
 		switch {
 		case err != nil:
 			return err
 		case holder.Holder == l.session:
-			l.given.instance = holder.ClientInstanceID
-		default:
+			l.given = claimed{role, holder.ClientInstanceID}
+		case len(given) == 0 && holder.Holder == "" && (l.missing.IsZero() || time.Since(l.missing) < givenBack):
+			if l.missing.IsZero() {
+				l.missing = time.Now()
+			}
+			return errors.New("nobody has the role " + role + ", which Legion gave to this session")
+		case len(given) == 0:
 			// Under this program's own name, which each registration renews, the plugin's next start would not get
 			// it. Once no plugin claims the role at the start, this program makes that claim too, and under its own.
-			request := listenerwire.RoleSetRequest{Role: l.given.role, ClientInstanceID: l.given.instance}
+			request := listenerwire.RoleSetRequest{Role: role, ClientInstanceID: l.given.instance}
 			if err := l.keepRole(ctx, request, func(*asked) { l.given = claimed{} }); err != nil {
 				return err
 			}
 		}
+		l.missing = time.Time{}
 	}
 	if own.Role == "" {
 		return nil

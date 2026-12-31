@@ -177,7 +177,9 @@ type link struct {
 	changing sync.Mutex
 	// given is the role from Legion. It is not on the disk: with the agent's programs, whoever claimed it
 	// starts again too, and must find it free.
-	given   claimed
+	given claimed
+	// missing is since when nobody has that role.
+	missing time.Time
 	mu      sync.Mutex
 	asked   asked
 	trouble error
@@ -241,13 +243,11 @@ func (l *link) register(ctx context.Context) error {
 	return nil
 }
 
-// registerAsked registers for a request of the agent. After a fault it does not wait for the heartbeat.
+// registerAsked registers for a request of the agent. The next pass comes at once: it tries again after a
+// fault, and else looks at the roles, for which the request does not wait.
 func (l *link) registerAsked(ctx context.Context, asking []string) (listenerwire.SubscribeResponse, error) {
-	answer, err := l.registerNow(ctx, asking)
-	if err != nil {
-		l.again()
-	}
-	return answer, err
+	defer l.again()
+	return l.registerNow(ctx, asking)
 }
 
 // fault is why the session is not registered as the agent asked, or empty.

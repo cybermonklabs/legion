@@ -224,11 +224,13 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 		name    string
 		leaving []string
 		listed  [][]string
+		between time.Duration
 		want    []string
 	}{
-		{"one that the listener lost", nil, [][]string{{"lead"}, {}}, []string{"lead"}},
-		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}}, []string{"second"}},
-		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}}, nil},
+		{"one that the listener lost, and not at once when it goes again", nil, [][]string{{"lead"}, {}, {}, {}}, givenBack, []string{"lead"}},
+		{"none in the moment in which the plugin gives it back", nil, [][]string{{"lead"}, {}, {}}, 0, nil},
+		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}, {}}, givenBack, []string{"second"}},
+		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}, {}}, givenBack, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -253,12 +255,37 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 			})
 			require.NoError(t, l.change(func(a *asked) { a.Leaving = row.leaving }))
 			for _, now = range row.listed {
-				require.NoError(t, l.register(t.Context()))
+				_ = l.register(t.Context())
+				if !l.missing.IsZero() {
+					l.missing = l.missing.Add(-row.between)
+				}
 			}
 			require.Equal(t, row.want, claimed)
 			require.Empty(t, *told)
 		})
 	}
+}
+
+// Under another name than the plugin's, a claim would keep the plugin from the role at its next start.
+func TestLegionsRoleIsNotClaimedWithoutThePluginsName(t *testing.T) {
+	t.Parallel()
+	roles, away, claims := []string{"lead"}, http.StatusServiceUnavailable, 0
+	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		switch path {
+		case "/v1/registry/" + ownSession:
+			return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: roles}
+		case "/v1/roles/lead":
+			return away, listenerwire.APIError{Error: "away"}
+		case "/v1/roles/set":
+			claims++
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	require.ErrorContains(t, l.register(t.Context()), "away")
+	roles, away = nil, http.StatusNotFound
+	require.NoError(t, l.register(t.Context()))
+	require.Zero(t, claims)
+	require.Empty(t, *told)
 }
 
 func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
@@ -322,12 +349,18 @@ func TestAShortTopicIsTheFullOne(t *testing.T) {
 	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
-	short := map[string]any{"topics": []string{"team.infra.all", team}}
-	var said struct{ Added, Already, Removed []string }
+	short := map[string]any{"topics": []string{"team.infra.all"}}
+	var said struct {
+		Added, Already, Removed []string
+		Refused                 []TopicRefusal
+	}
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", short, &said))
 	require.Equal(t, []string{team}, said.Added)
+	require.Empty(t, said.Refused)
 	p.publish(t, team, "for the team")
 	p.awaitWaiting(t, 1)
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{"team.infra.all", team}}, &said))
+	require.Equal(t, []string{team}, said.Already)
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/unsubscribe", short, &said))
 	require.Equal(t, []string{team}, said.Removed)
 	require.Equal(t, []string{contracts.AgentTopicPrefix + hubSession}, p.registered(t).Topics)
@@ -407,8 +440,8 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		status, said := answer(r.URL.Path, body)
-		if _, none := said.(listenerwire.SubscribeResponse); none && r.Method == http.MethodGet {
-			said = listenerwire.SessionInfo{SessionID: ownSession}
+		if answered, ok := said.(listenerwire.SubscribeResponse); ok && r.Method == http.MethodGet {
+			said = listenerwire.SessionInfo{SessionID: ownSession, Topics: answered.Topics}
 		}
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(said)
@@ -437,7 +470,7 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	t.Parallel()
 	const private = "notifications.github.example.private.pr.7.>"
 	l, told := startLink(t, t.TempDir(), func(_ string, body map[string]any) (int, any) {
-		if topics := body["topics"].([]any); slices.Contains(topics, any(private)) {
+		if topics, _ := body["topics"].([]any); slices.Contains(topics, any(private)) {
 			return http.StatusForbidden, listenerwire.EdgeRefusal{Error: "no: " + strings.Repeat(private, 20), Reason: "repository_not_in_project", Refused: []string{private}}
 		}
 		return http.StatusOK, registeredAnswer(team)
