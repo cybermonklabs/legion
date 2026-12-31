@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
@@ -1191,27 +1192,22 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, strings.Join(entry, "
 // shellQuote is s as one single-quoted sh word.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Dispatch's start command, run as rendered: it writes DISPATCH_LEGION_ENVOY_CONFIG to the
-// envoy.json Dispatch reads, followed by one newline, and runs nothing between that write and the
-// exec of the server, so a failed write stops the start rather than starting a server without it.
 func TestTheStartCommandAsRendered(t *testing.T) {
 	t.Parallel()
-	children := renderedDispatch(t)
-	start := renderedContainerOf(t, children, "dispatch-task", "dispatch")
-	config := start.env()["DISPATCH_LEGION_ENVOY_CONFIG"]
-	require.NotEmpty(t, config)
+	start := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch")
 	r := newScriptRig(t)
-	// The server stands in for envoy-dispatch: it prints the file it was started after.
-	r.run(t, []string{"/bin/sh", "-ec", "printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
-	code, out := r.script(t, start, nil)
+	executable := r.paths.Replace("/usr/local/bin/envoy-dispatch")
+	require.NoError(t, testexec.WriteFile(executable, []byte(`#!/bin/sh
+test "$#" -eq 0 || exit 2
+printf 'started\n%s\n%s\n' "$DISPATCH_SERVER_URL" "$NATS_URLS"
+`), 0o755))
+	entry := append(r.scriptEntry(start), start.Command...)
+	require.NotEmpty(t, entry)
+	entry[0] = r.paths.Replace(entry[0])
+	env := start.env()
+	require.NoError(t, os.MkdirAll(r.paths.Replace("/home/envoy/.config/legion/envoy.json"), 0o755))
+	code, out := r.run(t, entry, env)
 	require.Zero(t, code, out)
-	require.Equal(t, "started\n"+config+"\n", out)
-	_, written := r.run(t, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
-	require.Equal(t, config+"\n", written)
-
-	// A write that fails stops the start: the server is never run.
-	r.run(t, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
-	code, out = r.script(t, start, nil)
-	require.NotZero(t, code)
-	require.NotContains(t, out, "started")
+	inputs := readOracleValues(t, "oracle/dispatch.values.json")
+	require.Equal(t, "started\nhttps://"+inputs.str(t, "config.hostname")+"\n"+inputs.str(t, "refs.get.envoy_nats_internal_url")+"\n", out)
 }

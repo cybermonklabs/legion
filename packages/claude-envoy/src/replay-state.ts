@@ -3,7 +3,11 @@ import {
   type ConsumerDeliverySnapshot,
   ConsumerDeliverySnapshotSchema,
 } from "@legion/envoy-client/consumer-delivery"
-import { type LedgerSnapshot, LedgerSnapshotSchema } from "@legion/envoy-client/delivery-ledger"
+import {
+  type LedgerSnapshot,
+  LedgerSnapshotSchema,
+  type LedgerState,
+} from "@legion/envoy-client/delivery-ledger"
 import type { z } from "zod"
 import { readKeptFile } from "./kept-file"
 import { writeAtomicStateFile } from "./session-state"
@@ -31,7 +35,7 @@ export async function writeReplayState(file: string, state: ReplayStateFile): Pr
 }
 
 export interface ReplayStateWriter {
-  ledger(snapshot: LedgerSnapshot): Promise<void>
+  ledger(snapshot: LedgerSnapshot): Promise<LedgerState | undefined>
   consumer(snapshot: ConsumerDeliverySnapshot): Promise<void>
   idle(): Promise<void>
 }
@@ -46,10 +50,12 @@ export function replayStateWriter(file: string, restored: ReplayStateFile): Repl
     return run
   }
   return {
-    ledger: (snapshot) =>
-      write(
+    async ledger(snapshot) {
+      await write(
         current.consumer === undefined ? snapshot : { ...snapshot, consumer: current.consumer },
-      ),
+      )
+      return undefined
+    },
     consumer: (snapshot) => write({ ...current, consumer: snapshot }),
     idle: () => writing,
   }

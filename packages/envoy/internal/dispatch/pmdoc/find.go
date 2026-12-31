@@ -484,16 +484,6 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 	return nil
 }
 
-func FindHeading(doc *Node, title string, occurrence *int) (Range, error) {
-	if doc == nil {
-		return Range{}, wantsDocument("FindHeading")
-	}
-	if err := doc.Validate(); err != nil {
-		return Range{}, err
-	}
-	return findHeading(doc, title, occurrence)
-}
-
 func (d ValidDocument) FindHeading(title string, occurrence *int) (Range, error) {
 	if d.doc == nil {
 		return Range{}, wantsDocument("FindHeading")
@@ -919,7 +909,7 @@ func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
 }
 
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, err := parseStamped(quote, keepLeadingMark, quoteBudget())
+	parsed, err := parseStampedAt(quote, fromStart, keepLeadingMark, quoteBudget(), MintBlockID)
 	if err != nil {
 		return flattenedText{}, false
 	}
@@ -1014,10 +1004,8 @@ func quoteMarkupChecks(text, quote flattenedText) []markupCheck {
 
 func (c markupCheck) holdsAt(offset int) bool {
 	first, shift := offset/64, offset%64
-	words := uint64(0)
-	defer func() { findWork.Add(words) }()
 	for word := c.text.next[first]; word <= first+len(c.carried); word = c.text.next[word+1] {
-		words++
+		countFindWork(1)
 		lacking, index := c.text.bits[word], word-first
 		if index < len(c.carried) && c.carried[index]&(lacking>>shift) != 0 {
 			return false
@@ -1238,7 +1226,7 @@ func normalizedRanges(value string) ([]rune, []range16) {
 	unitOffset := 0
 	inWhitespace := false
 	whitespace := range16{}
-	for _, value := range []rune(value) {
+	for _, value := range value {
 		width := text.RuneUnits16(value)
 		if unicode.IsSpace(value) {
 			if !inWhitespace {

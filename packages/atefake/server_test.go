@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,10 +42,16 @@ func eventually(holds func() bool) bool {
 	return true
 }
 
+var readProcessFile = os.ReadFile
+
 func frozen(t *testing.T, pid int) bool {
 	t.Helper()
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	if runtime.GOOS != "linux" {
+		state := processState(t, pid)
+		return state == 'T' || state == 't'
+	}
+	stat, err := readProcessFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false
 	}
 	must(t, err)
@@ -57,8 +65,8 @@ func frozen(t *testing.T, pid int) bool {
 	case 'Z', 'X':
 		return false
 	}
-	membership, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	membership, err := readProcessFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false
 	}
 	must(t, err)
@@ -71,9 +79,23 @@ func frozen(t *testing.T, pid int) bool {
 	return false
 }
 
+func processState(t *testing.T, pid int) byte {
+	t.Helper()
+	out, err := exec.Command("ps", "-o", "state=", "-p", strconv.Itoa(pid)).Output()
+	state := bytes.TrimSpace(out)
+	var exit *exec.ExitError
+	if len(state) == 0 && errors.As(err, &exit) {
+		return 0
+	}
+	must(t, err)
+	if len(state) == 0 {
+		t.Fatalf("ps printed no state for process %d", pid)
+	}
+	return state[0]
+}
+
 func exited(pid int) bool {
-	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
-	return errors.Is(err, os.ErrNotExist)
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 func waitCallReturned(t *testing.T, s *Server, ref *ateapi.ObjectRef) {
