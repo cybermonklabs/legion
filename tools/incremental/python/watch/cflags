@@ -15,5 +15,6 @@
 -Wl,--hash-style=gnu
 -Wl,--as-needed
 -Wl,-z,relro
+-Wl,-z,now
 -Wl,-soname,watch.so
 -Wl,--version-script=watch/versions
