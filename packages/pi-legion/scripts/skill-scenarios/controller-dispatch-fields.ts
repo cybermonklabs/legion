@@ -398,7 +398,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
       ["POST", "/api/v2/projects/{key}/spec-check-results"],
     ]),
-    fields: exclusions(["verdict", "state or routing tags"]),
+    fields: exclusions(
+      ["verdict", "state or routing tags"],
+      ["request_id", "keys, selectors or scope codes"]
+    ),
   },
   {
     match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
