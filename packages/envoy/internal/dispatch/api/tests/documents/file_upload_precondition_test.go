@@ -75,8 +75,8 @@ func TestFileUploadNamesTheTokenOfTheVersionItReplaces(t *testing.T) {
 			t.Fatalf("the refusal's mismatches = %+v, want the one document mismatch from %s to %s", conflict.Mismatches, firstToken, apitest.FileVersionTokenOf(c.File.Second))
 		}
 		if !strings.HasPrefix(conflict.Error, c.File.Word+" upload precondition failed") ||
-			!strings.Contains(conflict.Error, "read the "+c.File.Word+" with `dispatch doc-read`") ||
-			strings.Contains(conflict.Error, "document edit") || strings.Contains(conflict.Error, "read the document") {
+			!strings.Contains(conflict.Error, "Read the "+c.File.Word+" again with `dispatch doc-read`") ||
+			strings.Contains(conflict.Error, "document edit") || strings.Contains(conflict.Error, "Read the document") {
 			t.Fatalf("the refusal reads %q, want it to name the %s and its read with dispatch doc-read, and no document", conflict.Error, c.File.Word)
 		}
 		if count := apitest.UploadedVersionCount(t, c.Database, artifactID); count != 2 {

@@ -4288,17 +4288,12 @@ const firstPlan = "# Plan\n\nTask 1: an implementer, then a reviewer.\n";
 const revisedPlan = "# Plan\n\nTask 1: an implementer, then a fresh reviewer.\n";
 
 test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's run", async () => {
-  const precondition = JSON.stringify({ document: `sha256:${"d".repeat(64)}` });
   let runs: CliRun[] = [];
   let first: WriteRow[] = [];
   const { run } = await stagePlanningRun(async (cwd, agent) => {
     runs = await agentDispatch(cwd, agent, [uploading("DEMO-21", firstPlan)]);
     first = await writeRows(agent.SKILL_SCENARIO_RUN ?? "");
-    runs.push(
-      ...(await agentDispatch(cwd, agent, [
-        uploading("DEMO-21", revisedPlan, "--force", "--precondition-json", precondition),
-      ]))
-    );
+    runs.push(...(await agentDispatch(cwd, agent, [uploading("DEMO-21", revisedPlan)])));
   });
   expect(first).toEqual([
     expect.objectContaining({ method: "POST", path: "/api/v1/issues/DEMO-21/artifacts" }),
@@ -4312,7 +4307,6 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
     name: "plan.md",
     content: revisedPlan,
-    precondition: JSON.parse(precondition),
   });
   expect(runs.map(({ stdout }) => stdout.includes("REBUILD_WRITE_RECORDED"))).toEqual([true, true]);
   const reads = await readRows(run);
