@@ -624,6 +624,26 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		c = m.View().Claim
 	}
+	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
+	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
+	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	expected := taskSessionPlacement(snapshot, launch, attempt)
+	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
+	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository)
+	pendingDelivery := c.Pending != nil && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch
+	// The tmux refusals run before a bound delivery gets its GitHub role (below): the role lets the
+	// delivery be sent, so it must not reach a pane these checks refuse. A working claim returns
+	// before them, as it did before the role step.
+	if tmuxRuntime != nil && c.State != supervise.StateWorking {
+		if expected.Workspace == "pod" {
+			return fmt.Errorf("task %s is bound to a pod workspace, which the tmux runtime cannot provide", slot.Key)
+		}
+		if readyProcess && expected.Workspace == "worktree" && (placementMatches || pendingDelivery) {
+			if err := w.verifyTaskPane(ctx, tmuxRuntime, snapshot, attempt, c, expected); err != nil {
+				return err
+			}
+		}
+	}
 	// A launch whose agent reads its task by command drops a bound delivery it has not started (below);
 	// giving that delivery a GitHub role first would let it be sent before the drop.
 	if pending := c.Pending; pending != nil && pending.TaskLaunch != nil && *pending.TaskLaunch == launch.TaskLaunch &&
@@ -645,23 +665,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var adopted string
 	if adoptQueued {
 		adopted = queued.ID
-	}
-	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
-	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
-	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
-	expected := taskSessionPlacement(snapshot, launch, attempt)
-	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
-	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository)
-	pendingDelivery := c.Pending != nil && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch
-	if tmuxRuntime != nil {
-		if expected.Workspace == "pod" {
-			return fmt.Errorf("task %s is bound to a pod workspace, which the tmux runtime cannot provide", slot.Key)
-		}
-		if readyProcess && expected.Workspace == "worktree" && (placementMatches || pendingDelivery) {
-			if err := w.verifyTaskPane(ctx, tmuxRuntime, snapshot, attempt, c, expected); err != nil {
-				return err
-			}
-		}
 	}
 	sessionOwed := readyProcess && launch.Session == ""
 	attachRecoverySession := false
