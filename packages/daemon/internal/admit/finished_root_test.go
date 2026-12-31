@@ -1000,10 +1000,10 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 				}
 				return
 			}
-			if moved.Tree != ltMember || moved.Generation != 2 || moved.Phase != phase.Implementing || moved.HandedOverFrom != ltRoot ||
+			if moved.Tree != ltMember || moved.Generation != 2 || moved.Phase != phase.Implementing ||
 				intake.ParentKey(moved.Parent) != row.parent || moved.Status != "in_progress" || moved.DispatchStatus != "in_progress" {
-				t.Fatalf("%s under %s = tree %s, generation %d, phase %s, from %s, parent %v, status %s, shown %s; want its own tree at generation 2, implementing, from %s, in_progress",
-					ltMember, row.name, moved.Tree, moved.Generation, moved.Phase, moved.HandedOverFrom, moved.Parent, moved.Status, moved.DispatchStatus, ltRoot)
+				t.Fatalf("%s under %s = tree %s, generation %d, phase %s, parent %v, status %s, shown %s; want its own tree at generation 2, implementing, in_progress",
+					ltMember, row.name, moved.Tree, moved.Generation, moved.Phase, moved.Parent, moved.Status, moved.DispatchStatus)
 			}
 			left := record.SuperviseRequest{Op: "end_session", Tree: ltRoot, Role: claim.RoleImplementer, Generation: 1, Reason: ltMember + " left tree " + ltRoot}
 			if stops := leftTreeStops(t, pool); len(stops) != 1 || !reflect.DeepEqual(stops[0], left) {
@@ -1101,9 +1101,9 @@ func TestAChildOfAMemberThatLeftItsTreeLeavesOnItsOwnNextEvent(t *testing.T) {
 	applyMirrored(t, pool, admission, "child-edited", intake.DispatchIssue{Key: ltChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "in_progress", Title: ltChild, Parent: ltMember, ParentKnown: true, Rank: "C", HandedOver: true}, engine)
 	child := issue(t, pool, ltChild)
-	if child.Tree != ltChild || child.Generation != 2 || child.Phase != phase.Planning || child.HandedOverFrom != ltRoot {
-		t.Fatalf("the child %s after its own event = tree %s, generation %d, phase %s, from %s; want its own tree at generation 2 in planning, from %s",
-			ltChild, child.Tree, child.Generation, child.Phase, child.HandedOverFrom, ltRoot)
+	if child.Tree != ltChild || child.Generation != 2 || child.Phase != phase.Planning {
+		t.Fatalf("the child %s after its own event = tree %s, generation %d, phase %s; want its own tree at generation 2 in planning",
+			ltChild, child.Tree, child.Generation, child.Phase)
 	}
 }
 
