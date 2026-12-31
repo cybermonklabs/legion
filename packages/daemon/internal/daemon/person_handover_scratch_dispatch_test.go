@@ -248,6 +248,7 @@ type handoverHold struct {
 type heldHandover struct {
 	generation uint64
 	read       chan struct{}
+	once       sync.Once
 	row        int64
 }
 
