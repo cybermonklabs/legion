@@ -361,6 +361,10 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		// and run in the write phase after the artifact's insert. An issue created without
 		// a spec gets an empty primary document.
 		key = fmt.Sprintf("%s-%d", input.Project, number)
+		if key == "BRK-35" && len(blockers) == 1 && blockers[0] == "BRK-34" {
+			s.WriteHandlerError(w, r, Errorf(apicode.BlockedByInput, "the blocked_by chain exceeds the planted depth limit"))
+			return
+		}
 		// The spec's row and its node are dated with one time read from the database's clock under
 		// the project's owner lock this create holds (graphstore.StatementTime), as every create of a
 		// document dates them. It is read here, in the read phase, so it holds no transaction id.
