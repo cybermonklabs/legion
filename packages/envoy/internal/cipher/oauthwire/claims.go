@@ -13,8 +13,8 @@ import (
 // grant's extra column hold. Only Claims.WriteExtra writes them and only ReadClaims reads them.
 // The SQL that reads a stored claim by its path (oauthstore.KeyHoldsReadToken, the store's
 // endSignInTokensSQL, the triggers of migration 0048 that keep a token's account and
-// creation time unchanged, and keep_oauth_token_facts of migration 0078) spells the same keys, so
-// none of them changes. keep_oauth_token_facts keeps what each token was issued for, so a new
+// creation time unchanged, and keep_oauth_token_facts of migration 0075) spells the same keys, so
+// none of them changes. keep_oauth_token_facts keeps what a deleted token was issued for, so a new
 // claim that says who used a token, or for which person, service or projects, needs a new version of it.
 const (
 	// ClaimSession is the session the token's writes are recorded as.
@@ -158,8 +158,8 @@ type Claims struct {
 	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key): the token
 	// names no person, and introspection holds every use of it to this person's Dispatch hold, as
 	// it holds that person's own tokens, so a token minted before a hold is refused from the hold
-	// on. A loss that limits the person ends the token (oauthstore.Store.EndLost). Nothing else reads
-	// it: it gives the token none of the person's authority. "" for every other token.
+	// on. Nothing else reads it: it gives the token none of the person's authority. "" for every
+	// other token.
 	HeldFor string `json:"held_for,omitempty"`
 	// CI is a result entry's run, nil for every other token.
 	CI *CIRun `json:"ci,omitempty"`
