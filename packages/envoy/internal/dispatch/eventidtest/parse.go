@@ -236,7 +236,8 @@ func treeNodes(tree json.RawMessage, selectNode func(string) (keep, descend bool
 				return err
 			}
 			if keep {
-				nodes[at].body = bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
+				body := bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
+				nodes[at].body = body[:len(body):len(body)]
 			}
 		}
 		_, err := decoder.ReadToken()

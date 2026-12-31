@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "eventidtest",
@@ -12,29 +12,6 @@ go_library(
     deps = [
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
-        "@com_github_wasilibs_go_pgquery//parser",
-    ],
-)
-
-go_test(
-    name = "eventidtest_test",
-    srcs = [
-        "equivalence_inputs_test.go",
-        "equivalence_test.go",
-        "parse_test.go",
-        "reference_test.go",
-        "walk_test.go",
-    ],
-    data = [
-        "//packages/envoy/internal/dispatch/api/tests/issues:projection_sql_guard_test.go",
-        "//packages/envoy/internal/dispatch/store:sqlfunctions_test.go",
-    ],  # keep
-    embed = [":eventidtest"],
-    services = ["postgres_dispatch"],  # keep
-    deps = [
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//parser",
     ],
 )

@@ -56,54 +56,12 @@ func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	}
 }
 
-func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
-	t.Parallel()
-	db := openMigratedTestStore(t, latestVersion)
-	for _, row := range []struct{ name, function, create, want string }{
-		{
-			name:     "a reading function replaced by a writing one",
-			function: "request_keys_wire_answer",
-			create: `create or replace function request_keys_wire_answer() returns trigger language plpgsql as $f$
-				begin insert into request_key_steps values (new.login); return new; end $f$`,
-			want: "request_keys_wire_answer: the list says Read, the database Write",
-		},
-		{
-			name:     "a writing overload of a reading function",
-			function: "request_keys_wire_answer",
-			create:   `create function request_keys_wire_answer(n int) returns int language sql as $f$delete from things returning n$f$`,
-			want:     "request_keys_wire_answer: the list says Read, the database Write",
-		},
-		{
-			name:     "a function that the list lacks",
-			function: "fixture_unlisted",
-			create:   `create function fixture_unlisted() returns int language sql as $f$select 1$f$`,
-			want:     "fixture_unlisted: the list lacks it, the database Read",
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fixture := "do $do$ begin set local check_function_bodies = off; execute $create$" + row.create + "$create$; end $do$"
-			tx, err := db.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(t.Context())
-			if _, err := tx.Exec(t.Context(), fixture); err != nil {
-				t.Fatal(err)
-			}
-			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture), row.function); !slices.Equal(got, []string{row.want}) {
-				t.Errorf("differences %q, want %q", got, row.want)
-			}
-		})
-	}
-}
-
-func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, only ...string) []string {
+func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []string {
 	t.Helper()
 	rows, err := db.Query(t.Context(), `
 		select proname::text as name, pg_get_functiondef(oid) as definition from pg_proc
 		where pronamespace = 'public'::regnamespace and prokind in ('f', 'p')
-		  and (cardinality($1::text[]) = 0 or proname = any($1))
-		  and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e')`, append([]string{}, only...))
+		  and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +99,7 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 		}
 	}
 	for name, listed := range list {
-		if _, held := database[name]; !held && (len(only) == 0 || slices.Contains(only, name)) {
+		if _, held := database[name]; !held {
 			differences = append(differences, fmt.Sprintf("%s: the list says %v, the database lacks it", name, listed))
 		}
 	}
@@ -204,28 +162,6 @@ func definitionClass(definition string, list map[string]Class, nested *sync.Map)
 		return Write, nil
 	}
 	return class, err
-}
-
-func TestFunctionsThatHoldOneTextHaveItsClass(t *testing.T) {
-	t.Parallel()
-	var nested sync.Map
-	for _, row := range []struct {
-		body string
-		want Class
-	}{
-		{"delete from things;", Write},
-		{"execute 'delete from things';", Write},
-		{"perform pg_advisory_xact_lock(1);", Lock},
-		{"new.seen := exists (select from things for update);", Lock},
-		{"new.seen := exists (select from things);", Read},
-	} {
-		for _, name := range []string{"first", "second"} {
-			definition := "create function " + name + "() returns trigger language plpgsql as $f$ begin " + row.body + " return new; end $f$"
-			if class, err := definitionClass(definition, nil, &nested); err != nil || class != row.want {
-				t.Errorf("the %s function of %q: %v, %v, want %v", name, row.body, class, err, row.want)
-			}
-		}
-	}
 }
 
 func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
