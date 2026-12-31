@@ -395,7 +395,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Another process then learns of that limit only when GitHub refuses a request of its own.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
-  The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` costs the same at any length.
+  The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` to a reader who sees every row costs the same at any length.
   `GET /api/v2/issues/{key}/comment-threads` with `after` is the exception: it finds the issue's newest thread among all its comments before it compares the `ETag`, because an `after` above that thread is refused and never answered `304`.
   Where a process keeps the rows of a comment list for several readers, a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
   One exception is `ReceivingBodies` (`internal/dispatch/api/core/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
@@ -1982,6 +1982,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The daemon also reads every revision of an issue's history, and refuses a gap and a retraction that names no result.
   So an issue's list keeps the event of a check result that a hidden issue recorded, with the results' ids and without the rest of it, and gives the row `event.withheld` in place of an event of a hidden child.
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
+
+- The layer that hides agents' origins (`hideAgentOrigins`) also passes each answer whose declared shape can hold a delivery through a second cut (`withoutHiddenReasons`, `internal/dispatch/api/failure_reasons.go`), also a replay of a request key and a read of an earlier time.
+  The reason of a failed delivery is stored as the listener or the agent gave it and can hold the agent's title, so this cut writes `the delivery failed` over each `error` and `resolve_error` of an agent that the list of agents does not show the reader (`ProjectVisibleSessions`).
+  A delivery that notes no session goes by its target: a role hides its reason when the role's name gives a project that the reader does not see (`legionclaim.RoleProjects`).
+  Where a read that decides this fails, the cut hides every reason that it asked for and logs the failure: the write behind the answer can be done already.
+  Where the handler of such a read makes a tag itself, a reader from whom rows are hidden gets the hash of the text after the cuts in its place, and the layer compares it with `If-None-Match`: a tag made before them changes with a reason that the reader does not see, and stays when an agent becomes hidden.
+
+- The sentence that refuses a claim gives the title of the session that holds the issue only to a caller whom the list of agents shows that session (`ClaimHolderFor`, `internal/dispatch/api/core/issue_claim.go`).
+  It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
+  A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenHolder`), and the row of a command bar's plan keeps a fixed sentence instead.
 
 - A notice to agents is cut before Dispatch sends it: while a project is private, an agent that a record places in a private project (`access.HiddenSessionClause`) leaves without its `origin` for every reader, a member of that project too (`access.NoticesWithoutHiddenOrigins`).
   The event's own project and those that the agent's entry names do not count there: the listener judges an agent by them for each reader, and for every other project only Dispatch's records say where the agent works.
