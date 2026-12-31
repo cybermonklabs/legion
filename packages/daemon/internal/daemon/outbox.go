@@ -1648,19 +1648,32 @@ func (r *outbox) committedWriteSeq(ctx context.Context, row record.OutboxRow, as
 	if err != nil {
 		return 0, fmt.Errorf("read the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
 	}
-	entries, err := decodeEventLog(r.dispatchProject, asker.Issue, raw)
-	if err != nil {
-		return 0, fmt.Errorf("decode the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
-	}
-	for _, entry := range entries {
-		if entry.issue == nil || entry.seq <= asker.ReadingSeq {
+	for i, event := range raw {
+		var head struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(event, &head); err != nil {
+			return 0, fmt.Errorf("read event %d of %d of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v",
+				i+1, len(raw), asker.Issue, asker.ReadingSeq, err)
+		}
+		if head.Seq <= asker.ReadingSeq || !intake.IsIssueEvent(head.Type) {
 			continue
 		}
-		if intake.OwnStatusEvent(*entry.issue, asker.Status) {
-			return entry.seq, nil
+		fact, _, err := intake.DecodeDispatchEvent(r.dispatchProject, asker.Issue, event)
+		if err != nil {
+			return 0, fmt.Errorf("decode the %s event at sequence %d of %s, where Dispatch committed the keyed status write with no answer: %v",
+				head.Type, head.Seq, asker.Issue, err)
+		}
+		issue, ok := fact.(intake.DispatchIssue)
+		if !ok {
+			continue
+		}
+		if intake.OwnStatusEvent(issue, asker.Status) {
+			return head.Seq, nil
 		}
 		r.log.Warn("outbox status write's key is committed with no answer, and the first issue event past its reading is not the daemon's write of its status; it lands nothing",
-			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", entry.seq)
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", head.Seq)
 		return 0, nil
 	}
 	return 0, fmt.Errorf("Dispatch committed the keyed status write of %s at sequence %d with no answer, and holds no issue event past that reading yet", asker.Issue, asker.ReadingSeq)
