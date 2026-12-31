@@ -396,7 +396,7 @@ func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.S
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	placed, unnamed := deps.SessionCopyForm.Place(f.project, f.holder)
-	msgID := bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(f.holder))
+	msgID := bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(f.holder)) + "-control"
 	var answerFromStore <-chan error
 	if err := validateOutboxRoleDelivery(item); err != nil {
 		return failedAnswer(err)
