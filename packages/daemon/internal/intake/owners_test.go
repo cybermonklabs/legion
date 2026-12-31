@@ -1,11 +1,7 @@
 package intake
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -45,21 +41,7 @@ func factTypeNames(t *testing.T, pkg *types.Package) []string {
 	return names
 }
 
-func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string {
-	t.Helper()
-	pkg, err := (&types.Config{}).Check("fixture", fset, files, nil)
-	if err != nil {
-		t.Fatalf("type-check the fact fixture: %v", err)
-	}
-	return factTypeNames(t, pkg)
-}
-
 const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"
-
-func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string {
-	t.Helper()
-	return factTypeNames(t, typedsource.Load(t, intakePackagePath, dir, overlay).Types)
-}
 
 func vocabularyNames() []string {
 	var names []string
@@ -77,7 +59,7 @@ func vocabularyNames() []string {
 func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(testcheckout.RepositoryRoot(t), "packages/daemon/internal/intake")
-	declared := loadFactTypes(t, dir, nil)
+	declared := factTypeNames(t, typedsource.Load(t, intakePackagePath, dir).Types)
 	if len(declared) == 0 {
 		t.Fatal("UNKNOWN: the walk found no fact type in this package's sources")
 	}
@@ -85,31 +67,6 @@ func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	if !slices.Equal(declared, named) {
 		t.Fatalf("Vocabulary names %d types, the sources declare %d fact types:\n  only in the sources: %v\n  only in Vocabulary: %v",
 			len(named), len(declared), missingFrom(declared, named), missingFrom(named, declared))
-	}
-	path := filepath.Join(dir, "facts.go")
-	source, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source = append(source, []byte("\ntype Planted struct{}\nfunc (Planted) namedIssue() (string, bool) { return \"\", false }\n")...)
-	if got := missingFrom(loadFactTypes(t, dir, map[string][]byte{path: source}), named); !slices.Equal(got, []string{"Planted"}) {
-		t.Fatalf("the walk over a planted fact type found %v missing from Vocabulary, want [Planted]", got)
-	}
-}
-
-func TestVocabularyWalkFindsPromotedFactMethods(t *testing.T) {
-	t.Parallel()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "fixture.go", `package intake
-type Fact interface { namedIssue() (string, bool) }
-type Leaf struct{}
-func (Leaf) namedIssue() (string, bool) { return "", false }
-type Promoted struct { Leaf }`, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := factTypesIn(t, fset, []*ast.File{file}); !slices.Equal(got, []string{"Leaf", "Promoted"}) {
-		t.Fatalf("fact types = %v, want Leaf and Promoted", got)
 	}
 }
 

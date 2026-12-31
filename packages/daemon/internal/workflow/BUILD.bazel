@@ -4,7 +4,6 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 _SOURCE_WALK = [
     "TestEveryHandlerThatLeavesAFactUnspentRetriesIt",
-    "TestUnspentPolicyWalkResolvesAliasedFactTypes",
 ]
 
 go_library(

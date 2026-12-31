@@ -31,16 +31,16 @@ type Package struct {
 }
 
 // Load parses and type-checks the Go files of the package importPath in dir that the build
-// constraints select, with each file that overlay names read from overlay. Under Bazel
-// (TEST_SRCDIR is set), the imports' types come from the go_export_data manifest that the
-// GO_EXPORT_DATA variable names, as a runfiles path, and a cgo file fails the test as UNKNOWN.
-// A package that cannot be read or type-checked fails the test as UNKNOWN.
-func Load(t testing.TB, importPath, dir string, overlay map[string][]byte) *Package {
+// constraints select. Under Bazel (TEST_SRCDIR is set), the imports' types come from the
+// go_export_data manifest that the GO_EXPORT_DATA variable names, as a runfiles path, and a cgo
+// file fails the test as UNKNOWN. A package that cannot be read or type-checked fails the test
+// as UNKNOWN.
+func Load(t testing.TB, importPath, dir string) *Package {
 	t.Helper()
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
-		return loadWithExportData(t, srcdir, importPath, dir, overlay)
+		return loadWithExportData(t, srcdir, importPath, dir)
 	}
-	cfg := &packages.Config{Dir: dir, Overlay: overlay,
+	cfg := &packages.Config{Dir: dir,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
 			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports}
 	loaded, err := packages.Load(cfg, ".")
@@ -56,7 +56,7 @@ func Load(t testing.TB, importPath, dir string, overlay map[string][]byte) *Pack
 	return &Package{Fset: loaded[0].Fset, Files: loaded[0].Syntax, Types: loaded[0].Types, Info: loaded[0].TypesInfo}
 }
 
-func loadWithExportData(t testing.TB, srcdir, importPath, dir string, overlay map[string][]byte) *Package {
+func loadWithExportData(t testing.TB, srcdir, importPath, dir string) *Package {
 	t.Helper()
 	manifest := os.Getenv("GO_EXPORT_DATA")
 	if manifest == "" {
@@ -86,12 +86,7 @@ func loadWithExportData(t testing.TB, srcdir, importPath, dir string, overlay ma
 		Uses:  map[*ast.Ident]types.Object{},
 	}}
 	for _, name := range match.GoFiles {
-		path := filepath.Join(dir, name)
-		var source any
-		if planted, ok := overlay[path]; ok {
-			source = planted
-		}
-		file, err := parser.ParseFile(pkg.Fset, path, source, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(pkg.Fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}

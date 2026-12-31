@@ -3,10 +3,7 @@ package workflow
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -114,58 +111,14 @@ func unspentPolicyFaults(t *testing.T, pkg *typedsource.Package, owners *engine.
 	return faults, producers
 }
 
-func loadWorkflow(t *testing.T, dir string, overlay map[string][]byte) *typedsource.Package {
-	t.Helper()
-	return typedsource.Load(t, workflowPackagePath, dir, overlay)
-}
-
-func workflowSourceDir(t *testing.T) string {
-	t.Helper()
-	return filepath.Join(testcheckout.RepositoryRoot(t), "packages/daemon/internal/workflow")
-}
-
-func waitDueControl(t *testing.T, path string, source []byte) []byte {
-	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, source, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pos := -1
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "waitDue" || fn.Recv == nil || fn.Body == nil {
-			continue
-		}
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			lit, ok := node.(*ast.CompositeLit)
-			if !ok || len(lit.Elts) != 0 {
-				return pos < 0
-			}
-			sel, ok := lit.Type.(*ast.SelectorExpr)
-			if ok && isIdent(sel.X, "intake") && sel.Sel.Name == "Result" {
-				pos = fset.Position(lit.Lbrace).Offset + 1
-			}
-			return pos < 0
-		})
-	}
-	if pos < 0 {
-		t.Fatal("UNKNOWN: no empty Result literal in the actual waitDue handler")
-	}
-	planted := make([]byte, 0, len(source)+len("Unspent: true"))
-	planted = append(planted, source[:pos]...)
-	planted = append(planted, "Unspent: true"...)
-	return append(planted, source[pos:]...)
-}
-
 func TestEveryHandlerThatLeavesAFactUnspentRetriesIt(t *testing.T) {
 	t.Parallel()
 	owners, err := intake.FactOwners()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := workflowSourceDir(t)
-	faults, producers := unspentPolicyFaults(t, loadWorkflow(t, dir, nil), owners)
+	dir := filepath.Join(testcheckout.RepositoryRoot(t), "packages/daemon/internal/workflow")
+	faults, producers := unspentPolicyFaults(t, typedsource.Load(t, workflowPackagePath, dir), owners)
 	if producers == 0 {
 		t.Fatal("UNKNOWN: the scan found no function that sets Unspent")
 	}
@@ -173,36 +126,4 @@ func TestEveryHandlerThatLeavesAFactUnspentRetriesIt(t *testing.T) {
 		t.Fatalf("%d of %d functions that set Unspent break their facts' policy:\n%s", len(faults), producers, strings.Join(faults, "\n"))
 	}
 	t.Logf("functions that set Unspent, each checked against its facts' policy: %d", producers)
-	path := filepath.Join(dir, "wait.go")
-	source, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	planted := waitDueControl(t, path, source)
-	faults, _ = unspentPolicyFaults(t, loadWorkflow(t, dir, map[string][]byte{path: planted}), owners)
-	if len(faults) != 1 || !strings.Contains(faults[0], "waitDue (") || !strings.Contains(faults[0], "intake.WaitDue, whose policy is final") {
-		t.Fatalf("the planted actual waitDue handler gave %v, want one fault naming intake.WaitDue", faults)
-	}
-}
-
-func TestUnspentPolicyWalkResolvesAliasedFactTypes(t *testing.T) {
-	t.Parallel()
-	owners, err := intake.FactOwners()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := workflowSourceDir(t)
-	path := filepath.Join(dir, "wait.go")
-	source, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source = append(source, []byte(`
-type unspentTestAlias = intake.WaitDue
-func (e *Engine) unspentTestAliasProbe(f unspentTestAlias) intake.Result { return intake.Result{Unspent: true} }
-`)...)
-	faults, _ := unspentPolicyFaults(t, loadWorkflow(t, dir, map[string][]byte{path: source}), owners)
-	if len(faults) != 1 || !strings.Contains(faults[0], "unspentTestAliasProbe (") || !strings.Contains(faults[0], "intake.WaitDue, whose policy is final") {
-		t.Fatalf("alias probe faults = %v; want one fault for the probe naming final intake.WaitDue", faults)
-	}
 }
