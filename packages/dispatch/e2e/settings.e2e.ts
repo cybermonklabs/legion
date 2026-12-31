@@ -337,7 +337,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     await expect(
       page
         .getByRole("alert")
-        .filter({ hasText: "the branch does not exist: no-such-branch on legion/arch" })
+        .filter({ hasText: "branch no-such-branch of legion/arch: the branch does not exist" })
     ).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "main" })).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "no-such-branch" })).toHaveCount(0);
@@ -348,7 +348,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     await page.getByLabel("Source repository").fill("legion/arch");
     await page.getByRole("button", { name: "Add source" }).click();
     await expect(
-      page.getByRole("alert").filter({ hasText: "the GitHub App is not installed on legion/arch" })
+      page.getByRole("alert").filter({ hasText: "of legion/arch: the GitHub App is not installed" })
     ).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "legion/arch" })).toBeVisible();
     await page.screenshot({
