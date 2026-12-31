@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -28,7 +29,7 @@ var noTaskAcceptance = verificationMissing{Kind: "acceptance",
 
 type taskVerificationRig struct {
 	testserver.TaskSettlementFixture
-	gate *api.GateReader
+	gate *delivery.GateReader
 }
 
 func newTaskVerificationRig(t *testing.T, selectPlan func(testserver.TaskSettlementFixture)) taskVerificationRig {
@@ -44,7 +45,7 @@ func newTaskVerificationRig(t *testing.T, selectPlan func(testserver.TaskSettlem
 		t.Fatal(err)
 	}
 	api.ServerDepsForTest(f.Served).Verification = true
-	return taskVerificationRig{TaskSettlementFixture: f, gate: api.NewGateReader(*api.ServerDepsForTest(f.Served), nil)}
+	return taskVerificationRig{TaskSettlementFixture: f, gate: delivery.NewGateReader(*api.ServerDepsForTest(f.Served), nil)}
 }
 
 func ownerTaskPlan(t *testing.T, tasks ...map[string]any) func(testserver.TaskSettlementFixture) {
