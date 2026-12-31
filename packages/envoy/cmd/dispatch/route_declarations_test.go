@@ -85,7 +85,7 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 		"GET /api/v2/me/inbox":                      {answersAsOf: true},
 		"GET /api/v2/artifacts/{id}":                {answersAsOf: true},
 		"GET /api/v2/agents/{session_id}/answers":   {answersAsOf: true},
-		"GET /api/v2/artifacts/{id}/asks":           {},
+		"GET /api/v2/artifacts/{id}/asks":           {answersAsOf: true},
 		"GET /api/v2/asks":                          {answersAsOf: true},
 		"GET /api/v2/asks/{id}":                     {answersAsOf: true},
 		"GET /api/v2/events":                        {answersAsOf: true},
