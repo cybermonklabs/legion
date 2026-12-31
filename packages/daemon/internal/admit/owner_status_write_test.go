@@ -852,16 +852,18 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
+		beforeDone := effects(t, rig.pool)
 		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
-		closing := rowsFor(before, ownerChild)
-		if closed, started := rolesOf(closing, "issue_close"), rolesOf(closing, "start"); !slices.Contains(closed, claim.RoleImplementer) ||
-			slices.Contains(closed, claim.RoleTester) || !slices.Contains(started, claim.RoleTester) {
-			t.Fatalf("the rows a person's done on %s after its merge wrote = %#v, want the implementer's session closed and the tester started on its running check: "+
-				"the comparison would be of two writes that did nothing", ownerChild, closing)
+		closing := rowsFor(before[len(beforeDone):], ownerChild)
+		if closed := rolesOf(closing, "issue_close"); !slices.Contains(closed, claim.RoleImplementer) || slices.Contains(closed, claim.RoleTester) {
+			t.Fatalf("the person's done on %s wrote %#v, want the implementer's session closed and the tester's session kept", ownerChild, closing)
+		}
+		if started := rolesOf(rowsFor(before, ownerChild), "start"); !slices.Contains(started, claim.RoleTester) {
+			t.Fatalf("the merge and close of %s started %+v, want a tester for its running check", ownerChild, started)
 		}
 		recorded := issue(t, rig.pool, ownerChild)
 		park := intake.DispatchIssue{Key: ownerChild, ResolvedRepo: recorded.Repo, Seq: rig.nextSeq(ownerChild), Type: "issue.updated", Status: "backlog",
