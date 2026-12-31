@@ -171,6 +171,34 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 	testserver.AwaitIntentsSettled(t, rig.database, post.ID)
 }
 
+func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, named := range []struct{ role, topic string }{
+			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{"lead-reviewer", "notifications.role._.lead-reviewer"},
+		} {
+			t.Run(kind+", "+named.role, func(t *testing.T) {
+				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+named.role).Post
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				requireRelayed(t, rig.server, post.ID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends, want 1: %+v", len(requests), requests)
+				}
+				request := requests[0]
+				if request.Envelope.Topic != named.topic {
+					t.Errorf("the relay sent the %s on %q, want %q", kind, request.Envelope.Topic, named.topic)
+				}
+				if request.Role != named.role || !slices.Equal(request.Projects, []string{"TEST"}) {
+					t.Errorf("the relay asked for role %q with projects %v, want role %q with the post's project TEST", request.Role, request.Projects, named.role)
+				}
+			})
+		}
+	}
+}
+
 func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
