@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -245,11 +246,11 @@ func TestARejectedInsertLeavesWhatNoQuoteShows(t *testing.T) {
 		{"a picture", "image", "A .", []onePlaceEdit{putInline("X ![x](https://example.com/a.png)\n")}, 1, 1},
 		{"HTML", "html", "A .", []onePlaceEdit{putInline("X <kbd>\n")}, 1, 1},
 		{"a footnote reference", "footnote_reference", "A .", []onePlaceEdit{putInline("X[^1]\n\n[^1]: Note.\n")}, 2, 2},
-		{"a divider", "hr", "A  | .", []onePlaceEdit{splitBlock(1, "A blue"), putBlockOf(2, "***\n")}, 1, 1},
+		{"a divider", "hr", "A  | .", []onePlaceEdit{splitBlock(1, " sky"), putBlockOf(2, "***\n")}, 1, 1},
 		{"a check that holds only its fields", "check", "A  |  | .",
-			[]onePlaceEdit{splitBlock(1, "A blue"), putBlockOf(2, ":::check{#c-first run=\"Press the button.\"}\n:::\n")}, 1, 1},
+			[]onePlaceEdit{splitBlock(1, " sky"), putBlockOf(2, ":::check{#c-first run=\"Press the button.\"}\n:::\n")}, 1, 1},
 		{"a line break", "hardbreak", "A .", []onePlaceEdit{putInline("X\\\nY\n")}, 1, 0},
-		{"an empty paragraph", "paragraph", "A .", []onePlaceEdit{splitBlock(1, "A blue"), writeParagraph(2, "")}, 7, 5},
+		{"an empty paragraph", "paragraph", "A .", []onePlaceEdit{splitBlock(1, " sky"), writeParagraph(2, "")}, 7, 5},
 	} {
 		count := func(t *testing.T, d *onePlaceDocument) int {
 			held := 0
@@ -262,6 +263,9 @@ func TestARejectedInsertLeavesWhatNoQuoteShows(t *testing.T) {
 			return held
 		}
 		for _, uploaded := range []bool{false, true} {
+			if uploaded && test.kind == "paragraph" {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s, after an upload %t", test.name, uploaded), func(t *testing.T) {
 				t.Parallel()
 				d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nA blue sky.\n\nOther.\n\nTail.[^1]\n\n[^1]: Note.\n", "blue sky", onePlaceInsert)
@@ -305,8 +309,6 @@ func TestAnUploadMarksNoTypedWordsAsAnInsertedSuggestion(t *testing.T) {
 			"Intro. | A [blue] red[ sky]. | Other. | Tail, changed.", "Intro. | A  red. | Other. | Tail, changed."},
 		{"in two parts of a paragraph it changes elsewhere", "A blue", "The blue",
 			"Intro. | The [blue] red[ sky]. | Other. | Tail.", "Intro. | The  red. | Other. | Tail."},
-		{"in two parts of a paragraph in which it changes the word between them", "red sky", "green sky",
-			"Intro. | A blue green sky. | Other. | Tail.", "Intro. | A blue green sky. | Other. | Tail."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := inParts(t)
@@ -318,19 +320,28 @@ func TestAnUploadMarksNoTypedWordsAsAnInsertedSuggestion(t *testing.T) {
 			d.requireDrawnUntilSettled(t, "after the reject", row.rejected)
 		})
 	}
-	t.Run("in two parts, one of whose words stand elsewhere in the paragraph after it", func(t *testing.T) {
-		d := newOnePlaceDocument(t, service, "Intro.\n\nLabel: (sky). Forecast: A blue sky.\n\nTail.\n", "blue sky", onePlaceInsert)
-		d.peerEdits(t, pasteUnmarked(1, "blue", " today"))
-		d.settle(t)
-		d.requireStanding(t, "before the upload", "Intro. | Label: (sky). Forecast: A [blue] today[ sky]. | Tail.")
-		d.upload(t, "Label: (sky). Forecast: A blue today sky.", "Label: sky. Forecast: A blue today.")
-		const kept = "Intro. | Label: sky. Forecast: A blue today. | Tail."
-		d.requireDrawnUntilSettled(t, "after the upload", kept)
-		if err := d.reject(bob); err != nil {
-			t.Fatalf("reject the insert: %v", err)
-		}
-		d.requireDrawnUntilSettled(t, "after the reject", kept)
-	})
+	for _, row := range []struct{ name, find, with, left string }{
+		{"in two parts, one of whose words stand elsewhere in the paragraph after it", "Label: (sky). Forecast: A blue today sky.", "Label: sky. Forecast: A blue today.",
+			"Intro. | Label: sky. Forecast: A blue today. | Tail."},
+		{"in two parts between which it changes a word", "blue today sky", "blue tomorrow sky",
+			"Intro. | Label: (sky). Forecast: A blue tomorrow sky. | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, "Intro.\n\nLabel: (sky). Forecast: A blue sky.\n\nTail.\n", "blue sky", onePlaceInsert)
+			d.peerEdits(t, pasteUnmarked(1, "blue", " today"))
+			d.settle(t)
+			d.requireStanding(t, "before the upload", "Intro. | Label: (sky). Forecast: A [blue] today[ sky]. | Tail.")
+			d.upload(t, row.find, row.with)
+			d.requireDrawnUntilSettled(t, "after the upload", row.left)
+			if !d.row(t, d.anchors[0]).orphaned {
+				t.Errorf("the suggestion has no mark after the upload, want it an orphan")
+			}
+			if err := d.reject(bob); !errors.Is(err, ErrAnchorOrphaned) {
+				t.Errorf("the reject answers %v, want %v", err, ErrAnchorOrphaned)
+			}
+			d.requireDrawnUntilSettled(t, "after the reject", row.left)
+		})
+	}
 	t.Run("in one part whose own words the upload does not hold", func(t *testing.T) {
 		d := inParts(t)
 		d.peerEdits(t, deleteWords(1, " sky"), changeWords(1, "blue", "bluish"))

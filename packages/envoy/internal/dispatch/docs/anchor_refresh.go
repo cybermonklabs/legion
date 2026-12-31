@@ -42,7 +42,7 @@ func (m anchoredMark) isComment(id string) bool {
 
 func openAnchoredMarksQuery(target anchorTarget) string {
 	return fmt.Sprintf(`
-			select id::text, anchor, %s, false
+			select id::text, anchor, %s
 			from %s
 			where %s and %s
 			order by created_at, id
@@ -150,7 +150,11 @@ func scanAnchoredRows(what string, closed bool, into *[]anchoredMark) func(pgx.R
 		for rows.Next() {
 			mark := anchoredMark{closed: closed}
 			var encoded []byte
-			if err := rows.Scan(&mark.id, &encoded, &mark.markType, &mark.decided); err != nil {
+			columns := []any{&mark.id, &encoded, &mark.markType}
+			if closed {
+				columns = append(columns, &mark.decided)
+			}
+			if err := rows.Scan(columns...); err != nil {
 				return fmt.Errorf("scan %s anchor: %w", what, err)
 			}
 			if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
