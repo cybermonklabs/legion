@@ -302,7 +302,8 @@ const (
 
 // LauncherAdmissionAnswer has exactly one of Status, Unsupported and Error. Unsupported says that the
 // launcher runs no agent run for the generation (the old way, or a shim), so it cannot close admission,
-// and the daemon must not take that for an open gate with nothing in it.
+// and the daemon must not take that for an open gate with nothing in it. The code of Error is OrderStale,
+// OrderNotKnown or OrderMalformed, never OrderBusy: a busy agent still takes an admission order.
 type LauncherAdmissionAnswer struct {
 	ID          string                   `json:"id"`
 	Status      *LauncherAdmissionStatus `json:"status,omitempty"`
@@ -316,8 +317,9 @@ type LauncherAdmissionAnswer struct {
 // jobs do not count yet, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
 // the conversation; the jobs that a person's stop ended do not count, and a result that waits after a person's
 // stop counts for now, as agentrun.Admission says. WorkOwed says that a new try or interrupted work waits.
-// InputSinceClose says that since the close something asked for a turn: a new message, the end of a job, a new
-// try, interrupted work, a compaction, or a turn of the program's own.
+// InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
+// goes in as its result, the death of the program, a new try, interrupted work, a compaction, or a turn of the
+// program's own.
 type LauncherAdmissionStatus struct {
 	Closed          bool `json:"closed"`
 	TurnOpen        bool `json:"turnOpen"`
@@ -595,8 +597,7 @@ func (f LauncherAdmissionAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_admission_answer carries no id", ErrMalformedFrame)
 	case outcomes != 1:
 		return fmt.Errorf("%w: launcher_admission_answer wants exactly one of status, unsupported and an error", ErrMalformedFrame)
-	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderBusy && f.Error.Code != OrderNotKnown &&
-		f.Error.Code != OrderMalformed:
+	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderNotKnown && f.Error.Code != OrderMalformed:
 		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
 	}
 	return nil

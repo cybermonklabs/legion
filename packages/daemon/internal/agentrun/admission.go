@@ -22,8 +22,8 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // person's stop from the controller's cancel; then such a result will not hold the actor. WorkOwed says that
 // the runner owes a turn after one that failed or was interrupted: a new try, or the rest of the work.
 // InputSinceClose says that since the close something asked for a turn: a client's new message, a request
-// on the agent's socket, the end of a job, a new try, interrupted work, a compaction, or a turn of the
-// program's own.
+// on the agent's socket, the end of a job that goes in as its result, the death of the program behind the
+// adapter, a new try, interrupted work, a compaction, or a turn of the program's own.
 type Admission struct {
 	Closed          bool
 	TurnOpen        bool
@@ -43,16 +43,10 @@ type Admission struct {
 // on at the open, and a request on the agent's socket and a client's message go in when they are asked
 // for again, each after its own wait. CloseAdmission, OpenAdmission and AdmissionStatus return
 // the Admission after their change.
-//
-// CheckAdmission is for the handler of input that would go into the conversation or run something in the
-// agent, such as a client's message, a side question or a person's command: it returns
-// ErrAdmissionClosed while admission is closed, and notes that input came, so the handler refuses the
-// input (a client with acphub.AdmissionClosed); it returns nil while admission is open.
 type TurnAdmission interface {
 	CloseAdmission() Admission
 	OpenAdmission() Admission
 	AdmissionStatus() Admission
-	CheckAdmission() error
 }
 
 type gate struct {
@@ -76,15 +70,6 @@ func (r *runner) OpenAdmission() Admission {
 
 func (r *runner) AdmissionStatus() Admission {
 	return r.admission(func() {})
-}
-
-func (r *runner) CheckAdmission() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.admits() {
-		return ErrAdmissionClosed
-	}
-	return nil
 }
 
 func (r *runner) admission(change func()) Admission {

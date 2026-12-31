@@ -1,9 +1,9 @@
 package agentrun_test
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -233,16 +233,16 @@ func TestATurnForWhatTheModelDidNotReadWaitsForTheGateToOpen(t *testing.T) {
 	})
 }
 
+// wantAdmissionClosed checks the refusal of a message while turn admission is closed, in the words that the hub
+// sent to the client.
 func wantAdmissionClosed(t *testing.T, v *viewer, asked string) {
 	t.Helper()
 	synctest.Wait()
 	v.mu.Lock()
 	refusal, answer := v.refused[asked], v.answers[asked]
 	v.mu.Unlock()
-	var data struct{ Reason string }
-	if refusal == nil || refusal.Code != legionacp.CodeAdmissionClosed || json.Unmarshal(refusal.Data, &data) != nil || data.Reason != legionacp.ReasonAdmissionClosed {
-		t.Fatalf("the message got the answer %s and the error %+v, want the code %d with the reason %s", answer, refusal,
-			legionacp.CodeAdmissionClosed, legionacp.ReasonAdmissionClosed)
+	if refusal == nil || refusal.Code != -32003 || refusal.Message != "Admission closed" || string(refusal.Data) != `{"reason":"admission_closed"}` {
+		t.Fatalf(`the message got the answer %s and the error %+v, want the code -32003, "Admission closed" and the data {"reason":"admission_closed"}`, answer, refusal)
 	}
 }
 
@@ -404,18 +404,6 @@ func TestTheGateSaysWhatRunsAndWhatCame(t *testing.T) {
 		wantAdmission(t, got, agentrun.Admission{Closed: true, InputSinceClose: true})
 		got = gate.OpenAdmission()
 		wantAdmission(t, got, agentrun.Admission{})
-		if err := gate.CheckAdmission(); err != nil {
-			t.Fatalf("an open gate answers a handler's check with %v, want nil", err)
-		}
-		got = gate.CloseAdmission()
-		wantAdmission(t, got, agentrun.Admission{Closed: true})
-		if err := gate.CheckAdmission(); !errors.Is(err, agentrun.ErrAdmissionClosed) {
-			t.Fatalf("a closed gate answers a handler's check with %v, want %v", err, agentrun.ErrAdmissionClosed)
-		}
-		got = gate.AdmissionStatus()
-		wantAdmission(t, got, agentrun.Admission{Closed: true, InputSinceClose: true})
-		got = gate.OpenAdmission()
-		wantAdmission(t, got, agentrun.Admission{})
 
 		r.jobsRun("build")
 		synctest.Wait()
@@ -545,6 +533,188 @@ func TestAMessageThatWentInBeforeTheCloseGetsItsAnswer(t *testing.T) {
 			v.ended(first, `{"stopReason":"end_turn"}`)
 			v.ended(again, `{"stopReason":"end_turn"}`)
 			wantPrompts(t, r, "Use main.")
+		})
+	})
+}
+
+// TestAMessageThatAStopDroppedGetsItsAnswerWhileTheGateIsClosed sends a client's message again while turn
+// admission is closed, after a person's stop before the close dropped it: the client gets the answer stopped,
+// as while the gate is open, and the gate does not count it as input.
+func TestAMessageThatAStopDroppedGetsItsAnswerWhileTheGateIsClosed(t *testing.T) {
+	t.Parallel()
+	for name, again := range map[string]func(t *testing.T, v *viewer){
+		"a steer": func(_ *testing.T, v *viewer) { v.steer("m-81", "Use main.", held) },
+		"a prompt": func(t *testing.T, v *viewer) {
+			asked := v.prompt("m-81", "Use main.")
+			synctest.Wait()
+			v.mu.Lock()
+			refused := v.refused[asked]
+			v.mu.Unlock()
+			if refused == nil || refused.Code != -32600 || string(refused.Data) != `{"reason":"stopped"}` {
+				t.Fatalf("a prompt with the message that the stop dropped got the error %+v, want -32600 with the reason stopped", refused)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					return turn.Hold()
+				}
+				first := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				first.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				first.stop(turn)
+				pass(10 * time.Second)
+				wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true})
+				again(t, r.viewAs(ana, "write"))
+				wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true})
+				wantPrompts(t, r, "Do it.")
+			})
+		})
+	}
+}
+
+// holdEnds keeps the runner from saving the end of a turn until release: the saved requests are behind a
+// symlink, which the runner does not follow, so it cannot count them and tries the end again later.
+func holdEnds(t *testing.T, r *rig) (release func()) {
+	t.Helper()
+	away := r.settings.Saved + ".away"
+	if err := os.Rename(r.settings.Saved, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(away, r.settings.Saved); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(r.settings.Saved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(away, r.settings.Saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// ownTurns is what the model does in a turn that the runner did not start: it works until first, and then the
+// program begins another turn of its own, which works until second.
+func ownTurns(first, second chan struct{}) func(*agentruntest.Turn) agentruntest.Outcome {
+	return func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Until(first)
+		return agentruntest.Outcome{Then: func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Until(second)
+			return agentruntest.Outcome{}
+		}}
+	}
+}
+
+// TestTheGateCountsATurnOfTheProgramBeforeTheJournalHasIt closes turn admission while a turn of the program's own
+// runs, and the program begins another turn of its own after it, while the journal does not have the end of the
+// first one yet. The second turn waits for the journal, and the gate says that input came already then.
+func TestTheGateCountsATurnOfTheProgramBeforeTheJournalHasIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		first, second := make(chan struct{}), make(chan struct{})
+		go r.agent.Work(ownTurns(first, second))
+		pass(time.Second)
+		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, TurnOpen: true})
+		release := holdEnds(t, r)
+		close(first)
+		pass(time.Second)
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true})
+		release()
+		close(second)
+		pass(time.Minute)
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, InputSinceClose: true})
+		wantPrompts(t, r)
+	})
+}
+
+// TestTheGateCountsATurnOfTheProgramAfterATurnOfTheRunner closes turn admission while a turn of the runner runs,
+// and the program begins a turn of its own right after it, before the journal has the end of the runner's turn.
+// Once the journal has the program's turn, the gate says that input came.
+func TestTheGateCountsATurnOfTheProgramAfterATurnOfTheRunner(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		first, second := make(chan struct{}), make(chan struct{})
+		own := ownTurns(first, second)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return own(turn)
+		}
+		r.turn("m-1", "Do it.").next()
+		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, TurnOpen: true})
+		release := holdEnds(t, r)
+		close(first)
+		pass(time.Second)
+		release()
+		pass(time.Minute)
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true})
+		close(second)
+		pass(time.Minute)
+		wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, InputSinceClose: true})
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
+// TestTheGateCountsTheEndOfAJobOnlyWhenItGoesInAsAResult ends jobs while turn admission is closed. The end that a
+// person's stop made waits for the next prompt, and an end that the program says again changes nothing, so
+// neither is input. The death of the program behind the adapter is input, also when no job ran.
+func TestTheGateCountsTheEndOfAJobOnlyWhenItGoesInAsAResult(t *testing.T) {
+	t.Parallel()
+	t.Run("a job that a person's stop ended", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := withJobs(t)
+			r.launch()
+			r.jobsRun("One")
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Show()
+				outcome := turn.Hold()
+				r.stopEnds("One")
+				return outcome
+			}
+			turn := r.turn("m-stopped", "Do it.").next().(launcherwire.TurnStarted).Turn
+			wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, TurnOpen: true, JobsRunning: true})
+			wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+			pass(time.Hour)
+			wantHeld(t, r, "job:One")
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true})
+			wantPrompts(t, r, "Do it.")
+		})
+	})
+	t.Run("an end that the program says again", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := withJobs(t)
+			r.launch()
+			r.jobEnds("job:call_1", result)
+			pass(time.Minute)
+			wantPrompts(t, r, result)
+			wantHeld(t, r)
+			wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true})
+			r.jobEnds("job:call_1", result)
+			pass(time.Minute)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true})
+			wantPrompts(t, r, result)
+		})
+	})
+	t.Run("the death of the program", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := withJobs(t)
+			r.launch()
+			wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true})
+			r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
+			pass(time.Minute)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, InputSinceClose: true})
+			wantPrompts(t, r)
 		})
 	})
 }
