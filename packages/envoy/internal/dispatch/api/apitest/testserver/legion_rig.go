@@ -149,7 +149,7 @@ func (rig *LegionStatusRig) PublishRoles(t *testing.T, issue string, holders ...
 	if holders == nil {
 		holders = []issues.IssueRoleHolderForTest{}
 	}
-	published := rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", map[string]any{"holders": holders})
+	published := rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{"holders": holders})
 	if published.Code != http.StatusOK {
 		t.Fatalf("the daemon's own token publishes %v on %s: status=%d body=%s", holders, issue, published.Code, published.Body.String())
 	}

@@ -72,10 +72,20 @@ func WithGitHubFacts(ctx context.Context, facts *gitHubFacts) context.Context {
 	return context.WithValue(ctx, gitHubFactsKey{}, facts)
 }
 
-// ShareGitHubFacts gives every check read under ctx one set of GitHub answers, so that a write
-// repeated after a schema install asks GitHub nothing twice.
-func ShareGitHubFacts(ctx context.Context) context.Context {
-	return WithGitHubFacts(ctx, newGitHubFacts())
+// IssueGitHubFacts holds GitHub's answers to the check reads of each issue that one write closes. An
+// issue keeps its answers when a schema install repeats the write, so GitHub is asked nothing twice
+// for it. It takes none of another issue's, and a second read of it within one run of the write drops
+// its own: GitHub can answer otherwise by then.
+type IssueGitHubFacts map[string]*gitHubFacts
+
+// Under gives the check reads of issue under ctx that issue's answers.
+func (f IssueGitHubFacts) Under(ctx context.Context, issue string) context.Context {
+	facts, held := f[issue]
+	if !held {
+		facts = newGitHubFacts()
+		f[issue] = facts
+	}
+	return WithGitHubFacts(ctx, facts)
 }
 
 type ComparisonReader struct {
@@ -215,7 +225,7 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) (comparison, error) {
 	if repo, answered := c.RepositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
@@ -226,7 +236,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
-		return err
+		return comparison{}, err
 	}
 	for index := range check.Results {
 		result := &check.Results[index]
@@ -236,7 +246,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
-	return nil
+	return compared, nil
 }
 
 func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
