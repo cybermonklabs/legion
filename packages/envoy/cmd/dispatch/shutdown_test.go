@@ -1237,6 +1237,7 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("take the connection that comes back late: %v", err)
 		}
+		t.Cleanup(conn.Release)
 		return conn
 	}
 	freeze := func(t *testing.T, pool *store.Pool, relay *databaseRelay) *stop {

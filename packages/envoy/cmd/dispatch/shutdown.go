@@ -309,8 +309,6 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 	}
 }
 
-// closedButHealth reports whether pool.Close has closed every pool but the one of the health probes, which it closes
-// last. There it waits for a probe that still runs, and for up to 15 seconds until the connection of an ended one is gone.
 func closedButHealth(pool *store.Pool) bool {
 	ended, end := context.WithCancel(context.Background())
 	end()
@@ -323,8 +321,6 @@ type silence struct {
 	bounds silenceBounds
 }
 
-// probe asks the database for an answer, until done holds, and reports whether it was the last of silentProbes failed
-// probes in a row. A probe during which a connection came back or done came to hold is no failed one.
 func (s *silence) probe(pool *store.Pool, before store.ConnectionUse, done func() bool) bool {
 	began := s.bounds.clock.Now()
 	probing, end := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
@@ -346,8 +342,6 @@ func (s *silence) probe(pool *store.Pool, before store.ConnectionUse, done func(
 	return true
 }
 
-// endOnce ends a probe that began at began as soon as done holds, which it asks at once and then after each pause, and
-// reports whether it did. It asks no more once the probe is over or its bound is reached.
 func (b silenceBounds) endOnce(probing context.Context, end context.CancelFunc, began time.Time, done func() bool) bool {
 	for at := began.Add(b.pause); !done(); at = at.Add(b.pause) {
 		if !at.Before(began.Add(b.probeTimeout)) {
