@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -189,7 +189,7 @@
+@@ -203,7 +203,7 @@
  		before = nil
  	}
  	changed := !SameError(last, before)

@@ -106,6 +106,7 @@ func queueClient(t *testing.T, granted ...string) (*Client, *nats.Conn) {
 	conn := testnats.Connect(t, server.URL())
 	t.Cleanup(conn.Close)
 	client := &Client{name: t.Name()}
+	conn.SetErrorHandler(func(nc *nats.Conn, _ *nats.Subscription, err error) { client.onAsyncError(nc, err) })
 	t.Cleanup(func() { forgetClient(client) })
 	require.NoError(t, client.install(conn, false, true))
 	return client, conn

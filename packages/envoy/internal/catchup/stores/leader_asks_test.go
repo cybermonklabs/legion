@@ -22,7 +22,8 @@ type besideTheLeader interface {
 }
 
 type playedStream struct {
-	url string
+	url      string
+	subjects []string
 
 	mu            sync.Mutex
 	states, reads testnats.Answering
@@ -45,7 +46,12 @@ func playStream(t *testing.T) *playedStream {
 		"$JS.API.STREAM.INFO." + recordsStream:    {&p.states, recordInfo, leader + `"cluster":{"name":"hub","replicas":[{"name":"n2"}]}}`},
 		"$JS.API.STREAM.MSG.GET." + recordsStream: {&p.reads, storedRecord(t, `{"v":1}`, 7), testnats.Unavailable},
 	} {
+		p.subjects = append(p.subjects, subject)
 		_, err := conn.Subscribe(subject, func(msg *nats.Msg) {
+			if string(msg.Data) == countsNow {
+				_ = msg.Respond(nil)
+				return
+			}
 			answer := answers.leaders
 			if p.takes(answers.how, msg.Subject+string(msg.Data)) {
 				answer = answers.others
@@ -77,7 +83,14 @@ func (p *playedStream) Answers(states, reads testnats.Answering) {
 	p.states, p.reads, p.askedFor, p.questions = states, reads, map[string]int{}, 0
 }
 
-func (p *playedStream) asked() int64 {
+const countsNow = "counts now"
+
+func (p *playedStream) asked(t *testing.T, by *nats.Conn) int64 {
+	t.Helper()
+	for _, subject := range p.subjects {
+		_, err := by.RequestWithContext(testnats.Context(t), subject, []byte(countsNow))
+		require.NoError(t, err, "the questions on %s before the count", subject)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	asked := p.questions
@@ -148,9 +161,9 @@ func TestTheLaterReadsOfACallTakeTheFirstAnswer(t *testing.T) {
 			_, err := bus.ReadExactValue(testnats.Context(t), store.api, recordsStream, 7)
 			require.ErrorIs(t, err, bus.ErrNoLeaderAnswered)
 			if n == 0 {
-				require.Greater(t, member.asked(), int64(1), call)
+				require.Greater(t, member.asked(t, conn), int64(1), call)
 			} else {
-				require.Equal(t, int64(1), member.asked(), "read %d of %s", n+1, call)
+				require.Equal(t, int64(1), member.asked(t, conn), "read %d of %s", n+1, call)
 			}
 		}
 	}
@@ -171,14 +184,14 @@ func TestAStreamRemembersThatNoLeaderAnswersForItsState(t *testing.T) {
 	for round := range 2 {
 		member.Answers(testnats.AnswersAlone, testnats.AnswersNever)
 		require.ErrorIs(t, state(), bus.ErrNoLeaderAnswered)
-		require.Greater(t, member.asked(), int64(1), "round %d: a stream whose leader answered last asks again", round+1)
+		require.Greater(t, member.asked(t, conn), int64(1), "round %d: a stream whose leader answered last asks again", round+1)
 		for name, ask := range map[string]func() error{"the state": state, "an index": index} {
 			require.ErrorIs(t, ask(), bus.ErrNoLeaderAnswered)
-			require.Equal(t, int64(1), member.asked(), "round %d: %s for another call", round+1, name)
+			require.Equal(t, int64(1), member.asked(t, conn), "round %d: %s for another call", round+1, name)
 		}
 		member.Answers(testnats.AnswersNever, testnats.AnswersNever)
 		require.NoError(t, index())
-		require.Equal(t, int64(1), member.asked())
+		require.Equal(t, int64(1), member.asked(t, conn))
 	}
 }
 
