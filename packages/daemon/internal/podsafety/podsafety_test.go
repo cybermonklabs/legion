@@ -590,7 +590,7 @@ func shippedExtensions(t *testing.T, dir string) string {
 	if err := os.WriteFile(filepath.Join(shipped, "gh-hello", "gh-hello"), []byte("#!/bin/sh\necho hello \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(shipped, "gh-stray"), nil, 0o644); err != nil {
+	if err := errors.Join(os.WriteFile(filepath.Join(shipped, "gh-stray"), nil, 0o644), os.Symlink("gh-hello", filepath.Join(shipped, "gh-link"))); err != nil {
 		t.Fatal(err)
 	}
 	return shipped

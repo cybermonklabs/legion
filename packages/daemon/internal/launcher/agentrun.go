@@ -225,6 +225,8 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	return nil
 }
 
+const volumeCommandBound = 30 * time.Second
+
 // prepareVolume has the role itself make the directories that its environment names for temporary files and
 // caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
 // only where a role can write.
@@ -233,7 +235,14 @@ func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
 	if argv == nil {
 		return nil
 	}
-	if err := h.Run(ctx, agentrun.Command{Argv: argv, Environment: env}); err != nil {
+	bound := cmp.Or(h.m.cfg.volumeCommandBound, volumeCommandBound)
+	bounded, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	err := h.Run(bounded, agentrun.Command{Argv: argv, Environment: env})
+	if err != nil && ctx.Err() == nil && bounded.Err() != nil {
+		err = fmt.Errorf("the role's command, mkdir -p and ln -s, did not end in %s: %w", bound, err)
+	}
+	if err != nil {
 		return fmt.Errorf("make the directories and the gh extensions of the role on the pod's volume: %w", err)
 	}
 	return nil

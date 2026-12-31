@@ -246,7 +246,7 @@ func TestTheLauncherMakesADirectoryOfTheRolesEnvironmentOnlyWhereTheRoleItselfCa
 			if err := os.Symlink(target, scratch); err != nil {
 				t.Fatal(err)
 			}
-			env := append(os.Environ(), "XDG_STATE_HOME="+filepath.Join(volume, "state"), "TMPDIR="+filepath.Join(scratch, "tmp"))
+			env := append(environmentIn(filepath.Join(volume, "caches")), "XDG_STATE_HOME="+filepath.Join(volume, "state"), "TMPDIR="+filepath.Join(scratch, "tmp"))
 			active := &child{generation: 5, dir: dir, agentSpawned: make(chan struct{}), runEnded: make(chan struct{}),
 				done: make(chan struct{}), unproven: make(chan struct{})}
 			ran := errors.New("the runner ran")

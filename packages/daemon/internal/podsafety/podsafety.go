@@ -170,7 +170,7 @@ for extension in "$shipped"/gh-*/; do
 	link=$XDG_DATA_HOME/gh/extensions/${extension##*/}
 	[ -d "$extension" ] && [ ! -L "$extension" ] || continue
 	mkdir -p -- "${link%/*}" || exit
-	[ -e "$link" ] || [ -L "$link" ] || ln -sn -- "$extension" "$link" || [ -L "$link" ] || exit
+	[ -e "$link" ] || ln -sn -- "$extension" "$link" || [ -L "$link" ] || exit
 done`
 
 // VolumeCommand is EnsureScratch and EnsureGhExtensions as one command, for a process that has another

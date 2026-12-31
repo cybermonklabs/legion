@@ -73,6 +73,7 @@ type Config struct {
 	podTrimmer                                           func(context.Context, *trimmer)
 	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir string
 	ghExtensions                                         string
+	volumeCommandBound                                   time.Duration
 	roleHomeLayers                                       string
 	roleInitLaunch                                       roleInitLauncher
 	trimDeleteLaunch                                     trimDeleteLauncher

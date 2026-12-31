@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +36,17 @@ func agentOrder(t *testing.T) (*manager, shimwire.LauncherStart, []string, strin
 			Directory: state, RoleTextFile: text, Executable: trueCommand, SkillInstaller: trueCommand}}
 	active := &child{generation: 7, dir: dir, agentSpawned: make(chan struct{}),
 		runEnded: make(chan struct{}), done: make(chan struct{}), unproven: make(chan struct{})}
-	return m, command, append(os.Environ(), "XDG_STATE_HOME="+state), dir, active
+	return m, command, append(environmentIn(filepath.Join(state, "scratch")), "XDG_STATE_HOME="+state), dir, active
+}
+
+// environmentIn is the environment of the test with each directory that a start makes in dir, so that no start
+// makes one in the caches of the person who runs the test.
+func environmentIn(dir string) []string {
+	env := os.Environ()
+	for _, name := range podsafety.ScratchVariables {
+		env = append(env, name+"="+filepath.Join(dir, name))
+	}
+	return env
 }
 
 func heldRunner(m *manager, run func(context.Context, agentrun.Host, agentrun.Daemon) error) {
@@ -140,6 +151,29 @@ func TestEveryCommandOfAnOrderedRoleFindsItsDirectoriesAndTheGhExtensionsOnANewV
 			t.Errorf("%s does not find every directory that its environment names and the gh extension on a new volume, %q", what, told)
 		}
 	}
+}
+
+func TestAStartWhoseDirectoriesAreNotMadeInTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	m.cfg.volumeCommandBound = 300 * time.Millisecond
+	tools := t.TempDir()
+	if err := execfile.Write(filepath.Join(tools, "mkdir"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	heldRunner(m, func(context.Context, agentrun.Host, agentrun.Daemon) error {
+		t.Error("the runner ran without the directories of the role")
+		return nil
+	})
+	began := time.Now()
+	err := m.startAgentRun(t.Context(), command, mergeEnv(env, []string{"PATH=" + tools + ":/usr/bin:/bin"}), dir, active, startMark{stopped: make(chan struct{})})
+	if err == nil || !strings.Contains(err.Error(), "mkdir -p") || !strings.Contains(err.Error(), "did not end in 300ms") {
+		t.Errorf("the start answered %v, want a refusal that names the command and its limit", err)
+	}
+	if took := time.Since(began); took > 30*time.Second {
+		t.Errorf("the start was refused after %s", took)
+	}
+	<-active.runEnded
 }
 
 func TestAStopThatComesWhileTheConversationOpensEndsTheRun(t *testing.T) {

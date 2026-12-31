@@ -433,6 +433,30 @@ func TestAStopEndsWhatAStartLeftThatTheDiskHoldsUp(t *testing.T) {
 	}
 }
 
+func TestAStopEndsTheCommandThatMakesTheRolesDirectories(t *testing.T) {
+	t.Parallel()
+	a := newStrayLauncher(t)
+	order := a.order("tester", strayGeneration)
+	order.TaskScope = true
+	bin := filepath.Join(a.rig.root, "bin")
+	held := "#!/bin/sh\n" + writer + "\nsetsid /bin/sh -c \"$write\" \"$XDG_STATE_HOME/mkdir\" </dev/null >/dev/null 2>&1 &\nexec sleep 120\n"
+	if err := errors.Join(os.MkdirAll(bin, 0o700), execfile.Write(filepath.Join(bin, "mkdir"), []byte(held), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	order.Env = append(order.Env, "PATH="+bin+":/usr/bin:/bin", "TMPDIR="+filepath.Join(a.state, "tmp"))
+	a.conn.send(order)
+	a.waitForLines(t, "mkdir")
+	a.agent = processesUnder(t, a.launcher)
+	a.orderStop(strayGeneration, time.Minute)
+	a.endsInTime(t)
+	if result, ok := a.conn.reply().(shimwire.LauncherStartResult); !ok || result.OK {
+		t.Errorf("the start was answered %#v, want a refusal", result)
+	}
+	if result := a.stopAnswer(t); !result.OK || !result.ScopeEnded {
+		t.Errorf("the stop was answered %#v, want the proof that nothing of the run is left", result)
+	}
+}
+
 func TestALauncherToldToEndEndsWhatAStartLeftThatTheDiskHoldsUp(t *testing.T) {
 	t.Parallel()
 	a, release := heldUpStart(t)
