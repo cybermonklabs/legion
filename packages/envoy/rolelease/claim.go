@@ -76,7 +76,8 @@ func (in ClaimInput) replaces(h *Holder) bool {
 		in.By.Principal != "" && h.Principal == in.principal()
 }
 
-// principal is the caller's. A claim that names nobody leaves the one that its session had for the role.
+// principal is the caller's, or behind a listener of some projects a digest of it and those projects. A claim
+// that names nobody leaves the one that its session had for the role.
 func (in ClaimInput) principal() string {
 	if in.By.Principal == "" {
 		if h := in.Named(); h != nil && h.Session == in.By.Session {

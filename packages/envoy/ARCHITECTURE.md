@@ -1464,7 +1464,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the marked form of such a copy is too large, the drain sends the unmarked form under that form's own keyed storage id and compares a duplicate in the same way.
   Where that form does not fit either, the copy ends at once with a `too_large` letter, and holds up no message behind it.
   A listener's record of a forward under a logical caller-chosen key points to the actual stored holder copy; the record alone does not prove that a matching copy exists.
-  The drain validates that copy's stored key form, holder and sequence, then compares its sender, words and reply metadata before suppressing a repeat, even where the caller chose a minted-looking key.
+  The drain validates that copy's stored key form, holder, sequence and, with the source check on, its source, then compares its sender, words and reply metadata before suppressing a repeat, even where the caller chose a minted-looking key.
   A shortened recovery copy can recover the full stored holder message past a withdrawn forward when its event id, source, source event id and sender match.
   Another sender or source gains nothing by copying an event id.
   A forward past a withdrawn one takes its words from the stored holder copy, and its origin from the kept copy that the drain is walking, except that a copy on Dispatch's per-session form keeps that form as its origin.

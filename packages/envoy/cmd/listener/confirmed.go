@@ -293,7 +293,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 		if keepsNothing(*s.d.delivery, s.role) == nil {
-			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.item.Topic, s.retention)); err != nil {
+			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
 				s.record.charge.keepFailed(err)
 				s.refused(err)
 				return
