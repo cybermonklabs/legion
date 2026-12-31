@@ -477,7 +477,7 @@ function createStore(login: string, issueKey: string): HeldStore {
             edit: undefined,
             failed: undefined,
             negative: line.savedNegative,
-            putBack: edit?.key,
+            putBack: edit?.key ?? line.putBack,
             refused: undefined,
           }),
     });
