@@ -412,6 +412,7 @@ export function createWorld(
     const { id } = turn
     turn = undefined
     step = undefined
+    for (const row of rows()) if (row.place === Number.POSITIVE_INFINITY) row.place = ++places
     for (const prompt of queue) prompt.entersTurn = false
     const own = writer
     endingQuotes = 0
@@ -471,7 +472,7 @@ export function createWorld(
     step.isSent = true
     turn.isFirst = false
     for (const row of step.rows) {
-      if (row.waits) row.place = ++places
+      if (row.place === Number.POSITIVE_INFINITY) row.place = ++places
       row.waits = false
       row.isCarried = true
     }

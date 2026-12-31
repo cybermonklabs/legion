@@ -80,11 +80,19 @@ const AFTER_ANSWER: Start = {
   ],
 }
 
+const TWO_HELD: Start = {
+  ...NEWEST,
+  name: "a typed turn, two cards before its first step",
+  mail: ["card", "card", "person's message"],
+  before: ["a person presses Enter", "a turn begins", "a message comes", "a message comes"],
+}
+
 const STARTS: readonly Start[] = [
   IDLE,
   BEHIND_ENTER,
   PERSON_BETWEEN,
   TYPED,
+  TWO_HELD,
   AFTER_ANSWER,
   BY_DIRECT,
   BY_PERSON,
@@ -531,6 +539,28 @@ const BROKEN: readonly (readonly [string, Start, string, StartWriter])[] = [
     { ...BEHIND_ENTER, namesHeldRows: true },
     EARLY,
     (options) => onEngine(options, (engine) => ({ isAbove: (uuid) => engine.rowStands(uuid) })),
+  ],
+  [
+    "takes any row below a card for the answer to it",
+    { ...TWO_HELD, namesHeldRows: true },
+    EARLY,
+    (options) =>
+      onEngine(options, (engine) => {
+        const rows: string[] = []
+        return {
+          async append(args) {
+            const stored = await engine.append(args)
+            if (stored.deny === undefined) rows.push(stored.uuid)
+            return stored
+          },
+          async isAbove(uuid, answer) {
+            const above = await Promise.all(
+              [answer, ...rows].map((other) => engine.isAbove(uuid, other)),
+            )
+            return above.includes(true)
+          },
+        }
+      }),
   ],
   [
     "never says that a message was read",

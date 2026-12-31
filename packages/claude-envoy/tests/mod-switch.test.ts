@@ -327,6 +327,47 @@ test.each(LINES)(
   },
 )
 
+test("two cards that wait at a turn's end are in its one quote, though the second one's copy stands below the first one's", async () => {
+  const rows: string[] = []
+  const waiting: string[] = []
+  const cards = ["the first card", "the second card"]
+  const { directory, events, request, run, server, submits } = await startMod({
+    append: async ({ message }) => {
+      const uuid = `row-${waiting.length + 1}`
+      waiting.push(uuid)
+      return { uuid, message: { ...message, isMeta: true, role: "user" } }
+    },
+    messages: async ({ after }) =>
+      rows.includes(after) ? rows.slice(rows.indexOf(after) + 1) : [],
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  for (const text of cards) {
+    await server.request("session.message", {
+      content: [{ type: "text", text }],
+      message: { kind: "card", text },
+    })
+  }
+  await request("turn")
+  await run("session.append", {
+    door: "response",
+    uuid: "answer",
+    origin: { kind: "model" },
+    message: { type: "assistant", role: "assistant", content: [{ type: "text", text: "ready" }] },
+  })
+  rows.push("answer", ...waiting)
+  await run("turn.complete", {
+    answer: "ready",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
+  })
+  await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+  expect(submits.map(({ text }) => cards.filter((card) => text.includes(card)))).toEqual([cards])
+})
+
 test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
   let session = STARTED_SESSION
   let reads = 0
