@@ -264,7 +264,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			index = searchBM25KindIndex("comment")
 		}
 		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, "$1", searchBM25TextScoreOf("normalized.text", index), contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
@@ -979,6 +979,7 @@ const searchEngineReadingSQL = `select case when not q.operators then regexp_rep
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
+	unmet               bool
 	nodes               int
 }
 
@@ -994,7 +995,7 @@ func (e searchEngine) broadened() (broadened searchEngine, ok bool) {
 	if e.conditions == "" || e.ranked == "" {
 		return e, false
 	}
-	e.conditions = ""
+	e.conditions, e.unmet = "", true
 	return e, true
 }
 
