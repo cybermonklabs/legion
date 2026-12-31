@@ -154,6 +154,9 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 }
 
 func (r *outbox) releasedArchitectStartComes(ctx context.Context, root record.Issue, held supervise.ClaimView) (bool, error) {
+	if waits, err := r.taskImportHoldsStart(ctx, held.Token); err != nil || waits != "" {
+		return false, err
+	}
 	c := &record.RoleClaim{State: held.State, Launch: held.Generation, Session: held.Session, LastStartRow: held.LastStartRow,
 		StoppedStartRow: held.StoppedStartRow, ProjectReleaseStopped: held.ProjectReleaseStopped}
 	owed := r.bootRelaunchOwed(held)
