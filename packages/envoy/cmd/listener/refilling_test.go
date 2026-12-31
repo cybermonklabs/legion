@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -54,7 +55,7 @@ func assertListRefilling(t *testing.T, response *http.Response) {
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", body, err)
 	}
-	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling"}
+	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": listenerwire.CodeRefilling}
 	if !reflect.DeepEqual(answer, want) {
 		t.Fatalf("body %s, want %v", body, want)
 	}
@@ -135,7 +136,7 @@ func watcherGuard(t *testing.T, owner any) sync.Locker {
 		lock = "openMu"
 	case *session.SessionRegistry:
 		lock = "mu"
-	case *store.Registry:
+	case *store.Registry, *cistore.Store:
 		return noLock{}
 	default:
 		t.Fatalf("replaceWatcher does not know which lock guards the watcher of a %T", owner)
@@ -167,6 +168,7 @@ type listRig struct {
 type listRigOptions struct {
 	release    map[string]<-chan struct{}
 	hookCaches func([]listenerCache) []listenerCache
+	receiving  string
 	stallRelay bool
 }
 
@@ -253,10 +255,20 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	registerListGauges(met, &served)
 	gate := newStartingGate("v1", logger)
 	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream})
+	if options.receiving != "" {
+		receiving := startReceiverRigOnHeldLeaseClock(t, uri, options.receiving, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
+		receiving.awaitState(t, receiveActive, 10*time.Second)
+		deps.receiver = receiving.receiver
+	}
 	openV1Routes(gate, deps, &served, "test-machine", logger, time.Now())
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())
 	mux.Handle("/v1/", gate)
+	if deps.receiver != nil {
+		var published atomic.Pointer[listenerDeps]
+		published.Store(deps)
+		mux.Handle("/healthz", healthzHandler(&published, nil, nil, nil))
+	}
 	rig.handler = mux
 	return rig
 }
@@ -644,7 +656,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
 			func() error {
-				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil, nil)
+				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, nil)
 			},
 		)
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")

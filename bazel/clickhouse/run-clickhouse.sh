@@ -21,14 +21,52 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   fi
   if [[ ! -f "$restored" ]]; then
     restore=1
+    stop_read() {
+      trap '' HUP INT TERM
+      if [[ -n ${!:-} ]]; then
+        kill -TERM "$!" 2>/dev/null || :
+        wait "$!" 2>/dev/null || :
+      fi
+      exit "$1"
+    }
+    trap 'stop_read 129' HUP
+    trap 'stop_read 130' INT
+    trap 'stop_read 143' TERM
+    timeout -k 1s 8s bash -c '
+      trap "wait; exit 1" TERM
+      bytes=$(stat -Lc %s -- "$1") || exit 1
+      blocks=$(((bytes + 1048575) / 1048576))
+      span=$(((blocks + 15) / 16))
+      readers=()
+      for ((part = 0; part < 16; part++)); do
+        dd if="$1" of=/dev/null bs=1M skip=$((part * span)) count="$span" status=none &
+        readers+=("$!")
+      done
+      status=0
+      for reader in "${readers[@]}"; do
+        wait "$reader" || status=1
+      done
+      exit "$status"
+    ' bash "$runfiles/$CLICKHOUSE" &
+    if ! wait "$!" 2>/dev/null; then
+      (echo 'ClickHouse: could not finish reading the server program before startup' >&2) || :
+    fi
+    trap - HUP INT TERM
   fi
 fi
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_USERS" "$dir/users.d/legion.xml"
+hold=()
 if [[ -n ${CLICKHOUSE_BACKUP_ROOT:-} ]]; then
   export CLICKHOUSE_PAUSE_VIEWS=${CLICKHOUSE_PAUSE_VIEWS:-0}
+  if [[ ${CLICKHOUSE_HOLD_VIEWS:-0} == 1 ]]; then
+    # Hold every refreshable view from the server's start, through each restore, until a test
+    # starts it (telemetrytest.RestoreHeldFixture).
+    CLICKHOUSE_PAUSE_VIEWS=1
+    hold=(-hold-views)
+  fi
   cat > "$dir/config.d/fixture-backup.xml" <<'XML'
 <clickhouse>
     <backups><allowed_path from_env="CLICKHOUSE_BACKUP_ROOT"/></backups>
@@ -99,7 +137,7 @@ stop() {
 }
 trap 'stop; exit 143' TERM
 trap 'stop; exit 130' INT
-"$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
+"$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" "${hold[@]}" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
 restorer=$!
 status=0
 wait "$restorer" || status=$?

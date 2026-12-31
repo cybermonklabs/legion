@@ -2,19 +2,22 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/users", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/users"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/users", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/users"),
 		Description: "Everyone who has signed in, by lowercase email, each login: the assignee picker's options. " +
 			"Every authenticated caller reads it: it belongs to no project. limit 1 to 200 (default 50) and offset.",
-		Handler:  s.listUsersV2,
-		Resource: "users", Kind: kindCollection,
-		Query:    usersV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[dispatchUser]{}},
-		Refusals: listRefusals(),
+		Handler:  (&server{Server: s}).listUsersV2,
+		Resource: "users", Kind: core.KindCollectionForAPI,
+		Query:       usersV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[dispatchUser]{}},
+		Refusals:    core.ListRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

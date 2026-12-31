@@ -246,6 +246,35 @@ func TestAgentMaintenanceMigrationKeepsNonLocalScopes(t *testing.T) {
 	checkLocalMaintenance(t, dir, "maintenance.auto", "")
 }
 
+func TestAgentMaintenanceMigrationKnowsTheRefspecsWrittenBeforeKeptBranchesWereLeftOut(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"main", "legion/WIDGETS-420", "legion/WIDGETS-42-kept-default"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			run := newLocalRunner(t)
+			runSetup(t, dir, "git", "init", "--quiet")
+			refspecs := []string{"+refs/heads/" + branch + ":refs/remotes/origin/" + branch, "+refs/heads/legion/WIDGETS-42*:refs/remotes/origin/legion/WIDGETS-42*"}
+			for _, digit := range "0123456789" {
+				refspecs = append(refspecs, "^refs/heads/legion/WIDGETS-42"+string(digit)+"*")
+			}
+			if err := configureIssueOrigin(t.Context(), run, dir, "https://github.com/acme/widgets", refspecs); err != nil {
+				t.Fatal(err)
+			}
+			if err := configureCloneReads(t.Context(), run, dir); err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, dir, "git", "config", "--local", "gc.auto", "0")
+			runSetup(t, dir, "git", "config", "--local", "maintenance.auto", "false")
+			if err := restoreAgentMaintenance(t.Context(), run, Workspace{Clone: dir, Bookmark: "legion/WIDGETS-42"}); err != nil {
+				t.Fatal(err)
+			}
+			checkLocalMaintenance(t, dir, "gc.auto", "")
+			checkLocalMaintenance(t, dir, "maintenance.auto", "")
+		})
+	}
+}
+
 func configureLegacyIssueCloneForTest(t *testing.T, run Runner, dir, bookmark string) {
 	t.Helper()
 	if err := configureIssueOrigin(t.Context(), run, dir, "https://github.com/acme/widgets", issuePodRefspecs("main", bookmark)); err != nil {

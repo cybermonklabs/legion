@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An event about one issue no longer waits for the architects of the other issues of its tree.
+  Before the daemon applies an event that can start or end a step of an issue, it asks agents how
+  many model calls they have made, and waits up to 5 seconds for the slowest answer. It asked the
+  issue's own agents and every live architect of the tree, so one architect that did not answer
+  delayed the events of every issue in its tree. It now asks only the issue's own agents. Where an
+  event about one issue starts or ends a step that the architect of another issue does, the record
+  of that step can now have no count of model calls, as it already does when an agent does not
+  answer in time.
+time: 2026-12-30T01:30:28Z
+custom:
+    Issue: INFRA-49

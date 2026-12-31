@@ -60,6 +60,7 @@ const DEAD = {
   code: "BROKER_TOKEN_NOT_ACTIVE",
   error: "the secrets broker does not hold this access token as live",
 };
+const AMBIGUOUS_401 = '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}';
 
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
@@ -567,6 +568,12 @@ function standInDispatch() {
         return Response.json(DEAD, { status: 401 });
       }
       return jsonAnswer({ served: true });
+    }
+    if (path === "/api/v1/ambiguous-401") {
+      return new Response(AMBIGUOUS_401, {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     if (method === "POST" && path === COMMENTS) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
@@ -1876,6 +1883,23 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
   expect(lastLine(stderr)).toBe(exitLine(2, 2, 1));
 }, 15_000);
 
+test("forwards an ambiguous 401 as received without trading a fresh token", async () => {
+  useRowGuard(15_000);
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/ambiguous-401");
+
+  expect(answer.status).toBe(401);
+  expect(answer.body.toString("utf8")).toBe(
+    '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}'
+  );
+  expect(dispatch.received).toHaveLength(1);
+  expect(broker.tokens()).toHaveLength(1);
+  expect((await finish(run)).code).toBe(0);
+}, 15_000);
+
 test("starts its command only once the socket accepts and its first trade is made, with DISPATCH_PROXY_SOCKET set", async () => {
   useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
@@ -2332,6 +2356,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
+  applyConversationNodes: "requirement",
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2381,7 +2406,12 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: command === null ? [] : [command ?? ""],
+      commands:
+        call === "applyConversationNodes"
+          ? ["requirement", "check"]
+          : command === null
+            ? []
+            : [command ?? ""],
       methodNamed: true,
     });
   }

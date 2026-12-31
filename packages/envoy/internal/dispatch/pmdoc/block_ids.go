@@ -1,8 +1,10 @@
 package pmdoc
 
 import (
+	"cmp"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -26,7 +28,7 @@ func SetBlockIDGenerator(mint func() string) {
 	blockIDGenerator.mint = mint
 }
 
-func mintBlockID() string {
+func MintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint
 	blockIDGenerator.RUnlock()
@@ -61,8 +63,14 @@ func newBlockID() string {
 	return uuid.Must(uuid.NewRandomFromReader(&blockIDEntropy)).String()
 }
 
+// EnsureBlockIDs gives every block in tree a unique storable blockId and reports whether any block
+// was stamped.
+//
+// Duplicated-id rule: the block that held an id before an edit keeps it and each block the edit
+// made gets a new id. Where no edit decides a repeat, EnsureBlockIDs walks in document order so the
+// first holder keeps the id and each later holder receives a fresh id.
 func EnsureBlockIDs(tree *Node) bool {
-	return EnsureBlockIDsCount(tree) > 0
+	return ensureBlockIDs(tree, MintBlockID) > 0
 }
 
 func RepeatedBlockID(live, next, named *Node) error {
@@ -100,6 +108,22 @@ func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	})
 }
 
+func holdsBlockID(fragment, block *Node) bool {
+	if fragment == nil || block == nil {
+		return false
+	}
+	id, ok := storedBlockID(block)
+	if !ok {
+		return false
+	}
+	held := false
+	walkBlockIDs(fragment, func(other string) bool {
+		held = other == id
+		return !held
+	})
+	return held
+}
+
 func BlockIDRepairCount(tree *Node) (repairs int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
@@ -118,8 +142,58 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 	return repairs
 }
 
-func EnsureBlockIDsCount(tree *Node) (stamped int) {
-	return ensureBlockIDs(tree, mintBlockID)
+// EnsureBlockIDsWith gives each block that lacks an id of its own the next id of mint,
+// or a random one where mint is nil, and counts them.
+func EnsureBlockIDsWith(tree *Node, mint func() string) (stamped int) {
+	if mint == nil {
+		mint = MintBlockID
+	}
+	return ensureBlockIDs(tree, mint)
+}
+
+// StampMissingBlockIDs stamps missing or unstorable ids in nodes and their descendants without
+// repeating any storable blockId in tree. Existing repeats that an edit did not decide belong to
+// settlement and are left unchanged.
+func StampMissingBlockIDs(tree *Node, nodes ...*Node) {
+	if len(nodes) == 0 {
+		return
+	}
+	seen := blockIDSet(tree)
+	for _, root := range nodes {
+		Walk(root, func(node *Node) bool {
+			if node.Type == "doc" || isInlineNodeType(node.Type) {
+				return true
+			}
+			if _, ok := storedBlockID(node); !ok {
+				node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, MintBlockID))
+			}
+			return true
+		})
+	}
+}
+
+// StampFreshBlockIDs assigns each non-nil node in nodes a freshly minted storable blockId that does
+// not repeat any storable blockId in tree or any id minted earlier in the call.
+func StampFreshBlockIDs(tree *Node, nodes ...*Node) {
+	if len(nodes) == 0 {
+		return
+	}
+	seen := blockIDSet(tree)
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, MintBlockID))
+	}
+}
+
+func blockIDSet(tree *Node) map[string]struct{} {
+	seen := make(map[string]struct{})
+	walkBlockIDs(tree, func(id string) bool {
+		seen[id] = struct{}{}
+		return true
+	})
+	return seen
 }
 
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
@@ -134,19 +208,23 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 				return true
 			}
 		}
-		var id string
-		for {
-			id = mint()
-			if _, duplicate := seen[id]; !duplicate && id != "" {
-				break
-			}
-		}
-		node.Attrs = node.Attrs.withID(id)
-		seen[id] = struct{}{}
+		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, mint))
 		stamped++
 		return true
 	})
 	return stamped
+}
+
+func mintUniqueBlockID(seen map[string]struct{}, mint func() string) string {
+	for {
+		id := mint()
+		if id != "" && strings.IndexByte(id, 0) < 0 {
+			if _, duplicate := seen[id]; !duplicate {
+				seen[id] = struct{}{}
+				return id
+			}
+		}
+	}
 }
 
 func storedBlockID(node *Node) (string, bool) {
@@ -169,4 +247,59 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 		return true
 	})
 	return blockID, nil
+}
+
+type RangeBlock struct {
+	ID          string
+	FirstHolder bool
+	InsideBlock bool
+}
+
+func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]struct{}, error) {
+	if tree == nil || tree.Type != "doc" {
+		return nil, nil, ErrTargetNotFound
+	}
+	blocks := make([]RangeBlock, len(ranges))
+	ids := make(map[string]struct{})
+	order := rangesByStart(ranges)
+	started := 0
+	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "doc" || isInlineNodeType(node.Type) {
+			return true
+		}
+		id, carried := storedBlockID(node)
+		first := false
+		if carried {
+			if _, held := ids[id]; !held {
+				first = true
+				ids[id] = struct{}{}
+			}
+		}
+		for started < len(order) && ranges[order[started]].From < pos {
+			started++
+		}
+		for _, index := range order[started:] {
+			if ranges[index].From > end {
+				break
+			}
+			if ranges[index].To > end {
+				continue
+			}
+			blocks[index].InsideBlock = true
+			if carried {
+				blocks[index].ID, blocks[index].FirstHolder = id, first
+			}
+		}
+		return true
+	})
+	return blocks, ids, nil
+}
+
+func rangesByStart(ranges []Range) []int {
+	order := make([]int, len(ranges))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(ranges[a].From, ranges[b].From) })
+	return order
 }

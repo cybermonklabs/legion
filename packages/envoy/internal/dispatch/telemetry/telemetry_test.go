@@ -90,10 +90,12 @@ func TestStatementsSplitsAtTheSemicolonsBetweenStatements(t *testing.T) {
 }
 
 // fakeClickHouse answers the runner's statements as a ClickHouse whose version table holds
-// recorded, and records each statement and whether the runner's lock was held when it came.
+// recorded and whose projects read as projects (heldVisibilitiesStatement), and records each
+// statement and whether the runner's lock was held when it came.
 type fakeClickHouse struct {
 	mu         sync.Mutex
 	recorded   string
+	projects   string
 	statements []string
 	unlocked   []string
 	held       bool
@@ -117,11 +119,13 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Code: 999. DB::Exception: refused by the test", http.StatusInternalServerError)
 	case strings.HasPrefix(statement, "SELECT version"):
 		_, _ = io.WriteString(w, f.recorded)
+	case statement == heldVisibilitiesStatement:
+		_, _ = io.WriteString(w, f.projects)
 	}
 }
 
 // lock is a Lock that marks the fake's lock held around fn.
-func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context) error) error {
+func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
 	f.mu.Lock()
 	f.held = true
 	f.mu.Unlock()
@@ -130,7 +134,7 @@ func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context) erro
 		f.held = false
 		f.mu.Unlock()
 	}()
-	return fn(ctx)
+	return Unlocked(ctx, fn)
 }
 
 func startFake(t *testing.T, fake *fakeClickHouse) *Client {
@@ -228,6 +232,46 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	}
 	if message := err.Error(); !strings.Contains(message, "version "+strconv.Itoa(first)) || strings.Contains(message, "drop") || strings.Contains(message, "reset") {
 		t.Errorf("the refusal says %q; want version %d named and no drop or reset of the store offered", message, first)
+	}
+}
+
+// MigrateBase's store holds every version of the base where the change adds a file, one older than
+// the base's newest included, so that file runs after the newer ones as a running store applies it;
+// where the change adds none, or no base is named, the store lacks the base's two newest, so that one
+// pass of the runner applies several. Control: a MigrateBase that left the base's newest out beside a
+// change's older file would apply the newest too, which the row of the older file fails on.
+func TestMigrateBaseHoldsTheBasesVersions(t *testing.T) {
+	t.Parallel()
+	migrations, err := embeddedSchema()
+	if err != nil || len(migrations) < 3 {
+		t.Fatalf("embeddedSchema = %d migrations, %v; want three or more", len(migrations), err)
+	}
+	names := make([]string, len(migrations))
+	versions := make([]int, len(migrations))
+	for index, migration := range migrations {
+		names[index] = migration.Name
+		versions[index] = migration.Version
+	}
+	newest := len(migrations) - 1
+	for _, row := range []struct {
+		name string
+		base []string
+		want []int
+	}{
+		{"no base named", nil, versions[:newest-1]},
+		{"the change adds none", names, versions[:newest-1]},
+		{"the change adds the newest", names[:newest], versions[:newest]},
+		{"the change adds a file older than the base's newest", slices.Delete(slices.Clone(names), newest-1, newest), slices.Delete(slices.Clone(versions), newest-1, newest)},
+		{"the change adds two", names[:newest-1], versions[:newest-1]},
+	} {
+		fake := &fakeClickHouse{}
+		applied, err := MigrateBase(context.Background(), startFake(t, fake), row.base)
+		if err != nil {
+			t.Fatalf("%s: MigrateBase = %v", row.name, err)
+		}
+		if !slices.Equal(applied, row.want) {
+			t.Errorf("%s: MigrateBase applied %d versions, want %d: lacked %v, want %v", row.name, len(applied), len(row.want), slices.DeleteFunc(slices.Clone(versions), func(version int) bool { return slices.Contains(applied, version) }), slices.DeleteFunc(slices.Clone(versions), func(version int) bool { return slices.Contains(row.want, version) }))
+		}
 	}
 }
 
@@ -550,7 +594,7 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 		t.Fatalf("load the embedded schema: %d migrations, %v", len(migrations), err)
 	}
 	createRole := regexp.MustCompile(`^CREATE ROLE IF NOT EXISTS (\w+) ON CLUSTER events\b`)
-	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events ADD SETTINGS\b`)
+	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events (?:ADD|MODIFY) SETTINGS\b`)
 	grant := regexp.MustCompile(`^GRANT ON CLUSTER events (.+?) ON (\S+) TO (.+?)( WITH GRANT OPTION)?$`)
 	namesRole := regexp.MustCompile(`\bROLE\b`)
 	namesBusWriter := regexp.MustCompile(`\b` + RoleBusWriter + `\b`)

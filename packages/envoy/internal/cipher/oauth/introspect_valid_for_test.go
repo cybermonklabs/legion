@@ -39,8 +39,8 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := f.introspected(t, row.token)
-			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("a newly minted %s token = %+v, want active with valid_for 8", row.name, answer)
+			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("a newly minted %s token = %+v, want active with valid_for 6", row.name, answer)
 			}
 		})
 	}
@@ -62,8 +62,8 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 
 	d.hold(person)
 	answer = f.introspected(t, machine)
-	if !answer.Active || !answer.Held || answer.Thumbprint != thumbprint(t, key) || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 8: a hold revokes nothing", answer)
+	if !answer.Active || !answer.Held || answer.Thumbprint != thumbprint(t, key) || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 6: a hold revokes nothing", answer)
 	}
 	d.refuseAccount()
 	answer, err := f.provider.IntrospectAs(context.Background(), machine, testReader)
@@ -72,8 +72,8 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 		t.Fatalf("an uncheckable hold = %+v, %v, want an empty answer and HoldUncheckableError", answer, err)
 	}
 	answer = f.introspected(t, read)
-	if !answer.Active || answer.Person != "" || answer.Service != readService || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("the personless control while Dispatch refuses the broker = %+v, want its live service identity and valid_for 8", answer)
+	if !answer.Active || answer.Person != "" || answer.Service != readService || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("the personless control while Dispatch refuses the broker = %+v, want its live service identity and valid_for 6", answer)
 	}
 }
 
@@ -122,7 +122,7 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 	}{
 		{"ada, served until 2.8 s on", ada, "2"},
 		{"bob's token expiring 5.6 s on", expiring, "4"},
-		{"bob's token expiring an hour on", capped, "8"},
+		{"bob's token expiring an hour on", capped, "6"},
 		{"ada again", ada, "2"},
 		{"a token the broker never issued", "not-issued", "none"},
 	}
@@ -180,7 +180,7 @@ func TestExchangeAccessExpiryAndBatchValidationUseTheSelectedClock(t *testing.T)
 		active   bool
 		validFor int64
 	}{
-		{"remaining validity", expiry.Add(-8 * time.Second), true, 7},
+		{"remaining validity", expiry.Add(-6 * time.Second), true, 5},
 		{"strictly before", expiry.Add(-time.Nanosecond), true, 0},
 		{"equal", expiry, true, 0},
 		{"strictly after", expiry.Add(time.Nanosecond), false, 0},
@@ -227,13 +227,13 @@ func TestTheBrokerRigUsesItsAccessClockForIssuedAndIntrospectedExpiry(t *testing
 		t.Fatalf("expires_in = %v, want 20", body["expires_in"])
 	}
 	answer := rig.Introspect(t, token)
-	if !answer.Active || answer.ExpiresAt != want.Unix() || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("introspection = %+v, want active with exp %d and valid_for 8", answer, want.Unix())
+	if !answer.Active || answer.ExpiresAt != want.Unix() || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("introspection = %+v, want active with exp %d and valid_for 6", answer, want.Unix())
 	}
-	selected.Advance(12 * time.Second)
+	selected.Advance(14 * time.Second)
 	answer = rig.Introspect(t, token)
-	if !answer.Active || answer.ExpiresAt != want.Unix() || answer.ValidFor == nil || *answer.ValidFor != 7 {
-		t.Fatalf("introspection after twelve selected seconds = %+v, want active with exp %d and valid_for 7", answer, want.Unix())
+	if !answer.Active || answer.ExpiresAt != want.Unix() || answer.ValidFor == nil || *answer.ValidFor != 5 {
+		t.Fatalf("introspection after fourteen selected seconds = %+v, want active with exp %d and valid_for 5", answer, want.Unix())
 	}
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		ciphertest.ExchangeProject: {Visibility: "private", Owner: ciphertest.ExchangePerson},
@@ -254,5 +254,44 @@ func TestTheBrokerRigUsesItsAccessClockForIssuedAndIntrospectedExpiry(t *testing
 	selected.Set(deadline)
 	if answer := heldRig.Introspect(t, heldToken); !answer.Active || answer.Held || answer.NotHeldUntil != oauthwire.NotHeldUntilPassed || answer.ValidFor == nil || *answer.ValidFor != 0 {
 		t.Fatalf("held-rig introspection at deadline = %+v, want active with not_held_until %d and valid_for 0", answer, oauthwire.NotHeldUntilPassed)
+	}
+}
+
+func TestLiveIntrospectionEmitsAtMostSixSeconds(t *testing.T) {
+	t.Parallel()
+	moment := time.Now().Add(time.Hour).Truncate(time.Second)
+	d := newHoldDispatch(t, nil, person)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.IntrospectionNow = func() time.Time { return moment }
+	})
+	token := f.devBoxToken(t, newKey(t), person)
+	_, signature, _ := strings.Cut(token, ".")
+	for _, row := range []struct {
+		name         string
+		expires      time.Time
+		holdDeadline time.Time
+		want         int64
+	}{
+		{"unconstrained", moment.Add(time.Hour), time.Time{}, 6},
+		{"expiry", moment.Add(5 * time.Second), time.Time{}, 4},
+		{"hold", moment.Add(time.Hour), moment.Add(3 * time.Second), 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+				request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+				where signature = $1`, signature, row.expires); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("set the token's stored expiry: %v", err)
+			}
+			d.standIn.SetNotHeldUntil(person, row.holdDeadline)
+			d.pastCache()
+			answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != row.want {
+				t.Fatalf("live %s introspection = %+v, want valid_for %d", row.name, answer, row.want)
+			}
+		})
 	}
 }

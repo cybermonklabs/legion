@@ -194,15 +194,6 @@ func (s *Server) Token(t testing.TB, subject string) string {
 	return s.issuer.Mint(t, s.key, s.issuer.Claims(subject, audience))
 }
 
-// TokenUntil is Token expiring at exp, as a projected token the kubelet rewrote later is: two
-// tokens minted for one subject in one second differ only by their exp.
-func (s *Server) TokenUntil(t testing.TB, subject string, exp time.Time) string {
-	t.Helper()
-	claims := s.issuer.Claims(subject, audience)
-	claims["exp"] = exp.Unix()
-	return s.issuer.Mint(t, s.key, claims)
-}
-
 // AccountTokenFile is a file of its own holding Dispatch's token (Token of DispatchPrincipal), as
 // the kubelet projects Dispatch's service-account token, which a client presents as Dispatch's
 // identity.
@@ -402,11 +393,11 @@ func (s *Server) StoreSession(t testing.TB, sessionID, title string) {
 	if _, err := s.client.JS().Publish("$KV."+bus.SessionBucket+"."+sessionID, entry, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store the %d-byte session %.16s by a direct bucket write: %v", len(sessionID), sessionID, err)
 	}
-	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s", len(sessionID), sessionID), func() (string, bool) {
-		status, answer, err := s.call(ctx, http.MethodGet, "/v1/sessions", nil)
+		status, answer, err := s.call(reading, http.MethodGet, "/v1/sessions", nil)
 		if err != nil {
-			t.Fatal(err)
+			return err.Error(), false
 		}
 		var rows []listenerwire.SessionInfo
 		if status != http.StatusOK || json.Unmarshal(answer, &rows) != nil {

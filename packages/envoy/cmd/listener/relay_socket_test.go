@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -382,7 +383,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 		replica = "edge-b"
 		sender  = "edge-dispatch"
 	)
-	grants := map[string]natsgrant.Permissions{sender: natsgrant.Dispatch(sender)}
+	grants := map[string]natsgrant.Permissions{sender: natsgrant.Dispatch(sender, storeWords)}
 	for _, name := range []string{owner, replica} {
 		grant, err := natsgrant.Edge(name, []string{relaySocketProject})
 		if err != nil {
@@ -436,16 +437,19 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the socket replica's spent-proof bucket: %v", err)
 	}
+	replay := newSpentProofs(proofs)
+	replay.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL:        tokens.config.BrokerURL,
-		Account:          tokens.config.account(),
-		Origins:          tokens.config.origins(),
-		Replay:           spentProofs{kv: proofs, clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())},
-		HTTP:             listenerFixtureHTTP(t),
-		ServesDelegation: true,
-		Address:          listenerSourceAddress,
-		WaitArm:          testwait.BoundArm(t),
-		Logger:           tokens.logger,
+		BrokerURL:           tokens.config.BrokerURL,
+		Account:             tokens.config.account(),
+		Origins:             tokens.config.origins(),
+		Replay:              replay,
+		HTTP:                listenerFixtureHTTP(t),
+		ServesDelegation:    true,
+		AsksCurrentProjects: true,
+		Address:             listenerSourceAddress,
+		WaitArm:             testwait.BoundArm(t),
+		Logger:              tokens.logger,
 	})
 	if err != nil {
 		t.Fatalf("construct the socket replica's broker verifier: %v", err)
@@ -759,8 +763,23 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 			t.Fatalf("a socket the listener's stop closed got %d %q, want %d %q", code, text, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		}
 	}
-	if _, response, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+	_, response, err = rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol)
+	if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an upgrade after the listener's stop = %v (%s), want 503", err, describeUpgrade(response))
+	}
+	requireUpgradeCode(t, "an upgrade after the listener's stop", response, listenerwire.CodeListenerStopping)
+}
+
+// requireUpgradeCode reads the code of the answer to an upgrade the listener refused.
+func requireUpgradeCode(t *testing.T, what string, response *http.Response, code string) {
+	t.Helper()
+	var answer listenerwire.APIError
+	body, err := io.ReadAll(response.Body)
+	if err == nil {
+		err = json.Unmarshal(body, &answer)
+	}
+	if err != nil || answer.Code != code {
+		t.Fatalf("%s answered %s (%v), want code %q", what, body, err, code)
 	}
 }
 
@@ -1192,9 +1211,11 @@ func TestARelaySocketPastTheListenersCapIsRefused503(t *testing.T) {
 	const third = "ses_edge_cap_c"
 	token := "access-token-of-the-socket-past-the-cap"
 	rig.broker.Says(token, relaySocketAnswer(third, rig.caller.JKT(), time.Hour, relaySocketProject))
-	if _, response, err := rig.dialAs(t, third, rig.upgradeHeader(t, third, token), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+	_, response, err := rig.dialAs(t, third, rig.upgradeHeader(t, third, token), relaySubprotocol)
+	if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a socket past the replica's cap of 2 = %v (%s), want 503", err, describeUpgrade(response))
 	}
+	requireUpgradeCode(t, "a socket past the replica's cap of 2", response, listenerwire.CodeRelaySocketsFull)
 	if err := first.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("close the first socket: %v", err)
 	}
@@ -1302,6 +1323,9 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 	}
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
+	for range 2 {
+		client.pub(nextMsgFrame(t, client).Reply, bus.RelayReplyReceived)
+	}
 	awaitAckState(t, rig.owner.consumers, session, relayEdgeInFlight, 0)
 	awaitSessionConsumerStored(t, rig.owner.harness.client.Conn, session)
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-2"))
@@ -1523,8 +1547,7 @@ func TestTheRelaySocketPassesTheSessionsOwnFormsShownUnderItsAgentSubject(t *tes
 	client.subscribeOwn(session)
 
 	directTo := func(session string) []byte {
-		return withTopic(t, edgeDispatchPayloadTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
-			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session))
+		return withTopic(t, personsSend(t, session, session, "", "Look at the build.", "", "m-1:steer"), contracts.AgentSubject(contracts.NoProject, session))
 	}
 	mergeState := listenerTestEnvelope(own, "merge-state-"+id.New())
 	mergeState.Source = "github"
@@ -1535,7 +1558,7 @@ func TestTheRelaySocketPassesTheSessionsOwnFormsShownUnderItsAgentSubject(t *tes
 	}{
 		{"Dispatch's direct message on its Dispatch form of no project", "notifications.dispatch.agent._." + session, directTo(session)},
 		{"Dispatch's copy of PRIV's event on its Dispatch form of PRIV", "notifications.dispatch.agent." + relaySocketProject + "." + session,
-			routed(t, issueEvent(relaySocketProject, "comment.created", comment(relaySocketProject+"-1", "a comment")), contracts.AgentSubject(relaySocketProject, session), "")},
+			dispatchComment(t, relaySocketProject, "a comment", contracts.AgentSubject(relaySocketProject, session), "")},
 		{"a merge-state copy", "notifications.github._._.merge_state." + session + ".acme.pub.1", marshalListenerEnvelope(t, mergeState)},
 	} {
 		ack, err := rig.owner.harness.client.JS().Publish(row.subject, row.data)

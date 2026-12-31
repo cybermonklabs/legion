@@ -88,6 +88,7 @@ type relaySockets struct {
 	brokers                   *brokerTokens
 	logger                    *logging.Logger
 	repositories              *edgeRepositories
+	records                   *censusRecords
 	laneRefused               *metrics.Counter
 	upgrader                  websocket.Upgrader
 	relaySocketCheckEvery     time.Duration
@@ -192,20 +193,23 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		socket.observation = newRelaySocketObservation(socket)
 	}
 	if status, refusal := s.admit(socket); status != 0 {
-		writeJSONError(w, status, refusal)
+		writeJSON(w, status, refusal)
 		return
 	}
+	defer func() { s.records.testHooks().socketLeft(socket.pairing) }()
 	defer s.release(socket)
-	conn, err := s.upgrader.Upgrade(w, r, nil)
+	conn, err := s.upgrader.Upgrade(s.records.testHooks().socketUpgrade(w), r, nil)
 	if err != nil {
 		return
 	}
+	socket.pairing = s.records.socketOpened(session)
+	s.records.testHooks().socketBeforeAttach()
 	if !s.attach(socket, conn) {
+		s.records.socketClosed(socket.pairing, session, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, relaySocketReasonStopping), time.Now().Add(s.writeWait))
 		_ = conn.Close()
 		return
 	}
-	s.logger.Info("listener: relay socket opened", slog.String("session_id", session))
 	socket.read()
 }
 
@@ -246,6 +250,7 @@ type relaySocket struct {
 	sockets      *relaySockets
 	conn         *websocket.Conn
 	session      string
+	pairing      uint64
 	admitted     ciphertoken.Caller
 	caller       *relayCaller
 	expires      time.Time
@@ -324,7 +329,11 @@ func (socket *relaySocket) read() {
 	for {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
-			socket.end(0, "")
+			recorded := 0
+			if errors.Is(err, websocket.ErrReadLimit) {
+				recorded = websocket.CloseMessageTooBig
+			}
+			socket.endRecorded(0, "", recorded)
 			_ = conn.Close()
 			<-socket.pumped
 			return
@@ -471,13 +480,14 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	}
 	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	verdict, cause := socket.frameVerdict(subject, msg)
+	verdict = lastFrameStep(verdict, msg.Data, true, socket.session, socket.sockets.logger)
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
 	for key := range msg.Header {
-		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) {
+		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) || strings.EqualFold(key, bus.RelayHeaderProjects) {
 			delete(msg.Header, key)
 		}
 	}
@@ -630,7 +640,7 @@ func (socket *relaySocket) write(frame any) error {
 		return err
 	}
 	if err := writeFragments(socket.conn, frame); err != nil {
-		if socket.ended.Load() {
+		if socket.ended.Load() || errors.Is(err, websocket.ErrCloseSent) {
 			return errRelaySocketEnded
 		}
 		return err
@@ -676,11 +686,14 @@ func (socket *relaySocket) endNATS(step string, err error) {
 	socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 }
 
-func (socket *relaySocket) end(code int, reason string) {
+func (socket *relaySocket) end(code int, reason string) { socket.endRecorded(code, reason, code) }
+
+func (socket *relaySocket) endRecorded(code int, reason string, recorded int) {
 	socket.endOnce.Do(func() {
 		if socket.observation != nil {
 			socket.observation.ended(socket.sockets.now(), code, reason)
 		}
+		socket.sockets.records.socketClosed(socket.pairing, socket.session, recorded, reason)
 		socket.ended.Store(true)
 		socket.subsMu.Lock()
 		subs := socket.subs
@@ -792,7 +805,7 @@ func (socket *relaySocket) ping() {
 	}
 	go func() {
 		defer socket.pinging.Store(false)
-		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !errors.Is(err, websocket.ErrCloseSent) && !socket.ended.Load() {
 			socket.end(0, "")
 		}
 	}()

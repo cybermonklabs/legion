@@ -313,7 +313,7 @@ describe("natsDialBudget", () => {
   });
 });
 
-function brokerCredential(drops: readonly boolean[] = [], asksAgain = 0) {
+function brokerCredential(drops: readonly boolean[] = [], asksAgain = 0, renewsInMs?: number) {
   const seen = { refused: [] as string[], admitted: [] as (number | undefined)[], trades: 0 };
   const broker = {
     refused: (error: unknown): BrokerTokenRefusal => {
@@ -330,6 +330,7 @@ function brokerCredential(drops: readonly boolean[] = [], asksAgain = 0) {
     renew: async () => {
       seen.trades += 1;
     },
+    renewsAt: () => (renewsInMs === undefined ? undefined : new Date(Date.now() + renewsInMs)),
   } as unknown as BrokerNatsCredential;
   return { credential: { kind: "broker", broker } as const, seen };
 }
@@ -446,6 +447,26 @@ describe("connectNats with a broker token", () => {
     expect(run.dropsAt).toEqual([]);
     expect(seen.trades).toBe(2);
   });
+
+  test.each([
+    ["ends where the token is due for its renewal", 2, 3_000, [2_000, 3_000, 8_000]],
+    ["is the backoff's where that time has passed", 2, -1, [2_000, 4_000, 8_000]],
+  ] as const)(
+    "the wait after a refusal of a token to try again %s",
+    async (_what, asksAgain, renewsInMs, delays) => {
+      const { credential } = brokerCredential([], asksAgain, renewsInMs);
+      jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+      try {
+        const run = await scriptedDials([REFUSED, REFUSED, REFUSED], {
+          credential,
+          random: () => 0,
+        });
+        expect(run.delays).toEqual([...delays]);
+      } finally {
+        jest.restoreAllMocks();
+      }
+    }
+  );
 
   test("asks the credential only of an authorization refusal, and waits on the backoff for the account's lapse too", async () => {
     const { credential, seen } = brokerCredential();

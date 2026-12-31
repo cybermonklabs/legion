@@ -20,7 +20,7 @@ func TestRelayLiveDriverRejectsAStepWithAPendingCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := arm.Seq
-	for range 7 {
+	for range 5 {
 		after = stepObservedLiveDriver(t, rig, driver, after)
 	}
 	reached, release := holdObservedSocketVerdict(t, rig, arm.SessionID)
@@ -29,12 +29,12 @@ func TestRelayLiveDriverRejectsAStepWithAPendingCheck(t *testing.T) {
 	if err := driver.beginStep(); err == nil {
 		t.Fatal("a second step started while the real verifier's verdict was held")
 	}
-	if !driver.now.Equal(rig.at.Add(7*time.Second)) || driver.pending[arm.SocketID] != 8 {
+	if !driver.now.Equal(rig.at.Add(5*time.Second)) || driver.pending[arm.SocketID] != 6 {
 		t.Fatalf("the rejected step moved time or lost its pending completion: now %s, pending %v", driver.now, driver.pending)
 	}
 	release()
 	settleObservedLiveDriver(t, rig, driver, after)
-	driver.endStep(rig.at.Add(8 * time.Second))
+	driver.endStep(rig.at.Add(6 * time.Second))
 }
 
 func TestRelayLiveDriverKeepsReopenedInstancesSeparate(t *testing.T) {
@@ -88,7 +88,7 @@ func TestRelayLiveDriverStopsAfterAnUnsettledResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			after := arm.Seq
-			for range 7 {
+			for range 5 {
 				after = stepObservedLiveDriver(t, rig, driver, after)
 			}
 			if outcome == "context-ended" {
@@ -102,7 +102,7 @@ func TestRelayLiveDriverStopsAfterAnUnsettledResult(t *testing.T) {
 				moveObservedLiveDriver(t, rig, driver)
 			}
 			settleObservedLiveDriver(t, rig, driver, after)
-			driver.endStep(rig.at.Add(8 * time.Second))
+			driver.endStep(rig.at.Add(6 * time.Second))
 			if got := driver.sockets[arm.SocketID].result; got == nil || got.Outcome != outcome {
 				t.Fatalf("terminal watch result = %+v, want %s", got, outcome)
 			}

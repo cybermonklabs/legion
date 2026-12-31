@@ -157,6 +157,22 @@ test.each([...DISPATCH_BLOCK_POINTER_VALUES])("decides block[] value %p", (row) 
   }
 });
 
+test.each([
+  { role: "implementer", steps: "\u0085", accepted: true },
+  { role: "implementer", steps: "\uFEFF", accepted: false },
+  { role: "\uFEFF", steps: "", accepted: true },
+  { role: "\u0085", steps: "", accepted: false },
+])("a role's task is told as Go trims its role and steps: %j", ({ accepted, role, steps }) => {
+  const needs = ["dispatch://CORE-2", "dispatch://CORE-1/artifact/plan-md#b-build"];
+  const read = parseBlockPointerValue(needs.join(" "), {
+    type: "plan_task",
+    attribute: "needs",
+    attrs: { role, steps },
+    issueTreeCreatableSince: 26,
+  });
+  expect(read).toEqual(accepted ? needs : undefined);
+});
+
 test("each reference of an accepted value is written back as it was", () => {
   for (const row of DISPATCH_BLOCK_POINTER_VALUES.filter((row) => row.ok && row.value !== "")) {
     for (const value of row.value.split(" ")) {
