@@ -683,3 +683,17 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_open_write",
+    size = "small",
+    srcs = ["src/__tests__/delivery-ledger.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/delivery-ledger.test.ts", "-t", "'while an unfollow that they have undone'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "open-write"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

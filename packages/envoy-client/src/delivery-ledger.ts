@@ -198,7 +198,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   const save = async (): Promise<boolean> => {
     const json = stateJSON();
     const delivered = unwritten;
-    const isWritten = json === writtenState && openWrites === 0;
+    const isWritten = json === writtenState && (process.env["LEGION_CONTROL"] === "open-write" || openWrites === 0);
     if (isWritten && delivered.length === 0) return true;
     unwritten = [];
     const state = isWritten ? undefined : (JSON.parse(json) as LedgerState);

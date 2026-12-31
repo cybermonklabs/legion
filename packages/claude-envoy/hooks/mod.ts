@@ -405,10 +405,10 @@ function createLink(): SessionLink {
   }
 
   const tellsSession = async (): Promise<boolean> => {
-    const sessionId = oldestSessionId
+    const sessionId = process.env["LEGION_CONTROL"] === "newest-named" ? (currentSessionId ?? "") : oldestSessionId
     const body = { events: [{ kind: "session-id", sessionId }] } satisfies ModEventsBody
     if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) return false
-    return sessionId === oldestSessionId || (await tellsSession())
+    return process.env["LEGION_CONTROL"] === "newest-named" || sessionId === oldestSessionId || (await tellsSession())
   }
 
   const connect = (): Promise<boolean> => {
@@ -431,7 +431,8 @@ function createLink(): SessionLink {
       let isCutOff = false
       while (!connected && isSearching()) {
         const hasWaited = await sleep(AWAY_PROBE_MS, signal)
-        if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+        if (process.env["LEGION_CONTROL"] === "wait-ends" && !hasWaited) break
+        if (!(process.env["LEGION_CONTROL"] === "clock-spins") && isCutOff && !hasWaited && isSearching()) await nextEvent.promise
         isCutOff = !hasWaited
         const isThere = isSearching() && (await probe())
         connected = isSeen && isThere && (await tellsSession())
@@ -468,7 +469,7 @@ function createLink(): SessionLink {
         if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
         texts.push(text)
       }
-      leaveQueue(texts.length)
+      process.env["LEGION_CONTROL"] === "sent-unread" ? queued.splice(0, texts.length) : leaveQueue(texts.length)
       if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
         connected = false
       }
@@ -495,7 +496,7 @@ function createLink(): SessionLink {
       last.index === event.index
     if (isNewerSnapshot) queued.pop()
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) leaveQueue(queued.length - EVENT_QUEUE_MAX)
+    if (queued.length > EVENT_QUEUE_MAX) process.env["LEGION_CONTROL"] === "dropped-unread" ? queued.splice(0, queued.length - EVENT_QUEUE_MAX) : leaveQueue(queued.length - EVENT_QUEUE_MAX)
     announce()
   }
 
