@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,8 +26,10 @@ import (
 
 func witnessedTour(t *testing.T) *testserver.RouteTour {
 	t.Helper()
+	started := time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
+	t.Logf("TOUR_PROFILE_PHASE name=%q setup_ns=%d", t.Name(), time.Since(started).Nanoseconds())
 	return tour
 }
 
@@ -65,9 +68,11 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
+				measure := startTourStep(step.NameMethod())
+				defer measure.report(t)
 				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
-				response := tour.Send(t, route, request, "")
+				tour, request := measure.setup(t, step, tour)
+				response := measure.send(t, tour, route, request, "")
 				visits.Add(route)
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -84,8 +89,10 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
+				measure := startTourStep(step.NameMethod())
+				defer measure.report(t)
 				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
+				tour, request := measure.setup(t, step, tour)
 				write := route.Method != http.MethodGet
 				request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.Request(t, route, request, "")
@@ -103,7 +110,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
 					sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 				}
-				response := tour.Serve(sending)
+				response := measure.serve(tour, sending)
 				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 				if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
@@ -136,8 +143,10 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
+				measure := startTourStep(step.NameMethod())
+				defer measure.report(t)
 				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
+				tour, request := measure.setup(t, step, tour)
 				body := request.Body
 				if body == nil {
 					body = map[string]any{}
@@ -147,7 +156,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
 					testserver.AwaitBackgroundWrites(t, tour.Served)
 					before := apitest.DatabaseFingerprint(t, tour.Database)
-					response := tour.Send(t, route, request, "")
+					response := measure.send(t, tour, route, request, "")
 					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
 						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
@@ -157,7 +166,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, apitest.DatabaseFingerprint(t, tour.Database))
 					return
 				}
-				if response := tour.Send(t, route, request, ""); response.Code != step.Status {
+				if response := measure.send(t, tour, route, request, ""); response.Code != step.Status {
 					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
 						response.Code, response.Body.String(), step.Status)
 				}
@@ -172,22 +181,24 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
+					measure := startTourStep(step.NameMethod())
+					defer measure.report(t)
 					route := tour.StepRoute(t, step)
 					if !slices.Contains(core.PatternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
-					tour, request := step.SetupMethod(t, tour)
+					tour, request := measure.setup(t, step, tour)
 					if keepsItsAnswer(route, request, missing.Param) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
 					request = missing.Naming(t, tour, route, request)
-					response := tour.Send(t, route, request, "")
+					response := measure.send(t, tour, route, request, "")
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)
 						existing[missing.Param] = tour.Project(t)
 						request.Path = existing
-						if problem := projectScopedMissingProblem(t, response, tour.Send(t, route, request, "")); problem != "" {
+						if problem := projectScopedMissingProblem(t, response, measure.send(t, tour, route, request, "")); problem != "" {
 							t.Fatalf("naming {%s}: %s", missing.Param, problem)
 						}
 						return
@@ -215,18 +226,23 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				if !testserver.JudgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
 					continue
 				}
+				measure := startTourStep(step.NameMethod())
+				setupStarted := time.Now()
 				request := step.Setup(t, tour)
+				measure.setupTime += time.Since(setupStarted)
 				if request.As != testserver.TourBearer("agent-token") {
+					measure.report(t)
 					continue
 				}
 				request.Path = maps.Clone(request.Path)
 				request.Path[missing.Param] = missing.Value
-				answer := tour.Send(t, route, request, "")
+				answer := measure.send(t, tour, route, request, "")
 				sent[route.Method+" "+route.Pattern] = true
 				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != core.CallerRuleRefusalCodeForTest(route.Caller).Name() {
 					t.Errorf("%s: a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", step.NameMethod(), missing.Value,
 						answer.Code, answer.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller).Name())
 				}
+				measure.report(t)
 			}
 		}
 		var daemonWrites []string
@@ -251,10 +267,12 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
+				measure := startTourStep(step.NameMethod())
+				defer measure.report(t)
 				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
+				tour, request := measure.setup(t, step, tour)
 				request.As = testserver.TourCaller{}
-				response := tour.Send(t, route, request, "")
+				response := measure.send(t, tour, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
 				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
 					t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
@@ -273,14 +291,16 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
-				tour, request := step.SetupMethod(t, tour)
+				measure := startTourStep(step.NameMethod())
+				defer measure.report(t)
+				tour, request := measure.setup(t, step, tour)
 				key := uuid.NewString()
-				first := tour.Send(t, route, request, key)
+				first := measure.send(t, tour, route, request, key)
 				if first.Code != step.Status {
 					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
 				}
 				events := tour.EventsBesideReceipts(t)
-				again := tour.Send(t, route, request, key)
+				again := measure.send(t, tour, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
 				if (route.Replay != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
@@ -316,8 +336,10 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
+				measure := startTourStep(step.NameMethod())
+				defer measure.report(t)
 				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
+				tour, request := measure.setup(t, step, tour)
 				testserver.AwaitBackgroundWrites(t, tour.Served)
 				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 					sending := tour.Request(t, route, request, "")
@@ -327,7 +349,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					if ifNoneMatch != "" {
 						sending.Header.Set("If-None-Match", ifNoneMatch)
 					}
-					return tour.Serve(sending)
+					return measure.serve(tour, sending)
 				}
 				if requireConditionalReads(t, route, read) {
 					held++
@@ -338,6 +360,48 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
+}
+
+type routeTourStepTiming struct {
+	name        string
+	started     time.Time
+	setupTime   time.Duration
+	requestTime time.Duration
+	requests    int
+}
+
+func startTourStep(name string) *routeTourStepTiming {
+	return &routeTourStepTiming{name: name, started: time.Now()}
+}
+
+func (measure *routeTourStepTiming) setup(t *testing.T, step testserver.TourStep, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
+	t.Helper()
+	started := time.Now()
+	defer func() { measure.setupTime += time.Since(started) }()
+	return step.SetupMethod(t, tour)
+}
+
+func (measure *routeTourStepTiming) send(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	started := time.Now()
+	defer func() { measure.requestTime += time.Since(started) }()
+	measure.requests++
+	return tour.Send(t, route, request, key)
+}
+
+func (measure *routeTourStepTiming) serve(tour *testserver.RouteTour, sending *http.Request) *httptest.ResponseRecorder {
+	started := time.Now()
+	defer func() { measure.requestTime += time.Since(started) }()
+	measure.requests++
+	return tour.Serve(sending)
+}
+
+func (measure *routeTourStepTiming) report(t *testing.T) {
+	t.Helper()
+	total := time.Since(measure.started)
+	t.Logf("TOUR_PROFILE test=%q step=%q setup_ns=%d request_ns=%d requests=%d check_other_ns=%d total_ns=%d",
+		t.Name(), measure.name, measure.setupTime.Nanoseconds(), measure.requestTime.Nanoseconds(), measure.requests,
+		(total - measure.setupTime - measure.requestTime).Nanoseconds(), total.Nanoseconds())
 }
 
 func refusalBody(name string, value any) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
