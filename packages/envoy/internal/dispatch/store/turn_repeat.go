@@ -17,7 +17,8 @@ type turnRepeat struct {
 // KeepPlaceForRepeat marks ctx as that of a step that runs again, in a new transaction, for as long
 // as again answers true. A write of the step (Pool.BeginInTurn) that ends uncommitted while again is
 // true keeps its place in line until the next write of the step has its turn, so no writer of this
-// process that came later goes between the two. The caller calls release once the step runs no more.
+// process that came later goes between the two, except while the repeat loads its document
+// (Pool.BeginInTurnLoading). The caller calls release once the step runs no more.
 //
 // What the step waits for before that next write must not itself wait behind that place.
 func KeepPlaceForRepeat(ctx context.Context, again func() bool) (_ context.Context, release func()) {
