@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -727,11 +728,28 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
+		Paths: storedPaths(t, st),
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)
 	}
 	return provider
+}
+
+func storedPaths(t *testing.T, st *store.Store) oauth.PathSettings {
+	t.Helper()
+	paths := sessionpath.Store{Pool: st.Pool}
+	if err := st.Pool.QueryRow(testwait.Context(t), `select current_schema()`).Scan(&paths.Schema); err != nil {
+		t.Fatalf("read the schema of the sessions' mail paths: %v", err)
+	}
+	return oauth.PathSettings{
+		Stored: func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error) {
+			return paths.Stored(ctx, sessionpath.Rules{}, login)
+		},
+		Serves: func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error) {
+			return paths.Serves(ctx, sessionpath.Rules{}, login)
+		},
+	}
 }
 
 func request(
