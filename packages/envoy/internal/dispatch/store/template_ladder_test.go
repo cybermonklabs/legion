@@ -138,20 +138,20 @@ func TestAStepForwardAppliesOnlyTheMigrationsThatADatabaseLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := openEmptyTestStore(t)
-	forward := func(through int) (applied []int) {
+	forward := func() (applied []int) {
 		t.Helper()
-		applyAboveWith(t, database, migrations, 0, through, func(s *Store, ctx context.Context, all []pgmigrate.Migration, migration pgmigrate.Migration) error {
+		applyAboveWith(t, database, migrations, 0, 3, func(s *Store, ctx context.Context, all []pgmigrate.Migration, migration pgmigrate.Migration) error {
 			applied = append(applied, migration.Version)
 			return s.applyMigration(ctx, all, migration)
 		})
 		return applied
 	}
-	if got := forward(2); !slices.Equal(got, []int{1, 2}) {
-		t.Fatalf("an empty database got the migrations %v, want [1 2]", got)
+	if got := forward(); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("an empty database got the migrations %v, want [1 2 3]", got)
 	}
 	execFixture(t, t.Context(), database, "take migration 2 back", "drop table parts; delete from schema_migrations where version = 2")
-	if got := forward(3); !slices.Equal(got, []int{2, 3}) {
-		t.Errorf("a database with migration 1 alone got the migrations %v, want [2 3]", got)
+	if got := forward(); !slices.Equal(got, []int{2}) {
+		t.Errorf("a database without migration 2 got the migrations %v, want [2]", got)
 	}
 	var transactions int
 	if err := database.Pool.QueryRow(t.Context(), "select count(distinct xmin::text) from schema_migrations").Scan(&transactions); err != nil {
