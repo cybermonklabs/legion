@@ -99,10 +99,6 @@ func ownURI(address string) string {
 	return fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, address)
 }
 
-// DirectURL returns the address at which the server of URL(t) itself listens, past the relay that
-// URL's address names. The relay adds a connection to the way of each message, which a test that
-// sends tens of thousands of requests one after another pays for on each. The address holds for one
-// run of the server, so it is for a test that never stops, reloads or freezes its server.
 func DirectURL(t testing.TB) string {
 	t.Helper()
 	URL(t)

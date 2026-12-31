@@ -575,6 +575,7 @@ type verifySim struct {
 	readBarriers     atomic.Int64
 	placementDelay   time.Duration
 	placementReads   atomic.Int64
+	recordAllBut     int64
 
 	readListingFailure error
 	storage            *simStorage
@@ -818,6 +819,9 @@ func (s *verifySim) askAt(at time.Time, kind simKind, pulls ...fakePull) []simRe
 		s.answers.mu.Lock()
 		s.answers.asked[head] = at
 		s.answers.mu.Unlock()
+		if s.recordAllBut != 0 && pull.number != s.recordAllBut {
+			s.h.putRecordAt(gitHubOwner, gitHubName, pull, cirecord.State{})
+		}
 		asked[i] = simRequest{kind: kind, pull: pull, head: head, revision: s.h.mustPutVerifyRequest(s.kv, head, 1), written: at}
 	}
 	if len(asked) > 0 {
@@ -1359,6 +1363,7 @@ func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesWithEveryKindWaiti
 func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesBehindHeldOpenHeads(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordAllBut = 13260
 	s.heldThroughout(10000, 40, "open", openHeldKind)
 	s.opened(13000, 450, "open", openKind)
 	s.arriving(20000, 63)
@@ -1533,6 +1538,7 @@ func (s *verifySim) noFailedAttemptHolds(faulty []simFaulty) {
 func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFifteen(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordAllBut = 13260
 	until := s.start.Add(15 * time.Minute)
 	faulty := slices.Concat(
 		s.faulty(50000, 10, false, hangs, false),
