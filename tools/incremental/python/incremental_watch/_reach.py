@@ -381,10 +381,10 @@ class Reach:
     def _values_that_stay(self) -> dict[int, tuple[Space, str]]:
         if not self._stay:
             self._stay = {
-                address(space[name]): (space, name)
+                address(value): (space, name)
                 for space in self._known.values()
-                for name in all_in(space)
-                if name in space
+                for name, value in [*space.items()]
+                if not str(name).startswith("__")
             }
         return self._stay
 

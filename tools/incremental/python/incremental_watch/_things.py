@@ -157,7 +157,7 @@ class Things:
                 self.lines[address(value)] = Lines(
                     address(wrapped.__globals__), first, max([first, *lines])
                 )
-            named = [one for name, one in vars(value).items() if name not in _OF_ITSELF]
+            named = [one for name, one in [*vars(value).items()] if name not in _OF_ITSELF]
             return [*(one for one in named if not _is_plain(one)), *_answers(value)]
         if kind is contextvars.ContextVar:
             return [value.get(None)]
@@ -199,7 +199,8 @@ class Things:
 
 
 def _of_kind(kind: type, name: str) -> Any:
-    return next((names_of(one)[name] for one in _all_of(kind) if name in names_of(one)), None)
+    found = (names_of(one).get(name, _NOTHING) for one in _all_of(kind))
+    return next((one for one in found if one is not _NOTHING), None)
 
 
 def _is_plain(value: Any) -> bool:
