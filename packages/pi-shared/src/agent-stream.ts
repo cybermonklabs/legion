@@ -40,14 +40,16 @@ import { actorName } from "@legion/contracts/actor-label";
 import {
   type AgentStreamBackgroundJob,
   type AgentStreamEventKind,
+  type AgentStreamFailure,
   readAgentStreamEventKind,
+  readAgentStreamFailure,
 } from "@legion/contracts/agent-stream";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
-  addNotices,
+  agentStreamFrameWithFailure,
   agentStreamFrameWithoutTools,
   buildHistoryPage,
   ConversationOrder,
@@ -63,10 +65,10 @@ import {
   readHistoryCursor,
   selectHistoryPage,
   selectRestoreTail,
+  splitAgentStreamFailure,
   type TranscriptEntry,
   TranscriptRows,
   type UncountedRows,
-  withoutNotices,
 } from "./agent-stream-history";
 import {
   countedImages,
@@ -111,13 +113,6 @@ export interface AgentStreamEvent {
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
   readonly content?: unknown;
   readonly eventKind?: AgentStreamEventKind;
-  readonly follows?: string;
-}
-
-interface FollowingRow {
-  readonly follows: string;
-  readonly key: string;
-  readonly timestamp: number;
 }
 
 export interface AgentStreamPosition {
@@ -147,7 +142,6 @@ interface HostMessage {
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
   readonly eventKind?: unknown;
-  readonly follows?: unknown;
   readonly delivered?: unknown;
 }
 
@@ -182,6 +176,8 @@ interface RingEntry extends OrderedHistoryEntry {
   readonly supersedes?: readonly string[];
 }
 
+export type AgentStreamFailureDescriber = (reply: unknown) => AgentStreamFailure | undefined;
+
 export interface AgentStreamPublisherDeps {
   readonly publish: (subject: string, payload: string) => void;
   readonly now: () => number;
@@ -189,11 +185,11 @@ export interface AgentStreamPublisherDeps {
   readonly journalOrder?: boolean;
   readonly failed?: (error: unknown, work: "ordering" | "starts") => void;
   readonly describeTools?: AgentStreamToolDescriber;
+  readonly describeFailure?: AgentStreamFailureDescriber;
   readonly schedule?: (run: () => void, ms: number) => void;
 }
 
 const ORDER_UNSLICED_MESSAGES = 1_024;
-const WITHDRAWN_KEPT = 1_000;
 
 interface ImageRead {
   readonly data: string | undefined;
@@ -379,16 +375,6 @@ export function agentStreamKey(raw: unknown): string | null {
   return readSlot(raw, undefined)?.key ?? null;
 }
 
-function followingPlace(
-  raw: unknown,
-  placeOf: (key: string) => number | undefined
-): { readonly at?: number; readonly follows: string } | undefined {
-  const follows = stringField(raw, "follows");
-  if (follows === undefined) return undefined;
-  const at = placeOf(follows);
-  return { follows, ...(at !== undefined && { at: at + 1 / 4 }) };
-}
-
 function retainedText(text: string, max: number): string {
   return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
 }
@@ -424,7 +410,6 @@ function detachedEvent(host: HostMessage): HostMessage {
     readBackgroundJobs: host.readBackgroundJobs,
     content: kept,
     ...(host.eventKind !== undefined && { eventKind: host.eventKind }),
-    ...(host.follows !== undefined && { follows: host.follows }),
   };
   describeImages(detachedHost, content);
   return detachedHost;
@@ -681,9 +666,26 @@ function fitBackgroundJobs(
   return { backgroundJobs: kept };
 }
 
+function describedFailure(
+  describe: AgentStreamFailureDescriber | undefined,
+  reply: unknown
+): AgentStreamFailure | undefined {
+  if (describe === undefined) return undefined;
+  try {
+    return readAgentStreamFailure(describe(reply));
+  } catch {
+    return undefined;
+  }
+}
+
+function fitsHistory(frame: AgentStreamFrame): boolean {
+  return jsonBytes(frame) + JSON_ARRAY_BYTES <= AGENT_STREAM_LIMITS.historyBytes;
+}
+
 interface FramePresentation {
   readonly byteLimit?: number;
   readonly tools?: AgentStreamToolFrames | undefined;
+  readonly describeFailure?: AgentStreamFailureDescriber | undefined;
   readonly remainingBytes?: number | undefined;
   readonly hasHistory?: boolean;
   readonly after?: number;
@@ -698,6 +700,7 @@ function frameFor(
   {
     byteLimit,
     tools,
+    describeFailure,
     remainingBytes,
     hasHistory = false,
     after = 0,
@@ -879,6 +882,8 @@ function frameFor(
     return shownFrame;
   }
   const content = message.host.content;
+  const failure =
+    message.role === "assistant" ? describedFailure(describeFailure, message.host) : undefined;
   return {
     kind: "message",
     message: {
@@ -893,6 +898,7 @@ function frameFor(
         ? { model: message.model }
         : {}),
       ...listImages(content, historyTie(entry), images),
+      ...(failure !== undefined && { failure }),
     },
     ...(conversationSeq !== undefined && { conversationSeq }),
     ...superseding,
@@ -946,8 +952,6 @@ function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSu
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
   readonly #history = new Map<string, RingEntry>();
-  readonly #following = new Map<string, FollowingRow>();
-  readonly #withdrawn = new Set<string>();
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
   #order = new ConversationOrder();
@@ -1176,8 +1180,6 @@ export class AgentStreamPublisher {
 
   #forgetConversation(): void {
     this.#history.clear();
-    this.#following.clear();
-    this.#withdrawn.clear();
     this.#settled.clear();
     this.#publishedAt.clear();
     this.#order.reset();
@@ -1491,37 +1493,6 @@ export class AgentStreamPublisher {
     this.#show(subject, entry);
   }
 
-  following(): readonly FollowingRow[] {
-    return [...this.#following.values()];
-  }
-
-  noteWithdrawn(ids: Iterable<string>): void {
-    for (const id of ids) {
-      this.#withdrawn.delete(id);
-      this.#withdrawn.add(id);
-    }
-    for (const id of this.#withdrawn) {
-      if (this.#withdrawn.size <= WITHDRAWN_KEPT) return;
-      this.#withdrawn.delete(id);
-    }
-  }
-
-  withdrawFollowing(subject: string, { key }: FollowingRow): void {
-    const id = key.slice(2);
-    this.#following.delete(key);
-    this.#forget(key);
-    this.noteWithdrawn([id]);
-    let newest: RingEntry | undefined;
-    for (const entry of this.#history.values()) {
-      if (entry.message.role === "toolResult" || entry.follows !== undefined) continue;
-      if (newest === undefined || compareHistory(entry, newest) > 0) newest = entry;
-    }
-    if (newest === undefined) return;
-    const entry: RingEntry = { ...newest, seq: ++this.#seq };
-    this.#history.set(entry.key, entry);
-    this.#show(subject, entry, false, id);
-  }
-
   supersede(subject: string, key: string, superseded: string): void {
     const previous = this.#history.get(key);
     if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
@@ -1535,13 +1506,6 @@ export class AgentStreamPublisher {
     this.#show(subject, entry);
   }
 
-  #noteFollowing(key: string, message: ReadableMessage): void {
-    const follows = message.role === "event" ? stringField(message.host, "follows") : undefined;
-    if (follows === undefined) return;
-    this.#following.set(key, { follows, key, timestamp: message.timestamp });
-    this.#withdrawn.delete(key.slice(2));
-  }
-
   #forget(key: string): void {
     const held = this.#history.get(key);
     if (held !== undefined) this.#pageIndex?.rows.move(key, held.at);
@@ -1550,7 +1514,7 @@ export class AgentStreamPublisher {
     this.#publishedAt.delete(key);
   }
 
-  #show(subject: string, entry: RingEntry, snapshot = false, withdraws?: string): void {
+  #show(subject: string, entry: RingEntry, snapshot = false): void {
     if (!this.watched) {
       const history = this.#attachedHistory(subject);
       if (history !== undefined) history.unwatchedThrough = entry.seq;
@@ -1572,22 +1536,21 @@ export class AgentStreamPublisher {
         ? this.#deps.now()
         : undefined;
     const history = this.#attachedHistory(subject);
-    const described = frameFor(entry, this.#cleared, {
+    const shown = frameFor(entry, this.#cleared, {
+      describeFailure: this.#deps.describeFailure,
       hasHistory: history !== undefined,
       images: this.#images(history),
       tools: this.#tools,
       publishedAt,
     });
-    if (described === undefined || described === null) return;
+    if (shown === undefined || shown === null) return;
+    const { failure, frame: described } = splitAgentStreamFailure(shown);
     const fitted =
-      this.#tools.describer !== undefined &&
-      jsonBytes(described) + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes
+      this.#tools.describer !== undefined && !fitsHistory(described)
         ? agentStreamFrameWithoutTools(described)
         : described;
-    const frame =
-      withdraws === undefined || fitted.kind !== "message"
-        ? fitted
-        : { ...fitted, supersedes: [...(fitted.supersedes ?? []), withdraws] };
+    const failed = failure === undefined ? undefined : agentStreamFrameWithFailure(fitted, failure);
+    const frame = failed !== undefined && fitsHistory(failed) ? failed : fitted;
     const timed = JSON.stringify({ ...frame, publishedAt: publishedAt ?? this.#deps.now() });
     const omitStamp =
       publishedAt !== undefined &&
@@ -1608,16 +1571,12 @@ export class AgentStreamPublisher {
       for (const entry of latest) slots.set(entry.key, entry);
       this.#historyEvicted ||= evicted;
     } else {
-      const notices = new Map<string, TranscriptEntry<M>>();
-      for (const entry of withoutNotices(placed, notices)) {
+      for (const entry of placed) {
         slots.set(entry.key, entry);
         if (slots.size <= AGENT_STREAM_LIMITS.historyMessages) continue;
         const oldest = slots.keys().next();
         if (oldest.done !== true) slots.delete(oldest.value);
         this.#historyEvicted = true;
-      }
-      for (const [key, notice] of notices) {
-        if (notice.follows !== undefined && slots.has(notice.follows)) slots.set(key, notice);
       }
     }
     this.#order.adopt(walk.order);
@@ -1729,25 +1688,22 @@ export class AgentStreamPublisher {
         placed.set(draft.key, at);
       }
     };
-    const inTranscript = new Map<string, number>();
+    const inTranscript = new Set<string>();
     let pagesOnly: OrderedHistoryEntry | undefined;
     for (const raw of messages) {
       if (sliced) yield;
       const slot = readSlot(raw, order.next(undefined));
       if (slot === null) continue;
       const { key, message } = slot;
+      inTranscript.add(key);
       drafts.delete(key);
-      const following = followingPlace(raw, (follows) => inTranscript.get(follows));
       const held = this.#history.get(key);
       if (held !== undefined && held.seq <= this.#observedThrough) {
-        const at = placed.get(key) ?? held.at;
-        if (following?.at === undefined) order.count({ at, key });
-        inTranscript.set(key, at);
+        order.count({ at: placed.get(key) ?? held.at, key });
         continue;
       }
-      const entry = { at: following?.at ?? order.next(message.timestamp, key), key };
-      if (following?.at === undefined) take(entry);
-      inTranscript.set(key, entry.at);
+      const entry = { at: order.next(message.timestamp, key), key };
+      take(entry);
       if (held !== undefined) placed.set(key, entry.at);
       else if (pagesOnly === undefined || compareHistory(entry, pagesOnly) > 0) pagesOnly = entry;
     }
@@ -1815,19 +1771,11 @@ export class AgentStreamPublisher {
     if ((position?.at ?? message.timestamp) >= walk.priorTo) return undefined;
     if (key === walk.restartAt) order.reset();
     const first = walked.get(key);
-    const following = followingPlace(
-      raw,
-      (follows) => this.#history.get(follows)?.at ?? walked.get(follows)
-    );
     const at =
-      this.#history.get(key)?.at ??
-      first ??
-      position?.at ??
-      following?.at ??
-      order.next(message.timestamp, key);
-    if (following?.at === undefined) order.count({ at, key });
+      this.#history.get(key)?.at ?? first ?? position?.at ?? order.next(message.timestamp, key);
+    order.count({ at, key });
     if (first === undefined) walked.set(key, at);
-    return { at, follows: following?.follows, key, raw };
+    return { at, key, raw };
   }
 
   #restoreSlots<M>(
@@ -1904,9 +1852,7 @@ export class AgentStreamPublisher {
   ): { readonly entry?: RingEntry; readonly moved: readonly RingEntry[] } {
     const committed = source === "journal";
     const kind = this.#kindOf(written, committed);
-    const following = followingPlace(raw, (follows) => this.#history.get(follows)?.at);
-    const given = restoredAt ?? position?.at ?? following?.at;
-    if (following !== undefined && following.at === undefined) return { moved: [] };
+    const given = restoredAt ?? position?.at;
     const slot = given === undefined ? this.#slot(raw, kind) : readSlot(raw, given);
     if (slot === null) return { moved: [] };
     const { key, message } = slot;
@@ -1937,7 +1883,7 @@ export class AgentStreamPublisher {
     const moved: RingEntry[] = [];
     if (given !== undefined) {
       at = given;
-      if (kind === "counted" && following?.at === undefined) this.#order.count({ at, key });
+      if (kind === "counted") this.#order.count({ at, key });
     } else if (previous !== undefined && !(firstCommit && this.#deps.journalOrder)) {
       at = previous.at;
     } else {
@@ -1965,7 +1911,6 @@ export class AgentStreamPublisher {
     this.#seq += 1;
     const entry: RingEntry = {
       at,
-      ...(following !== undefined && { follows: following.follows }),
       committed: committed || previous?.committed === true,
       dispatchMessageId: dispatchMessageId ?? previous?.dispatchMessageId,
       key,
@@ -1978,24 +1923,19 @@ export class AgentStreamPublisher {
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
     this.#evict();
-    this.#noteFollowing(key, message);
     return { entry, moved };
   }
 
   #evict(): void {
     while (this.#history.size > AGENT_STREAM_LIMITS.historyMessages) {
-      const rows = [...this.#history.values()].filter(({ follows }) => follows === undefined);
-      let [oldest] = rows;
-      if (oldest === undefined || rows.length <= AGENT_STREAM_LIMITS.historyMessages) return;
+      let oldest = this.#history.values().next().value;
+      if (oldest === undefined) break;
       if (this.#attachedHistory() !== undefined) {
-        for (const entry of rows) {
+        for (const entry of this.#history.values()) {
           if (compareHistory(entry, oldest) < 0) oldest = entry;
         }
       }
       this.#forget(oldest.key);
-      for (const { follows, key } of this.#history.values()) {
-        if (follows === oldest.key) this.#forget(key);
-      }
       this.#historyEvicted = true;
     }
   }
@@ -2028,32 +1968,32 @@ export class AgentStreamPublisher {
       clear +
       tail.reduce((bytes, frame, index) => bytes + jsonBytes(frame) + (index === 0 ? 0 : 1), 0);
     const replayFrameBytes = AGENT_STREAM_LIMITS.historyBytes - used - (tail.length > 0 ? 1 : 0);
-    const presentation = {
-      after: after ?? 0,
-      byteLimit: replayFrameBytes,
-      hasHistory: history !== undefined,
-      images: this.#images(history),
-      tools: this.#tools,
-      page: history !== undefined && after === undefined ? ("replay" as const) : undefined,
-    };
     const frames: AgentStreamFrame[] = [];
     const described: { at: number; frame: AgentStreamFrame; grow: number }[] = [];
+    const failed: { at: number; failure: AgentStreamFailure }[] = [];
     let cut = false;
     let first: RingEntry | undefined;
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
-      if (entry === undefined || entry.follows !== undefined) continue;
+      if (entry === undefined) continue;
       const separator = frames.length > 0 || tail.length > 0 ? 1 : 0;
-      const frame = frameFor(entry, this.#cleared, {
-        ...presentation,
+      const shown = frameFor(entry, this.#cleared, {
+        after: after ?? 0,
+        byteLimit: replayFrameBytes,
+        describeFailure: this.#deps.describeFailure,
+        hasHistory: history !== undefined,
+        images: this.#images(history),
+        tools: this.#tools,
+        page: history !== undefined && after === undefined ? "replay" : undefined,
         remainingBytes:
           first === undefined ? undefined : AGENT_STREAM_LIMITS.historyBytes - used - separator,
       });
-      if (frame === undefined) continue;
-      if (frame === null) {
+      if (shown === undefined) continue;
+      if (shown === null) {
         cut = true;
         break;
       }
+      const { failure, frame } = splitAgentStreamFailure(shown);
       const plain = agentStreamFrameWithoutTools(frame);
       const cost = jsonBytes(plain) + separator;
       if (used + cost > AGENT_STREAM_LIMITS.historyBytes) {
@@ -2065,6 +2005,7 @@ export class AgentStreamPublisher {
       if (plain !== frame) {
         described.push({ at: frames.length, frame, grow: jsonBytes(frame) + separator - cost });
       }
+      if (failure !== undefined) failed.push({ at: frames.length, failure });
       frames.push(plain);
     }
     for (const { at, frame, grow } of described) {
@@ -2072,15 +2013,18 @@ export class AgentStreamPublisher {
       used += grow;
       frames[at] = frame;
     }
+    for (const { at, failure } of failed) {
+      const held = frames[at];
+      if (held === undefined) continue;
+      const withFailure = agentStreamFrameWithFailure(held, failure);
+      const grow = jsonBytes(withFailure) - jsonBytes(held);
+      if (used + grow > AGENT_STREAM_LIMITS.historyBytes) continue;
+      used += grow;
+      frames[at] = withFailure;
+    }
     frames.reverse();
     if (this.#cleared !== undefined) frames.unshift(this.#cleared);
     frames.push(...tail);
-    const notices = ordered.flatMap((entry) => {
-      const { follows } = entry;
-      const frame = follows && frameFor(entry, this.#cleared, presentation);
-      return follows && frame ? [{ follows, frame }] : [];
-    });
-    addNotices(frames, notices);
     const earlier =
       history === undefined
         ? undefined
@@ -2095,7 +2039,6 @@ export class AgentStreamPublisher {
       ...(this.#conversation === undefined ? {} : { conversation: this.#conversation }),
       ...(earlier === undefined ? {} : { earlier }),
       ...(unwatchedThrough === undefined ? {} : { unwatchedThrough }),
-      ...(this.#withdrawn.size > 0 && { withdrawn: [...this.#withdrawn] }),
     };
   }
 
@@ -2136,6 +2079,7 @@ export class AgentStreamPublisher {
     if (selection === undefined) return undefined;
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
       frameFor(entry, this.#cleared, {
+        describeFailure: this.#deps.describeFailure,
         hasHistory: true,
         images: this.#images(history),
         page: "earlier",
@@ -2171,7 +2115,7 @@ export class AgentStreamPublisher {
       const position = index.read;
       const raw = messages[position];
       const entry = raw === undefined ? undefined : this.#placeNext(index.walk, raw, positionOf);
-      if (entry !== undefined) index.rows.add(entry, position);
+      if (entry !== undefined) index.rows.add(entry.key, entry.at, position);
       index.read = position + 1;
       if (!slice.spent) continue;
       await slice.next();
@@ -2196,6 +2140,7 @@ export class AgentStreamPublisher {
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
         const presentation = {
+          describeFailure: this.#deps.describeFailure,
           hasHistory: true,
           images: this.#images(history),
           page: "earlier" as const,
@@ -2212,7 +2157,6 @@ export class AgentStreamPublisher {
           if (message === null || this.#attachedHistory() !== history || !this.watched) {
             return undefined;
           }
-          this.#noteFollowing(entry.key, message);
           return frameFor(
             {
               ...entry,

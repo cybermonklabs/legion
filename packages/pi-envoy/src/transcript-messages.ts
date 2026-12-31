@@ -2,9 +2,10 @@ import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import {
   type AgentStreamBackgroundJob,
   type AgentStreamEventKind,
+  type AgentStreamFailure,
   readAgentStreamBackgroundJob,
 } from "@legion/contracts/agent-stream";
-import { type AgentStreamEvent, agentStreamKey } from "@legion/pi-shared/agent-stream";
+import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 
@@ -823,126 +824,19 @@ function projectEntry(
   return transcriptEvent(entry, fields(message));
 }
 
-export function placedByWholeBranch(entry: unknown): boolean {
-  const value = fields(entry);
-  return value !== undefined && runtimeContextRecordOnce(value)?.after !== undefined;
-}
-
-const RETRY_REPLACED_TURN_ENTRY = "retry-replaced-turn";
-const ENTRY_PATCH = "entry_patch";
-
-function failedReply(reply: Record<string, unknown> | undefined): AgentStreamEvent | undefined {
-  const key =
-    reply?.role === "assistant" && reply.stopReason === "error" ? agentStreamKey(reply) : null;
-  if (key === null || typeof reply?.timestamp !== "number") return undefined;
+export function replyFailure(raw: unknown): AgentStreamFailure | undefined {
+  const reply = fields(raw);
+  if (reply?.role !== "assistant" || reply.stopReason !== "error") return undefined;
   const words = text(reply.errorDisplayMessage) ?? text(reply.errorMessage);
   return {
-    eventKind: "notice",
-    id: `omp:failed:${key.slice(2)}`,
-    origin: "Oh My Pi reply failed",
-    role: "event",
-    timestamp: reply.timestamp,
-    follows: key,
-    ...(words !== undefined && {
-      content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars),
-    }),
+    title: "Oh My Pi reply failed",
+    ...(words !== undefined && { words: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars) }),
   };
 }
 
-export function failedReplyEvent(raw: unknown): AgentStreamEvent | undefined {
-  const reply = fields(raw);
-  return reply?.retryRecovery === undefined ? failedReply(reply) : undefined;
-}
-
-function retryReplacedTurn(
-  raw: unknown
-): { readonly dropped: boolean; readonly entryId: string } | undefined {
-  const entry = fields(raw);
-  if (entry?.type !== "custom" || entry.customType !== RETRY_REPLACED_TURN_ENTRY) return undefined;
-  const data = fields(entry.data);
-  const entryId = text(data?.entryId);
-  return entryId === undefined ? undefined : { dropped: data?.dropped === true, entryId };
-}
-
-function messageRole(raw: unknown): unknown {
-  const entry = fields(raw);
-  return entry?.type === "message" ? fields(entry.message)?.role : undefined;
-}
-
-function startsTurn(entry: unknown): boolean {
-  return journalUserTurn(entry) !== undefined;
-}
-
-function attemptFollows(entries: readonly unknown[], index: number): boolean {
-  for (let next = index + 1; next < entries.length; next += 1) {
-    if (messageRole(entries[next]) === "assistant") return true;
-    if (startsTurn(entries[next])) return false;
-  }
-  return false;
-}
-
-function replacedReplies(entries: readonly unknown[]): ReadonlySet<string> {
-  const replaced = new Set<string>();
-  const dropped = new Set<string>();
-  for (const entry of entries) {
-    const marker = retryReplacedTurn(entry);
-    if (marker !== undefined) (marker.dropped ? dropped : replaced).add(marker.entryId);
-  }
-  for (let index = 0; index < entries.length && dropped.size > 0; index += 1) {
-    const id = String(fields(entries[index])?.id);
-    if (dropped.has(id) && attemptFollows(entries, index)) replaced.add(id);
-  }
-  return replaced;
-}
-
-function droppedInLastTurn(branch: readonly unknown[]): boolean {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    if (retryReplacedTurn(branch[index])?.dropped === true) return true;
-    if (startsTurn(branch[index])) return false;
-  }
-  return false;
-}
-
-function patchesEntries(raw: unknown): boolean {
-  const entry = fields(raw);
-  return entry?.type === "custom" && entry.customType === ENTRY_PATCH;
-}
-
-export interface HeldNotice {
-  readonly follows: string;
-  readonly key: string;
-  readonly timestamp: number;
-}
-
-function* retriedFailures(
-  branch: readonly unknown[],
-  mayHold: (reply: Record<string, unknown>) => boolean = () => true
-): Generator<Record<string, unknown>> {
-  let replaced: ReadonlySet<string> | undefined;
-  for (const raw of branch) {
-    const entry = fields(raw);
-    const reply = entry?.type === "message" ? fields(entry.message) : undefined;
-    if (reply?.role !== "assistant" || reply.stopReason !== "error" || !mayHold(reply)) continue;
-    replaced ??= replacedReplies(branch);
-    if (replaced.has(String(entry?.id)) || reply.retryRecovery !== undefined) yield reply;
-  }
-}
-
-export function retriedFailedReplies(
-  branch: readonly unknown[],
-  held: readonly HeldNotice[]
-): readonly HeldNotice[] {
-  const times = new Set<unknown>(held.map(({ timestamp }) => timestamp));
-  const byReply = new Map(held.map((notice) => [notice.follows, notice]));
-  return [...retriedFailures(branch, ({ timestamp }) => times.has(timestamp))].flatMap(
-    (reply) => byReply.get(agentStreamKey(reply) ?? "") ?? []
-  );
-}
-
-export function retriedNoticeIds(branch: readonly unknown[]): readonly string[] {
-  return [...retriedFailures(branch)].flatMap(
-    (reply) => agentStreamKey(failedReply(reply))?.slice(2) ?? []
-  );
+export function placedByWholeBranch(entry: unknown): boolean {
+  const value = fields(entry);
+  return value !== undefined && runtimeContextRecordOnce(value)?.after !== undefined;
 }
 
 export interface TranscriptProjection {
@@ -968,15 +862,10 @@ export function* transcriptMessageStream(
   }
   const ordered = runtimeTranscriptOrder(live, 0, true);
   let wholeBranch = false;
-  let replaced: ReadonlySet<string> | undefined;
   for (const entry of ordered?.entries ?? live) {
     if (!wholeBranch && placedByWholeBranch(entry)) wholeBranch = true;
     const message = transcriptMessage(entry, legionOriginOf?.(entry));
-    if (message === undefined) continue;
-    yield message;
-    const failure = failedReplyEvent(message);
-    replaced ??= failure === undefined ? undefined : replacedReplies(live);
-    if (failure !== undefined && !replaced?.has(String(fields(entry)?.id))) yield failure;
+    if (message !== undefined) yield message;
   }
   return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
 }
@@ -1012,13 +901,7 @@ export function keptBranchProjection(
   noteDispatchFirst: (hasDispatchFirst: boolean) => void
 ): KeptBranchProjection {
   let kept:
-    | {
-        dropped: boolean;
-        length: number;
-        tip: unknown;
-        readonly start: number;
-        readonly messages: unknown[];
-      }
+    | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
     | undefined;
   function* projectAgain(
     branch: readonly unknown[],
@@ -1032,13 +915,7 @@ export function keptBranchProjection(
       if (step.done === true) {
         noteDispatchFirst(step.value.hasDispatchFirst);
         if (!step.value.placedByWholeBranch) {
-          kept = {
-            dropped: droppedInLastTurn(branch),
-            length: branch.length,
-            messages,
-            start,
-            tip: branch.at(-1),
-          };
+          kept = { length: branch.length, messages, start, tip: branch.at(-1) };
         }
         return messages;
       }
@@ -1059,16 +936,10 @@ export function keptBranchProjection(
       branch[held.length - 1] === held.tip
     ) {
       const added = branch.slice(held.length);
-      const renew = (entry: unknown) =>
-        placedByWholeBranch(entry) ||
-        retryReplacedTurn(entry) !== undefined ||
-        patchesEntries(entry) ||
-        (held.dropped && messageRole(entry) === "assistant");
-      if (!added.some(renew)) {
+      if (!added.some(placedByWholeBranch)) {
         const grown = transcriptMessages(added, added, legionOriginOf);
         if (grown.hasDispatchFirst) noteDispatchFirst(true);
         for (const message of grown.messages) held.messages.push(message);
-        held.dropped &&= !added.some(startsTurn);
         held.length = branch.length;
         held.tip = branch.at(-1);
         return held.messages;

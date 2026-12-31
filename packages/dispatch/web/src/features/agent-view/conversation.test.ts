@@ -34,6 +34,7 @@ import {
   turnSaysBody,
 } from "./conversation";
 import { isRenderableFrame } from "./renderable-frame";
+import { type LaidMessage, layoutRuns } from "./tool-run-store";
 
 function message(
   seq: number,
@@ -358,22 +359,6 @@ describe("the live conversation", () => {
     expect(ids(applyRenderableFrame(newer, step))).toEqual(["a:turn:0", "a:native:msg_row"]);
   });
 
-  test("an earlier page asked for before a message was withdrawn does not bring it back, whichever arrives first", () => {
-    const drawn = applyFrames(EMPTY_CONVERSATION, [message(9, "a9", 9_000, "Later.", false)]);
-    const withdrawal = {
-      ...message(12, "a9", 9_000, "Later.", false),
-      supersedes: ["e:omp:failed:a2"],
-    };
-    const page = [
-      message(1, "a2", 2_000, "A reply that failed.", false),
-      message(1, "e:omp:failed:a2", 2_001, "502 Bad Gateway", false),
-    ];
-    const ids = (state: AgentConversation) => state.messages.map(({ id }) => id);
-    expect(ids(mergeHistory(drawn, page))).toEqual(["a2", "e:omp:failed:a2", "a9"]);
-    expect(ids(applyFrame(mergeHistory(drawn, page), withdrawal))).toEqual(["a2", "a9"]);
-    expect(ids(mergeHistory(applyFrame(drawn, withdrawal), page))).toEqual(["a2", "a9"]);
-  });
-
   test("a message frame whose supersedes this build cannot read keeps every message", () => {
     const drawn = applyFrames(EMPTY_CONVERSATION, [
       message(3, "a:native:msg_row", 5_100, "An answer.", false),
@@ -640,6 +625,116 @@ describe("a runtime event or an Envoy card in the thread", () => {
       { text: "Hello", type: "text" },
       { text: "again", type: "text" },
     ]);
+  });
+});
+
+function failedReply(
+  seq: number,
+  id: string,
+  at: number,
+  parts: readonly unknown[],
+  failure?: unknown
+): AgentStreamFrame {
+  return {
+    kind: "message",
+    message: {
+      at,
+      id,
+      parts,
+      role: "assistant",
+      streaming: false,
+      ...(failure !== undefined && { failure }),
+    },
+    seq,
+    v: 1,
+  } as unknown as AgentStreamFrame;
+}
+
+const FAILURE = { title: "Oh My Pi reply failed", words: "429 Too Many Requests" };
+
+const FAILURE_NOTICE = {
+  data: {
+    body: "429 Too Many Requests",
+    code: false,
+    kind: "notice",
+    source: "Oh My Pi reply failed:",
+  },
+  name: "agent-failure",
+  type: "data" as const,
+};
+
+describe("a reply that failed", () => {
+  test("draws its own parts, then one notice line with the runtime's title and words, and a failure without words draws the title alone, also on a reply without parts", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      failedReply(1, "a10", 10, [{ text: "Reading.", type: "text" }], FAILURE),
+      failedReply(2, "a20", 20, [], { title: "Oh My Pi reply failed" }),
+    ]);
+    expect(toThreadMessages(state).map((row) => [row.id, row.role, row.content])).toEqual([
+      ["a10", "assistant", [{ text: "Reading.", type: "text" }, FAILURE_NOTICE]],
+      ["a20", "assistant", [{ ...FAILURE_NOTICE, data: { ...FAILURE_NOTICE.data, body: "" } }]],
+    ]);
+  });
+
+  test("a repeated frame draws no second notice, and later rows, a Retry's reply among them, stand after the failed reply and its notice", () => {
+    const failed = failedReply(1, "a10", 10, [{ text: "Reading.", type: "text" }], FAILURE);
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      failed,
+      userMessage(2, "u20", "Try again"),
+      { ...failed, seq: 3 },
+      message(4, "a30", 30, "Read it.", false),
+      { ...failed, seq: 5 },
+    ]);
+    expect(toThreadMessages(state).map((row) => [row.id, row.content])).toEqual([
+      ["a10", [{ text: "Reading.", type: "text" }, FAILURE_NOTICE]],
+      ["u20", [{ text: "Try again", type: "text" }]],
+      ["a30", [{ text: "Read it.", type: "text" }]],
+    ]);
+  });
+
+  test("a failure this build cannot read draws no notice, and the reply still draws", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      failedReply(1, "a10", 10, [{ text: "Reading.", type: "text" }], { title: 7 }),
+      failedReply(2, "a20", 20, [{ text: "Writing.", type: "text" }], "429"),
+      failedReply(3, "a30", 30, [], { title: "   ", words: "429" }),
+    ]);
+    expect(toThreadMessages(state).map((row) => [row.id, row.content])).toEqual([
+      ["a10", [{ text: "Reading.", type: "text" }]],
+      ["a20", [{ text: "Writing.", type: "text" }]],
+      ["a30", []],
+    ]);
+  });
+
+  test("a failed reply ends a folded run of tool calls, so its notice stays after its own calls and a later call starts afresh", () => {
+    const call = (id: string) => ({
+      argsText: "{}",
+      kind: "read",
+      toolCallId: id,
+      toolName: "read",
+      type: "tool-call",
+    });
+    const result = (seq: number, id: string): AgentStreamFrame => ({
+      kind: "tool-result",
+      result: { at: seq * 10, isError: false, output: "done", toolCallId: id, toolName: "read" },
+      seq,
+      v: 1,
+    });
+    const laid = (failure?: unknown) =>
+      layoutRuns(
+        toThreadMessages(
+          applyFrames(EMPTY_CONVERSATION, [
+            failedReply(1, "a10", 10, [call("c1")]),
+            result(2, "c1"),
+            failedReply(3, "a30", 30, [call("c2")], failure),
+            result(4, "c2"),
+            failedReply(5, "a50", 50, [call("c3")]),
+            result(6, "c3"),
+          ])
+        ) as readonly LaidMessage[]
+      );
+    const plain = laid();
+    expect([plain.get("a30")?.folded, plain.get("a50")?.folded]).toEqual([true, true]);
+    const failed = laid(FAILURE);
+    expect([failed.get("a30")?.folded, failed.get("a50")]).toEqual([false, undefined]);
   });
 });
 

@@ -210,6 +210,27 @@ export interface AgentStreamMessage {
   readonly images?: readonly AgentStreamImage[];
   readonly imagesOmitted?: number;
   readonly eventKind?: AgentStreamEventKind;
+  readonly failure?: AgentStreamFailure;
+}
+
+export interface AgentStreamFailure {
+  readonly title: string;
+  readonly words?: string;
+}
+
+function isFailureText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    value.length <= AGENT_STREAM_LIMITS.partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
+
+export function readAgentStreamFailure(value: unknown): AgentStreamFailure | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { title, words } = value as Record<string, unknown>;
+  if (!isFailureText(title)) return undefined;
+  return isFailureText(words) ? { title, words } : { title };
 }
 
 export const AGENT_STREAM_EVENT_KINDS = ["notice", "compaction"] as const;
@@ -564,7 +585,6 @@ export interface AgentStreamReplay {
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
   readonly seq?: number;
-  readonly withdrawn?: readonly string[];
   readonly transcriptSources?: TranscriptSources;
 }
 

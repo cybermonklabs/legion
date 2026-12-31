@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  An agent stream's replay can name in `withdrawn`, beside its rows, the messages that the agent has
-  withdrawn up to the replay's `seq`, so that a view that was disconnected removes them. A reader that
-  does not know the field loses nothing else.
-time: 2026-12-31T03:36:08Z
-custom:
-  Issue: LINUX-2501

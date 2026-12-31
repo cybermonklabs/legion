@@ -11,6 +11,7 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamBackgroundJob,
   type AgentStreamEventKind,
@@ -25,6 +26,7 @@ import {
   readAgentStreamBackgroundJob,
   readAgentStreamDeliveredMessage,
   readAgentStreamEventKind,
+  readAgentStreamFailure,
   readAgentStreamImages,
   readAgentStreamImagesOmitted,
   splitAgentStreamPiCardText,
@@ -215,26 +217,6 @@ export function applyRenderableFrame(
     { ...state, applied: { ...state.applied, [key]: frame.seq }, messages },
     frame
   );
-}
-
-export interface WithdrawnMessages {
-  readonly ids: readonly string[];
-  readonly seq: number;
-}
-
-export function withoutWithdrawn(
-  state: AgentConversation,
-  { ids, seq }: WithdrawnMessages
-): AgentConversation {
-  const named = new Set(ids);
-  const messages: AgentStreamMessage[] = [];
-  const applied = { ...state.applied };
-  for (const message of state.messages) {
-    const key = `m:${message.id}`;
-    if (named.has(message.id) && (state.applied[key] ?? 0) < seq) applied[key] = seq;
-    else messages.push(message);
-  }
-  return messages.length === state.messages.length ? state : { ...state, applied, messages };
 }
 
 function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
@@ -446,7 +428,6 @@ export function mergeHistory(
     if (frame.kind === "message") {
       const previous = known.get(frame.message.id);
       if (previous === undefined) {
-        if ((state.applied[`m:${frame.message.id}`] ?? 0) >= frame.seq) continue;
         older = applyRenderableFrame(older, frame);
         continue;
       }
@@ -548,6 +529,8 @@ export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 export const AGENT_EVENT_PART = "agent-event";
 
 export const AGENT_IMAGES_PART = "agent-images";
+
+export const AGENT_FAILURE_PART = "agent-failure";
 
 export interface AgentImagesData {
   readonly images: readonly AgentStreamImage[];
@@ -740,9 +723,20 @@ function threadParts(
     };
     return [call];
   });
-  return images === undefined
-    ? parts
-    : [...parts, { data: images, name: AGENT_IMAGES_PART, type: "data" }];
+  const shown: ThreadPart[] =
+    images === undefined
+      ? parts
+      : [...parts, { data: images, name: AGENT_IMAGES_PART, type: "data" }];
+  const failure =
+    message.role === "assistant" ? readAgentStreamFailure(message.failure) : undefined;
+  if (failure === undefined) return shown;
+  const data: AgentEventData = {
+    body: failure.words ?? "",
+    code: false,
+    kind: "notice",
+    source: `${failure.title}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  };
+  return [...shown, { data, name: AGENT_FAILURE_PART, type: "data" }];
 }
 
 function threadMessage(

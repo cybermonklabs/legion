@@ -120,30 +120,6 @@ async function settleReads(): Promise<void> {
   for (let round = 0; round < 10; round += 1) await act(async () => {});
 }
 
-test("a replay after a lost connection takes away the row it names as withdrawn, and an unreadable name list takes none", () => {
-  const row = (id: string, seq: number) => ({
-    kind: "message",
-    message: { at: seq, id, parts: [{ text: id, type: "text" }], role: "user", streaming: false },
-    seq,
-    v: 1,
-  });
-  const { result } = renderStream(PLANNER);
-  const socket = sockets.latest();
-  act(() => socket.open());
-  const shown = () => result.current.conversation.messages.map(({ id }) => id);
-  replay(socket, PLANNER, { earlier: null, frames: [row("reply", 1), row("notice", 2)] });
-  for (const unreadable of [
-    { seq: 3, withdrawn: "notice" },
-    { seq: 3, withdrawn: ["notice", 7] },
-    { withdrawn: ["notice"] },
-  ] as object[]) {
-    replay(socket, PLANNER, { earlier: null, frames: [], ...unreadable });
-    expect(shown()).toEqual(["reply", "notice"]);
-  }
-  replay(socket, PLANNER, { earlier: null, frames: [], seq: 3, withdrawn: ["notice"] });
-  expect(shown()).toEqual(["reply"]);
-});
-
 test("rotation counts each replay and keeps turns and metadata that the new replay omits", () => {
   const { result } = renderStream(PLANNER);
   const first = sockets.latest();

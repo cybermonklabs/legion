@@ -71,29 +71,6 @@ test("a replay that meets the kept turns through a turn with a part of an unknow
   expect(next.conversation.messages).toEqual([held.message, turn(2).message]);
 });
 
-test("a reconnect takes away the rows its replay says were withdrawn since, and leaves the lines it leaves without them", () => {
-  const reconnect = (held: readonly AgentStreamFrame[], withdrawn: readonly string[]) => {
-    const opened = acceptHistoryReplay(empty, held, null, 1, true, undefined);
-    return acceptHistoryReplay(
-      { ...opened, history: pauseHistory(opened, true) },
-      [turn(9)],
-      "before t9",
-      2,
-      true,
-      undefined,
-      withdrawn.length === 0 ? undefined : { ids: withdrawn, seq: 8 }
-    );
-  };
-  const plain = reconnect([turn(1), turn(2)], []);
-  const taken = reconnect([turn(1), turn(2), turn(3, "notice")], ["notice", "never shown"]);
-  expect(taken.conversation.messages).toEqual(plain.conversation.messages);
-  expect(taken.history).toEqual(plain.history);
-  expect(applyFrame(taken.conversation, turn(4, "notice"))).toBe(taken.conversation);
-  const newer = { ...turn(3, "notice"), seq: 10 };
-  const kept = reconnect([turn(1), turn(2), newer], ["notice"]);
-  expect(kept.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "notice", "t9"]);
-});
-
 test("a changed ordering tie does not hide a retained turn's overlap by ID", () => {
   const held = turn(1);
   const initial = acceptHistoryReplay(

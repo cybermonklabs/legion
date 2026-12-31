@@ -327,7 +327,6 @@ export interface PiEventContract {
     readonly event: RetryFallbackAppliedEvent;
     readonly result: undefined;
   };
-  readonly auto_retry_end: { readonly event: unknown; readonly result: undefined };
   readonly session_compact: { readonly event: unknown; readonly result: undefined };
   readonly auto_compaction_end: { readonly event: unknown; readonly result: undefined };
   readonly context: { readonly event: ContextEvent; readonly result: ContextEventResult };

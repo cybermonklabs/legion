@@ -203,10 +203,6 @@ function isSequence(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-function readWithdrawn(value: unknown): readonly string[] {
-  return Array.isArray(value) && value.every((id) => typeof id === "string") ? value : [];
-}
-
 function readReplayNotice(value: unknown): number | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const frame = value as AgentStreamReplayNeededFrame;
@@ -329,7 +325,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
           const replayedThrough =
             "seq" in replay && isSequence(replay.seq) ? replay.seq : undefined;
-          const withdrawn = readWithdrawn("withdrawn" in replay ? replay.withdrawn : undefined);
           if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
@@ -343,8 +338,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               earlier,
               replays,
               previous.responding,
-              boundary,
-              { ids: withdrawn, seq: replayedThrough ?? 0 }
+              boundary
             );
             return {
               ...previous,

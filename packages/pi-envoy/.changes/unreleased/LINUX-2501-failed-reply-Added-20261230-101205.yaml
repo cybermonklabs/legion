@@ -1,16 +1,12 @@
 kind: Added
 body: |-
-  In the live view of an Oh My Pi session, a reply that failed with an error now shows a notice,
-  "Oh My Pi reply failed", with Oh My Pi's own error words, once, straight after the reply and at
-  the same place live, after a reload, after a restart and on a page of earlier turns. Before, the
-  turn just stopped. While Oh My Pi tries the reply again, the view shows no failure. When Oh My Pi
-  or a person's Retry tries a reply again, its notice goes once that run ends, also when a person
-  wrote in between, and a page of earlier turns does not bring it back; only an attempt that fails
-  too shows a notice of its own. A reply whose retry was cancelled before it ran keeps its notice,
-  also after a later message or skill. A person's stop and a silent abort show no notice.
-  A notice never takes the place of another row. One answer holds at most 512 KB, and a page of
-  earlier turns at most 200 rows; where the other rows leave no room, a reload or that page shows the
-  reply without its notice.
+  In the live view of an Oh My Pi session, a reply that failed with an error now says so in its own
+  row: "Oh My Pi reply failed", with Oh My Pi's own error words. The row says it live, after a
+  reload, after a restart, on a page of earlier turns and in a subagent's transcript. Before, the
+  turn just stopped. The reply keeps its notice after Oh My Pi or a person tries it again; each
+  attempt that fails says so in its own row. A person's stop and a silent abort show no notice.
+  The notice never moves, cuts or drops a row. Where a reply leaves no room in an answer of at
+  most 512 KB, the reply shows whole without its notice.
 time: 2026-12-30T10:12:05Z
 custom:
   Issue: LINUX-2501
