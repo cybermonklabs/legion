@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DISPATCH_CONVERSATION_TREE=off` turns the issue page's conversation tree off for every reader
+  without a new image: `/auth/whoami` answers `conversation_tree_off: true`, and the page draws
+  today's page unless its address holds `?conversation=tree`. Unset, empty or `on` leaves the tree
+  on; any other value refuses startup.
+time: 2026-12-30T09:58:45Z
+custom:
+    Issue: INFRA-1253

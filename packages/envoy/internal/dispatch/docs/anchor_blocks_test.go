@@ -17,43 +17,37 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
-	askID := insertAnchoredAsk(t, service, artifactID, "Target passage")
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
 
 	first, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
 		t.Fatalf("backfill anchor blocks: %v", err)
 	}
-	if first.Asks != 1 || first.Comments != 1 || first.Skipped != 0 {
-		t.Fatalf("first backfill = %#v, want both rows updated", first)
+	if first.Comments != 1 || first.Skipped != 0 {
+		t.Fatalf("first backfill = %#v, want the comment updated", first)
 	}
 
 	wantBlockID, err := service.BlockForQuote(context.Background(), artifactID, "Target passage")
 	if err != nil {
 		t.Fatalf("resolve target block: %v", err)
 	}
-	for _, row := range []struct {
-		id    string
-		table string
-	}{{askID, "asks"}, {commentID, "comments"}} {
-		var encoded []byte
-		if err := service.store.Pool.QueryRow(context.Background(), "select anchor from "+row.table+" where id = $1", row.id).Scan(&encoded); err != nil {
-			t.Fatalf("load %s anchor: %v", row.table, err)
-		}
-		var anchor model.Anchor
-		if err := json.Unmarshal(encoded, &anchor); err != nil {
-			t.Fatalf("decode %s anchor: %v", row.table, err)
-		}
-		if anchor.BlockID == nil || *anchor.BlockID != wantBlockID {
-			t.Fatalf("%s block_id = %v, want %q", row.table, anchor.BlockID, wantBlockID)
-		}
+	var encoded []byte
+	if err := service.store.Pool.QueryRow(context.Background(), "select anchor from comments where id = $1", commentID).Scan(&encoded); err != nil {
+		t.Fatalf("load the comment's anchor: %v", err)
+	}
+	var anchor model.Anchor
+	if err := json.Unmarshal(encoded, &anchor); err != nil {
+		t.Fatalf("decode the comment's anchor: %v", err)
+	}
+	if anchor.BlockID == nil || *anchor.BlockID != wantBlockID {
+		t.Fatalf("the comment's block_id = %v, want %q", anchor.BlockID, wantBlockID)
 	}
 
 	second, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
 		t.Fatalf("repeat backfill anchor blocks: %v", err)
 	}
-	if second.Asks != 0 || second.Comments != 0 || second.Skipped != 0 {
+	if second.Comments != 0 || second.Skipped != 0 {
 		t.Fatalf("second backfill = %#v, want idempotent no-op", second)
 	}
 }
@@ -153,7 +147,7 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		t.Fatalf("backfill anchor blocks after the settlement: %v", result.err)
 	}
 	backfill := result.report
-	if backfill.Asks != 0 || backfill.Comments != 1 {
+	if backfill.Comments != 1 {
 		t.Fatalf("backfill after the settlement = %#v, want the comment alone", backfill)
 	}
 
@@ -213,7 +207,7 @@ func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Own
 			where locktype = 'advisory' and not granted and objsubid = 2
 				and database = (select oid from pg_database where datname = current_database())
 				and classid = ($2::bigint & 4294967295)::oid
-				and objid = (hashtext($1)::bigint & 4294967295)::oid
+				and objid = (pg_catalog.hashtext($1::pg_catalog.text)::bigint & 4294967295)::oid
 		`, owner.LockKey(), int64(store.OwnerLockNamespace)).Scan(&waiting); err != nil {
 			t.Fatalf("read the waiters on %s %s's owner lock: %v", owner.Kind, owner.Key, err)
 		}

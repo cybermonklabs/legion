@@ -2,16 +2,20 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func countLogLines(output, level, msg string) int {
@@ -63,7 +67,8 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			run := id.New()
 			registration := consumerRegistrationIn(t, "ses_optional_"+run, "epoch-1", "/work/optional", "notifications.team.optional-"+run)
 
-			listener := startListenerProcess(t, binary, uri, "optional-bucket")
+			proxy := testnats.StartProxy(t, uri)
+			listener := startListenerProcess(t, binary, proxy.URL(), "optional-bucket")
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Logf("the listener's output:\n%s", listener.Output.String())
@@ -80,6 +85,31 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 				}
 				if n := countLogLines(listener.Output.String(), "ERROR", missingBucketLine); n == 0 {
 					t.Fatalf("control: no ERROR %q line for %s, so the count below says nothing", missingBucketLine, row.bucket)
+				}
+				unwatchable, _ := bus.CopiedBucketStreamConfig(row.bucket, 1, conn.ConnectedServerVersion())
+				unwatchable.Retention = natsgo.WorkQueuePolicy
+				watch := proxy.Withhold("", `"stream_name":"`+unwatchable.Name+`"`)
+				if _, err := js.AddStream(&unwatchable); err != nil {
+					t.Fatalf("create %s as a stream whose watch the server refuses: %v", unwatchable.Name, err)
+				}
+				testwait.Receive(t, "the start's first watch of the session bucket to be held", watch.Held())
+				if err := js.DeleteKeyValue(row.bucket); err != nil {
+					t.Fatalf("delete the %s bucket under the held watch: %v", row.bucket, err)
+				}
+				watch.Release()
+				listener.WaitForOutput(t, `"msg":"durable receiving"`)
+				if _, err := js.AddStream(&unwatchable); err != nil {
+					t.Fatalf("create %s again once the listener receives: %v", unwatchable.Name, err)
+				}
+				listener.WaitExit(t, "its self-health monitor found the session copy never read")
+				_, afterThreshold, exceeded := strings.Cut(listener.Output.String(), "self-health terminal failure threshold exceeded; terminating for restart")
+				beforeSignal, _, signalled := strings.Cut(afterThreshold, shutdownSignalLine)
+				if !exceeded || !signalled {
+					t.Fatalf("the listener exited with its monitor's threshold logged %t and then its own SIGTERM logged %t, want both", exceeded, signalled)
+				}
+				alarms := linesIn(beforeSignal, durableTakeoverAlarmLine, map[string]any{"level": "ERROR"})
+				if len(alarms) != 1 || !strings.Contains(fmt.Sprint(alarms[0]["reason"]), "session copy") {
+					t.Fatalf("between the monitor's threshold and its SIGTERM the listener logged the alarms %v, want one ERROR %q whose reason names the unread session copy", alarms, durableTakeoverAlarmLine)
 				}
 				return
 			}

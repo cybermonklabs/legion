@@ -84,14 +84,14 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			defer ledger.Discard()
 			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			}, nil, model.Actor{})
+			}, nil, model.Actor{}, notInTransaction)
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}
 			return nil
 		}},
 		{"block id backfill", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			return service.backfillBlockIDs(ctx, artifactID).Err
+			return allowing(service.backfillBlockIDs(ctx, artifactID).Err, errEditsOutranItemCount)
 		}},
 	}
 	for _, test := range reads {
@@ -176,7 +176,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		overlapping(t, func() bool {
 			before := peerApplied(service, artifactID, peer)
 			write.lostVerdict = false
-			service.recordPublishedLoss(write)
+			service.recordPublishedLoss(write, nil)
 			if !write.lostVerdict || len(write.lost) != 0 {
 				t.Fatalf("the published write's read-back = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
 			}

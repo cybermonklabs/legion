@@ -15,6 +15,12 @@ import (
 // no server of the hub may restart.
 const LackingServers = "envoy-lacking-servers"
 
+// LackingPresenceKey is the ConfigMap data key proving that its optional projection exists.
+const LackingPresenceKey = "envoy-lacking-servers-present"
+
+// LackingPresenceValue is the only value recognized for LackingPresenceKey.
+const LackingPresenceValue = "v1"
+
 // The writers of an entry, as its field by names them.
 const (
 	ByPerson   = "person"
@@ -112,9 +118,16 @@ func WriteLackingEntry(e LackingEntry, servers []string) (string, error) {
 // explained, in the order of the keys. While it gives a reason or an error, no server of the hub may
 // restart. The error names each entry that it does not understand and hides no reason of another. servers
 // are those that an entry may name: the hub's, and those of both hubs while it moves from one to the other.
+// The exact presence marker is not an entry; another value at its key is an error.
 func StopsRestarts(data map[string]string, servers []string) (reasons []string, err error) {
 	var refused []error
 	for _, key := range slices.Sorted(maps.Keys(data)) {
+		if key == LackingPresenceKey {
+			if data[key] != LackingPresenceValue {
+				refused = append(refused, fmt.Errorf("the presence marker %q of %s is invalid", key, LackingServers))
+			}
+			continue
+		}
 		e, err := ReadLackingEntry(data[key], servers)
 		if err != nil {
 			refused = append(refused, fmt.Errorf("the entry %q of %s: %w", key, LackingServers, err))

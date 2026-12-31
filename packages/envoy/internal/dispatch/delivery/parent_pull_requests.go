@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ParentPullRequestReadEvery is how long the reconcile leaves an open parent's pull request (a row
-// with a read_via) after its last read before it reads it again.
+// ParentPullRequestReadEvery is how long the reconcile leaves a parent's pull request (a row with a
+// read_via) after its last read before it reads it again: an open one always, and a merged one that
+// is due another read (dueParentPullRequestsQuery).
 const ParentPullRequestReadEvery = time.Hour
 
 // ParentPullRequestBatch is the most parent pull requests one pass reads.
@@ -50,16 +51,30 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
 // freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
 // (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
-// returned wrapped; any other row's failure stamps the row read at now (MarkPullRequestHeadChecked),
-// so it falls due again a period on, as every parent row does, rather than at every pass ahead of
-// every row read longest ago, and is logged at WARN, noted on the attempt (githubreads.NoteFailuref)
-// and counted. It writes one INFO line where it moved or read anything.
+// returned wrapped; any other row's failure stamps the row read at now and leaves it the rule it
+// was judged by, so it falls due again a period on, as every parent row does, rather than at every
+// pass ahead of every row read longest ago, and is logged at WARN, noted on the attempt
+// (githubreads.NoteFailuref) and counted.
+//
+// A row can refuse GitHub's answer, since no write ends a merge or lays an older copy over a row. A
+// merged row whose answer is not merged is settled under the current rule, as after a 404: another
+// repository has the parent's name now, and each later answer would be refused too. An answer older
+// than the row can be a late copy, so that row keeps its rule and falls due again a period on. A row
+// that another write changed since the list keeps what that write left, such as the read that an
+// event asks for: an event clears read_via, and each other write moves the read time.
+//
+// It writes one INFO line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
 	moved, moveErr := r.moveParentPullRequests(ctx)
 	if _, limited := githubapp.AsRateLimit(moveErr); limited {
 		r.logPass(moved, 0, nil)
 		return fmt.Errorf("rate-limited moving the parent pull requests stored under a fork: %w", moveErr)
+	}
+	marks, err := unreadMarksMade(ctx, r.pool)
+	if err != nil {
+		r.logPass(moved, 0, nil)
+		return errors.Join(moveErr, err)
 	}
 	due, err := listDueParentPullRequests(ctx, r.pool, now.Add(-r.parentReadPeriod()), ParentPullRequestBatch)
 	if err != nil {
@@ -69,12 +84,15 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	var counts parentReadCounts
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
 		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
+		if err == nil && read.answered && !read.applied {
+			err = stampRefusedParentAnswer(ctx, r.pool, row, read.head.State, marks, now)
+		}
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := MarkPullRequestHeadChecked(ctx, r.pool, row.Repo, row.Number, now); stampErr != nil {
+			if stampErr := stampHeadChecked(ctx, r.pool, row.Repo, row.Number, marks, now, nil); stampErr != nil {
 				err = errors.Join(err, stampErr)
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)
@@ -84,6 +102,10 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 		counts.read.Add(1)
 		if !read.answered {
 			counts.unreadable.Add(1)
+			return nil
+		}
+		if !read.applied {
+			counts.refused.Add(1)
 			return nil
 		}
 		fresh := read.head
@@ -103,7 +125,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 }
 
 type parentReadCounts struct {
-	read, changed, closed, unreadable, failed atomic.Int64
+	read, changed, closed, unreadable, refused, failed atomic.Int64
 }
 
 func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
@@ -115,16 +137,28 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 	}
 	r.logger().Info("dispatch delivery: parent pull requests pass", "moved", moved, "due", due,
 		"read", counts.read.Load(), "changed", counts.changed.Load(), "closed", counts.closed.Load(),
-		"unreadable", counts.unreadable.Load(), "failed", counts.failed.Load())
+		"unreadable", counts.unreadable.Load(), "refused", counts.refused.Load(), "failed", counts.failed.Load())
 }
 
-const dueParentPullRequestsQuery = `
-	select repo, number, head_sha, state from pull_request_heads
+func stampRefusedParentAnswer(ctx context.Context, pool *store.Pool, row PullRequestHead, answered string, unreadMarks int64, now time.Time) error {
+	var rule *int
+	if row.State == "merged" && answered != "merged" {
+		rule = new(AttributionRuleVersion)
+	}
+	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked+`
+		and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, rule, unreadMarks, row.CheckedAt); err != nil {
+		return fmt.Errorf("stamp the refused answer of %s#%d: %w", row.Repo, row.Number, err)
+	}
+	return nil
+}
+
+var dueParentPullRequestsQuery = `
+	with recursive ` + issuesAwaitingRepositoryID + `
+	select repo, number, head_sha, state, checked_at from pull_request_heads
 	where read_via is not null
 	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
 	    or (state = 'merged' and (checked_at is null
-	        or (attribution_rule < $3 and attribution_complete and issue_key is not null
-	            and (pull_repository_id is null or pull_request_id is null)))))
+	        or (checked_at <= $1 and attribution_rule < $3 and not ` + headAwaitsRepositoryID + `))))
 	order by checked_at nulls first, repo, number
 	limit $2`
 
@@ -135,7 +169,7 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
 		var head PullRequestHead
-		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State)
+		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State, &head.CheckedAt)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
@@ -317,9 +351,6 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return false, failed(err)
-	}
 	for _, key := range []string{row.repo, row.urlRepo} {
 		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
 			return false, failed(err)
@@ -350,7 +381,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
+		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `

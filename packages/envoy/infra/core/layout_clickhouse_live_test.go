@@ -180,7 +180,7 @@ func TestAUserInGHasJetStreamOnlyUnderTheDefaultRender(t *testing.T) {
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + durable
 	body := []byte(`{"stream_name":"` + bus.Stream + `","config":{"durable_name":"` + durable + `","ack_policy":"explicit"}}`)
 	inG := func() *rigStatic {
-		return &rigStatic{name: "fixture-listener-in-global", grant: natsgrant.Listener(rigListener)}
+		return &rigStatic{name: "fixture-listener-in-global", grant: natsgrant.Listener(rigListener, natslayout.StoreAccountWords())}
 	}
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()

@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -490,6 +492,60 @@ func (l *forwardStore) sentKeys() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.keys)
+}
+
+func TestAnUnreadCatchUpGivesNoWithheldApprovalBack(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"the stored notice", "the answer to the next send"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			w := newFillWindow(t)
+			first, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
+			if err := w.runner.notice(ctx, first, queued); err != nil {
+				t.Fatalf("deliver the first catch-up: %v", err)
+			}
+			sent := w.publisher.published()[0].payload.(record.Notice)
+			mustNotName(t, "the first catch-up", sent.CatchUp.Decided, fillWindowSentence)
+			w.keptUnclaimed(t, "the first catch-up withheld it")
+			w.write(t, "finish the first catch-up", func(ctx context.Context, tx pgx.Tx) error {
+				return w.records.FinishOutbox(ctx, tx, first.ID, first.LeaseToken)
+			})
+			if err := w.digest(ctx); err != nil {
+				t.Fatal(err)
+			}
+			keptCatchUp(t, w.pool, w.records, "LEGION-1", 2, w.now)
+			second, later := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
+			if err := w.runner.notice(ctx, second, later); err != nil {
+				t.Fatalf("deliver the later catch-up: %v", err)
+			}
+			mustName(t, "the later catch-up", w.publisher.published()[1].payload.(record.Notice).CatchUp.Decided, fillWindowSentence)
+			if row, kept := readKeptApproval(t, w.pool, "LEGION-1"); kept {
+				t.Fatalf("the approval is still owed as %+v once the later catch-up told it", row)
+			}
+			w.write(t, "finish the later catch-up", func(ctx context.Context, tx pgx.Tx) error {
+				return w.records.FinishOutbox(ctx, tx, second.ID, second.LeaseToken)
+			})
+
+			var err error
+			if route == "the stored notice" {
+				err = w.runner.unreadKept(ctx, reportedNotice{issue: "LEGION-1", notice: queued, key: queued.PublishKey(first)}, listenerwire.ReasonRecipientRefused)
+			} else {
+				tree := treeSnapshot{}
+				tree.root.Key = "LEGION-1"
+				err = w.runner.noticeUnread(ctx, first, queued, tree, "legion-legion-1-architect", "ended")
+			}
+			if err != nil {
+				t.Fatalf("end the first catch-up by %s: %v", route, err)
+			}
+			if owed := keptDecisions(t, w.pool, w.records, "LEGION-1"); len(owed) != 1 {
+				t.Errorf("the daemon owes %s, want the one decision that the first catch-up named", keptRefs(owed))
+			}
+			if row, kept := readKeptApproval(t, w.pool, "LEGION-1"); kept {
+				t.Errorf("the approval is owed again as %+v, which the first catch-up never named and a later one told", row)
+			}
+		})
+	}
 }
 
 func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld(t *testing.T) {

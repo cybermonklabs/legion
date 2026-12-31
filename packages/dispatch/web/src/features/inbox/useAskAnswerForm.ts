@@ -35,6 +35,7 @@ import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import {
@@ -57,7 +58,6 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { isViewer } from "../refs/actor";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
@@ -610,12 +610,7 @@ export function useAskAnswerForm({
     setAnswerText((note) => withRefusalReason(reason, note));
   }, [formRefusal, formRefusalKey, setAnswerText]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
-  const canChangeAnswer =
-    recordedAsk !== null &&
-    recordedAsk.kind !== "approval" &&
-    recordedAsk.state === "answered" &&
-    recordedAsk.answer !== null &&
-    isViewer({ id: recordedAsk.answer.user, kind: "user" }, viewer);
+  const canChangeAnswer = recordedAsk !== null && mayChangeAnswer(recordedAsk, viewer);
   const startChanging = (takeFocus?: () => boolean) => {
     if (!canChangeAnswer || recordedAsk?.answer === null || recordedAsk === null) return;
     changeFocus.current = takeFocus;

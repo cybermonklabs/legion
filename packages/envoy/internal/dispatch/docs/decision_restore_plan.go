@@ -136,13 +136,13 @@ func (r *issueRestore) movesBlock(id string) bool {
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) decisionsRow(id string) (model.Ask, bool) {
+func (r *issueRestore) decisionsRow(id string) (asks.Ask, bool) {
 	for _, row := range r.rows {
 		if row.BlockArtifactID != nil && *row.BlockArtifactID == r.decisions.id && row.BlockID != nil && *row.BlockID == id {
 			return row, true
 		}
 	}
-	return model.Ask{}, false
+	return asks.Ask{}, false
 }
 
 // kept for one release: decisions-step
@@ -194,7 +194,7 @@ type specRemoval struct {
 	held    *pmdoc.Node
 }
 
-func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string, ask model.Ask, blockID string) (specRemoval, error) {
+func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string, ask asks.Ask, blockID string) (specRemoval, error) {
 	rows, err := q.Query(ctx, `select number from artifact_versions where artifact_id = $1::uuid order by number desc`, specID)
 	if err != nil {
 		return specRemoval{}, fmt.Errorf("read the versions of the spec of %s: %w", issue, err)
@@ -245,8 +245,8 @@ func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string,
 
 func ReturnDeclined(ctx context.Context, q store.Queryer, work graphcensus.RestoreWork) (bool, error) {
 	var specID string
-	ask, err := ScanAsk(q.QueryRow(ctx, `
-		select `+AskColumns+`, spec.id::text from asks a
+	ask, err := asks.Scan(q.QueryRow(ctx, `
+		select `+asks.Columns+`, spec.id::text from asks a
 		join artifacts spec on spec.ref_key = $2
 		where a.id = $1::uuid`, work.Ask, work.Spec), &specID)
 	if err != nil {
@@ -259,7 +259,7 @@ func ReturnDeclined(ctx context.Context, q store.Queryer, work graphcensus.Resto
 	return removal.person != "", nil
 }
 
-func answerersVersion(ask model.Ask, at, previousAt time.Time) string {
+func answerersVersion(ask asks.Ask, at, previousAt time.Time) string {
 	if ask.Answer == nil || !at.After(ask.Answer.At) || !previousAt.Before(ask.Answer.At) {
 		return ""
 	}
@@ -300,7 +300,7 @@ func (r *issueRestore) specRowHolds(id, ask string) bool {
 }
 
 // kept for one release: decisions-step
-func answeredAt(ask model.Ask) time.Time {
+func answeredAt(ask asks.Ask) time.Time {
 	if ask.Answer == nil {
 		return time.Time{}
 	}

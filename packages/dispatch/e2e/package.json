@@ -15,6 +15,11 @@
       "bun": "./api.ts",
       "default": "./api.ts"
     },
+    "./conversation-option": {
+      "types": "./conversation-option.ts",
+      "bun": "./conversation-option.ts",
+      "default": "./conversation-option.ts"
+    },
     "./delivery-seed": {
       "types": "./delivery-seed.ts",
       "bun": "./delivery-seed.ts",
@@ -24,6 +29,11 @@
       "types": "./fake-broker-helpers.ts",
       "bun": "./fake-broker-helpers.ts",
       "default": "./fake-broker-helpers.ts"
+    },
+    "./fake-github-ids": {
+      "types": "./fake-github-ids.ts",
+      "bun": "./fake-github-ids.ts",
+      "default": "./fake-github-ids.ts"
     },
     "./filters": {
       "types": "./filters.ts",

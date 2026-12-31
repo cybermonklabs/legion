@@ -193,8 +193,8 @@ function TokenRow({
           </div>
         </TableCell>
       )}
-      <TableCell mono tone={live ? "secondary" : "muted"} wrap="nowrap">
-        <span className="text-xs">{tokenPrefix(token)}</span>
+      <TableCell tone={live ? "secondary" : "muted"} wrap="nowrap">
+        <code className="font-mono text-xs">{tokenPrefix(token)}</code>
       </TableCell>
       <TableCell wrap="nowrap">
         <ScopeLabels held={heldScopes(token.scopes)} subject={token.name} />
@@ -210,7 +210,7 @@ function TokenRow({
       </TableCell>
       <TableCell align="right" wrap="nowrap">
         {}
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-2 any-pointer-coarse:gap-4">
           <TokenButtons actions={actions} live={live} token={token} />
         </div>
       </TableCell>
@@ -233,7 +233,9 @@ function TokenCard({
   const held = heldScopes(token.scopes);
   const tight = useTightLine(line, `${tokenPrefix(token)} ${held.join(" ")}`);
   return (
-    <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
+    <li
+      className={`border-b px-3 py-3 last:border-0 max-xl:any-pointer-coarse:pt-0 ${borderDefault}`}
+    >
       <div className="flex items-center gap-4">
         <TextButton
           onClick={() => actions.edit(token)}
@@ -245,12 +247,12 @@ function TokenCard({
         <TokenButtons actions={actions} live={live} token={token} />
       </div>
       <div
-        className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
+        className={`mt-2 flex min-w-0 gap-2 text-xs max-xl:any-pointer-coarse:mt-0 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
         ref={line}
       >
-        <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
+        <code className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
           {tokenPrefix(token)}
-        </span>
+        </code>
         <ScopeLabels held={held} subject={token.name} tight={tight} />
       </div>
       <CardFacts live={live} now={now} token={token} />

@@ -51,6 +51,11 @@ const (
 // The hub refuses such a token for good, so a Client asks for another one every PathAskEvery.
 const PathTryAgain = "try_again"
 
+// PathAnotherList is the Token.PathProblem of an answer whose list of projects differs, in the parts
+// that Token.ListDiffers names, from the one that the session's connections hold. The hub admits the
+// token once that list is free.
+const PathAnotherList = "another_list"
+
 // PathAskEvery is how far apart a client asks for a new token because the hub refuses the one it
 // has.
 const PathAskEvery = 30 * time.Second
@@ -58,6 +63,9 @@ const PathAskEvery = 30 * time.Second
 // Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
 // its program gets no mail with this token, each as the broker words it and "" where it said none:
 // with a problem and no path the path is unknown, and with neither the broker told nothing of it.
+// PathPlace is how many times the path was changed until the broker read it, 0 for a session that
+// never moved, and nil where the broker did not say it.
+// ListDiffers is one or more of the words projects, access and identity, joined by one space.
 type Token struct {
 	AccessToken         string
 	TokenType           string
@@ -67,7 +75,9 @@ type Token struct {
 	Scope               string
 	ApproveRequest      *ApproveRequest
 	Path                string
+	PathPlace           *int64
 	PathProblem         string
+	ListDiffers         string
 	authority           json.RawMessage
 	renewsAt            time.Time
 }
@@ -143,6 +153,13 @@ func (e *RefusedError) PrintableText() string {
 }
 
 func (e *RefusedError) Unwrap() error { return &e.answer }
+
+func (e *RefusedError) saidCode() string {
+	if redact.Cut(e.answer.Body) {
+		return ""
+	}
+	return e.Code
+}
 
 func (e *RefusedError) Permanent() bool {
 	switch {
@@ -235,11 +252,12 @@ func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "
 
 func New(cfg Config) (*Client, error) {
 	brokerURL := cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL.Raw())))
+	if err := brokerURL.RefuseProxiedLocalhost("brokerclient: the broker URL"); err != nil {
+		return nil, err
+	}
 	switch {
 	case brokerURL.Empty():
 		return nil, errors.New("brokerclient: no broker URL")
-	case ProxiedLocalhost(brokerURL.Raw()):
-		return nil, fmt.Errorf("brokerclient: the broker URL %w", ErrProxiedLocalhost)
 	case cfg.Key == nil:
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
@@ -520,7 +538,7 @@ func retriedTrade(err error) (string, []any) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
 		return "the secrets broker refused a trade, which a later trade may cure",
-			[]any{"status", refused.Status, "code", refused.Code, "error", err.Error()}
+			[]any{"status", refused.Status, "code", redact.Code(refused.saidCode()), "error", err.Error()}
 	}
 	return "a trade got no usable answer from the secrets broker", []any{"error", err.Error()}
 }
@@ -706,7 +724,9 @@ type tokenAnswer struct {
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
 	Path             string          `json:"envoy_path"`
+	PathPlace        *int64          `json:"envoy_path_place"`
 	PathProblem      string          `json:"envoy_path_problem"`
+	ListDiffers      string          `json:"envoy_list_differs"`
 	Authority        json.RawMessage `json:"authority"`
 	Error            string          `json:"error"`
 	ErrorDescription string          `json:"error_description"`
@@ -756,7 +776,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, redact.AnswerLimit))
 	if err != nil {
 		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
 	}
@@ -765,19 +785,25 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, c.notJSON(shown, err)
 	}
 	if resp.StatusCode/100 != 2 {
+		said := answer.Error
+		if redact.Cut(body) {
+			said = ""
+		}
 		if resp.StatusCode/100 == 4 && answer.Error != "" {
-			return nil, shown, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
+			refused := newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription)
+			refused.answer.Body = body
+			return nil, shown, c.brokerURL.Error(refused)
 		}
 		if resp.StatusCode/100 == 5 {
-			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
+			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer, said)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(answer.Error), withCode(sentence, answer.Error)}
+		return nil, shown, &quotingError{text: sentence + " " + c.brokerURL.Words(redact.Code(said)), unquoted: withCode(sentence, said), status: resp.StatusCode}
 	}
 	return body, shown, nil
 }
 
-func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer) *UnavailableError {
+func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer, said string) *UnavailableError {
 	now := c.now()
 	wait, _ := serverwait.Read(header, now)
 	outage := &UnavailableError{Status: status, OAuthError: answer.Error, Code: answer.Code, RetryAfter: min(wait, maxRetryAfter)}
@@ -786,8 +812,8 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 		sentence = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d",
 			shown, refusedIdentity(c.subject), status)
 	}
-	outage.text = sentence + " " + c.brokerURL.Words(answer.Error)
-	outage.unquoted = withCode(sentence, answer.Error)
+	outage.text = sentence + " " + c.brokerURL.Words(redact.Code(said))
+	outage.unquoted = withCode(sentence, said)
 	if status == http.StatusServiceUnavailable && outage.RetryAfter > 0 {
 		c.gate.Store(&outageGate{until: now.Add(outage.RetryAfter), outage: outage})
 	}
@@ -797,7 +823,10 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 // quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
 // it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
 // as AirlockPlaceholder answers it (unquotedAnswer).
-type quotingError struct{ text, unquoted string }
+type quotingError struct {
+	text, unquoted string
+	status         int
+}
 
 func (e *quotingError) Error() string { return e.text }
 
@@ -805,7 +834,7 @@ func (e *quotingError) Error() string { return e.text }
 // the value it could not read, which is the answer's own text.
 func (c *Client) notJSON(shown string, err error) *quotingError {
 	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
-	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+	return &quotingError{text: sentence + ": " + c.brokerURL.Words(err.Error()), unquoted: sentence + "; the decoder's error, which quotes it, is not printed"}
 }
 
 // withCode is sentence followed by code, the error member of the broker's answer, where it is a
@@ -861,7 +890,7 @@ func unquotedAnswer(err error) error {
 	var quoting *quotingError
 	switch {
 	case errors.As(err, &refused):
-		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.Code)
+		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.saidCode())
 		if refused.Description != "" {
 			text += "; its error_description is not printed"
 		}
@@ -952,7 +981,9 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
 		Path:         answer.Path,
+		PathPlace:    answer.PathPlace,
 		PathProblem:  answer.PathProblem,
+		ListDiffers:  answer.ListDiffers,
 		authority:    answer.Authority,
 	}
 	if answer.CredentialExpiresAt != "" {
