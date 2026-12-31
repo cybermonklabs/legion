@@ -189,3 +189,33 @@ func requireEveryBlockCovered(t *testing.T, service *Service, document string, w
 		}
 	}
 }
+
+func TestABlockTheBrowserNamedInAFullDocumentReachesItsWindows(t *testing.T) {
+	t.Parallel()
+	const typed = "Typed one.\n"
+	full := newLimitedDocument(t, testItemLimit, limitedText+limitedAsk, typed, 1)
+	membershipExec(t, full.database, `update artifact_versions set markdown = $2 where artifact_id = $1`, full.id,
+		docMarkdown(loadDocument(t, NewPgVersioned(full.database), full.id).Doc))
+	membershipExec(t, full.database, `update document_block_versions set version = 1, windows_owed_at = now() where artifact_id = $1`, full.id)
+	passWindows(t, full.service, full.id, "before the block has an ID")
+	full.updateStored(func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[len(tree.Children)-1].SetID("named-by-the-browser")
+		return tree
+	})
+	if err := full.service.Evict(t.Context(), full.id); err != nil {
+		t.Fatal(err)
+	}
+
+	settleNow(full.service, full.id)
+	full.requireOwed(true, "after its repair was refused")
+	if version := latestVersionNumber(t, full.service, full.id); version != 1 {
+		t.Fatalf("the settlement wrote version %d, so this case proves nothing", version)
+	}
+	if !owesWindows(t, full.database, full.id) {
+		t.Fatal("the document owes no windows after a settlement without a version, though a block got its ID")
+	}
+	passWindows(t, full.service, full.id, "after the settlement")
+	if covered := coveredBlocks(t, full.database, full.id); !slices.Contains(covered, "named-by-the-browser") {
+		t.Errorf("the windows cover %q, and not the block that the browser named", covered)
+	}
+}
