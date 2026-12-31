@@ -1,4 +1,4 @@
-import { Button, Field, Input } from "@legion/design/ui";
+import { Button, Field, Input, TextButton } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -21,7 +21,6 @@ import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusVisibleRing,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
@@ -345,16 +344,20 @@ export function InPlaceField({
           <div className="w-48 max-w-full">{field}</div>
         </div>
       ) : (
-        <button
-          aria-describedby={describedBy}
-          className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} outline-none focus-visible:ring-2 ${focusVisibleRing}`}
-          onClick={() => setOpened(true)}
-          ref={focusClosed}
-          type="button"
-        >
-          <span className="shrink-0 font-normal">{label}</span>
-          <span>{draft === "" ? placeholder : draft}</span>
-        </button>
+        <span className="flex max-w-full">
+          <TextButton
+            aria-describedby={describedBy}
+            onClick={() => setOpened(true)}
+            ref={focusClosed}
+            tone="inherit"
+            wrap
+          >
+            <span className={`align-top ${FIELD_CHIP} ${textSecondaryHoverToPrimary}`}>
+              <span className="shrink-0 font-normal">{label}</span>
+              <span>{draft === "" ? placeholder : draft}</span>
+            </span>
+          </TextButton>
+        </span>
       )}
       {listId === undefined || (closed !== undefined && !opened) ? null : (
         <datalist id={listId}>

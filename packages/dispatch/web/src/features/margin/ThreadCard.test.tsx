@@ -561,6 +561,23 @@ test("an Enter held on Cancel reply closes the thread and does not open it again
   }
 });
 
+test("an Enter held down on a folded thread opens it once", async () => {
+  let presses = 0;
+  const view = renderCard(thread(), {
+    expanded: false,
+    onToggle: () => {
+      presses += 1;
+    },
+  });
+  try {
+    act(() => screen.getByRole("button", { expanded: false }).focus());
+    await userEvent.keyboard("{Enter>3/}");
+    expect(presses).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
 const replyKey = marginReplySendKey(root.id);
 
 const refusedText = "Couldn't send — the server is down";

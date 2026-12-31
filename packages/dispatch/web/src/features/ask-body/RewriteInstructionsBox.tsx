@@ -92,7 +92,7 @@ export function RewriteInstructionsBox({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the focus leaving the box closes it, and a press inside it keeps the focus in its field; its controls are its field and its choices
     <div
-      className={`mb-2 min-w-0 basis-full space-y-2 rounded-lg border p-2.5 ${tooltips ? `${borderDefault} ${surfaceMutedBg}` : ON_PAGE.frame}`}
+      className={`mb-2 min-w-0 basis-full space-y-2 rounded-lg border p-2 ${tooltips ? `${borderDefault} ${surfaceMutedBg}` : ON_PAGE.frame}`}
       data-rewrite-instructions=""
       onBlur={(event) => {
         if (!box.current?.contains(event.relatedTarget as Node | null)) onClose();

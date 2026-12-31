@@ -154,7 +154,7 @@ export function Margin({
           aria-valuemax={maxWidth}
           aria-valuemin={MIN_MARGIN_WIDTH}
           aria-valuenow={marginWidth}
-          className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
+          className={`absolute top-0 -left-1 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
           onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
@@ -330,6 +330,7 @@ function DetailsDrawer({
       {open ? (
         <div
           aria-hidden="true"
+          // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the shade lies over the page and under the Details panel
           className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
           data-testid="details-shade"
           onClick={() => setOpen(false, "reader")}
@@ -339,6 +340,7 @@ function DetailsDrawer({
       <aside
         aria-label={page?.words.details}
         aria-modal={open && isPhoneViewport ? true : undefined}
+        // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
         className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
           isPhoneViewport ? "w-full" : ""
         }`}
@@ -357,9 +359,7 @@ function DetailsDrawer({
           <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
         )}
         {page === undefined ? null : (
-          <div
-            className={`flex shrink-0 items-center gap-2 border-b px-4 pt-3.5 pb-2.5 ${pageLineBorder}`}
-          >
+          <div className={`flex shrink-0 items-center gap-2 border-b px-4 py-3 ${pageLineBorder}`}>
             <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
               {page.words.details}
             </h2>
@@ -397,7 +397,7 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`fixed top-0 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       style={{ right: `${width - 4}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {

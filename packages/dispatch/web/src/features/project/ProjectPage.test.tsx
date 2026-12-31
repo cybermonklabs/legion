@@ -1302,8 +1302,8 @@ test("the Icebox and Done toggle lives in Board view only and persists per signe
     await screen.findByRole("heading", { name: "Core" });
     const toggle = await screen.findByRole("button", { name: "Show Icebox and Done" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
-    expect(toggle).toHaveClass("min-h-11");
-    await user.click(toggle);
+    act(() => toggle.focus());
+    await user.keyboard("{Enter>2/}");
     expect(screen.getByRole("button", { name: "Hide Icebox and Done" })).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -1449,8 +1449,8 @@ test("the Lanes toggle lives in Board view only and persists per signed-in user"
     await screen.findByRole("heading", { name: "Core" });
     const toggle = await screen.findByRole("button", { name: "Show lanes" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
-    expect(toggle).toHaveClass("min-h-11");
-    await user.click(toggle);
+    act(() => toggle.focus());
+    await user.keyboard("{Enter>2/}");
     expect(screen.getByRole("button", { name: "Hide lanes" })).toHaveAttribute(
       "aria-pressed",
       "true"

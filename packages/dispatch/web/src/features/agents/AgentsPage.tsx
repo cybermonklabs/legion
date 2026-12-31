@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, CopyWordsButton } from "@legion/design/ui";
+import { Button, CopyWordsButton, TextButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -38,7 +38,7 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
@@ -690,22 +690,24 @@ function AgentRow({
             className="contents max-md:any-pointer-coarse:*:ml-0"
             control={(name) => (
               <h2
-                className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
+                className={`flex min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
               >
-                <button
+                <TextButton
                   aria-controls={detailsId}
                   aria-expanded={expanded}
-                  className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
                   data-agent-toggle=""
                   onClick={() => onExpand(!expanded)}
                   title={label}
-                  type="button"
+                  tone="inherit"
+                  wrap
                 >
-                  <TruncatedText>{name}</TruncatedText>
-                  <span className={`shrink-0 ${disclosureButtonText}`}>
-                    <ChevronIcon expanded={expanded} />
+                  <span className="flex min-h-11 items-center gap-1 md:min-h-8">
+                    <TruncatedText>{name}</TruncatedText>
+                    <span className={`shrink-0 ${disclosureButtonText}`}>
+                      <ChevronIcon expanded={expanded} />
+                    </span>
                   </span>
-                </button>
+                </TextButton>
               </h2>
             )}
             kind="control"
@@ -780,18 +782,26 @@ function AgentRow({
           {unreadReplies === 0 ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
-            <button
-              // The pill's own words first, so the name contains the visible text and a voice
-              // user can press what they read (WCAG 2.5.3, axe's
-              // `label-content-name-mismatch`); the session's name says whose replies they are.
-              aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
-              {...heldPress(expanded, () => onExpand(true))}
-              title={`Replies from ${label} you have not read`}
-              type="button"
-            >
-              <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-            </button>
+            <span className="flex">
+              <TextButton
+                // The pill's own words first, so the name contains the visible text and a voice
+                // user can press what they read (WCAG 2.5.3, axe's
+                // `label-content-name-mismatch`); the session's name says whose replies they are.
+                aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
+                onClick={(event) => {
+                  armHeldClick(event);
+                  onExpand(true);
+                }}
+                refused={expanded ? "This conversation is open." : undefined}
+                title={`Replies from ${label} you have not read`}
+                tone="inherit"
+                wrap
+              >
+                <span className="flex min-h-11 items-center md:min-h-8">
+                  <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
+                </span>
+              </TextButton>
+            </span>
           )}
           {needsYou === 0 ? null : (
             <AskCountPill

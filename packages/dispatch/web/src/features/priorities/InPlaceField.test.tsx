@@ -137,6 +137,19 @@ test.each([
   }
 });
 
+test("an Enter held down on a closed owner opens its box no second time", async () => {
+  const user = userEvent.setup({ delay: null });
+  const view = render(<InPlaceField closed="chip" label="Owner" onSave={() => {}} value="Old" />);
+  const page = within(view.container);
+  try {
+    act(() => page.getByRole("button", { name: "Owner Old" }).focus());
+    await user.keyboard("{Enter>3/}");
+    expect(page.getByRole("button", { name: "Owner Old" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test.each([
   ["Use my text", "Use my text", ["Mine"], ["Mine"]],
   ["Use this text", "Use this text", ["Mine", "Earlier mine"], ["Earlier mine"]],

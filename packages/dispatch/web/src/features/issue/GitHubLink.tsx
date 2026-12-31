@@ -275,7 +275,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       {}
       {state === undefined ? null : (
         <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+          className={`inline-flex min-h-5 items-center ${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
           {...page?.authorText}
         >
           {state}
@@ -284,18 +284,18 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       {}
       {isPullRequest && (checks.isError || checks.data !== undefined) ? (
         <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+          className={`inline-flex min-h-5 items-center ${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
           {...page?.pageChrome}
         >
           {page === null ? (
-            <>checks: {checks.isError ? "unavailable" : checks.data}</>
+            `checks: ${checks.isError ? "unavailable" : checks.data}`
           ) : (
-            <>
+            <span className="min-w-0">
               {page.CONTROL_LABELS.github_checks}:{" "}
               <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
                 {checks.isError ? "unavailable" : checks.data}
               </span>
-            </>
+            </span>
           )}
         </span>
       ) : null}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -76,4 +76,23 @@ test("an open question whose words have not projected reads the word for an ask,
         COUNTED.map((ask) => (ask === first ? ask.question : NODE_TYPE_NAMES.ask))
       )
   );
+});
+
+test("an Enter held down on a tile opens its list once", async () => {
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={new QueryClient()}>
+        <Tiles asks={ASKS} coverage={undefined} issue={ISSUE} results={undefined} viewer={READER} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    const name = new RegExp(`^${DASHBOARD_WORDS.tiles.questions}`, "u");
+    const tile = screen.getByRole("button", { name });
+    act(() => tile.focus());
+    await userEvent.keyboard("{Enter>2/}");
+    expect(tile).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    view.unmount();
+  }
 });

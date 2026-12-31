@@ -133,7 +133,7 @@ function LivePane({
       aria-label={pane === undefined ? undefined : PANE_LABELS[pane]}
       className={
         visible
-          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
+          ? `flex min-h-0 min-w-0 flex-col rounded-md focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
           : "invisible fixed inset-0"
       }
       data-active-pane={visible && workspace.active === pane ? "true" : undefined}
@@ -191,7 +191,7 @@ function EmptyRightDropZone({ workspace }: { workspace: AgentWorkspace }): React
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
+      className={`pointer-events-none absolute inset-y-0 right-0 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
       data-testid="agent-right-drop-zone"
       ref={setNodeRef}
     >
@@ -466,7 +466,7 @@ export function MountedLiveViews({
           </div>
           {widths === undefined ? null : (
             <div
-              className="absolute inset-y-0 z-10 w-2 -translate-x-1/2"
+              className="absolute inset-y-0 w-2 -translate-x-1/2"
               style={{ left: widths.left + PANE_GAP / 2 }}
             >
               <WorkspaceSeparator

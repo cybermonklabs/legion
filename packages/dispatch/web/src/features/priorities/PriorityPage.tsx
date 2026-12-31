@@ -152,7 +152,7 @@ const PriorityShown = memo(function PriorityShown({
     <div className="flex flex-col gap-6 lg:flex-row">
       <div className="min-w-0 flex-1 space-y-3">
         <BackLink />
-        <header className={`min-w-0 rounded-xl border p-3 ${card}`} data-testid="priority-header">
+        <header className={`min-w-0 rounded-lg border p-3 ${card}`} data-testid="priority-header">
           {}
           {canWrite ? (
             <InPlaceField
@@ -199,7 +199,7 @@ const PriorityShown = memo(function PriorityShown({
         </header>
 
         {}
-        <section aria-label="Description" className={`rounded-xl border px-4 py-1 ${card}`}>
+        <section aria-label="Description" className={`rounded-lg border px-4 py-1 ${card}`}>
           <DisclosureToggle
             expanded={open}
             label={open ? "Description" : "Description, closed"}
