@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -488,9 +489,10 @@ func TestSuggestionDecisionSurvivesThreadStateChanges(t *testing.T) {
 		name               string
 		decision           string
 		reopen             bool
+		resolveRefused     bool
 		noRetainedDecision bool
 	}{
-		{name: "reject then resolve", decision: "reject"},
+		{name: "reject then resolve", decision: "reject", resolveRefused: true},
 		{name: "reject then reopen then resolve", decision: "reject", reopen: true},
 		{name: "accept then reopen then resolve", decision: "accept", reopen: true},
 		{name: "rejected suggestion with no retained decision event", decision: "reject", noRetainedDecision: true},
@@ -513,11 +515,15 @@ func TestSuggestionDecisionSurvivesThreadStateChanges(t *testing.T) {
 				input["suggestion"] = map[string]string{"replace_with": "slow"}
 			}
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
-			change := func(action, login string) model.Comment {
+			put := func(state, login string) *httptest.ResponseRecorder {
 				t.Helper()
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, nil, login)
+				return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+comment.ID+"/state", map[string]string{"state": state}, login)
+			}
+			change := func(state, login string) model.Comment {
+				t.Helper()
+				response := put(state, login)
 				if response.Code != http.StatusOK {
-					t.Fatalf("%s as %s: status=%d body=%s", action, login, response.Code, response.Body.String())
+					t.Fatalf("%s as %s: status=%d body=%s", state, login, response.Code, response.Body.String())
 				}
 				return apitest.DecodeBody[model.Comment](t, response)
 			}
@@ -565,7 +571,7 @@ func TestSuggestionDecisionSurvivesThreadStateChanges(t *testing.T) {
 				`, comment.ID)
 				check("the old rejected suggestion", "bob", "")
 			} else if tc.decision != "" {
-				written := change(tc.decision, "bob")
+				written := change(tc.decision+"ed", "bob")
 				if written.ResolvedAt == nil {
 					t.Fatal("decision did not record a timestamp")
 				}
@@ -573,12 +579,21 @@ func TestSuggestionDecisionSurvivesThreadStateChanges(t *testing.T) {
 				check("after the decision", "alice", "bob")
 			}
 			if tc.reopen {
-				change("reopen", "alice")
+				change("open", "alice")
 				check("after reopening", "bob", "")
 			}
-			change("resolve", "alice")
-			check("after resolving", "alice", "alice")
-			check("after resolving", "bob", "alice")
+			resolver := "alice"
+			if tc.resolveRefused {
+				resolver = "bob"
+				refused := put("resolved", "alice")
+				if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "ALREADY_ACTIONED" {
+					t.Errorf("resolved as alice on Bob's decision: status=%d body=%s, want 409 ALREADY_ACTIONED", refused.Code, refused.Body.String())
+				}
+			} else {
+				change("resolved", "alice")
+			}
+			check("after resolving", "alice", resolver)
+			check("after resolving", "bob", resolver)
 
 			denied := apitest.DispatchRequest(t, handler, http.MethodGet, readPath, nil, "carol")
 			if denied.Code != http.StatusNotFound || strings.Contains(denied.Body.String(), "suggestion_decision") ||

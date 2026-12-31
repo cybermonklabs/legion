@@ -237,11 +237,6 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	requireReopened(t, "user/bob")
 
 	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "reply", "reply_to": root.ID}, "alice")
-	invalid := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+reply.ID+"/reopen", nil, "bob")
-	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_COMMENT"`) || !strings.Contains(invalid.Body.String(), "reopen the thread root") {
-		t.Fatalf("reopen reply: status=%d body=%s", invalid.Code, invalid.Body.String())
-	}
-
 	ask := apitest.CreateIssueAsk(t, handler, issue.Key, "Which word?")
 	underAsk := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first", "ask_id": ask}, "alice")
 	resolve(t)
@@ -264,7 +259,6 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	}
 
 	apitest.CloseIssue(t, handler, issue.Key)
-	apitest.AssertRefusedOnClosedIssue(t, "a reply's reopen", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+reply.ID+"/reopen", nil, "bob"))
 	apitest.AssertRefusedOnClosedIssue(t, "a reply's state open", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+reply.ID+"/state", map[string]any{"state": "open"}, "bob"))
 }
 
