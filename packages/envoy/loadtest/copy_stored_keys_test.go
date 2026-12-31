@@ -298,6 +298,7 @@ func TestTheCopyRecordsWhatItDoesWithStoredKeys(t *testing.T) {
 			}
 			scrubbed := opts
 			scrubbed.ScrubOnly, scrubbed.Multiple, scrubbed.StoredKeys = true, 0, c.other
+			scrubbed.Probe = ownServerProbe{pgCopyProbe: pgCopyProbe{pool: database.Pool}}
 			if err := run(scrubbed); err != nil {
 				t.Fatalf("the scrub alone, with the other value: %v", err)
 			}
