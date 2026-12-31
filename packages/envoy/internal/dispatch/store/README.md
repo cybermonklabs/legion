@@ -102,7 +102,7 @@ The migration-lock test's held list (`heldRelations`) names tables that long rea
 
 The migration-lock test permits ACCESS EXCLUSIVE on the `graph_edges` view because a production sample found no holder in 66.5% of samples, with unheld gaps up to 9.2 seconds.
 That test passes over an ordinary migration only when the older release held an identity that it accepts and the same body, because a replaces line alone also accepts rewritten SQL, whose locks the test must check.
-It digests the body itself: `pgmigrate.WithoutComments` and `pgmigrate.Statements` read a dollar-quoted string as SQL and can erase a changed literal in it.
+It digests the body itself: `pgmigrate.WithoutComments` reads a dollar-quoted string as SQL and can erase a changed literal in it, while `pgmigrate.Statements` preserves quoted bodies.
 PostgreSQL ends a `--` comment at a carriage return too, so the digest treats what follows one as SQL.
 
 A migration that creates, replaces, renames or drops a function can change which functions write or lock: run `go generate ./internal/dispatch/store` from `packages/envoy` and commit `sqlfunctions_generated.go` ([Statement classes](#statement-classes)).
@@ -815,6 +815,11 @@ Declare a function `parallel safe` where it and each function that it calls only
 They run only under an `OwnerRule` that the route declares, and a transaction that they cannot give back to `dispatch_app` is rolled back.
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's viewer and role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
+It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
+
+The functions that leave the search upkeep's worker its work after a write run as their owner.
+Those that mark a change leave no mark and raise no error where they do not see the row of `search_upkeep_state`, so with a policy that hid it from the writer, search would keep the old text.
+A request writes the windows of a text through `search_upkeep_slot`, `search_upkeep_touch_slots`, `embedding_windows_enqueue` and `embedding_windows_dequeue`, so it needs no right on `embedding_queue` or `search_upkeep_window_slots`.
 
 Set `security_invoker` on each view, also on one that a later migration replaces, because a view otherwise reads its tables as its owner, past every policy.
 In a migration that makes a `security definer` function, revoke `EXECUTE` from `PUBLIC`, which PostgreSQL grants on each new function, and pin `search_path` to `pg_catalog, public, pg_temp`.
@@ -979,7 +984,7 @@ Queue `refs.ClearExcerpts` after the index gives its bound back, because it wait
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
-The counts fill of an activation of search upkeep (`fillCounts`) locks the tables of `upkeepInputTables` before its first read, because that read takes the one snapshot of the whole fill.
+The counts fill of an activation of search upkeep (`fillCounts`) locks its tables with `upkeep.LockInputs` before its first read, because that read takes the one snapshot of the whole fill.
 Keep that order.
 With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 

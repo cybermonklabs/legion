@@ -31,6 +31,8 @@ var ownerRunFunctions = []string{
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"embedding_windows_dequeue",
+	"embedding_windows_enqueue",
 	"events_session_projects_inserted",
 	"file_text_search_items_queue",
 	"issue_sessions_session_projects_inserted",
@@ -41,6 +43,16 @@ var ownerRunFunctions = []string{
 	"meaning_vectors_queue_repeats",
 	"meaning_vectors_queue_text_change",
 	"priority_members_recompute",
+	"search_upkeep_artifact_versions_mark",
+	"search_upkeep_artifacts_mark",
+	"search_upkeep_count_rows",
+	"search_upkeep_embedding_rows",
+	"search_upkeep_issues_mark",
+	"search_upkeep_off",
+	"search_upkeep_preserve_truncated_markdown",
+	"search_upkeep_queue_truncate_refused",
+	"search_upkeep_touch_slots",
+	"search_upkeep_truncated",
 }
 
 var (
