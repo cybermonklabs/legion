@@ -138,12 +138,14 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 		unidentified  bool
 		replaced      bool
 		stopped       bool
+		cancelled     bool
 		wantDelivered bool
 	}{
 		{name: "exact pull", wantDelivered: true},
 		{name: "unique observed pull", cached: true, wantDelivered: true},
 		{name: "outage and exact retry", outage: true, wantDelivered: true},
 		{name: "stop during outage", outage: true, stopped: true},
+		{name: "cancelled in a new plan during outage", outage: true, cancelled: true},
 		{name: "missing original identity", unidentified: true},
 		{name: "replacement returned by GitHub", replaced: true},
 		{name: "different repository at the same name", reused: true},
@@ -244,9 +246,18 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				if tc.replaced {
 					return
 				}
-				if tc.stopped {
-					apitest.WantStatus(t, "retire the original launch while GitHub is unavailable",
-						f.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
+				if tc.stopped || tc.cancelled {
+					if tc.cancelled {
+						apitest.WantStatus(t, "cancel the task in a new plan version while GitHub is unavailable",
+							f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+								"source": "default", "generation": 2,
+								"tasks":         []map[string]any{{"id": "dependent", "role": "implementer"}},
+								"cancellations": []map[string]string{{"task": "source", "reason": "Nobody can confirm its pull request."}},
+							}), http.StatusOK)
+					} else {
+						apitest.WantStatus(t, "retire the original launch while GitHub is unavailable",
+							f.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
+					}
 					history := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay a stopped launch as history",
 						f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
 					if history.Status != report.Historical || !reflect.DeepEqual(history.Facts, facts) {

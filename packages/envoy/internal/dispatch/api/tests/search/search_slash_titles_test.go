@@ -238,25 +238,17 @@ func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
-// A document found by a word of its name alone, written between slashes, is drawn as every found
-// document is: where its plan task names an issue the reader may not open, its snippet is drawn
-// again without that issue. The word is in no vector of the document, so its title list alone finds
-// it. Before the producer's project is private, the snippet names the producer, which is the control
-// that the snippet shows the task's dependencies at all; after, an outsider finds the document with
-// nothing of the producer in the answer, and a reader of the private project still sees it.
-//
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestADocumentFoundByItsNameAloneConcealsANowPrivatePlanBinding(t *testing.T) {
+func TestADocumentFoundByItsNameAlonePreservesANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
-	producer := rig.Issue(t, apitest.PrivateTestProject, "Producer for the name search", nil)
+	const privateTask = "private-material"
+	producer := testserver.PrivatePlanProducer(t, rig, privateTask)
 	public := rig.Issue(t, apitest.BrokerTestProject, "Public producer for the name search", nil)
 	consumer := rig.Issue(t, apitest.BrokerTestProject, "Consumer whose plan is found by its name", nil)
-	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
-		":::plan_task{#private-material role=\"implementer\"}\nPrepare the first input.\n:::\n")
 	testserver.CreateIssueDocument(t, rig.Handler, public, "plan.md",
 		":::plan_task{#public-material role=\"implementer\"}\nPrepare the second input.\n:::\n")
-	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-private-material"
+	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-" + privateTask
 	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-material"
 	const body = "Assemble both inputs for delivery."
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "zephyr/quokka.md",
@@ -290,16 +282,13 @@ func TestADocumentFoundByItsNameAloneConcealsANowPrivatePlanBinding(t *testing.T
 		}
 		hit := answer.Results[0]
 		for part, text := range map[string]string{"snippet": hit.Snippet, "snippet tree": string(hit.SnippetTree)} {
-			if !strings.Contains(text, publicRef) {
-				t.Errorf("the %s lost the visible dependency %q: %s", part, publicRef, text)
-			}
-			if seesPrivate && !strings.Contains(text, privateRef) {
-				t.Errorf("the %s lost the authorized pointer %q: %s", part, privateRef, text)
+			for _, typed := range []string{publicRef, privateRef} {
+				if !strings.Contains(text, typed) {
+					t.Errorf("the %s lost %q, which the plan's author typed: %s", part, typed, text)
+				}
 			}
 		}
-		if !seesPrivate && (strings.Contains(response.Body.String(), producer) || strings.Contains(response.Body.String(), "private-material")) {
-			t.Errorf("the answer discloses the now-private producer pointer %q: %s", privateRef, response.Body)
-		}
+		testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 	}
 	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, true) })
 	rig.MakePrivate(t)
