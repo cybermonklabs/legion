@@ -100,6 +100,9 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 		t.Logf("this case applied all %d migrations to the two live replicas", len(applied))
 	case fixture == keptLiveMigration && len(applied) == 0:
 		t.Logf("this case keeps the two replicas an earlier case of this process migrated live, with every row but the migration ledger removed")
+		if rigRuns > 1 {
+			t.Fatalf("probe rig-twice: run %d of TestTwoReplicaRig keeps the pair that run %d stopped and killed", rigRuns, rigRuns-1)
+		}
 	default:
 		t.Fatalf("this case runs on two replicas migrated live, by it or by an earlier case of this process, but the store applied %d of the %d migrations: %v", len(applied), len(migrations), applied)
 	}
@@ -971,6 +974,8 @@ func TestNoLossCICases(t *testing.T) {
 }
 
 func TestTwoReplicaRig(t *testing.T) {
+	rigRuns++
+	t.Logf("probe rig-twice: run %d of TestTwoReplicaRig in this process", rigRuns)
 	store := twoReplicaStore(t, keptLiveMigration)
 	servers := store.Servers()
 	first := newPhase(t, "rig: one message on two replicas", rigBudget)
@@ -1083,3 +1088,5 @@ func tail(text string, n int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
+
+var rigRuns int
