@@ -106,7 +106,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 }
 
 func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
-	if len(retained) == 0 && childChangeRequested(child, fact) {
+	if childChangeRequested(child, fact) {
 		return e.startChildChange(ctx, tx, child, fact)
 	}
 	root, err := e.store.Issue(ctx, tx, child.Tree)
@@ -151,7 +151,7 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 
 func childChangeRequested(child record.Issue, fact intake.DispatchIssue) bool {
 	return taskSynchronize && child.Parent != nil && !claim.IsTreeRoot(child.Key, child.Tree) && child.ClosedOnChecksAt != nil &&
-		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && fact.Requester != claim.RoleArchitect
+		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && (fact.ActorSession == "" || controllerStatusWrite(fact))
 }
 
 func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
