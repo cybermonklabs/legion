@@ -282,8 +282,9 @@ func (l *link) holder(ctx context.Context, role string) (listenerwire.RoleHolder
 	return holder, err
 }
 
-// giveBack ends the session's registration. Without one, the listener gives the session's role to who asks for
-// it, and a message to the session or to the role wakes the agent.
+// giveBack ends the session's registration. Once each listener has seen that, another session that asks for the
+// role gets it, and a message to the session or to the role wakes the agent. A listener that has not seen it
+// stores the message, and the wake comes when nobody has taken it.
 func (l *link) giveBack(ctx context.Context) error {
 	// Held to the end of the program, so nothing registers the session again.
 	l.changing.Lock()
