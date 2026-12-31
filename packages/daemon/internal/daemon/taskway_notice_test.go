@@ -213,6 +213,34 @@ func (a answeringAuthority) TaskLaunchText(ctx context.Context, launch claim.Tas
 	return a.startTaskAuthority.TaskLaunchText(ctx, launch, session, proof)
 }
 
+func TestADaemonThatRestartsTellsOfATaskOnlyWhereItIsProvedThatTheAgentHasItNot(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		read, asks bool
+		err        error
+		want       int
+	}{
+		"Dispatch says that nobody read it":             {want: 1},
+		"Dispatch says that the agent read it":          {read: true},
+		"the agent read it, and got no leave to start":  {read: true, asks: true, want: 1},
+		"Dispatch does not answer":                      {err: errors.New("no answer")},
+		"Dispatch does not answer, and the agent waits": {asks: true, err: errors.New("no answer")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNoticeRigOf(t)
+			rig.authority.textRead, rig.authority.err = tc.read, tc.err
+			if tc.asks {
+				rig.wantsTask(true)
+			}
+			rig.pass()
+			if len(rig.sent) != tc.want {
+				t.Fatalf("the first pass of a new daemon sent %+v, want %d notices", rig.sent, tc.want)
+			}
+		})
+	}
+}
+
 func TestAnAgentThatStartsItsTaskWhileTheDaemonAsksGetsNoMessage(t *testing.T) {
 	t.Parallel()
 	rig := newNoticeRigOf(t)

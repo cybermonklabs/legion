@@ -2175,6 +2175,53 @@ func TestAGenerationThatMayStillRunHoldsTheNextStart(t *testing.T) {
 	launcher.start(t, 2)
 }
 
+func TestAnOrderedAgentStartsOnlyAfterTheEarlierGenerationHasEnded(t *testing.T) {
+	t.Parallel()
+	for name, conversation := range map[string]string{"with its conversation": codexThread, "in a new conversation": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				sandboxed := o.Sandbox
+				codexSandboxOptions(o)
+				o.Sandbox, o.AgentRuns = sandboxed, &tellingAgentRuns{}
+			}))
+			g.agentPrograms = []string{shimwire.AgentProgramCodex}
+			spec := codexAgentSpec(t)
+			first := g.spawn(spec)
+			const refusal = "generation 1 has exited, and the launcher cannot yet tell that nothing of it still runs"
+			launcher := g.scriptedStartLauncher(spec.Claim, spec.Generation, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
+				return &shimwire.LauncherStartResult{ID: start.ID, OK: true, RunningGeneration: start.Generation}
+			})
+			launcher.stopRefusal.Store(refusal)
+			spec = nextGeneration(spec, spec.Generation+1)
+			spec.ResumeSession = conversation
+			start := func() error {
+				if conversation == "" {
+					_, err := g.r.Spawn(g.ctx, spec)
+					return err
+				}
+				_, err := g.r.Resume(g.ctx, &first, spec)
+				return err
+			}
+			if err := start(); err == nil || !strings.Contains(err.Error(), refusal) {
+				t.Fatalf("the start = %v, want the launcher's refusal to call the earlier generation ended", err)
+			}
+			select {
+			case started := <-launcher.starts:
+				t.Fatalf("generation %d was started while the earlier one may still run", started.Generation)
+			default:
+			}
+			launcher.stopRefusal.Store("")
+			if err := start(); err != nil {
+				t.Fatalf("the start once the earlier generation has ended = %v", err)
+			}
+			if order := launcher.start(t, spec.Generation).Agent; order == nil || order.Conversation != conversation {
+				t.Fatalf("the order is %+v, want the conversation %q", order, conversation)
+			}
+		})
+	}
+}
+
 func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *testing.T) {
 	t.Parallel()
 	for name, exited := range map[string]bool{"exited": true, "running": false} {
@@ -2233,6 +2280,7 @@ func (g *rig) scriptedStartLauncherOver(
 	pod := g.pod(SandboxName(token))
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "scripted-" + string(token), PodUID: string(pod.UID), ResumesBySession: g.resumesBySession,
+		AgentPrograms: g.agentPrograms,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	scripted := &scriptedStartLauncher{

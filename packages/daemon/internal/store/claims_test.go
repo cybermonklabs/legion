@@ -895,6 +895,21 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+func TestTheConversationThatTheLauncherSavedForAClaimRoundTrips(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.SessionFile = ""
+	want.SessionRun.Saved = supervise.SavedConversation{Program: "codex", Namespace: string(want.Token), Session: want.Session}
+	for _, saved := range []supervise.SavedConversation{want.SessionRun.Saved, {}} {
+		want.SessionRun.Saved = saved
+		if _, err := store.PutClaim(context.Background(), want); err != nil {
+			t.Fatalf("put claim: %v", err)
+		}
+		sameClaim(t, onlyClaim(t, store), want)
+	}
+}
+
 func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

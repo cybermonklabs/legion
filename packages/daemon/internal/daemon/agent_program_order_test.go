@@ -331,7 +331,13 @@ func orderOfTheImplementer(t *testing.T, file, conversation string) shimwire.Lau
 		}
 	}
 	cluster.run(t)
-	if _, err := pods.Spawn(startCtx, spec); err != nil {
+	start := pods.Spawn
+	if conversation != "" {
+		start = func(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+			return pods.Resume(ctx, nil, spec)
+		}
+	}
+	if _, err := start(startCtx, spec); err != nil {
 		select {
 		case peerErr := <-peerErrors:
 			t.Fatalf("the generated spec's sandbox launch: %v; launcher: %v", err, peerErr)

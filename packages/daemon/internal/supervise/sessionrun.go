@@ -26,6 +26,15 @@ const (
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
 
+// SavedConversation is the record that Legion's launcher keeps a session as the conversation of an agent program
+// it runs. Namespace is the claim under which the launcher saves it. Session is empty until the program's agent
+// has registered its conversation.
+type SavedConversation struct {
+	Program   string `json:"program,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Session   string `json:"session,omitempty"`
+}
+
 type SessionRun struct {
 	Profile       string          `json:"profile,omitempty"`
 	WorkerModel   string          `json:"workerModel,omitempty"`
@@ -40,6 +49,23 @@ type SessionRun struct {
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
+
+	Saved SavedConversation `json:"saved,omitzero"`
+}
+
+func (c *Claim) recordSavedConversation(program string) {
+	saved := &c.SessionRun.Saved
+	switch namespace := string(c.Token); {
+	case program == "":
+		*saved = SavedConversation{}
+	case saved.Program != program || saved.Namespace != namespace:
+		*saved = SavedConversation{Program: program, Namespace: namespace}
+	}
+}
+
+func (c *Claim) launcherSaved(program string) bool {
+	return program != "" && c.Session != "" &&
+		c.SessionRun.Saved == SavedConversation{Program: program, Namespace: string(c.Token), Session: c.Session}
 }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {

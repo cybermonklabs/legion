@@ -1589,6 +1589,8 @@ A command that fails or prints nothing refuses the start, and one that takes lon
 Codex's home is in the role's state directory in the pod, and it goes with the pod.
 The launcher saves the conversation in the session database (`session_dsn_secret`) every two seconds, and the next pod gets it back before Codex starts, so this way needs no kept volume and no microVM.
 A conversation that an implementer had before `acp_roles` named it goes on in the new way where its file is still on the issue's disk.
+Where that file is gone, or Legion holds no record of where the conversation is saved, the implementer does not start, and Legion never replaces the conversation on its own.
+The claim then fails, and `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new conversation.
 When you take the implementer out of `acp_roles` again, an implementer whose conversation is only in the session database does not start until you give it [a fresh session](kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md).
 The launcher installs the skills of the role into Codex's home before each start.
 Codex runs with full access inside the role's own namespaces, asks for no approval, and has the Envoy tool server and no `legion` tool.

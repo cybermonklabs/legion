@@ -1222,6 +1222,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		profile := m.launchProfiles.Load()
 		m.claim.LaunchProfile = profile.profile
 		m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
+		m.claim.recordSavedConversation(profile.program)
 		m.armBoot()
 		if err := m.persist(starting); err != nil {
 			return err
@@ -2600,6 +2601,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			profile := m.launchProfiles.Load()
 			m.claim.LaunchProfile = profile.profile
 			m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
+			m.claim.recordSavedConversation(profile.program)
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
@@ -3068,8 +3070,9 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
 	switch {
-	case backend == runtime.BackendCodex && spec.AgentProgram == "" && m.claim.SessionFile == "":
-		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
+	case backend == runtime.BackendCodex && m.claim.SessionFile == "" && !m.claim.launcherSaved(spec.AgentProgram):
+		return runtime.Locator{}, wayFile, spec.Repository, fmt.Errorf("the recorded Codex thread %s needs its native transcript to resume, and the claim records none; `legion claims retry --claim %s --fresh-session` starts a new one",
+			m.claim.Session, m.claim.Token)
 	case m.claim.SessionFile == "" && spec.AgentProgram != "":
 		return m.resumeByID(ctx, token, spec)
 	case m.claim.SessionFile == "" && claude:
@@ -3083,7 +3086,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
-	if backend == runtime.BackendCodex && spec.AgentProgram == "" {
+	if backend == runtime.BackendCodex {
 		return loc, wayFile, spec.Repository, err
 	}
 	switch {
@@ -3168,7 +3171,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		spec.CodexFreshGeneration = m.claim.SessionRun.CodexFreshGeneration
 	}
 	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
-	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
+	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend), spec.AgentProgram)
 	if spec.PhaseCommits.Known {
 		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
 	}
@@ -3187,22 +3190,23 @@ type launchProfileAt struct {
 	generation uint64
 	profile    string
 	backend    runtime.Backend
+	program    string
 	previous   *launchProfileAt
 	recorded   atomic.Bool
 }
 
-func (m *Machine) tryOn(profile string, backend runtime.Backend) {
+func (m *Machine) tryOn(profile string, backend runtime.Backend, program string) {
 	previous := m.launchProfiles.Load()
 	for previous != nil && previous.recorded.Load() {
 		previous = previous.previous
 	}
 	if previous != nil && previous.generation == m.claim.Generation {
-		if previous.profile == profile && previous.backend == backend {
+		if previous.profile == profile && previous.backend == backend && previous.program == program {
 			return
 		}
 		previous = previous.previous
 	}
-	m.launchProfiles.Store(&launchProfileAt{generation: m.claim.Generation, profile: profile, backend: backend, previous: previous})
+	m.launchProfiles.Store(&launchProfileAt{generation: m.claim.Generation, profile: profile, backend: backend, program: program, previous: previous})
 }
 
 func (m *Machine) LaunchProfileAt(generation uint64) string {
