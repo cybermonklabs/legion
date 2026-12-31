@@ -24,7 +24,8 @@ import (
 // the task held in Dispatch, keeps its process and logs the kept task at info level; a role message reaches the
 // same session. When a look reports pass and the check closes, nothing the test does reads the issue again: the
 // daemon's own wake after the close (the worker's issue_close, workflow/check.go checkClosed) must release the task
-// in Dispatch and log the release.
+// in Dispatch and log the release. When it does not, the test fails and runs a control: a change to the task in
+// Dispatch makes the daemon read the issue, and the release that follows shows that only the wake is missing.
 //
 // Unlike testWaitingProductionChecker, the test stores the open check before it shows the issue done, so no read of
 // the done issue can come before the check is open.
@@ -112,14 +113,22 @@ func TestTheDaemonKeepsADoneIssuesCheckerTaskUntilItsCheckClosesAndThenReleasesI
 				t.Fatalf("the check of %s after its pass = %+v, want closed as %s", issue.key, closed, record.CheckRecorded)
 			}
 			// From here the test reads nothing of the issue into the daemon: the daemon's own wake releases the task.
-			checkerKeepWithin(t, fmt.Sprintf("the daemon releasing the %s task of the done issue %s in Dispatch and logging it after its last open check closed",
-				issue.role, issue.key), func() bool {
+			released := func() bool {
 				checkerWaitEffectsDue(t, rig, issue.key)
 				_, releaseID, held := checkerKeepSlot(rig, issue)
 				return held && releaseID != "" && slices.ContainsFunc(checkerKeepLines(rig, issue.key), func(line checkerKeepLine) bool {
 					return checkerKeepNames(line.Released, string(issue.role), "done")
 				})
-			})
+			}
+			if !testwait.Holds(testwait.Bounded(t, 3*time.Minute, testwait.Margin()), idleRigPoll, released) {
+				t.Errorf("the daemon did not release the %s task of the done issue %s in Dispatch, or log the release, within 3m after its last open check closed, with nothing else reading the issue",
+					issue.role, issue.key)
+				// The control: once Dispatch tells the daemon of a change to the task, the daemon reads the issue and
+				// releases the task, so the release itself works and only the daemon's own wake after the close is missing.
+				checkerKeepNudge(rig, issue)
+				checkerKeepWithin(t, fmt.Sprintf("the release of the %s task of the done issue %s after Dispatch's change to it (the control)",
+					issue.role, issue.key), released)
+			}
 			checkerKeepWithin(t, "the process of the released checker of "+issue.key+" ended", func() bool {
 				checkerWaitEffectsDue(t, rig, issue.key)
 				c := checkerWaitClaim(t, rig, issue)

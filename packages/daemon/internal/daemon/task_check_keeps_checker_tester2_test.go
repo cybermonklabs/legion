@@ -3,6 +3,7 @@ package daemon
 import (
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -48,8 +49,12 @@ func TestAnOperatorStopOfAKeptCheckerStopsItAndNoReconcileStartsItAgain(t *testi
 		t.Fatalf("the operator's stop of the kept checker %s: %v", launched.launch.Claim, err)
 	}
 	testwait.Returns(t, "the stopped checker's machine's decisions in flight to end", launched.machine.Wait)
-	if stops := rig.stopsOf(launched.launch.ProcessLocator); stops != 1 {
-		t.Errorf("the operator's stop made %d stops of the kept checker's process, want one", stops)
+	// An asked stop ends the process through the runtime's Release (supervise Machine.release), not its Stop.
+	if releases := checkerReleasesOf(rig, launched.launch.ProcessLocator); releases != 1 {
+		t.Errorf("the operator's stop made %d releases of the kept checker's process, want one", releases)
+	}
+	if o, err := rig.r.rt.Probe(t.Context(), *launched.launch.ProcessLocator); err != nil || o.Kind == runtime.Alive {
+		t.Errorf("after the operator's stop the kept checker's process probes %v, %v; want it gone", o.Kind, err)
 	}
 	starts := len(rig.r.rt.CallsOf("Spawn")) + len(rig.r.rt.CallsOf("Resume"))
 	rig.reconcile()
@@ -85,4 +90,15 @@ func TestACheckerStaysPastItsTreesLingerWhileItsCheckIsOpen(t *testing.T) {
 		return
 	}
 	rig.requireMessageReaches(checkerTask.key, "a message to the checker of a root past its linger")
+}
+
+// checkerReleasesOf counts the runtime's releases of the process at locator: the end an asked stop makes.
+func checkerReleasesOf(rig *checkerRig, locator *runtime.Locator) int {
+	releases := 0
+	for _, call := range rig.r.rt.CallsOf("Release") {
+		if call.Released.Claim == locator.Claim && call.Released.Locator != nil && call.Released.Locator.Incarnation == locator.Incarnation {
+			releases++
+		}
+	}
+	return releases
 }
