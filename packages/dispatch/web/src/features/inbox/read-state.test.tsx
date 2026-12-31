@@ -582,7 +582,9 @@ test.each(["comment", "message", "ask"] as const)(
     renderInbox(client);
     const watched = (id: string) =>
       kind === "ask"
-        ? (document.querySelector('[data-inbox-thread="thread-1"]') as Element)
+        ? ([...document.querySelectorAll("[data-reply]")].find((reply) =>
+            reply.textContent?.includes(id === "reply-2" ? "Agreed." : LATER_WORDS)
+          ) as Element)
         : newestTurn(id);
     const marks = () => mark.mock.calls.map((call) => call.slice(0, 2));
     try {
@@ -625,6 +627,53 @@ test.each(["comment", "message", "ask"] as const)(
     }
   }
 );
+
+test("a question's thread is not read while its newest reply is below the fold, and is read once that reply dwells", async () => {
+  const narrow = widenToReadingPane();
+  const viewport = installIntersectionObserver();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getCredentialPending", { pending: [] });
+  spy("getIssueSubscribers", []);
+  const reads = threadReads("ask");
+  restores.push(reads.read);
+  reads.read.mockResolvedValue(reads.both as never);
+  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const row = replyRow("thread-1", {
+    issue: { key: "CORE-1", title: "Fix the thing" },
+    kind: "ask",
+    read_through: READ_BEFORE,
+    ref: "/issues/CORE-1?ask=thread-1",
+    reply: {
+      author: reads.later.author,
+      created_at: reads.later.created_at,
+      first_line: reads.later.body,
+      id: reads.later.id,
+      kind: "reply",
+    },
+    subject: "Which release path?",
+    unread_count: 2,
+  });
+  renderInbox(seeded([row]));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(pane).toHaveTextContent(LATER_WORDS));
+    const card = pane.querySelector('[data-inbox-thread="thread-1"]') as Element;
+    const newest = [...pane.querySelectorAll("[data-reply]")].find((reply) =>
+      reply.textContent?.includes(LATER_WORDS)
+    ) as Element;
+    act(() => viewport.hide(newest));
+
+    await onFakeClock(() => dwellOn(viewport, card, { height: 2400, screen: 800, visible: 800 }));
+    expect(mark).not.toHaveBeenCalled();
+
+    await onFakeClock(() => dwellOn(viewport, newest));
+    expect(mark.mock.calls).toEqual([["thread-1", { read_through: LATER }, keyedAttempt]]);
+  } finally {
+    viewport.restore();
+    cleanup();
+    narrow();
+  }
+});
 
 test("an Agent thread marks the unread replies on screen at the dwell, and a later one after its own dwell", async () => {
   const viewport = installIntersectionObserver();
