@@ -8,13 +8,12 @@ import {
   SelectValue,
 } from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
-import { armPickFrom } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -76,14 +75,12 @@ function MemberKind({
   readonly saving: boolean;
 }): ReactNode {
   const label = `Member kind for ${member.email}`;
-  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <Select<Member["member_kind"]>
         items={MEMBER_KINDS}
         onValueChange={(kind) => {
           if (kind === null || kind === member.member_kind) return;
-          if (trigger.current !== null) armPickFrom(trigger.current);
           onPick(kind);
         }}
         readOnly={held}
@@ -93,7 +90,6 @@ function MemberKind({
           aria-disabled={held || undefined}
           aria-label={label}
           data-acts-at-once=""
-          ref={trigger}
           sizing="content"
         >
           <SelectValue />
