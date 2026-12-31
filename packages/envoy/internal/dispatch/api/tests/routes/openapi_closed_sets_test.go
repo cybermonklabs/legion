@@ -108,6 +108,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
+		"DirectPostInput.urgency":    nil,
 		"EditAskV2Input.urgency":     nil,
 		"PatchIssueV2Input.status":   nil,
 	}

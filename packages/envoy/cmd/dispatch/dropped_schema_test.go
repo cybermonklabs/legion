@@ -462,7 +462,9 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // both; each delivery intent ends with the receipt it ends with on the full schema; the
 // forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
 // holds the block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log
-// no error; and no undefined_table error for comment_block_texts_owed joins the test server's
+// no error; the only errors the head logs are the failed builds of the indexes that its set still
+// owes on a dropped message table (store.OwableIndexes), which a release before the deletion release
+// retires; and no undefined_table error for comment_block_texts_owed joins the test server's
 // Postgres log. Production changes that fail it: a copy pass that reads a message table before its
 // done record, whose step-off boot fails on the dropped schema; a read that gives less where no
 // message table stands.
@@ -549,7 +551,10 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	awaitReleaseOnePassRecorded(t, dropped.database, docs.MovedPostsLease, "the head's moved posts' tick on the dropped schema")
 	releaseOneAwaitPasses(t, dropped.database, "suggestion-outcomes", 2, "the head's maintenance sweeps on the dropped schema")
 	releaseOneAwaitPasses(t, dropped.database, releaseOneDeliverySweepLease, 2, "the head's delivery sweeps on the dropped schema")
-	if lines := releaseOneErrorLines(dropped.process); len(lines) > 0 {
+	owed := droppedSchemaOwedBuilds(t, dropped.database)
+	if lines := slices.DeleteFunc(releaseOneErrorLines(dropped.process), func(line string) bool {
+		return slices.ContainsFunc(owed, func(build string) bool { return strings.Contains(line, build) })
+	}); len(lines) > 0 {
 		t.Errorf("the head on the dropped schema logged errors:\n%s", strings.Join(lines, "\n"))
 	}
 	lines := droppedSchemaLogLines(t, logPath)
@@ -568,6 +573,22 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	if slices.ContainsFunc(answers[dropped.name], func(a httpAnswer) bool { return a.status >= 500 }) {
 		t.Errorf("the head on the dropped schema answered a 5xx: %v", answers[dropped.name])
 	}
+}
+
+func droppedSchemaOwedBuilds(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	owable, err := database.OwableIndexes()
+	if err != nil {
+		t.Fatalf("read the indexes that this tree's set owes: %v", err)
+	}
+	dropped := regexp.MustCompile(`^` + messageTable + `$`)
+	var builds []string
+	for _, index := range owable {
+		if dropped.MatchString(index.Table) {
+			builds = append(builds, fmt.Sprintf("msg=%q index=%s table=%s.%s sqlstate=42P01 ", indexBuildFailedLine, index.Name(), index.Schema, index.Table))
+		}
+	}
+	return builds
 }
 
 func releaseOneExecDropped(t *testing.T, database *store.Store, what, sql string, args ...any) {

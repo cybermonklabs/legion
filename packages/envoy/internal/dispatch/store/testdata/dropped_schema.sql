@@ -9,7 +9,12 @@
 --
 -- The functions generated from store/row_security_classes.go that read a message table are dropped
 -- with their triggers. The deletion release generates them again from classes without the message
--- tables.
+-- tables. dispatch_lock_going_inputs keeps every lock but the one on a message.
+--
+-- A process whose migration set still owes an index of a dropped table logs "dispatch: an index
+-- build failed" at ERROR, once for each, and an alert reads that line
+-- (store/background-index-builds.md). So a release before the deletion release retires each marked
+-- build of a message table (store.RetiredIndexes).
 --
 -- The view graph_edges is rebuilt from its own definition with each top-level arm that names a
 -- message table left out, so a later arm added to it is kept as it is.
@@ -365,6 +370,98 @@ begin
   ));
 end;
 $function$;
+
+create or replace function public.dispatch_lock_going_inputs(
+  input_request_id uuid, source_kinds text[], source_ids text[], comment_ids uuid[], message_ids uuid[])
+returns void
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $going_inputs$
+declare
+  lock_input_session_id text;
+begin
+  for lock_input_session_id in
+    select distinct named.id from (
+select (t.item_id)::text as id from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t where t.kind = 'session' and t.item_id is not null
+    ) named where named.id is not null order by named.id
+  loop
+    perform 1 from public.agent_sessions named where named.id = lock_input_session_id for key share;
+    if not found then
+      perform pg_advisory_xact_lock_shared(1397052243, hashtext(lock_input_session_id));
+    end if;
+  end loop;
+  perform 1 from "public"."agent_sessions" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."agent_sessions" p on ((p.id = t.item_id)) where ((t.kind = 'session'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."artifacts" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."artifacts" p on ((p.id::text = t.item_id)) where ((t.kind = 'document'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."asks" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."asks" p on ((p.id::text = t.item_id)) where ((t.kind = 'ask'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."comments" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."comments" p on ((p.id::text = t.item_id)) where ((t.kind = 'comment'))
+union all
+select p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."comments" p on ((p.id = t.comment_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."going_requests" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."going_requests" p on ((p.id = t.request_id)) where (true)
+union all
+select p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."going_requests" p on ((p.id = t.request_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+end;
+$going_inputs$;
 
 drop table message_block_refs, message_blocks, message_block_state, message_send_request_keys,
   user_agent_thread_dismissed, message_deliveries, messages cascade;
