@@ -23,6 +23,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -659,6 +660,18 @@ func ResolvesAlike(a, b model.Actor) bool {
 	}
 	return a.Credential == nil ||
 		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
+}
+
+// CallerKey is a text that two callers share only where Resolve reads them as one caller (ResolvesAlike).
+func CallerKey(caller model.Actor) string {
+	credential := cmp.Or(caller.Credential, &model.Credential{})
+	visibility, err := visibilityCredentialOf(caller)
+	key, _ := json.Marshal([]any{
+		caller.Kind, caller.ID, caller.Owner, caller.Service, caller.Act != nil,
+		caller.Credential != nil, credential.Projects, credential.Session != "",
+		visibility, err != nil,
+	})
+	return string(key)
 }
 
 // RecordedViewer answers what the person a stored row records as its author may see now, in one
