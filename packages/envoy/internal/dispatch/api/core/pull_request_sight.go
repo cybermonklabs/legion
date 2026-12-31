@@ -34,8 +34,10 @@ const (
 	select number, coalesce(issue_key, ''), title, coalesce(array_to_string(attribution_branch_keys, ' '), '') from delivery_pull_requests
 	where number = any($2::integer[]) and lower(repo) = lower($1)
 	union
-	select split_part(` + gitHubItemOfLink + `, '/', 4)::integer, link.issue_key, '', '' from issue_external_links link
-	where ` + gitHubItemOfLink + ` = any($3::text[])`
+	select split_part(asked.address, '/', 4)::integer, linked.issue_key, '', '' from unnest($3::text[]) as asked(address)
+	cross join lateral (
+		select link.issue_key from issue_external_links link where ` + gitHubItemOfLink + ` = asked.address offset 0
+	) linked`
 )
 
 // PullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in any
