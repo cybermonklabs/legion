@@ -527,6 +527,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
 
+- The settings list that an Oh My Pi role starts with (`PI_CONFIG_FILES`) is never empty: in both runtimes, for the controller, and for the boot gate that reads the settings for them.
+  Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
+  Where no overlay is configured the list is `:`, which names no file (`SettingsOverlaysValue` in `internal/runtime/runtime.go`).
+
 - The worker host checks the current launch authority before exposing a task message.
   A project pause, a project release and a stop each block delivery from the affected launch.
   The daemon learns that a launch ended from the runtime before it starts a replacement.

@@ -166,17 +166,12 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     const info = statSync(path);
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`;
   };
-  const config = (): { config?: TrialConfig; error?: string } => {
+  const config = (): { config?: TrialConfig; error?: string; gone?: boolean } => {
     if (!deps.configPath) return { error: "no trial file" };
     try {
       const stamp = stampOf(deps.configPath);
       if (cached?.stamp !== stamp) {
-        let text: string;
-        try {
-          text = readFileSync(deps.configPath, "utf8");
-        } catch (readError) {
-          return { error: `cannot read the trial file: ${String(readError)}` };
-        }
+        const text = readFileSync(deps.configPath, "utf8");
         try {
           cached = {
             stamp,
@@ -188,7 +183,10 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       }
       return cached;
     } catch (error) {
-      return { error: `cannot read the trial file: ${String(error)}` };
+      return {
+        error: `cannot read the trial file: ${String(error)}`,
+        gone: error instanceof Error && "code" in error && error.code === "ENOENT",
+      };
     }
   };
   const module = (path: string): Promise<VendorBaseModule> => {
@@ -238,12 +236,12 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     const read = config();
     if (!read.config)
       return {
-        undecided: true,
+        undecided: read.gone !== true,
         exposure: {
           experiment: null,
           arm: null,
           issueKey: issueKey ?? null,
-          status: "failed",
+          status: read.gone ? "inactive" : "failed",
           detail: read.error,
         },
       };
