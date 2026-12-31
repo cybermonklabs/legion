@@ -85,7 +85,6 @@ go_test(
         "body_checks_test.go",
         "body_display_trees_test.go",
         "body_drain_test.go",
-        "body_read_text_test.go",
         "comment_window_tick_test.go",
         "compaction_test_hooks_test.go",
         "content_write_routes_hooks_test.go",

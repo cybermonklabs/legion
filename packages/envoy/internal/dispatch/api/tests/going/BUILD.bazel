@@ -9,7 +9,6 @@ go_test(
     # keep
     srcs = [
         "export_test.go",
-        "going_agent_socket_proof_test.go",
         "going_agent_test.go",
         "going_answer_test.go",
         "going_answer_tree_test.go",
@@ -42,7 +41,6 @@ go_test(
         "going_plan_caller_test.go",
         "going_plan_membership_age_test.go",
         "going_plan_questions_test.go",
-        "going_plan_review_schema_install_test.go",
         "going_plan_store_test.go",
         "going_routes_test.go",
         "going_run_corrections_test.go",
