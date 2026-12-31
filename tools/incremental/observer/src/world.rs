@@ -658,7 +658,11 @@ impl Answers {
 
     /// Takes the names that are in the directory, as `names` reads them.
     fn list(&mut self, names: impl FnOnce(&[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32>) -> Result<(), i32> {
-        let read = || names(&self.path);
+        let read = || {
+            #[cfg(test)]
+            scenes::stand(&self.path, scenes::Moment::Between);
+            names(&self.path)
+        };
         let (names, stamp) = match answer::stat(&self.path, true) {
             Ok(there) => answer::read_for(&self.path, answer::stamp(&there), read),
             Err(_) => (read(), None),
@@ -683,7 +687,12 @@ type Look<'a> = &'a dyn Fn(&World, &mut Answers) -> Option<(&'static str, String
 impl World {
     /// Asks one question about a path, for the unit whose thread this is. Gives whether it is a new one for that unit.
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
+        // A fault that only the scenes plant: the look comes before the lock, and its answer is taken with no check.
+        #[cfg(test)]
+        let mut early = scenes::early(self, path, kind, look);
         let mut state = self.state();
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Before);
         let Some(who) = state.doer(tid) else { return false };
         let target = who.span;
         if self.gave_away.load(Relaxed) && mem::may_less(tid) {
@@ -706,6 +715,8 @@ impl World {
             }
             let to = state.leads(known, path, kind);
             order::comes_to(&to);
+            #[cfg(test)]
+            scenes::stand(path, scenes::Moment::Walked);
             if let Some(place) = known
                 && state.spans.has_with(target, &Item::Path(place, kind), who.program)
                 // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
@@ -722,6 +733,8 @@ impl World {
             };
             drop(state);
             mem::until_made(&call);
+            #[cfg(test)]
+            scenes::stand(path, scenes::Moment::Missed);
             waited_for = Some(turn);
             // The path can lead elsewhere by now.
             state = self.state();
@@ -795,7 +808,15 @@ impl World {
         {
             state.by_right.entry((there.st_dev, there.st_ino)).or_default().push(place);
         }
+        #[cfg(not(test))]
         let gap = look(self, &mut state.answers[place]);
+        #[cfg(test)]
+        let gap = match scenes::taken_early(&mut early, &mut state, place, kind) {
+            Some(gap) => gap,
+            None => look(self, &mut state.answers[place]),
+        };
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::After);
         if !was_listed && state.answers[place].names.is_some() {
             state.answers[place].listed = state.owned.tick();
         }
@@ -812,6 +833,8 @@ impl World {
         }
         drop(state);
         // Elsewhere there can be the same, and yet the unit makes something there itself, before this look or after it.
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Ways);
         self.by_way_of(tid, &to);
         true
     }
@@ -958,6 +981,8 @@ impl World {
                 Some((Some(moved), there)) if *moved == self.moved.load(SeqCst) => (Vec::new(), Ok(*there)),
                 _ => (self.moves_now(), answer::stat(&had.path, true)),
             };
+            #[cfg(test)]
+            scenes::stand(&had.path, scenes::Moment::Between);
             is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
             is_dir.set(there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR));
             match &there {
@@ -1100,6 +1125,8 @@ impl World {
         let is_new = self.ask(tid, path, LINK, &|_, had| {
             let (moved, moves) = (self.moved.load(SeqCst), self.moves_now());
             let there = answer::stat(&had.path, false);
+            #[cfg(test)]
+            scenes::stand(&had.path, scenes::Moment::Between);
             if had.link.is_none() {
                 let still = there.as_ref().ok().filter(|there| !is_moving(&moves, answer::stamp(there)));
                 had.link_at = still.and_then(|there| link_at(&had.path, there));
@@ -3970,6 +3997,9 @@ impl World {
         self.state().spans.targets.iter().flat_map(|of| of.gaps.keys().map(|gap| gap.what.clone())).collect()
     }
 }
+
+#[cfg(test)]
+mod scenes;
 
 #[cfg(test)]
 mod tests {
