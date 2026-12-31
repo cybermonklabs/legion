@@ -1020,7 +1020,12 @@ func TestADeletedForkRefreshKeepsCreditWithOnlyAHeldRepositoryID(t *testing.T) {
 	}
 }
 
-func TestADeletedForkEditKeepsAHeldOnlyHeadWaitingForItsProjectRepositoryID(t *testing.T) {
+// TestADeletedForkEditOfAHeadWaitingForItsProjectRepositoryIDGivesMainsVerdict: the edited event of a
+// deleted fork's head that waited for its project's repository ID is a stored-only write, and gives
+// main's verdict (holdNone): no credit and no wait, so recording the ID makes no read of it, as main
+// made none (main's event credits a deleted fork's head to nobody). The unedited control keeps
+// waiting, and the read once the ID is recorded credits it.
+func TestADeletedForkEditOfAHeadWaitingForItsProjectRepositoryIDGivesMainsVerdict(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
 	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, 0)
@@ -1077,9 +1082,9 @@ func TestADeletedForkEditKeepsAHeldOnlyHeadWaitingForItsProjectRepositoryID(t *t
 	if title != edited.title {
 		t.Fatalf("edited event for %s stored title %q, want %q", edited.key(), title, edited.title)
 	}
-	if issue != nil || heldID != writerForkID || rule != attributionRuleUncredited {
-		t.Errorf("edited event for %s left issue credit %q, held repository ID %d and rule %d; want no credit, ID %d and rule -1",
-			edited.key(), creditedTo(issue), heldID, rule, writerForkID)
+	if issue != nil || heldID != writerForkID || rule != AttributionRuleVersion {
+		t.Errorf("edited event for %s left issue credit %q, held repository ID %d and rule %d; want no credit, ID %d and rule %d (main's verdict, no wait)",
+			edited.key(), creditedTo(issue), heldID, rule, writerForkID, AttributionRuleVersion)
 	}
 	if due, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch); err != nil || len(due) != 0 {
 		t.Errorf("after the edit, heads due with no project repository ID = %+v, %v; want none", due, err)
@@ -1096,17 +1101,18 @@ func TestADeletedForkEditKeepsAHeldOnlyHeadWaitingForItsProjectRepositoryID(t *t
 			offered[head.Number] = true
 		}
 	}
-	if len(due) != 2 || !offered[edited.number] || !offered[control.number] {
-		t.Errorf("after recording the project repository ID, heads due = %v; want %s and unedited %s",
-			offered, edited.key(), control.key())
+	if len(due) != 1 || offered[edited.number] || !offered[control.number] {
+		t.Errorf("after recording the project repository ID, heads due = %v; want only the unedited %s",
+			offered, control.key())
 	}
 	if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcilePullRequestHeads(r.ctx, time.Now()); err != nil {
 		t.Fatalf("reconcile the heads after recording the project repository ID: %v", err)
 	}
-	for _, p := range []writerPull{edited, control} {
-		if row := r.row(p.repo, p.number); !row.found || row.issue != r.issue {
-			t.Errorf("after the scheduled refresh, %s has issue credit %q, want %q", p.key(), row.issue, r.issue)
-		}
+	if row := r.row(control.repo, control.number); !row.found || row.issue != r.issue {
+		t.Errorf("after the scheduled refresh, %s has issue credit %q, want %q", control.key(), row.issue, r.issue)
+	}
+	if row := r.row(edited.repo, edited.number); !row.found || row.issue != "" {
+		t.Errorf("after the scheduled refresh, %s has issue credit %q, want none (it was not read)", edited.key(), row.issue)
 	}
 }
 
