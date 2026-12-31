@@ -85,7 +85,7 @@ func TestABackupListNeverPassesForTheWholeList(t *testing.T) {
 		t.Fatalf("backup passed for the whole list: %+v", got)
 	}
 	for day := int64(1); day <= 4; day++ {
-		if !RenewList(RenewalFacts{Now: day * 86400000, LastWritten: (day - 1) * 86400000, Mark: "standing"}) {
+		if !RenewList(RenewalFacts{Now: day * 86400000, LastWritten: (day - 1) * 86400000, Present: true}) {
 			t.Fatalf("backup list not renewed on day %d", day)
 		}
 	}

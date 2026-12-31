@@ -67,7 +67,6 @@ type ReplacementFacts struct {
 	Asker          string
 	Live           bool
 	PresenceUnread bool
-	Mark           string
 	Chain          ChainEnd
 	HandoverStored bool
 }
@@ -98,7 +97,7 @@ func JudgeReplacement(f ReplacementFacts) ReplacementDecision {
 	if f.HandoverStored && f.Chain.End == f.Asker {
 		return ReplacementDecision{Status: "taken"}
 	}
-	if f.Live || f.PresenceUnread || f.Mark == "standing" || f.Mark == "unknown" {
+	if f.Live || f.PresenceUnread {
 		return ReplacementDecision{Status: "later"}
 	}
 	return ReplacementDecision{Status: "write"}

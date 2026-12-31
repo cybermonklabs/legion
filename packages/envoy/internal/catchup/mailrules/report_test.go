@@ -12,10 +12,9 @@ func TestTheReportNamesWhatWaitsAndWhy(t *testing.T) {
 		codes []string
 	}{
 		{"nothing", ReportFacts{}, nil},
-		{"away", ReportFacts{Now: 300000, PresenceKnown: true, MarkKnown: true}, []string{"away"}},
-		{"young presence", ReportFacts{Now: 299999, PresenceKnown: true, MarkKnown: true}, nil},
-		{"unread presence", ReportFacts{Now: 9999999, MarkKnown: true}, nil},
-		{"suspended", ReportFacts{MarkKnown: true, Suspended: true}, []string{"suspended"}},
+		{"away", ReportFacts{Now: 300000, PresenceKnown: true}, []string{"away"}},
+		{"young presence", ReportFacts{Now: 299999, PresenceKnown: true}, nil},
+		{"unread presence", ReportFacts{Now: 9999999}, nil},
 		{"replaced", ReportFacts{ListKnown: true, ListKind: "handover", HandoverTo: "b"}, []string{"replaced"}},
 		{"old path", ReportFacts{MoveKnown: true, OnOldPath: true}, []string{"old_path"}},
 		{"moving", ReportFacts{MoveKnown: true, Moving: true}, []string{"moving"}},
@@ -56,7 +55,7 @@ func TestTheReportNamesWhatWaitsAndWhy(t *testing.T) {
 			}
 		})
 	}
-	for _, facts := range []ReportFacts{{Now: 4000000, PresenceKnown: true, MarkKnown: true}, {Now: 300000, PresenceKnown: true, MarkKnown: true, Stopped: true}} {
+	for _, facts := range []ReportFacts{{Now: 4000000, PresenceKnown: true}, {Now: 300000, PresenceKnown: true, Stopped: true}} {
 		got := ReportReasons(facts)
 		if len(got) != 1 || got[0].Since != nil {
 			t.Fatalf("invalid heartbeat time disclosed: %+v", got)
