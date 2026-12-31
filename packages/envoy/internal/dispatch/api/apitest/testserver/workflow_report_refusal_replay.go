@@ -161,14 +161,12 @@ func (f *reportObservationReplayFixture) recordResultBeforePullEvent(t *testing.
 	verified, lookedUp := verificationReads.Load(), pullReads.Load()
 	t.Logf("before signed pull_request delivery: result=%s head=%s GitHub commit verification GET %s calls=%d; GitHub result read-through GET %s/pulls calls=%d",
 		result.ID, head, commitPath, verified, commitPath, lookedUp)
-	if verified == 0 || lookedUp == 0 {
-		t.Errorf("the result must verify its commit and separately look up its exact pull")
+	if verified == 0 || lookedUp != 0 {
+		t.Errorf("the result must verify its commit and must not look up a pull request for a task's commit")
 	}
 	f.checkPullHeadApplications(t, "before the signed webhook", "", 0)
-	observed := f.readReportPullHead(t, "after GitHub result read-through")
-	if observed != nil && (observed.HeadSHA != head || observed.PullRepositoryID != pull.RepositoryID ||
-		observed.PullRequestID != pull.PullID || observed.Title != title || observed.EventAt == nil || !observed.EventAt.Equal(updatedAt)) {
-		t.Errorf("the result read-through stored a pull head that differs from the GitHub response: %+v", observed)
+	if observed := f.readReportPullHead(t, "after the result"); observed != nil {
+		t.Errorf("recording the result stored a pull head before any pull_request webhook: %+v", observed)
 	}
 }
 
@@ -197,8 +195,8 @@ func (f *reportObservationReplayFixture) confirmAfterResult(t *testing.T, team s
 	t.Logf("stored launch before the signed webhook: run=%s binding=%s placement=%+v exact_pull_ids=%t",
 		f.run, binding, placement, placement.RepositoryID == pull.RepositoryID && placement.PullID == pull.PullID)
 	if placement.Repository != pull.Repository || placement.RepositoryID != pull.RepositoryID || placement.Revision != f.facts.Commit ||
-		placement.PullRequest != pull.Number || (placement.PullID != 0 && placement.PullID != pull.PullID) {
-		t.Errorf("stored launch placement differs from the requested pull and head: %+v", placement)
+		placement.PullRequest != pull.Number || placement.PullID != 0 {
+		t.Errorf("stored launch placement before the webhook = %+v, want the requested pull and head with pull ID 0", placement)
 	}
 	return binding
 }

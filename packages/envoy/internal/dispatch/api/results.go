@@ -101,7 +101,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if request.input.CarriedFrom == nil {
+	if request.input.CarriedFrom == nil && !s.runsTaskWorkflow(r.Context(), request.issueKey) {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
 			readThrough = written.result.CommitRepo
@@ -117,6 +117,21 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
 	})
+}
+
+// runsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
+// only from GitHub's pull_request events: a result there reads no pull request from GitHub. Where
+// the answer cannot be read, it reads none either.
+func (s *server) runsTaskWorkflow(ctx context.Context, issue string) bool {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return false
+	}
+	runs, err := core.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
+	if err != nil {
+		slog.Warn("dispatch: read whether a result's issue runs as tasks", "issue", issue, "error", err)
+		return true
+	}
+	return runs
 }
 
 func (s *server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {

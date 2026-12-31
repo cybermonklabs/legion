@@ -638,7 +638,7 @@ func commitReadIdentityBefore(ctx context.Context, tx pgx.Tx, head PullRequestHe
 func writeCommitReadMark(ctx context.Context, tx pgx.Tx, head PullRequestHead, applied bool, before *pullIdentity) error {
 	var err error
 	switch {
-	case head.FromEvent:
+	case head.FromEvent && applied && head.PullRepositoryID > 0 && head.PullRequestID > 0:
 		_, err = tx.Exec(ctx, endCommitReadMark, head.Repo, head.Number)
 	case head.commitRead && applied:
 		var was pullIdentity

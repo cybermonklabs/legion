@@ -459,9 +459,9 @@ func HeldRepositoryIDs(ctx context.Context, q store.Queryer, issue, run, repo st
 		select pull_repository_id from workflow_run_reports
 		where issue_key = $1 and run_id = $2 and pull_repository_id > 0
 		union
-		select pull_repository_id from pull_request_heads
-		where issue_key = $1 and attribution_complete and pull_repository_id > 0
-		  and lower(repo) = lower($3)
+		select h.pull_repository_id from pull_request_heads h
+		where h.issue_key = $1 and h.attribution_complete and h.pull_repository_id > 0
+		  and lower(h.repo) = lower($3) and not `+commitReadMarked("h")+`
 		order by 1
 	`, issue, run, repo)
 	if err != nil {
