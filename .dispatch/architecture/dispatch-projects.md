@@ -3,6 +3,7 @@ title: Dispatch projects and access
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-duty: build
   dispatch-events: build
   dispatch-lib: build

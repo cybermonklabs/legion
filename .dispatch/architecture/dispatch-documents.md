@@ -3,6 +3,7 @@ title: Dispatch documents
 parent: dispatch-server
 depends_on:
   clock: build
+  dispatch-api: build
   dispatch-asks: build
   contracts: build
   dispatch-asks-rows: build
