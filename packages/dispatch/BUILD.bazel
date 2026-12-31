@@ -142,6 +142,8 @@ web_test_shards(
         "web/src/features/refs/model-failed-next-refresh-fails",
         "web/src/features/refs/model-failed-read",
         "web/src/features/refs/model-failed-read-closed-again",
+        "web/src/features/refs/model-failed-read-reach-next-page",
+        "web/src/features/refs/model-failed-read-reach-refresh",
         "web/src/features/refs/model-failed-read-target",
         "web/src/features/refs/model-failed-refill-unmounted",
         "web/src/features/refs/model-header-20",

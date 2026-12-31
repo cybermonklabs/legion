@@ -20,6 +20,7 @@ import {
   type Reads,
   type SentRead,
 } from "./referenced-by-list-fixture";
+import { Asked } from "./referenced-by-model-asked-fixture";
 import type { Setup } from "./referenced-by-model-catalogue-fixture";
 
 const ROWS = 20;
@@ -314,6 +315,7 @@ export class Model {
   readonly setup: Setup;
   readonly server: Server;
   checking = false;
+  readonly #asks = new Asked();
   #reader = new ReaderModel();
   #edits = 0;
   #margins = 0;
@@ -461,7 +463,10 @@ export class Model {
         break;
       }
     }
-    this.#update(event, before, this.snapshot());
+    const after = this.snapshot();
+    const broken = this.#asks.after(event, before, after);
+    if (this.checking && broken !== undefined) fail(broken.check, broken.message);
+    this.#update(event, before, after);
   }
 
   #update(event: ModelEvent, before: Snapshot, after: Snapshot): void {
@@ -1423,6 +1428,7 @@ export class Model {
       this.#reader.sinceClose,
       this.#reader.lifted,
       this.#reader.again ?? null,
+      this.#asks.key(),
     ]);
   }
 }

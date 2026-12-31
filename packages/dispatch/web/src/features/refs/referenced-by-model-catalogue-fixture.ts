@@ -95,6 +95,8 @@ export interface NamedCase {
     | "failed read, target"
     | "failed read, closed again"
     | "failed next page, refresh fails"
+    | "failed read, reach of a next page"
+    | "failed read, reach of a refresh"
     | "page of held rows"
     | "failed refill, no list open"
     | "press, reopened"
@@ -873,5 +875,66 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "answer count",
     ],
     setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "failed read, reach of a next page",
+    name: "a link comes first while a press's page is out, so the page after it is read too and fails, and the Retry draws the rows that the press asked for",
+    prefix: ["press", "add-first", "answer page@20", "fail page@40", "retry", "answer all"],
+    setup: setupNamed("Details, 65 rows, window 20, pages held"),
+  },
+  {
+    group: "failed read, reach of a next page",
+    name: "a link comes first while a press's page is out, so the page after it is read too and fails, and the Retry draws the rows that the press asked for",
+    prefix: ["press", "add-first", "answer page@20", "fail page@40", "retry", "answer all"],
+    setup: setupNamed("the header, 65 rows, window 20, pages held"),
+  },
+  {
+    group: "failed read, reach of a next page",
+    name: "a link comes first while an open's second page is out, so its third page is read too and fails, and the Retry draws the rows that the open asked for",
+    prefix: [
+      "open",
+      "answer page@0",
+      "add-first",
+      "answer page@20",
+      "fail page@40",
+      "retry",
+      "answer all",
+    ],
+    setup: setupNamed("Details, 65 rows, window 40, pages evicted"),
+  },
+  {
+    group: "failed read, reach of a refresh",
+    name: "an open reads the rows of a failed press, an edit replaces its second page's read, and that read fails",
+    prefix: [
+      "press",
+      "fail page@20",
+      "close",
+      "evict",
+      "open",
+      "answer page@0",
+      "edit",
+      "fail page@0",
+    ],
+    setup: setupNamed("Details, 65 rows, window 20, pages held"),
+  },
+  {
+    group: "failed read, reach of a refresh",
+    name: "an open reads the rows of a failed press, an edit replaces its second page's read, Details closes, that read and the next open's fail, and the Retry draws the rows that the press asked for",
+    prefix: [
+      "press",
+      "fail page@20",
+      "close",
+      "evict",
+      "open",
+      "answer page@0",
+      "edit",
+      "close",
+      "fail page@0",
+      "open",
+      "fail page@0",
+      "retry",
+      "answer all",
+    ],
+    setup: setupNamed("Details, 65 rows, window 20, pages held"),
   },
 ];
