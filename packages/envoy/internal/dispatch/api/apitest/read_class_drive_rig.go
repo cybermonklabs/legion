@@ -126,6 +126,17 @@ func (p *PoolStatements) Window(t *testing.T, what string, send func()) []Driven
 	if p.CheckGaps {
 		from = p.Checked
 	}
+	p.Drive(t, what, send)
+	statements := p.Since(from)
+	if p.CheckGaps {
+		p.Checked = from + len(statements)
+	}
+	return statements
+}
+
+func (p *PoolStatements) Drive(t *testing.T, what string, send func()) {
+	t.Helper()
+	from := p.Count()
 	window := fmt.Sprintf("window %d", driveWindows.Add(1))
 	pprof.Do(t.Context(), pprof.Labels(driveWindowLabel, window), func(context.Context) {
 		if goroutinesOfWindow(window) == "" {
@@ -138,11 +149,6 @@ func (p *PoolStatements) Window(t *testing.T, what string, send func()) []Driven
 		running := goroutinesOfWindow(window)
 		return running, running == ""
 	})
-	statements := p.Since(from)
-	if p.CheckGaps {
-		p.Checked = from + len(statements)
-	}
-	return statements
 }
 
 func goroutinesOfWindow(window string) string {

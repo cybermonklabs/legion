@@ -560,7 +560,8 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 		}
 		oracle := writer.Request(t, target)
 		oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
-		answered := w.Rig.Serve(oracle)
+		var answered *httptest.ResponseRecorder
+		w.Tracer.Drive(t, writer.Who+" on "+target, func() { answered = w.Rig.Serve(oracle) })
 		w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
 		if drive.ReadOnlyRefused {
 			if why := apitest.NotTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {

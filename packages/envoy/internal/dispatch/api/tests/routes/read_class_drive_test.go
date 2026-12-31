@@ -129,9 +129,10 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // Dispatch's code, so a worker's write counts for the row that started it. Statements between
 // windows are checked too: a timer that holds no goroutine until it fires may write there, and
 // such a failure may name the following row or the end of the world.
-// The writing-token oracle's own context and its descendants are exempt from gap policy, as in
-// the base test: a writing results read may persist metadata. Unmarked work is never exempt,
-// including an unregistered worker that writes while the oracle is serving.
+// The writing-token oracle's request is waited for in the same way, outside a window. Its own
+// context and its descendants are exempt from gap policy, as in the base test: a writing results
+// read may persist metadata. Unmarked work is never exempt, including an unregistered worker that
+// writes while the oracle is serving.
 //
 // In each world, before its first row, a calibration window, GET /api/v1/limits under the
 // deployment's shared token, must hold no write. Then the pre-check must see, in its own windows, the
