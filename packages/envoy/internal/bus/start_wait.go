@@ -338,17 +338,7 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 			sends--
 			logger.Warn("envoy nats stream request refused while NATS reconnects; sending it again once connected",
 				slog.String("request", request), slog.Int("sent", sends))
-			reconnecting, stop := context.WithCancel(ctx)
-			refusal := got.err
-			go func() {
-				defer stop()
-				awaitReconnect(reconnecting, limit.clock, nil, refusal)
-			}()
-			earlier, answered := answeredWithin(reconnecting, 0)
-			stop()
-			if answered {
-				return earlier.value, earlier.err
-			}
+			awaitReconnect(ctx, limit.clock, nil, got.err)
 		case answered && !unanswered(got.err):
 			return got.value, got.err
 		case !answered && ctx.Err() != nil:
