@@ -232,20 +232,23 @@ func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte,
 		return nil, fmt.Errorf("decode a kept plan: %w", err)
 	}
 	tasks := plan.references()
-	changed, err := RedactVisiblePlanReferences(ctx, q, tasks)
-	if err != nil {
-		return nil, err
-	}
 	owners, err := workflowstore.DependencyEvidenceIssues(ctx, q, tasks)
 	if err != nil {
 		return nil, err
 	}
-	seen, err := SeenIssues(ctx, q, slices.Collect(maps.Values(owners)))
+	var issues []string
+	for _, task := range tasks {
+		issues = task.AppendReferenceIssues(issues)
+	}
+	seen, err := SeenIssues(ctx, q, slices.AppendSeq(issues, maps.Values(owners)))
 	if err != nil {
 		return nil, err
 	}
+	sees := func(issue string) bool { return seen[issue] }
+	changed := false
 	for _, task := range tasks {
-		changed = task.FilterDependencyEvidence(owners, func(issue string) bool { return seen[issue] }) || changed
+		changed = task.FilterReferenceIssues(sees) || changed
+		changed = task.FilterDependencyEvidence(owners, sees) || changed
 	}
 	if !changed {
 		return body, nil
