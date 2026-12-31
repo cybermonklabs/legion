@@ -613,6 +613,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		send = w.outbox.reportSender
 	}
 	idle := idleAgents{ends: st, snapshot: workflows.WorkflowSnapshot, endWait: workflows.EndTaskWait, tellArchitect: noticeKeeper(st),
+		tellOfModel: modelNoticeKeeper(st.Pool(), w.clockNow),
 		connection: func(token claim.Token) (uint64, bool) {
 			conn, connected := sup.deps.Conns.Conn(token)
 			if !connected {

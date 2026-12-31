@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -226,4 +227,25 @@ func reportOfLaunch(launch store.SavedTaskLaunch, body string) ([]byte, error) {
 func refusedReport(status int, code, reason string) (int, string, error) {
 	body, err := json.Marshal(map[string]string{"code": code, "error": reason})
 	return status, string(body), err
+}
+
+func modelNoticeKeeper(pool *store.Pool, now func() time.Time) func(ctx context.Context, issue string, role claim.Role, key, reason string) error {
+	records := record.NewStore()
+	return func(ctx context.Context, issue string, role claim.Role, key, reason string) error {
+		return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			member, err := records.Issue(ctx, tx, issue)
+			if err != nil || member == nil || claim.IsTreeArchitect(role, issue, member.Tree) {
+				return err
+			}
+			fresh, err := records.MarkProcessed(ctx, tx, "taskway-model-failed", key)
+			if err != nil || !fresh {
+				return err
+			}
+			row, err := record.NewOutboxRow(issue, record.Notice{Kind: record.ProviderErrorsNotice, Role: role, Reason: reason}, now().UTC())
+			if err != nil {
+				return err
+			}
+			return records.Enqueue(ctx, tx, row)
+		})
+	}
 }
