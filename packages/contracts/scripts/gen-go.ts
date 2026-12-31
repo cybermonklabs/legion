@@ -160,6 +160,7 @@ import {
   STALE_EPOCH_CODE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
@@ -957,6 +958,11 @@ var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
 
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
+
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
@@ -1658,7 +1664,7 @@ func GithubSubject(owner string, repo string, kind string) string {
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
 // sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
-// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
 // check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
 // other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
 // is also published as job.<run_id>.completed.
