@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -169,6 +170,7 @@ type recorder struct {
 	searchDegraded         string
 	searchDegradedCause    string
 	nearCopy, relatedCheck notedStep
+	issueCreateMarks       []issueCreateMark
 
 	uploadArtifactID      string
 	uploadArtifactVersion int
@@ -302,6 +304,43 @@ func (t *Timing) AddDatabase(spent time.Duration, statements int) {
 	}
 	t.database.Add(int64(spent))
 	t.statements.Add(int64(statements))
+}
+
+type issueCreateMark struct {
+	name                 string
+	at                   time.Time
+	database, statements int64
+}
+
+// MarkIssueCreate records the request's cumulative database counters at the end of a create phase.
+func MarkIssueCreate(ctx context.Context, phase string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil || (rec.route != "/api/v1/issues" && rec.route != "/api/v2/issues") {
+		return
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.issueCreateMarks = append(rec.issueCreateMarks, issueCreateMark{
+		name:       phase,
+		at:         time.Now(),
+		database:   rec.timing.database.Load(),
+		statements: rec.timing.statements.Load(),
+	})
+}
+
+func issueCreateStages(marks []issueCreateMark, database, statements int64) string {
+	marks = append(marks, issueCreateMark{name: "after-core", at: time.Now(), database: database, statements: statements})
+	var stages strings.Builder
+	previous := issueCreateMark{at: marks[0].at}
+	for i, mark := range marks {
+		if i != 0 {
+			stages.WriteByte(',')
+		}
+		fmt.Fprintf(&stages, "%s/%d/%d/%d", mark.name, mark.at.Sub(previous.at).Nanoseconds(),
+			mark.database-previous.database, mark.statements-previous.statements)
+		previous = mark
+	}
+	return stages.String()
 }
 
 // AddPoolWait adds one wait for a pooled connection.
@@ -1842,6 +1881,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
+	createMarks := slices.Clone(rec.issueCreateMarks)
 	advancesForm := rec.advancesForm
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
@@ -1884,6 +1924,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		rec.observer.observePriorities(observed, cmp.Or(rec.prioritiesLastWrite, returned).Sub(rec.start), rec.priorities)
 	}
 	database := time.Duration(rec.timing.database.Load())
+	statements := rec.timing.statements.Load()
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := make([]slog.Attr, 0, 28)
 	attrs = append(attrs,
@@ -1900,13 +1941,16 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int64(fieldBytesWritten, rec.written),
 		slog.Int64(fieldDatabaseMS, database.Milliseconds()),
-		slog.Int64(fieldDatabaseCalls, rec.timing.statements.Load()),
+		slog.Int64(fieldDatabaseCalls, statements),
 		slog.Int64(fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds()),
 		slog.Int64(fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds()),
 		slog.Int64(fieldHorizonWaitMS, time.Duration(rec.timing.horizonWait.Load()).Milliseconds()),
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
 		slog.String(fieldCommit, rec.commit),
 	)
+	if len(createMarks) != 0 {
+		attrs = append(attrs, slog.String("issue_create_stages", issueCreateStages(createMarks, database.Nanoseconds(), statements)))
+	}
 	if spent := rec.timing.accessCheck.Load(); spent > 0 {
 		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
 	}

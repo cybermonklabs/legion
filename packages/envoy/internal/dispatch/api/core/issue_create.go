@@ -99,6 +99,10 @@ type OutageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
+	createCtx := r.Context()
+	mark := func(phase string) { accesslog.MarkIssueCreate(createCtx, phase) }
+	mark("before-core")
+	defer mark("response")
 	r, ok := s.WithDocumentWriter(w, r)
 	if !ok {
 		return
@@ -123,6 +127,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	mark("validate")
 	if create.existing != "" {
 		s.answerExistingExternalCreate(w, r, input, create.external, create.existing, actor)
 		return
@@ -203,6 +208,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if outage == nil && gate == nil {
 		accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
 	}
+	mark("near-copy")
 
 	externalRepo, externalNumber, explicitPull := external.opening()
 	opening, err := s.prepareOpeningImport(r.Context(), input.Project, parentKey, repo, externalRepo, externalNumber, explicitPull)
@@ -220,6 +226,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		MarkDependencyWrite(r.Context())
 	}
 	markdown := input.seededSpec()
+	mark("prepare-write")
 	var tx pgx.Tx
 	var trees *treelocks.Trees
 	var ledger *docs.Ledger
@@ -352,6 +359,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
+		mark("lock-and-authorize")
 		// The create's read phase (INFRA-636): the spec's parse, render and encoding (SeedText), its
 		// task count, its reference index and the advice all run here, before the update of the
 		// project's next_number - the create's first write, which every later statement follows - so
@@ -399,6 +407,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			seedCtx = docs.WithSeedSchema(documentCtx, gateSchema)
 		}
 		specWrite, err = docs.WriteDocumentText(seedCtx, s.Deps.Docs, artifactID, markdown, actor, nil, true, nil)
+		mark("prepare-document")
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
 			if err := tx.Rollback(r.Context()); err != nil {
@@ -410,10 +419,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 			overtaken = true
+			mark("rollback-for-schema")
 			gate()
 			if refuseNearCopy() {
 				return
 			}
+			mark("near-copy-retry")
 			continue
 		}
 		if err != nil {
@@ -435,6 +446,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		r.Context(), tx, RouteName(r.Context()), key, actor, model.IssueStatusTriage,
 		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels}, adviceAsks{},
 	)
+	mark("write-advice")
 
 	// The write phase: the statements from here on run back to back.
 	var written int
@@ -535,11 +547,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	mark("store-issue")
 	issue, err := s.LoadIssue(r.Context(), tx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	mark("read-issue")
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := IssueEdgeChanges(r.Context(), tx, UnsetIssue, issue, false)
@@ -610,10 +624,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
+	mark("prepare-event")
 	if err := ledger.CommitReading(r.Context(), s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	mark("commit-document-and-event")
 	committed := s.Clock().Now()
 	// A seeded spec never passed through a live edit, so nothing has queued the document
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
@@ -643,6 +659,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if nearCopyStep.MS != nil {
 		gateTook = time.Duration(*nearCopyStep.MS) * time.Millisecond
 	}
+	mark("publish-and-record")
 	suggestions, answerMS := s.RelatedCheckOf(r, RelatedInput{
 		Project:   input.Project,
 		Text:      input.Title + "\n" + markdown,
@@ -652,6 +669,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		meaningBy: s.writeMeaningDeadline(committed, gateTook),
 		embedding: embedding,
 	})
+	mark("related")
 	answeredAt := s.Clock().Now()
 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
 		Step: accesslog.CreateStepRan, MS: milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,
