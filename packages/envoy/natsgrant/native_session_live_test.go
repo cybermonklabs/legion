@@ -55,16 +55,23 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	own, anotherSession, anotherContext := ".session.ses_a."+contextID, ".session.ses_b."+contextID, ".session.ses_a."+otherContext
 
-	ownPublishes := []string{
-		"envoy.catchup.v1.heartbeat" + own, "envoy.roles.v1.send" + own, "envoy.roles.v1.claim" + own,
-		"_INBOX.x.ses_a.x", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.x",
+	ownCalls := []string{
+		"envoy.catchup.v1.heartbeat" + own, "envoy.catchup.v1.list" + own, "envoy.catchup.v1.mail" + own,
+		"envoy.catchup.v1.receipt" + own, "envoy.catchup.v1.refuse" + own,
 	}
+	ownPublishes := slices.Concat(ownCalls, []string{
+		"envoy.roles.v1.send" + own, "envoy.roles.v1.claim" + own,
+		"_INBOX.x.ses_a.x", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.x",
+	})
 	foreignPublishes := []string{
-		"envoy.catchup.v1.heartbeat" + anotherSession, "envoy.catchup.v1.heartbeat" + anotherContext, "envoy.catchup.v1.heartbeat" + own + ".x",
-		"envoy.catchup.v1.mail" + own, "envoy.roles.v1.send" + anotherSession, "envoy.roles.v1.send" + anotherContext, "envoy.roles.v1.claim" + anotherSession, "envoy.roles.v1.claim" + anotherContext, "envoy.roles.v1.pass.send",
+		"envoy.catchup.v1.read" + own, "envoy.roles.v1.send" + anotherSession, "envoy.roles.v1.send" + anotherContext, "envoy.roles.v1.claim" + anotherSession, "envoy.roles.v1.claim" + anotherContext, "envoy.roles.v1.pass.send",
 		"_INBOX_envoy" + own + ".catchup.x", "_INBOX_envoy" + own + ".roles.x", "_INBOX.x", "_INBOX.x.ses_b.x",
 		"envoy.live" + own, "agentstream.ses_a.control", "agentstream.ses_b.frames", "notifications.envoy.deliver.ses_a", "$JS.API.x",
 		"envoy.acp.ses_b.up.x", "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.x",
+	}
+	for _, call := range ownCalls {
+		verb := strings.TrimSuffix(call, own)
+		foreignPublishes = append(foreignPublishes, verb+anotherSession, verb+anotherContext, call+".x")
 	}
 	for _, patterns := range storedByStream(t) {
 		for _, pattern := range patterns {
@@ -117,11 +124,13 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 
 			answers, err := session.SubscribeSync("_INBOX_envoy" + own + ".catchup.>")
 			require.NoError(t, err)
-			_, err = service.Subscribe("envoy.catchup.v1.heartbeat.session.*.*", func(msg *natsgo.Msg) { _ = msg.Respond(msg.Data) })
+			_, err = service.Subscribe("envoy.catchup.v1.*.session.*.*", func(msg *natsgo.Msg) { _ = msg.Respond([]byte("answer to " + msg.Subject)) })
 			require.NoError(t, err)
 			require.NoError(t, service.FlushWithContext(testnats.Context(t)))
-			require.NoError(t, session.PublishRequest("envoy.catchup.v1.heartbeat"+own, "_INBOX_envoy"+own+".catchup.1", []byte("alive")))
-			require.Equal(t, "alive", string(nextMsg(t, answers, "the answer to its heartbeat").Data))
+			for _, call := range ownCalls {
+				require.NoError(t, session.PublishRequest(call, "_INBOX_envoy"+own+".catchup.1", nil))
+				require.Equal(t, "answer to "+call, string(nextMsg(t, answers, "the answer to "+call).Data))
+			}
 		})
 	}
 }

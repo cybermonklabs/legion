@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -223,9 +224,9 @@ func (e *edgeRepositories) readEach(ctx context.Context, projects []string) ([][
 }
 
 func excerpt(body []byte) string {
-	text := strings.TrimSpace(string(body))
-	if len(text) > edgeRepositoryErrorExcerpt {
-		return text[:edgeRepositoryErrorExcerpt] + "…"
+	text, cut := credentialform.MaskCut(strings.TrimSpace(string(body)), edgeRepositoryErrorExcerpt)
+	if cut {
+		text += "…"
 	}
 	return text
 }

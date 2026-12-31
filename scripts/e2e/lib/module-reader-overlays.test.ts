@@ -449,6 +449,7 @@ func TestApprovedVersionOwnSeams(t *testing.T) {
   engine := &workflow.Engine{}
   if err := versionNewsStartFixture(engine); err != nil { t.Fatal(err) }
   if got := engine.Started; got != "LEGION-1:implementer" { t.Fatal(got) }
+  if got := "/api/v2/projects"; got[len("/api/"):] != "v1"+"/projects" { t.Fatal(got) }
 }
 `
       );
