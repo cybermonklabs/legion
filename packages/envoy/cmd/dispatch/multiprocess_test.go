@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -600,8 +601,7 @@ const (
 func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
-	rig := newSessionRig(t, pair.nats)
+	pair, rig := startGatedOutboxPair(t)
 	conn := rig.conn
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -1346,9 +1346,18 @@ func sampleOutboxPublisher(ctx context.Context, pair *dispatchPair, span time.Du
 	return func() []publisherSample { return <-done }
 }
 
+func startGatedOutboxPair(t *testing.T) (*dispatchPair, *sessionRig) {
+	t.Helper()
+	pair := newPair(t)
+	rig := newSessionRig(t, pair.nats)
+	allowAtomicPublish(t, rig.conn)
+	pair.start(t, map[string]string{bus.ControllerDeliveryGateEnvVar: "on"})
+	return pair, rig
+}
+
 func startOutboxPair(t *testing.T) *dispatchPair {
 	t.Helper()
-	pair := startPair(t, nil)
+	pair, _ := startGatedOutboxPair(t)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
