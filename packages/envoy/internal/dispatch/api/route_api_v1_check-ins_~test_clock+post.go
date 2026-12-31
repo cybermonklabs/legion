@@ -20,5 +20,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,
-	Shape:      core.RouteShape{Status: http.StatusOK, Response: core.TestHookOK{}},
+	Shape:      core.RouteShape{Status: http.StatusOK, Request: checkInClockInput{}, Response: core.TestHookOK{}},
 })

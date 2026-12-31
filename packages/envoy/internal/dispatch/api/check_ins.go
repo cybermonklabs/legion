@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -43,8 +41,8 @@ const maxCheckInReminders = 200
 type checkInInput struct {
 	ThreadID      *string `json:"thread_id,omitempty" description:"A comment of the issue: the check-in takes the thread that holds it. Required to turn a check-in on; a comment of another thread moves the check-in there."`
 	SessionID     *string `json:"session_id,omitempty" description:"The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session."`
-	Prompt        *string `json:"prompt,omitempty" description:"The prompt, 1 to 4000 characters. A check-in turned on without one takes the default prompt."`
-	IntervalHours *int    `json:"interval_hours,omitempty" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
+	Prompt        *string `json:"prompt,omitempty" minLength:"1" maxLength:"4000" description:"The prompt, 1 to 4000 characters. A check-in turned on without one takes the default prompt."`
+	IntervalHours *int    `json:"interval_hours,omitempty" enum:"[1,2,4,12,24]" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
 	State         *string `json:"state,omitempty" enum:"active,paused" description:"active or paused. A resume starts a new interval from now."`
 }
 
@@ -56,7 +54,7 @@ type checkInView struct {
 	SessionID     string            `json:"session_id"`
 	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none."`
 	State         string            `json:"state" enum:"active,paused,removed"`
-	IntervalHours int               `json:"interval_hours"`
+	IntervalHours int               `json:"interval_hours" enum:"[1,2,4,12,24]"`
 	Prompt        string            `json:"prompt"`
 	NextDueAt     *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or removed, or its issue is closed."`
 	Now           time.Time         `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
@@ -85,7 +83,7 @@ type sessionCheckInView struct {
 	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the session answers in."`
 	State         string     `json:"state" enum:"active,paused"`
 	IssueOpen     bool       `json:"issue_open"`
-	IntervalHours int        `json:"interval_hours"`
+	IntervalHours int        `json:"interval_hours" enum:"[1,2,4,12,24]"`
 	Prompt        string     `json:"prompt"`
 	NextDueAt     *time.Time `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
 }
@@ -145,38 +143,55 @@ func (s *server) requireKnownSession(ctx context.Context, input checkInInput) er
 	if input.SessionID == nil {
 		return nil
 	}
-	known, err := s.KnownSessions(ctx, []string{*input.SessionID})
+	sessionID := *input.SessionID
+	known, err := s.KnownSessions(ctx, []string{sessionID})
 	if err != nil {
 		return err
 	}
-	if len(known) == 0 {
-		return checkInInputError("session_id %q names no session Dispatch knows", *input.SessionID)
+	if len(known) != 0 {
+		return nil
 	}
-	return nil
+	if s.Deps.Envoy != nil {
+		roster := s.ListRouteRoster(ctx)
+		for _, session := range roster.Sessions {
+			if session.SessionID == sessionID {
+				return nil
+			}
+		}
+	}
+	return checkInInputError("session_id %q names no session Dispatch knows", sessionID)
 }
 
-func (s *server) checkInTx(ctx context.Context, issueKey string, actor model.Actor) (pgx.Tx, error) {
-	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := core.RefuseMissingIssue(ctx, tx, issueKey); err != nil {
-			return core.IssueNotFoundOf(err, issueKey)
+func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) (pgx.Tx, error) {
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		return nil, err
+	}
+	return s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", actor, nil)); err != nil {
+			return err
 		}
-		return s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", actor, nil))
+		var found int
+		err := tx.QueryRow(ctx, `select 1 from public.issues i where i.key = $1 and `+
+			access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2")), issueKey, credential).Scan(&found)
+		return core.IssueNotFoundOf(err, issueKey)
 	})
 }
 
 func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, commentID string) (string, error) {
 	offTheIssue := core.Errorf(apicode.CheckInThreadKind, "thread_id %s names no comment of %s, and a check-in belongs to a comment thread of its issue", commentID, issueKey)
-	if _, err := uuid.Parse(commentID); err != nil {
+	canonical, valid := access.CanonicalID(commentID)
+	if !valid {
 		return "", offTheIssue
 	}
-	comment, err := s.LoadComment(ctx, q, commentID)
+	comment, err := s.LoadComment(ctx, q, canonical)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && (comment.IssueKey == nil || *comment.IssueKey != issueKey):
 		return "", offTheIssue
 	case err != nil:
 		return "", err
 	}
-	root, askID, err := threadRootOf(ctx, q, commentID)
+	root, askID, err := threadRootOf(ctx, q, canonical)
 	switch {
 	case err != nil:
 		return "", err
@@ -195,17 +210,18 @@ func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 	return root, nil
 }
 
+const removeCheckInSQL = `update check_ins set state = 'removed', updated_at = $2 where id = $1`
+
 func liveCheckInOf(ctx context.Context, tx pgx.Tx, issueKey string) (checkins.Row, bool, error) {
-	var id string
-	err := tx.QueryRow(ctx, `select id::text from check_ins where issue_key = $1 and state <> 'removed'`, issueKey).Scan(&id)
+	row, err := checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+` `+checkins.RowFrom+
+		` where ci.issue_key = $1 and ci.state <> 'removed' for update of ci`, issueKey))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return checkins.Row{}, false, nil
 	}
 	if err != nil {
 		return checkins.Row{}, false, fmt.Errorf("read the check-in of %s: %w", issueKey, err)
 	}
-	row, err := checkins.LoadForUpdate(ctx, tx, id)
-	return row, err == nil, err
+	return row, true, nil
 }
 
 func (s *server) removeDeletedThreadCheckIn(ctx context.Context, tx pgx.Tx, queue core.WriteQueue, comment model.Comment, actor model.Actor) (*model.Event, error) {
@@ -216,11 +232,12 @@ func (s *server) removeDeletedThreadCheckIn(ctx context.Context, tx pgx.Tx, queu
 	if err != nil || !found || row.ThreadID != comment.ID {
 		return nil, err
 	}
-	if err := core.QueueExec(queue, `update check_ins set state = 'removed', updated_at = $2 where id = $1`, row.ID, s.CheckInClock().Now()); err != nil {
+	if err := core.QueueExec(queue, removeCheckInSQL, row.ID, s.CheckInClock().Now()); err != nil {
 		return nil, err
 	}
 	row.State = model.CheckInStateRemoved
-	return s.QueueEvent(queue, core.IssueOwner(row.IssueKey).Event(model.CheckInChanged, actor, checkInChange(row, model.CheckInChangeRemoved, "")))
+	return s.QueueEvent(queue, model.CheckInChangedEvent.New(core.IssueOwner(row.IssueKey).Event("", actor, nil), actor,
+		checkInChange(row, model.CheckInChangeRemoved, "")))
 }
 
 func checkInChange(row checkins.Row, change, previous string) model.CheckInChangedPayload {
@@ -232,7 +249,7 @@ func checkInChange(row checkins.Row, change, previous string) model.CheckInChang
 func (s *server) appendCheckInChanges(ctx context.Context, tx pgx.Tx, actor model.Actor, issueKey string, changes ...model.CheckInChangedPayload) ([]model.Event, error) {
 	written := make([]model.Event, 0, len(changes))
 	for _, change := range changes {
-		event, err := s.AppendEvent(ctx, tx, core.IssueOwner(issueKey).Event(model.CheckInChanged, actor, change))
+		event, err := s.AppendEvent(ctx, tx, model.CheckInChangedEvent.New(core.IssueOwner(issueKey).Event("", actor, nil), actor, change))
 		if err != nil {
 			return nil, err
 		}
@@ -260,7 +277,7 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.checkInTx(ctx, key, actor)
+	tx, err := s.checkInTx(r, key, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -347,7 +364,7 @@ func startCheckIn(ctx context.Context, tx pgx.Tx, issueKey, thread, login string
 }
 
 func moveCheckIn(ctx context.Context, tx pgx.Tx, old checkins.Row, thread string, input checkInInput, now time.Time) (checkins.Row, []model.CheckInChangedPayload, error) {
-	if _, err := tx.Exec(ctx, `update check_ins set state = 'removed', updated_at = $2 where id = $1`, old.ID, now); err != nil {
+	if _, err := tx.Exec(ctx, removeCheckInSQL, old.ID, now); err != nil {
 		return checkins.Row{}, nil, fmt.Errorf("end check-in %s in thread %s: %w", old.ID, old.ThreadID, err)
 	}
 	next := old
@@ -424,7 +441,7 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.checkInTx(ctx, key, actor)
+	tx, err := s.checkInTx(r, key, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -442,8 +459,7 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	now := s.CheckInClock().Now()
-	if _, err := tx.Exec(ctx, `update check_ins set state = 'removed', updated_at = $2 where id = $1`, row.ID, now); err != nil {
+	if _, err := tx.Exec(ctx, removeCheckInSQL, row.ID, s.CheckInClock().Now()); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove check-in %s: %w", row.ID, err))
 		return
 	}
@@ -582,12 +598,13 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 	}
 	where, args := `ci.session_id = $1 and ci.state <> 'removed'`, []any{session.ID}
 	if !core.CredentialProvesSession(caller) {
-		viewer, err := s.ViewerAt(r.Context(), caller)
+		credential, err := access.CredentialArgument(caller)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		where, args = where+` and `+inboxsql.ThreadVisible("i.project_key", "$2"), append(args, access.VisibilityArgument(viewer))
+		where += ` and ` + access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
+		args = append(args, credential)
 	}
 	found, err := readCheckIns(r.Context(), pool, false, where, args...)
 	if err != nil {
@@ -617,23 +634,25 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	credential, err := access.CredentialArgument(caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
-	tx, row, err := s.checkInReminderTx(ctx, id, session, access.VisibilityArgument(viewer), core.CredentialProvesSession(caller))
+	tx, row, err := s.checkInReminderTx(ctx, id, session, credential, checkInReminderSession(caller))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	now := s.CheckInClock().Now()
+	if row.SessionID != session.ID {
+		s.WriteHandlerError(w, r, checkInReminderOtherSession(row.ID))
+		return
+	}
+	now := s.CheckInClock().Now().Truncate(time.Microsecond)
 	due := checkins.NextDue(row.AnchorAt, row.IntervalHours)
 	switch {
-	case row.SessionID != session.ID:
-		err = core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session records its reminders", row.ID)
 	case row.State == model.CheckInStateRemoved:
 		err = core.Errorf(apicode.CheckInRemoved, "check-in %s is removed", row.ID)
 	case !row.IssueOpen:
@@ -654,9 +673,9 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	reminder := checkInReminderRecord{
 		DueAt: due, RecordedAt: now, Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
 	}
-	event, err := s.AppendEvent(ctx, tx, model.Event{Type: model.CheckInReminded, Actor: session, Payload: model.CheckInRemindedPayload{
+	event, err := s.AppendEvent(ctx, tx, model.CheckInRemindedEvent.New(model.Event{}, session, model.CheckInRemindedPayload{
 		Issue: row.IssueKey, CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID, DueAt: due, RecordedAt: now, Text: row.Prompt,
-	}})
+	}))
 	if err == nil {
 		err = tx.QueryRow(ctx, `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, text, event_id)
 			values ($1, $2, $3, $4, $5, $6) returning id::text`, row.ID, row.SessionID, due, now, row.Prompt, event.ID).Scan(&reminder.ID)
@@ -675,9 +694,64 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
 }
 
-func (s *server) checkInReminderTx(ctx context.Context, id string, session model.Actor, sight []byte, proven bool) (pgx.Tx, checkins.Row, error) {
-	missing := core.Errorf(apicode.CheckInNotFound, "no check-in has the id %s", id)
-	if _, err := uuid.Parse(id); err != nil {
+func checkInReminderOtherSession(id string) error {
+	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session records its reminders", id)
+}
+
+func checkInReminderMissing(id string) error {
+	return core.Errorf(apicode.CheckInNotFound, "no check-in has the id %s", id)
+}
+
+var visibleCheckInReminder = checkins.RowFrom + ` where ci.id = $1 and
+	(ci.session_id = $3 or ` + access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2")) + `)`
+
+func checkInReminderSession(caller model.Actor) string {
+	if core.CredentialProvesSession(caller) {
+		return caller.ID
+	}
+	return ""
+}
+
+func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request) bool {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return false
+	}
+	session, _, err := s.ResolveBearerSession(r, caller, core.V2Body[core.ActorInput](r).Actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	canonical, valid := access.CanonicalID(id)
+	if !valid {
+		s.WriteHandlerError(w, r, checkInReminderMissing(id))
+		return false
+	}
+	var assigned string
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select ci.session_id `+visibleCheckInReminder, canonical, credential, checkInReminderSession(caller)).Scan(&assigned)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		err = checkInReminderMissing(id)
+	case err == nil && assigned != session.ID:
+		err = checkInReminderOtherSession(id)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *server) checkInReminderTx(ctx context.Context, id string, session model.Actor, credential []byte, provenSession string) (pgx.Tx, checkins.Row, error) {
+	missing := checkInReminderMissing(id)
+	canonical, valid := access.CanonicalID(id)
+	if !valid {
 		return nil, checkins.Row{}, missing
 	}
 	pool, err := s.ReadyPool()
@@ -685,23 +759,21 @@ func (s *server) checkInReminderTx(ctx context.Context, id string, session model
 		return nil, checkins.Row{}, err
 	}
 	var issueKey string
-	var seen bool
-	err = pool.QueryRow(ctx, `select ci.issue_key, `+inboxsql.ThreadVisible("i.project_key", "$2")+`
-		from check_ins ci join issues i on i.key = ci.issue_key where ci.id = $1`, id, sight).Scan(&issueKey, &seen)
+	err = pool.QueryRow(ctx, `select ci.issue_key `+visibleCheckInReminder, canonical, credential, provenSession).Scan(&issueKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, checkins.Row{}, missing
 	}
 	if err != nil {
 		return nil, checkins.Row{}, fmt.Errorf("read the issue of check-in %s: %w", id, err)
 	}
+	core.MarkReadCheckPassed(ctx)
 	var row checkins.Row
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", session, nil)); err != nil {
 			return err
 		}
-		if row, err = checkins.LoadForUpdate(ctx, tx, id); err == nil && !seen && !(proven && row.SessionID == session.ID) {
-			return missing
-		}
+		row, err = checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+` `+visibleCheckInReminder+` for update of ci`,
+			canonical, credential, provenSession))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

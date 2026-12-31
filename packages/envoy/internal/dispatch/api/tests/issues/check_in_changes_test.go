@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -382,6 +383,51 @@ func TestACheckInRefusesASessionDispatchDoesNotKnow(t *testing.T) {
 	}
 }
 
+func TestACheckInFindsSessionsInTheLiveRosterOnAMiss(t *testing.T) {
+	t.Parallel()
+	const live = "session-newly-connected"
+	var rosterReads atomic.Int32
+	var unavailable atomic.Bool
+	f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
+			return false
+		}
+		rosterReads.Add(1)
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		_, _ = w.Write([]byte(`[{"session_id":"` + live + `","title":"Connected","state":"live"}]`))
+		return true
+	})
+	thread := f.thread(t, "Report here on the hour.")
+	before := rosterReads.Load()
+	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	if got := rosterReads.Load(); got != before {
+		t.Fatalf("the session in Dispatch's history caused %d live roster reads", got-before)
+	}
+
+	target := checkInTarget(f.Issue)
+	response := f.send(t, http.MethodPut, target, map[string]any{"session_id": live}, "bob")
+	requireStatus(t, "the session only Envoy knows", response, http.StatusOK, "")
+	if view := apitest.DecodeBody[checkInView](t, response); view.SessionID != live {
+		t.Fatalf("the check-in names %q, want %q", view.SessionID, live)
+	}
+	if got := rosterReads.Load(); got != before+1 {
+		t.Fatalf("there were %d live roster reads after the miss, want one", got-before)
+	}
+
+	unavailable.Store(true)
+	requireStatus(t, "a stranger while the listener is unavailable", f.send(t, http.MethodPut, target,
+		map[string]any{"session_id": "session-never-registered"}, "bob"), http.StatusBadRequest, "CHECK_IN_INPUT")
+	if got := rosterReads.Load(); got != before+2 {
+		t.Fatalf("there were %d live roster reads after the second miss, want two", got-before)
+	}
+	if got := f.issueCheckIn(t, f.Issue, thread).SessionID; got != live {
+		t.Fatalf("after the refused change the check-in names %q, want %q", got, live)
+	}
+}
+
 func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
@@ -403,8 +449,12 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 
 	for _, session := range []string{slashed, listedOnly, longest} {
 		issue := f.secondIssue(t, "Report here, "+name(session)+".")
-		if view := f.turnOn(t, f.threadOn(t, issue, "Report here."), session, "bob"); view.SessionID != session {
+		view := f.turnOn(t, f.threadOn(t, issue, "Report here."), session, "bob")
+		if view.SessionID != session {
 			t.Fatalf("the check-in of %s names %s", name(session), name(view.SessionID))
+		}
+		if listed := f.listOf(t, session); len(listed.CheckIns) != 1 || listed.CheckIns[0].ID != view.ID {
+			t.Fatalf("%s lists %+v, want its check-in %s", name(session), listed.CheckIns, view.ID)
 		}
 	}
 	thread := f.thread(t, "Report here.")
@@ -595,8 +645,6 @@ func TestDeletingTheThreadsFirstCommentRemovesItsCheckIn(t *testing.T) {
 	f.turnOn(t, f.thread(t, "Report here at last."), apitest.AnswersSession, "bob")
 }
 
-// deleteRemoves deletes the first comment of view's thread as as, and holds that the delete stores
-// the removed check_in.changed of view with actor as its actor and publishes it live.
 func (f checkInFixture) deleteRemoves(t *testing.T, view checkInView, as string, actor model.Actor) {
 	t.Helper()
 	published, stop := f.Deps.Events.Subscribe()
@@ -654,6 +702,8 @@ func TestACheckInRefusesAThreadOffTheIssueAndABadBody(t *testing.T) {
 	}
 
 	thread := f.thread(t, "Report here on the hour.")
+	requireStatus(t, "a check-in on a UUID URN", f.send(t, http.MethodPut, target,
+		map[string]any{"thread_id": "urn:uuid:" + thread, "session_id": apitest.AnswersSession}, "bob"), http.StatusBadRequest, "CHECK_IN_THREAD_KIND")
 	for name, body := range map[string]map[string]any{
 		"every 3 hours":   {"thread_id": thread, "session_id": apitest.AnswersSession, "interval_hours": 3},
 		"no session":      {"thread_id": thread},

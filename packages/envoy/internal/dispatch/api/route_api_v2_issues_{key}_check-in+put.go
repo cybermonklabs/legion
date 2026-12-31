@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session gets the prompt every interval_hours in one comment thread of the issue, and an issue has one check-in " +
 			"that is not removed. thread_id names a comment of the issue, and the check-in takes the thread that holds it. " +
 			"With no check-in, the body names thread_id and session_id and the write turns one on (201): the caller becomes " +
-			"its owner and takes part in the thread with nothing unread, and a check-in with no prompt or interval_hours " +
+			"its owner and takes part in the thread, where a post that was unread stays unread, and a check-in with no prompt or interval_hours " +
 			"takes the default prompt and comes every 2 hours. With a check-in, only its owner writes; anyone else is 403 " +
 			"CHECK_IN_NOT_OWNER, also a person whose turn-on another person's turn-on at the same moment beat. Dispatch " +
 			"checks the body before the owner, so a body that is 400 CHECK_IN_INPUT for the owner is 400 CHECK_IN_INPUT " +
@@ -26,8 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"gives, else the old ones, its next due time one interval after the move, and no former reminder counted " +
 			"toward its silence. Any other body changes session_id, prompt, interval_hours or state (200): a resume starts " +
 			"a new interval from now, and a change of the session, prompt or interval keeps the start of the interval, so " +
-			"the next due time moves with the interval. session_id names a session Dispatch knows, as GET " +
-			"/api/v2/known-sessions answers, else 400 CHECK_IN_INPUT. Each change appends one check_in.changed (created, " +
+			"the next due time moves with the interval. session_id names a session Dispatch knows from its roster or history, " +
+			"or one the Envoy listener lists now, else 400 CHECK_IN_INPUT. Each change appends one check_in.changed (created, " +
 			"moved, agent, settings, paused or resumed); a body that changes nothing writes nothing. 400 " +
 			"CHECK_IN_THREAD_KIND where thread_id names no comment of the issue, a comment of an ask's thread, of a " +
 			"thread with no first comment, or of a thread whose first comment is deleted, where no answer can be posted. " +

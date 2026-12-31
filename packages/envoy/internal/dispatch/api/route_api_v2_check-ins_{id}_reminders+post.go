@@ -30,7 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: recordedCheckInReminder{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: checkInNotDueBody{}}}},
-		Scope:     core.ScopeSessionForAPI,
+		Scope: core.ScopeSessionForAPI,
+		KeyedFor: func(*http.Request) (core.KeyedRoute, bool) {
+			return core.KeyedRoute{ReadsRow: (&server{Server: s}).canReplayCheckInReminder}, true
+		},
 		IDs:       &core.IdRoute{Reason: "a check-in's id, which the handler reads for the session it names"},
 		NoCommand: "program-only:check-ins",
 		Refusals: []apicode.Refusal{

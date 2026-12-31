@@ -2,10 +2,19 @@
   "properties": {
     "interval_hours": {
       "description": "Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours.",
+      "enum": [
+        1,
+        2,
+        4,
+        12,
+        24
+      ],
       "type": "integer"
     },
     "prompt": {
       "description": "The prompt, 1 to 4000 characters. A check-in turned on without one takes the default prompt.",
+      "maxLength": 4000,
+      "minLength": 1,
       "type": "string"
     },
     "session_id": {

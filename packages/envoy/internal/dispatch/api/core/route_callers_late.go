@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -140,12 +141,15 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.RefuseCaller(w, r, rule)
 			return
 		}
-		addressed, err := RequestSessionID(r)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
+		addressed := r.PathValue("session_id")
+		if !native.ValidNativeSessionID(addressed) {
+			s.WriteHandlerError(w, r, Errorf(apicode.InvalidSessionID,
+				"session_id %q is not a session id Envoy routes: 1 to %d bytes of letters, digits, -, /, _ and =",
+				addressed, native.NativeSessionIDMaxBytes))
 			return
 		}
 		acting := caller
+		var err error
 		switch {
 		case CredentialProvesSession(caller):
 		case reads:

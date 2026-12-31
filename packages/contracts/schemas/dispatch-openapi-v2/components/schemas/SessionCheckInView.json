@@ -5,6 +5,13 @@
       "type": "string"
     },
     "interval_hours": {
+      "enum": [
+        1,
+        2,
+        4,
+        12,
+        24
+      ],
       "type": "integer"
     },
     "issue_key": {

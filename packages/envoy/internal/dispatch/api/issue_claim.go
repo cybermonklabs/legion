@@ -178,6 +178,14 @@ func (s *server) claimWrite(
 		if err != nil {
 			return claimApplied{}, err
 		}
+		last := *appended
+		if len(moved) > 0 {
+			last = moved[len(moved)-1]
+		}
+		after.LastSeq = last.Seq
+		if last.CreatedAt.After(after.UpdatedAt) {
+			after.UpdatedAt = last.CreatedAt
+		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended, checkInEvents: moved}
 	}
 	if err := mutation.KeepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
@@ -193,7 +201,7 @@ func (s *server) moveCheckInsOnTakeover(ctx context.Context, tx pgx.Tx, key stri
 	if change.reason != "takeover" && change.reason != "forced" || change.holder == nil {
 		return nil, nil
 	}
-	previous, next := issueClaimSession(change.previous), issueClaimSession(&model.IssueClaim{Actor: *change.holder})
+	previous, next := issueClaimSession(change.previous), core.SessionOf(*change.holder)
 	if previous == "" || next == "" || previous == next {
 		return nil, nil
 	}

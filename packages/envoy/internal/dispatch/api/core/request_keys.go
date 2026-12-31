@@ -149,7 +149,8 @@ type RequestKeyClaimKey struct{}
 
 type ReadCheckPassedKey struct{}
 
-func markReadCheckPassed(ctx context.Context) {
+// MarkReadCheckPassed records that the request may see the resource its answer describes.
+func MarkReadCheckPassed(ctx context.Context) {
 	if passed, ok := ctx.Value(ReadCheckPassedKey{}).(*atomic.Bool); ok {
 		passed.Store(true)
 	}
