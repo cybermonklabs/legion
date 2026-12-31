@@ -12,7 +12,14 @@ import { dsGhostControl, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
-import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  pressClearanceMore,
+  pressClearanceMoreAcross,
+} from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -73,7 +80,7 @@ export function IssuePriorityLine({
   });
   const { replaced } = usePageRead(prioritiesQuery().queryKey, priorities);
   const rows = useMemo(
-    () => (replaced ? [] : (priorities.data?.priorities ?? [])),
+    () => (replaced ? [] : (priorities.data?.items ?? [])),
     [priorities.data, replaced]
   );
   const places = useMemo(() => priorityPlaces(rows), [rows]);
@@ -215,7 +222,7 @@ export function IssuePriorityLine({
       // biome-ignore lint/a11y/useSemanticElements: the chips are links and a picker's trigger, which no form's fieldset holds; the group names them for a screen reader, since no word on the row does.
       <div
         aria-label="Advances"
-        className="flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3"
+        className={`flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3 any-pointer-coarse:gap-x-3 ${pressClearanceMore} ${pressClearanceMoreAcross}`}
         data-testid="issue-advances"
         role="group"
       >
@@ -239,7 +246,7 @@ export function IssuePriorityLine({
     );
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${inDetails ? pageInkText : pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm any-pointer-coarse:gap-x-3 ${inDetails ? pageInkText : pageMutedText}`}
       data-testid={inDetails ? undefined : "issue-advances"}
     >
       {advances.length === 0 || inDetails ? null : (

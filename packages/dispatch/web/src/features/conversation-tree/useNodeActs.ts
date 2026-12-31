@@ -1,7 +1,7 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useRef, useState } from "react";
 
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
@@ -448,7 +448,7 @@ export function useNodeActs({
       const id = encodeURIComponent(created.id);
       const request: WriteRequest =
         created.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${id}` }
+          ? deleteCommentRequest(created.id)
           : {
               body: { kind: "retracted", reason: TREE_WORDS.takenBack },
               method: "POST",

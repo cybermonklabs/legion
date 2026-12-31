@@ -28,6 +28,7 @@ import { pressHeld } from "./__tests__/held-press";
 import { answerIssuePageReads } from "./__tests__/issue-page-reads";
 import { noAnswer } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
+import { prioritiesAnswer } from "./__tests__/priorities-answer";
 import { recordedEditors, writeAtEnd } from "./__tests__/recorded-editors";
 import {
   answerAgentStates,
@@ -1122,15 +1123,11 @@ async function priorityReadByAlice() {
     newest_event_at: null,
     open_asks: 0,
   };
-  const list = spyOn(api, "listPriorities").mockResolvedValue({
-    priorities: [{ ...FAST, work }],
-    priority_work_parked: { by_priority: null, count: 0, issues: null },
-    work_under_no_priority: { by_project: null, count: 0, issues: null },
-  });
+  const list = spyOn(api, "listPriorities").mockResolvedValue(prioritiesAnswer([{ ...FAST, work }]));
   const reads = [
     list,
     spyOn(api, "listIssuePage").mockImplementation(async (options) => issuePageOf([], options)),
-    spyOn(api, "getPriorityHistory").mockResolvedValue([]),
+    spyOn(api, "listPriorityActs").mockResolvedValue({ items: [], limit: 200, offset: 0, total: 0 }),
   ];
   const patches = answerPriorityPatches().mockResolvedValue(FAST);
   const { app, end, signIn } = renderAppForAlice({
