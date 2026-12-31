@@ -165,6 +165,7 @@
     {
       "includes": [
         "packages/envoy-client/src/native/actor.ts",
+        "packages/envoy-client/src/native/call-bound.ts",
         "packages/envoy-client/src/native/follows.ts",
         "packages/envoy-client/src/native/hand-over.ts",
         "packages/envoy-client/src/native/heartbeat.ts",
@@ -233,6 +234,7 @@
                       "!@legion/contracts",
                       "!@legion/contracts/envoy-native",
                       "!../task-subagent-address",
+                      "!./call-bound",
                       "!./follows",
                       "!./hand-over",
                       "!./host",

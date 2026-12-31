@@ -817,7 +817,7 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
+        routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
         routeAnswer("POST /api/v2/issues/{key}/artifacts", {
@@ -874,7 +874,7 @@ describe("DispatchClient", () => {
       "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/messages",
       "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
@@ -1614,7 +1614,7 @@ describe("DispatchClient", () => {
       `${configured}/api/v1/issues/DSP-1?referenced_by_count=none`,
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
-      `${configured}/api/v1/issues/DSP-1/messages`,
+      `${configured}/api/v2/issues/DSP-1/messages`,
       `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
@@ -1904,7 +1904,7 @@ describe("DispatchClient", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("maps a comment's and a message's blocks reads to the API", async () => {
+  test("maps a comment's blocks read to the API", async () => {
     const blocks: ItemBlocks = {
       item: {
         kind: "comment",
@@ -1922,11 +1922,7 @@ describe("DispatchClient", () => {
       indexed: true,
       blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
     };
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(blocks),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-1" } }),
-      jsonResponse({ ...blocks, item: { kind: "message", id: "message-2" } }),
-    ]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(blocks)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -1934,15 +1930,9 @@ describe("DispatchClient", () => {
     );
 
     expect(await client.commentBlocks("comment-1")).toEqual(blocks);
-    await client.messageBlocks("message-1");
-    await client.messageBlocks("message-2", "s1");
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual([
-      "/api/v1/comments/comment-1/blocks",
-      "/api/v1/messages/message-1/blocks",
-      "/api/v1/messages/message-2/blocks?session=s1",
-    ]);
+    ).toEqual(["/api/v1/comments/comment-1/blocks"]);
   });
 });
 
@@ -2415,16 +2405,14 @@ describe("DispatchClient waits out Retry-After", () => {
   ] as const)("a %s answered 429 %s is sent again after its Retry-After", async (method, code) => {
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, code, "2"),
-      method === "PUT"
-        ? jsonResponse(routeAnswer("PUT /api/v2/asks/{id}/followers/{session_id}", {}))
-        : new Response(null, { status: 204 }),
+      new Response(null, { status: 204 }),
     ]);
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
 
     await (method === "PUT"
-      ? client.followAsk("ask-1", "session-1", actor)
-      : client.unfollowAsk("ask-1", "session-1", actor));
+      ? client.followCommentThread("comment-1", "session-1", actor)
+      : client.unfollowCommentThread("comment-1", "session-1", actor));
 
     expect(requests.map((request) => request.init.method)).toEqual([method, method]);
     expect(keysOf(requests)).toEqual([undefined, undefined]);
@@ -2443,8 +2431,8 @@ describe("DispatchClient waits out Retry-After", () => {
 
     const error = await unsettled(
       method === "PUT"
-        ? client.followAsk("ask-1", "session-1", actor)
-        : client.unfollowAsk("ask-1", "session-1", actor)
+        ? client.followCommentThread("comment-1", "session-1", actor)
+        : client.unfollowCommentThread("comment-1", "session-1", actor)
     );
     expect(error.attempts).toBe(1);
     expect(error.key).toBeUndefined();
@@ -2950,7 +2938,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
 
     const error = await retryClient(fetchImpl, writeRetry)
-      .deleteArtifact("doc-1", actor)
+      .deleteComment("comment-1", actor)
       .then(
         () => undefined,
         (caught: unknown) => caught
@@ -3013,7 +3001,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(fetchImpl, writeRetry).deleteArtifact("doc-1", actor)
+        retryClient(fetchImpl, writeRetry).deleteComment("comment-1", actor)
       );
 
       expect(error.attempts).toBe(1);
@@ -3027,7 +3015,10 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test.each([
-    ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
+    [
+      "a PUT",
+      (client: DispatchClient) => client.followCommentThread("comment-1", "session-1", actor),
+    ],
     [
       "sendRoute's POST",
       (client: DispatchClient) =>
@@ -3594,8 +3585,8 @@ describe("the User-Agent", () => {
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
       ["/api/v1/issues", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
-      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
     expect(
       requests.map((request) => new Headers(request.init.headers).get("authorization"))
@@ -4267,8 +4258,8 @@ describe("a write that Dispatch made just before its kept connection broke", () 
   test.each([
     ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
     [
-      "PUT /api/v2/asks/ask-1/followers/session-1",
-      (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),
+      "PUT /api/v1/comments/c-2/followers/session-1",
+      (client: DispatchClient) => client.followCommentThread("c-2", "session-1", actor),
     ],
   ] as const)(
     "goes out once without a key, and its outcome is unknown: %s",

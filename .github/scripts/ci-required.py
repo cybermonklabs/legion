@@ -25,6 +25,7 @@ NATIVE_VETS = {
     'scripts/red-at-base': None,
     'packages/atefake': None,
     'packages/envoy/alerts/check': None,
+    # Its image builds it with the toolchain of the pinned Tailscale release, which refuses a later go line.
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
@@ -305,7 +306,7 @@ def changed_inputs(base, head):
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
-        if path == 'go.work':
+        if path == workspace_manifest(paths):
             native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
@@ -319,6 +320,11 @@ def changed_inputs(base, head):
 def root_module(paths):
     """Whether the Go trees are packages of one module at the repository's root, not modules of a workspace."""
     return 'go.mod' in paths and 'go.work' not in paths
+
+
+def workspace_manifest(paths):
+    """The file that names the Go of the native vets."""
+    return 'go.mod' if root_module(paths) else 'go.work'
 
 
 def owners(base, head):
@@ -390,9 +396,6 @@ def dead_code_targets(changed):
 
 def related_targets(changed, definitions, script_tests):
     targets = dead_code_targets(changed)
-    if unnamed := script_tests - RELATED_TESTS['scripts']:
-        sys.exit(f'RELATED_TESTS does not name the scripts checks {sorted(unnamed)}: name them, so that the selector '
-                 'guards them.')
     if script_tests:
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
@@ -412,6 +415,10 @@ def related_targets(changed, definitions, script_tests):
     if changed & STUB_RECORDINGS_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in STUB_RECORDINGS_INPUT_TREES):
         targets[STUB_RECORDINGS] = RELATED_TESTS[STUB_RECORDINGS]
+    if unnamed := sorted(f'//{package}:{name}' for package, names in targets.items()
+                         for name in names - RELATED_TESTS.get(package, set())):
+        sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
+                 'guards them.')
     return labels_in(targets, definitions)
 
 
@@ -444,12 +451,16 @@ def has_no_vet(path, paths):
     return True
 
 
+def is_go_file(path, mode):
+    return path.endswith('.go') and mode not in ('040000', '160000')
+
+
 def workspace_go(paths):
     """The Go that the workspace names, or the one module at the repository's root: its toolchain line, else its go line."""
-    manifest = 'go.mod' if root_module(paths) else 'go.work'
+    manifest = workspace_manifest(paths)
     if paths.get(manifest) not in ('100644', '100755'):
         sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
-    text = Path(manifest).read_text()
+    text = Path(manifest).read_bytes().decode()  # Go ends a line at a newline alone
     line = re.search(r'^toolchain go(.*)$', text, re.MULTILINE) or re.search(r'^go (.*)$', text, re.MULTILINE)
     version = line[1].strip() if line else ''
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
@@ -464,9 +475,9 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if module not in NATIVE_VETS:
             prefix = f'{module}/' if module else ''
-            files = [path for path in paths if path.startswith(prefix) and path.endswith('.go')]
+            files = [path for path, mode in paths.items() if path.startswith(prefix) and is_go_file(path, mode)]
             if not module and root_module(paths):
-                files = [path for path in files if paths[path] != '040000' and has_no_vet(path, paths)]
+                files = [path for path in files if has_no_vet(path, paths)]
             if files:
                 sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {files[0]}')
             continue
@@ -552,15 +563,23 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     return labels
 
 
-def base_tests(base, packages, related, extra_tests):
+def base_tests(base, packages, related, extra_tests, protected):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
     labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
-    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS)
+    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
 
 
-def check_demotions(missing, packages):
+def refuse_missing_extra_tests(missing):
+    if missing:
+        sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(missing))}\n'
+                 'Keep a small nonmanual test at each label, or first merge a selector that names the new test '
+                 'while keeping the old one. Remove the old test in a second merge.')
+
+
+def check_demotions(missing, packages, protected):
+    refuse_missing_extra_tests(missing & protected)
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
     refused = False
@@ -592,13 +611,13 @@ def check_kept(omitted, packages):
                  'request.')
 
 
-WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
+WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', '//bazel/go:check_go_work_sum')
 
 
 def workspace_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                     'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
-                    'packages/daemon/docker/worker.Dockerfile'))
+                    ':(glob)**/*Dockerfile'))
 
 
 def macros_changed(base, head):
@@ -612,16 +631,16 @@ def gazelle_changed(base, head):
         return True
     fields = iter(git('diff', '--name-status', *diff).split('\0')[:-1])
     changes = list(zip(fields, fields, strict=True))
-    for commit, statuses in ((head, 'AMT'), (base, 'D')):
+    for commit, statuses in ((head, 'AMT'), (base, 'DT')):
         changed = [(status, path) for status, path in changes
                    if status in statuses and (path.endswith('.go') or status in 'AD')]
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if is_go_file(path, mode)}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
-            if path.endswith('.go'):
+            if is_go_file(path, paths[path]):
                 package = next((parent for parent in parents if parent in builds), '')
                 if 'testdata' not in PurePosixPath(path.removeprefix(package + '/' if package else '')).parts[:-1]:
                     return True
@@ -639,12 +658,11 @@ def select(base, head, mode='required'):
      notes_changed, changed_paths, script_tests) = changed_inputs(base, head)
     related, previous, guarded = set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
-    gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
-    extra_tests = {GAZELLE_TEST} if gazelle else set()
+    extra_tests = set()
     if mode == 'required':
+        triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
+        extra_tests = {label for label, selected in triggered.items() if selected}
         extra_tests.update(biome_tree_targets(changed_paths, head, paths))
-        if notes_changed:
-            extra_tests.add(NOTE_CHECK)
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
         compared = related_targets(changed, old_tree, script_tests)
@@ -652,22 +670,21 @@ def select(base, head, mode='required'):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
                        if label[2:].partition(':')[0] not in packages}
-        previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests)
+        previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests, triggered.keys())
+    workspace_tests = ()
     if workspace_changed(base, head):
-        extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
+        workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded,
-                          extra_tests=extra_tests)
+                          extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
-        check_demotions(previous - labels, new_tree.keys())
-        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
-        if unselected:
-            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
+        refuse_missing_extra_tests(extra_tests - labels)
+        check_demotions(previous - labels, new_tree.keys(), triggered.keys())
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
-        check_kept(required.intersection(KNOWN_FAILURES), new_tree.keys())
+        check_kept((ALWAYS_REQUIRED | BUILD_SERVICE_REQUIRED).intersection(KNOWN_FAILURES), new_tree.keys())
         listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)
         labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
