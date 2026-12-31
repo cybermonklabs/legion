@@ -30,10 +30,16 @@ var judgedEdges = []judgedEdge{
 		why:      "the event that the row names holds the same issue by a foreign key",
 	},
 	{
+		children: []string{"doc_room_state"},
+		parents:  []string{"artifacts"},
+		why: "the server draws a document's id in the transaction that stores the document, so no row names one before it is there. " +
+			"No foreign key holds the row, because it outlives a document that is removed",
+	},
+	{
 		children: []string{"issue_facts", "issue_filings"},
 		parents:  []string{"issues"},
 		on:       "nullif(",
-		why:      "a filer is an issue of the row's own project, and a root is an issue that the daemon or a parent link names once it exists",
+		why:      "a row that names no issue takes the marker '!', and its next write after the issue exists takes it away",
 	},
 	{
 		children: []string{"going_requests", "going_runs"},

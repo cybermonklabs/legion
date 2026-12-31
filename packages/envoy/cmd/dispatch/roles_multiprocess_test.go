@@ -1147,6 +1147,7 @@ var workerTakeovers = []workerTakeover{
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
 			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
 				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
+	{name: "key-fill", fill: "key_fills", doneSQL: `select count(*) > 0 and bool_and(done_at is not null) from key_fills`},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
@@ -1542,6 +1543,8 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 		return r.sqlBool(`select listed from search_word_projects where project_key = 'TAKE'`)
 	case "text_tree_rebuild":
 		return r.sqlBool(`select not done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
+	case "key_fills":
+		return !r.sqlBool(row.doneSQL)
 	}
 	return r.sqlBool("select not done from " + row.fill)
 }
@@ -1749,6 +1752,8 @@ func (r *workerTakeoverRig) holdFillCursors() pgx.Tx {
 			r.exec(tx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
 		case "text_tree_rebuild":
 			r.exec(tx, `select 1 from text_tree_rebuild where version = $1 for update`, pmdoc.DisplayTreeVersion)
+		case "key_fills":
+			r.exec(tx, `select pg_advisory_xact_lock(8150071)`)
 		default:
 			r.exec(tx, `select 1 from `+row.fill+` for update`)
 		}
@@ -1779,8 +1784,12 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
-		`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)`,
+		`with stale as (
+				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)
+				returning instance
+			)
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale`,
 		`insert into check_states_owed (issue_key) values ('TAKE-2'), ('TAKE-5')`,
 	} {
 		r.exec(tx, statement)
@@ -2058,6 +2067,10 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, check: workerAloneSQL(`select
 		exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
 		and not exists (select from pull_request_item_claim_marks where repo = 'acme/alone' and number = 41)`)},
+	{job: jobKeyFill, wait: 5 * time.Second, seed: (*workerAloneRig).seedKeyFill, check: workerAloneSQL(
+		`select count(*) > 0 and bool_and(done_at is not null) from key_fills`)},
+	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
+		`select not exists (select from session_tuple_marks)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
@@ -2580,6 +2593,15 @@ func (r *workerAloneRig) seedMergeWindowJournal() {
 		values ('ACME-1', 'result', 'alone', now() - interval '2 days')`)
 }
 
+func (r *workerAloneRig) seedKeyFill() {
+	r.exec(`update key_fill_control set duty = 1, paused = false`)
+}
+
+func (r *workerAloneRig) seedSessionTuples() {
+	r.exec(`insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
+	r.exec(`insert into session_tuple_marks (session_id) values ('alone-session')`)
+}
+
 func (r *workerAloneRig) seedMeaningVectorsFill() {
 	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 }
@@ -2822,6 +2844,8 @@ func (r *workerAloneRig) seedRegistry() {
 			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
 			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
 			returning instance
+		), recording as (
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
 		)
 		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
@@ -3747,6 +3771,9 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
+	if _, err := pair.database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
+		t.Fatalf("pause the key fill, whose batches read comment_deliveries too: %v", err)
+	}
 	listener := startFakeListener(t, resumeSession)
 	held := listener.hold(listenerSend)
 	type listenerArrival struct {

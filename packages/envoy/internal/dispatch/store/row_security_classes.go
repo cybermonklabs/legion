@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // RowSecurityClass says whose rows a relation of schema public holds, and so which row security it
@@ -89,6 +90,9 @@ type RowSecurityParent struct {
 // is in subject_project where project_key has another meaning in the table, or where the earlier
 // build reads another table's project_key by its bare name in a join with this one.
 //
+// OwnerKey names the column that holds the owner of a row of no project, where it is not owner, because the table has
+// an owner of another kind.
+//
 // Parties names the column that holds the persons who may read a row of no project, where it is
 // not parties.
 //
@@ -152,7 +156,11 @@ type RowSecurityParent struct {
 // Holds says what a row of the server's own work names or quotes.
 //
 // Requests says that a request reads or writes a relation of the server's own work, by name,
-// through a view or through a trigger.
+// through a view or through a trigger. Where no policy judges such a relation, its rows hold keys and states and no words
+// of an item. One that holds words of an item needs ClosedLater as well.
+//
+// ClosedLater says which request still uses a relation that no request may use in the end, so that nothing closes it
+// yet. Row security cannot be turned on while RequestRole has a right on it.
 //
 // Owes says that any row is an unfinished repair of stored keys.
 //
@@ -190,10 +198,13 @@ type RowSecurityParent struct {
 // its keys on at its insert alone, along the edges that are Late, and a stamp takes no lock that only orders it with
 // a change of those keys.
 //
+// FillRowLimit is how long a key fill's transaction may take for one row that ran out of the usual time, and zero gives
+// the row no more. A save waits for the row that long, and the server looks for a deadlock once it has waited
+// deadlock_timeout. A fill that then asks for one more lock can have the save cancelled, so only a table whose fill
+// writes no other table has a limit here.
+//
 // StoredAgain says that a writer deletes rows of the table and stores them again before it asks for its owner locks. The
 // insert then passes keys on only to a row that holds others: a writer who holds the owner lock can hold the rest.
-//
-// ConversationFileLock lets one insert at a time pass keys on below a file of a conversation (conversationFileLockSQL).
 //
 // LeavesUnfilled keeps an insert from stamping a row without keys whose table's fill has not started. That fill reaches
 // the row, since it waits for every transaction that wrote before it started. It cannot see one that has only read, so a
@@ -234,6 +245,7 @@ type RowSecurityParent struct {
 type RowSecurityTable struct {
 	Class                           RowSecurityClass
 	Key                             string
+	OwnerKey                        string
 	Parties                         string
 	Parents                         []RowSecurityParent
 	Owner                           string
@@ -256,6 +268,7 @@ type RowSecurityTable struct {
 	KeylessReason                   string
 	Holds                           string
 	Requests                        bool
+	ClosedLater                     string
 	Owes                            bool
 	PartitionOf                     string
 	Retirable                       bool
@@ -266,6 +279,7 @@ type RowSecurityTable struct {
 	WriterActor                     string
 	Recipient                       string
 	Changes                         []RowSecurityParent
+	FillRowLimit                    time.Duration
 	CustomKeyColumns                []RowSecurityColumn
 	CopyChanges                     []string
 	Surface                         string
@@ -275,7 +289,6 @@ type RowSecurityTable struct {
 	stampedLater                    bool
 	FixedKeys                       string
 	StoredAgain                     bool
-	ConversationFileLock            bool
 	LeavesUnfilled                  bool
 	Upserted                        []string
 	JudgedTriggers                  map[string]string
@@ -323,6 +336,14 @@ func (t RowSecurityTable) KeyColumn() string {
 	return "project_key"
 }
 
+// OwnerColumn is the column that holds the owner of a row of the table that is no project's.
+func (t RowSecurityTable) OwnerColumn() string {
+	if t.OwnerKey != "" {
+		return t.OwnerKey
+	}
+	return "owner"
+}
+
 // PartiesColumn is the column that holds the persons who may read a row of the table that is no
 // project's.
 func (t RowSecurityTable) PartiesColumn() string {
@@ -365,6 +386,20 @@ func (l RowSecurityList) gives(edge RowSecurityParent) bool {
 
 // HoldsOwner says whether a row of the table can be no project's and have an owner in its place.
 func (l RowSecurityList) HoldsOwner(name string) bool {
+	return l.holdsOwner(name, nil)
+}
+
+type ownerPath struct {
+	name string
+	from *ownerPath
+}
+
+func (l RowSecurityList) holdsOwner(name string, from *ownerPath) bool {
+	for path := from; path != nil; path = path.from {
+		if path.name == name {
+			return false
+		}
+	}
 	table := l[name]
 	if table.Source {
 		return true
@@ -372,8 +407,9 @@ func (l RowSecurityList) HoldsOwner(name string) bool {
 	if table.Class != RowSecurityLink {
 		return table.Class == RowSecurityOwned
 	}
+	path := ownerPath{name: name, from: from}
 	return table.Owner != "" || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool {
-		return parent.Table != name && l.HoldsOwner(parent.Table)
+		return l.holdsOwner(parent.Table, &path)
 	})
 }
 
@@ -413,7 +449,7 @@ func (l RowSecurityList) KeyColumns(name string) []string {
 	if !table.TargetOnly {
 		columns = append(columns, table.KeyColumn())
 		if l.HoldsOwner(name) {
-			columns = append(columns, "owner", table.PartiesColumn())
+			columns = append(columns, table.OwnerColumn(), table.PartiesColumn())
 		}
 	}
 	if table.HasTargets() {
@@ -733,8 +769,8 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_component_members":      {Class: RowSecurityProject, Placed: projectsOwn},
 	"issue_components":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"issue_external_links":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
-	"issue_facts":                  {Class: RowSecurityLink, Placed: issuesProject, Targets: from{lateOf(issueOf("issue_key")), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
-	"issue_filings":                {Class: RowSecurityLink, Placed: issuesProject, Targets: from{lateOf(issueOf("issue_key")), rowOf("issues", "p.key = nullif(t.filer_issue, '')"), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
+	"issue_facts":                  {Class: RowSecurityLink, NobodyWhen: namesNoIssue("root_key"), Placed: issuesProject, Targets: from{lateOf(issueOf("issue_key")), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
+	"issue_filings":                {Class: RowSecurityLink, NobodyWhen: namesNoIssue("filer_issue") + " or " + namesNoIssue("root_key"), Placed: issuesProject, Targets: from{lateOf(issueOf("issue_key")), rowOf("issues", "p.key = nullif(t.filer_issue, '')"), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
 	"issue_folds":                  {Class: RowSecurityProject, Placed: issuesProject, Surface: "relationships", Activated: true},
 	"issue_last_event":             {Class: RowSecurityProject, Placed: issuesProject, Surface: "relationships", Activated: true},
 	"issue_resolved":               {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, GenericPlanStamp: true},
@@ -743,7 +779,7 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_role_session_holders":   {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_sessions":               {Class: RowSecurityProject, Parents: from{lateOf(issueOf("issue_key"))}, Unkeyed: true},
 	"issue_task_progress_rules":    {Class: RowSecurityProject, Parents: from{lateOf(issueOf("issue_key"))}, Unkeyed: true, Surface: "content"},
-	"issues":                       {Class: RowSecurityProject, Placed: "the issue itself, whose key names the project", Surface: "issues", FixedKeys: "the project is part of the issue's key, is there from the insert, and the trigger issues_key_has_project_prefix refuses another one", KeyOrder: []string{"key"}, LockOrder: 40},
+	"issues":                       {Class: RowSecurityProject, Placed: "the issue itself, whose key names the project", Surface: "issues", FixedKeys: "the project is part of the issue's key, is there from the insert, and the trigger issues_key_has_project_prefix refuses another one", JudgedTriggers: map[string]string{"issues_key_has_project_prefix": "it returns the row as it is, or refuses the update"}, KeyOrder: []string{"key"}, LockOrder: 40},
 	"issues_never_appended":        {Class: RowSecurityProject, Parents: from{issueOf("key")}, Surface: "relationships", Activated: true},
 	"legion_current":               {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_event_cursors":         {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
@@ -821,6 +857,7 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_pending_authors":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_refused_clients":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_retired_clients":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
+	"doc_room_state":                 {Class: RowSecurityOwned, OwnerKey: "owner_key", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_snapshots":                  {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_updates":                    {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"document_block_texts":           {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true},
@@ -884,6 +921,7 @@ var RowSecurityClasses = RowSecurityList{
 	"block_refs":                       {Class: RowSecurityLink, Parents: from{documentOf("artifact_id")}, Targets: itemLinked("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9300, GenericPlanStamp: true},
 	"broadcasts":                       {Class: RowSecurityLink, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Targets: copiedRowsOf(from{rowOf("messages", `p.broadcast_id = t.id`), secondProjectOf(rowOf("messages", `p.broadcast_id = t.id`))}), EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 1900},
 	"check_result_retractions":         {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.result_id`))}, EachTarget: true},
+	"check_result_supersessions":       {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.later_result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.later_result_id`)), requiredRowOf("check_results", `p.id = t.earlier_result_id`, "true"), secondProjectOf(rowOf("check_results", `p.id = t.earlier_result_id`))}, EachTarget: true},
 	"check_results":                    {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: append(from{issueOf("check_issue_key"), documentOf("check_artifact_id")}, copiedRowsOf(from{rowOf("check_results", carriedPass), secondProjectOf(rowOf("check_results", carriedPass))})...), EachTarget: true, KeyOrder: []string{"created_at", "id"}, KeyOrderReason: "a carry is written after the pass that it copies, so an earlier result is taken before the carries that take its keys", LockOrder: 600},
 	"ci_merged_head_runs":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pull_request")}, Unkeyed: true},
 	"comment_block_refs":               {Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: itemLinked("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9400, GenericPlanStamp: true},
@@ -920,8 +958,8 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"refs":                             {Class: RowSecurityLink, EveryProjectWhen: referenceIsLink + " and " + referenceLostSource, NobodyWhen: "not (" + referenceIsLink + ") and " + referenceLostSource, Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: append(itemLinked("to_kind", "to_id"), secondProjectsOf(itemNamed("from_kind", "from_id"))...), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true},
-	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns, Unkeyed: true, Surface: "search"},
-	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns, Unkeyed: true, Surface: "search"},
+	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
+	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), lateRowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{lateRowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
@@ -929,52 +967,51 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_window_check_first_reads": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
-	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
+	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content", ClosedLater: "the delete of an untouched document takes its entry away there"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
 	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},
 	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances", Requests: true},
-	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it", Requests: true},
+	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it", Requests: true, ClosedLater: "a question's page and the lists of questions read their counts of references there"},
 	"backlink_marks":                       {Class: RowSecurityServer, Holds: "an ask whose counts changed", Requests: true},
 	"backlink_pending":                     {Class: RowSecurityServer, Holds: "an item or a document whose references a count still owes", Requests: true},
 	"block_grammar_owed":                   {Class: RowSecurityServer, Holds: "an item whose blocks a worker owes a read", Requests: true},
 	"check_run_post_attempts":              {Class: RowSecurityServer, Holds: "a repository, a commit and a check"},
 	"check_run_verdicts":                   {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
-	"check_states_owed":                    {Class: RowSecurityServer, Holds: "an issue whose check states a worker owes a read", Requests: true},
+	"check_states_owed":                    {Class: RowSecurityServer, Holds: "an issue whose check states a worker owes a read", Requests: true, ClosedLater: "saving a plan and accepting a run's report owe the check states of their issue there, through check_states_owe"},
 	"ci_event_parked":                      {Class: RowSecurityServer, Holds: "a GitHub event, with its text"},
 	"ci_head_evidence":                     {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
-	"ci_lane_covers":                       {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
-	"ci_lane_head_holds":                   {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
-	"ci_receipt_debts":                     {Class: RowSecurityServer, Holds: "a repository, a commit and a check", Requests: true},
+	"ci_lane_covers":                       {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true, ClosedLater: "a request that reads or records results of CI uses it"},
+	"ci_lane_head_holds":                   {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true, ClosedLater: "a request that reads or records results of CI uses it"},
+	"ci_receipt_debts":                     {Class: RowSecurityServer, Holds: "a repository, a commit and a check", Requests: true, ClosedLater: "a request that reads or records results of CI uses it"},
 	"ci_reconcile_passes":                  {Class: RowSecurityServer, Holds: "the repository that a pass reached", Requests: true},
 	"delivery_changes_pending":             {Class: RowSecurityServer, Holds: "a repository and a ref", Requests: true},
 	"delivery_owed_envelopes":              {Class: RowSecurityServer, Holds: "a GitHub event, with its text"},
 	"delivery_rank_issue_revisions":        {Class: RowSecurityServer, Holds: "an issue", Requests: true},
 	"delivery_rank_project_revisions":      {Class: RowSecurityServer, Holds: "a project", Requests: true},
 	"delivery_reconcile_progress":          {Class: RowSecurityServer, Holds: "the repositories that a pass covers", Requests: true},
-	"delivery_session_groups":              {Class: RowSecurityServer, Holds: "a group's name, which can be a session's title, and the sessions that made it", Requests: true},
+	"delivery_session_groups":              {Class: RowSecurityServer, Holds: "a group's name, which can be a session's title, and the sessions that made it", Requests: true, ClosedLater: "the page of deliveries reads the names of the groups there"},
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
-	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
-	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
+	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true, ClosedLater: "every edit of a document owes a compaction there"},
+	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true, ClosedLater: "every edit of a document owes a settlement there"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. No request reads or writes it yet: the first one that does needs the keys of the event and of the addressee here, a trigger and a policy"},
-	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read. No request reads or writes it yet"},
-	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. No request reads or writes it yet: the first one that does needs the keys of the event here, a trigger and a policy"},
+	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to", ClosedLater: "a later release has each write of an event store its recipients there, and has the answers of an agent read them"},
+	"event_recipients_catch_up":            {Class: RowSecurityNone},
+	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. The write adds its own event, and no request reads one", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the error that quotes it", Requests: true},
-	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
-	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
-	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository", Requests: true},
-	"github_repository_identity_cursor":    {Class: RowSecurityServer, Holds: "the repository name that a background identity pass reached"},
-	"github_repository_observations":       {Class: RowSecurityServer, Holds: "provider evidence of repository names and identities"},
-	"github_repository_visibility":         {Class: RowSecurityServer, Holds: "a repository", Requests: true},
-	"github_snippet_files":                 {Class: RowSecurityServer, Holds: "a repository, a path and the file's text", Requests: true},
-	"github_snippet_refs":                  {Class: RowSecurityServer, Holds: "a repository and a path", Requests: true},
+	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository"},
+	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person"},
+	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository"},
+	"github_repository_visibility":         {Class: RowSecurityServer, Holds: "a repository"},
+	"github_snippet_files":                 {Class: RowSecurityServer, Holds: "a repository, a path and the file's text"},
+	"github_snippet_refs":                  {Class: RowSecurityServer, Holds: "a repository and a path"},
 	"outbox_role_undelivered_notes":        {Class: RowSecurityServer, Holds: "an event, its issue and its role, until a notice names it"},
-	"going_run_grants":                     {Class: RowSecurityServer, Holds: "a run, and the person and the token it acts for", Requests: true},
+	"going_run_grants":                     {Class: RowSecurityServer, Holds: "a run, and the person and the token it acts for", Requests: true, ClosedLater: "a run of the command bar is recorded there"},
 	"issue_facts_computed":                 {Class: RowSecurityServer, Holds: "a project", Requests: true},
+	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused, its pace, and how long it is watched", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
-	"meaning_vectors":                      {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true},
-	"meaning_vectors_default":              {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, PartitionOf: "meaning_vectors"},
-	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
+	"meaning_vectors":                      {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, ClosedLater: "the search by meaning reads it"},
+	"meaning_vectors_default":              {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, PartitionOf: "meaning_vectors", ClosedLater: "the search by meaning reads it"},
+	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true, ClosedLater: "the search by meaning reads it"},
 	"meaning_vectors_owner_repairs":        {Class: RowSecurityServer, Holds: "an item whose vectors a worker owes a repair", Requests: true},
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository, until the table is dropped"},
 	"merge_bot_marks":                      {Class: RowSecurityServer, Holds: "a repository"},
@@ -1005,7 +1042,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_repairs":                 {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_verdicts":                {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"new_issue_settings":                   {Class: RowSecurityServer, Holds: "a session", Requests: true},
-	"podview_metric_cache":                 {Class: RowSecurityServer, Holds: "session metric snapshots and the sessions whose metrics readers requested", Requests: true},
+	"podview_metric_cache":                 {Class: RowSecurityServer, Holds: "session metric snapshots and the sessions whose metrics readers requested", Requests: true, ClosedLater: "the agents' pods page reads and refreshes it"},
 	"pull_request_closes":                  {Class: RowSecurityServer, Holds: "a repository, a pull request and its issue"},
 	"pull_request_deploys":                 {Class: RowSecurityServer, Holds: "a repository and a pull request, until the table is dropped", Requests: true},
 	"pull_request_item_claim_marks":        {Class: RowSecurityServer, Holds: "a pull request whose item claims need settlement and retained head provenance", Owes: true},
@@ -1013,9 +1050,9 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_items":                   {Class: RowSecurityServer, Holds: "a repository, a pull request and its retained item-claim issues", Requests: true},
 	"pull_request_moves_owed":              {Class: RowSecurityServer, Holds: "a repository and a pull request", Requests: true},
 	"pull_request_texts":                   {Class: RowSecurityServer, Holds: "a pull request's title, body and commit messages, until the table is dropped"},
-	"push_deliveries":                      {Class: RowSecurityServer, Holds: "an ask, a person and a device's endpoint", Requests: true},
-	"push_subscriptions":                   {Class: RowSecurityServer, Holds: "a person's device, with its endpoint and keys", Requests: true},
-	"reference_excerpt_backoff":            {Class: RowSecurityServer, Holds: "a document", Requests: true},
+	"push_deliveries":                      {Class: RowSecurityServer, Holds: "an ask, a person and a device's endpoint", Requests: true, ClosedLater: "a person who removes a device removes its deliveries there"},
+	"push_subscriptions":                   {Class: RowSecurityServer, Holds: "a person's device, with its endpoint and keys", Requests: true, ClosedLater: "a person's devices are saved, listed and removed there"},
+	"reference_excerpt_backoff":            {Class: RowSecurityServer, Holds: "a document", Requests: true, ClosedLater: "a document's removal forgets its excerpts there"},
 	"refs_decisions_forms_owed":            {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
 	"refs_decisions_forms_seed_owed":       {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
 	"refs_forms_owed":                      {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
@@ -1025,51 +1062,53 @@ var RowSecurityClasses = RowSecurityList{
 	"refs_one_source_seed_owed":            {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
 	"refs_result_forms_owed":               {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
 	"refs_store_forms_owed":                {Class: RowSecurityServer, Holds: "an item whose references a worker owes a read", Requests: true},
-	"request_invocation_steps":             {Class: RowSecurityServer, Holds: "the keyed request of each step of a command", Requests: true},
-	"request_invocations":                  {Class: RowSecurityServer, Holds: "the id that a person's client gave a command, and a digest of its input", Requests: true},
-	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
-	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
-	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
+	"request_invocation_steps":             {Class: RowSecurityServer, Holds: "the keyed request of each step of a command", Requests: true, ClosedLater: "a command claims the keys of its steps there"},
+	"request_invocations":                  {Class: RowSecurityServer, Holds: "the id that a person's client gave a command, and a digest of its input", Requests: true, ClosedLater: "a command claims its id there"},
+	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700, ClosedLater: "a write with an Idempotency-Key records its steps there"},
+	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true, ClosedLater: "a write with an Idempotency-Key claims its key and keeps its answer there"},
+	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true, ClosedLater: "the lists of agents read it"},
+	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
-	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},
-	"embedding_queue":                      {Class: RowSecurityServer, Holds: "the text of an item that waits for its vector", Requests: true},
-	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
+	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
+	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
+	"embedding_queue":                      {Class: RowSecurityServer, Holds: "the text of an item that waits for its vector", Requests: true, ClosedLater: "each save of a text queues its embedding there"},
+	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, ClosedLater: "the search's coverage report reads it"},
 	"search_upkeep_enqueues":               {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector"},
-	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text", Requests: true},
-	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document", Requests: true},
-	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
-	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
-	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true},
-	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true},
-	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
+	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text", Requests: true, ClosedLater: "the search's coverage report reads it"},
+	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document", Requests: true, ClosedLater: "each delete or change of a document version keeps its former text there"},
+	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true, ClosedLater: "each save of a title or a text marks its change there"},
+	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true, ClosedLater: "each save of a title or a text asks there whether to mark its change"},
+	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true, ClosedLater: "each save of a text that has a vector takes the vector's age out there"},
+	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second, ClosedLater: "the keyword search reads it"},
+	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true, ClosedLater: "the keyword search reads it"},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
-	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
-	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
-	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true},
-	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true},
-	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
-	"search_word_projects":                 {Class: RowSecurityServer, Holds: "how many items of a project hold a word, and the item that a fill reached", Requests: true, Surface: "relationships", Activated: true},
+	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true, ClosedLater: "the check for near copies reads there which items the search index still owes a read"},
+	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true, ClosedLater: "a document's removal queues its words there"},
+	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true, ClosedLater: "the check for related items reads it"},
+	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true, ClosedLater: "the check for related items reads it"},
+	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true, ClosedLater: "a request may still delete from search_items, and the trigger there takes the words off"},
+	"search_word_projects":                 {Class: RowSecurityServer, Holds: "how many items of a project hold a word, and the item that a fill reached", Requests: true, Surface: "relationships", Activated: true, ClosedLater: "a request may still delete from search_items, and the trigger there takes the words off"},
+	"server_process_session_recording":     {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session"},
 	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Requests: true, Surface: "content", Activated: true},
-	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox", Requests: true},
-	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
-	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
+	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox", Requests: true, ClosedLater: "a session's move is recorded there"},
+	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true, ClosedLater: "the rules for sessions read it"},
+	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true, ClosedLater: "the rules for sessions read it"},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},
-	"text_trees":                           {Class: RowSecurityServer, Holds: "parsed text; requests read only authorized hashes through dispatch_read_display_trees", Requests: true},
-	"text_trees_legacy":                    {Class: RowSecurityServer, Holds: "a text, as its parsed tree", Requests: true, PartitionOf: "text_trees", Retirable: true},
+	"text_trees":                           {Class: RowSecurityServer, Holds: "parsed text; requests read only authorized hashes through dispatch_read_display_trees", Requests: true, ClosedLater: "the pages that show a text read its parsed tree there"},
+	"text_trees_legacy":                    {Class: RowSecurityServer, Holds: "a text, as its parsed tree", Requests: true, PartitionOf: "text_trees", Retirable: true, ClosedLater: "the pages that show a text read its parsed tree there"},
 	"word_records_cursor":                  {Class: RowSecurityServer, Holds: "the event that a pass reached"},
-	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true},
+	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true, ClosedLater: "the check of a rewritten question is recorded there"},
 
 	"access_group_members":                     {Class: RowSecurityNone},
 	"access_groups":                            {Class: RowSecurityNone},
 	"agent_read_tokens":                        {Class: RowSecurityNone},
-	"applied_deliveries":                       {Class: RowSecurityNone},
+	"applied_deliveries":                       {Class: RowSecurityServer, Holds: "the id of a GitHub delivery and the name of an effect that it had", Requests: true, ClosedLater: "the results of an issue read there whether GitHub's deliveries arrive, and which receipts of CI are still owed"},
 	"block_index_event_cursors":                {Class: RowSecurityNone, Surface: "content"},
 	"browser_principals":                       {Class: RowSecurityNone},
 	"ci_event_gaps":                            {Class: RowSecurityNone},
-	"ci_event_held":                            {Class: RowSecurityNone},
+	"ci_event_held":                            {Class: RowSecurityServer, Holds: "the id of a GitHub delivery and the name of an effect that waits", Requests: true, ClosedLater: "the results of an issue read there which receipts of CI are still owed"},
 	"ci_event_positions":                       {Class: RowSecurityNone},
 	"ci_event_projections":                     {Class: RowSecurityNone},
 	"ci_lane_controls":                         {Class: RowSecurityNone},
@@ -1078,8 +1117,8 @@ var RowSecurityClasses = RowSecurityList{
 	"dashboard_assets":                         {Class: RowSecurityNone},
 	"dashboard_build_assets":                   {Class: RowSecurityNone},
 	"dashboard_builds":                         {Class: RowSecurityNone},
-	"duty_holds":                               {Class: RowSecurityNone},
-	"duty_lease_generations":                   {Class: RowSecurityNone},
+	"duty_holds":                               {Class: RowSecurityServer, Holds: "the person whose short card runs, beside the names of the server's own duties", Requests: true, ClosedLater: "the command bar holds the person's short card there"},
+	"duty_lease_generations":                   {Class: RowSecurityServer, Holds: "the name of a server's lease"},
 	"duty_passes":                              {Class: RowSecurityNone},
 	"embedder_active":                          {Class: RowSecurityNone, Surface: "content"},
 	"embeddings_rate_limit":                    {Class: RowSecurityNone, Surface: "content"},
@@ -1127,9 +1166,7 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
-	"check_result_supersessions":             {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
-	"doc_room_state":                         {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
 	"issue_continuations":                    {Class: RowSecurityOpen},
@@ -1160,7 +1197,7 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_task_github_readiness_owed":    {Class: RowSecurityOpen},
 	"workflow_task_import_continuations":     {Class: RowSecurityOpen},
 	"workflow_task_imports":                  {Class: RowSecurityOpen},
-	"workflow_task_issue_lifecycle":          {Class: RowSecurityOpen, View: true},
+	"workflow_task_issue_lifecycle":          {Class: RowSecurityLink, View: true},
 	"workflow_task_pull_requests":            {Class: RowSecurityOpen},
 	"workflow_task_readiness_base_tips":      {Class: RowSecurityOpen},
 	"workflow_task_readiness_repositories":   {Class: RowSecurityOpen},
@@ -1168,7 +1205,7 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_task_take_requests":            {Class: RowSecurityOpen},
 	"workflow_task_waits":                    {Class: RowSecurityOpen},
 
-	"check_state_pull_scope_owed":     {Class: RowSecurityServer, Holds: "the issue whose check states are to be read again"},
+	"check_state_pull_scope_owed":     {Class: RowSecurityServer, Holds: "the issue whose check states are to be read again", Requests: true, ClosedLater: "a task's view says whether the checks of its issue are to be read again"},
 	"qualified_need_activation":       {Class: RowSecurityNone},
 	"qualified_need_legacy_instances": {Class: RowSecurityNone},
 }

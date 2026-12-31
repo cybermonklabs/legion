@@ -1502,10 +1502,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 139 | 49 |
-| `api,worker` or `all` | 144 | 52 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 145 | 53 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and fifty with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -1693,6 +1693,8 @@ files and configuration that its servers will use:
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
+
+On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 A migration baseline takes the place of the files it covers on an empty database only.
@@ -1906,7 +1908,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you

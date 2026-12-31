@@ -226,11 +226,11 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	tx, err := beginStatement(ctx, target.pool, options, settings, beginSQL(options))
+	tx, err := target.beginStatement(ctx, options, settings, beginSQL(options))
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	return &requestTx{Tx: tx}, nil
+	return &requestTx{Tx: tx, observer: target.request.observer(settings, nil)}, nil
 }
 
 func (c baseConn) CheckContext(_ context.Context, method string) error {
@@ -719,7 +719,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-five names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -758,6 +758,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
 //     legion-state-events.
+//   - key-fill: the fill of the rows' keys (api.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (api.RunBM25CountsFill), in a process whose roles
 //     include api.
@@ -773,10 +774,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine, so each
 // of them can be inside Exclusive at once.
-// The meaning vector and BM25 counts fills are not loops of a cadence: each runs until its
-// progress row reads done. Each holds a connection for its pass and retries after a failed or
-// skipped pass; the meaning fill can pause while an operator takes a backup. Each connection goes
-// back once its pass is done, so each fill is counted like any other caller.
+// The key, meaning vector and BM25 counts fills are not loops of a cadence: each runs until its
+// progress reads done. Each holds a connection for its pass and retries after a failed or skipped
+// pass; an operator can pause the key fill, and the meaning fill can pause while an operator takes a
+// backup. Each connection goes back once its pass is done, so each fill is counted like any other
+// caller.
 // The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
@@ -823,15 +825,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
-// one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
-// the four sequential boot repairs one more, the three CI intake holds and renewals six more,
-// the push sender's hold and renewal two more, and the search coverage report one more. The search
-// upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers) hold one hold each
-// and renew it: four more, all of the worker role.
+// one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
+// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds and
+// renewals six more, the push sender's hold and renewal two more, and the search coverage report one
+// more. The search upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers)
+// hold one hold each and renew it: four more, all of the worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 144 connections
+// A process running all roles at the default sizes opens at most 145 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -847,7 +849,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 52
+const LeasePoolSize = 53
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -2261,6 +2263,44 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 }
 
 func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
+	if ctx.Value(transactionViewerAttemptKey{}) != nil {
+		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
+	}
+	tx, err := p.beginAttempt(ctx, settings, options, source)
+	var restart *TransactionViewerRestartError
+	if !errors.As(err, &restart) {
+		return tx, err
+	}
+	if options.BeginQuery != "" {
+		return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+	}
+	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
+	defer cancel()
+	for {
+		if work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if err := restart.AfterRollback(work); err != nil {
+			if ctx.Err() == nil && work.Err() != nil {
+				return nil, context.Cause(work)
+			}
+			return nil, err
+		}
+		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
+		resolve := func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return source(sourceContext, tx, options)
+		}
+		tx, err = p.beginAttempt(work, settings, options, resolve)
+		if err != nil && ctx.Err() == nil && work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if !errors.As(err, &restart) {
+			return tx, err
+		}
+	}
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
 	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
@@ -2273,6 +2313,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		request = &requestTx{Tx: tx}
 		if settings.form == asRequestRole {
 			request.role = &txRole{}
+			request.observer = p.request.observer(settings, request.role)
 		}
 		tx = request
 	}
@@ -2307,7 +2348,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 			rollbackBounded(ctx, tx)
 			return nil, fmt.Errorf("store: resolve the transaction viewer: %w", err)
 		}
-		request.viewerContext = viewerContext
+		request.viewerContext, request.viewer = viewerContext, viewer
 	}
 	if settings != nil {
 		if err := observeRequestViewer(ctx, tx, beginSQL(options)); err != nil {

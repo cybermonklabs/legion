@@ -86,21 +86,23 @@ func storedBeforehand() []tableRow {
 		add("going_runs", columnValues{"id": unstoredRowID(41 + at), "author_login": unstoredLogin, "words": "stored", "context": columnValues{"project": project}})
 		add("going_plans", columnValues{"run_id": unstoredRowID(41 + at), "plan": 1})
 		add("going_requests", columnValues{"id": unstoredRowID(51 + at), "project": project, "words": "stored"})
+		add("check_results", columnValues{"id": unstoredRowID(65 + at), "issue_key": issue, "verdict": "pass"})
 	}
 	return append(rows, tableRow{"events", columnValues{"id": 101, "issue_key": "KXA-1", "seq": 1, "type": "issue.updated", "payload": columnValues{}}})
 }
 
 var homesOf = map[string]columnValues{
-	"check_results":       {"issue_key": "KXA-1"},
-	"check_states":        {"issue_key": "KXA-1"},
-	"check_state_sets":    {"issue_key": "KXA-1"},
-	"issue_facts":         {"issue_key": "KXA-1", "project_key": "KXA"},
-	"issue_filings":       {"issue_key": "KXA-1", "project_key": "KXA"},
-	"issue_links":         {"issue_key": "KXA-1", "target_key": "KXA-1"},
-	"going_run_events":    {"run_id": unstoredRowID(41)},
-	"going_request_posts": {"request_id": unstoredRowID(51)},
-	"events":              {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},
-	"messages":            {"body": "words"},
+	"check_results":              {"issue_key": "KXA-1"},
+	"check_states":               {"issue_key": "KXA-1"},
+	"check_result_supersessions": {"later_result_id": unstoredRowID(65), "earlier_result_id": unstoredRowID(65)},
+	"check_state_sets":           {"issue_key": "KXA-1"},
+	"issue_facts":                {"issue_key": "KXA-1", "project_key": "KXA"},
+	"issue_filings":              {"issue_key": "KXA-1", "project_key": "KXA"},
+	"issue_links":                {"issue_key": "KXA-1", "target_key": "KXA-1"},
+	"going_run_events":           {"run_id": unstoredRowID(41)},
+	"going_request_posts":        {"request_id": unstoredRowID(51)},
+	"events":                     {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},
+	"messages":                   {"body": "words"},
 }
 
 const (
@@ -300,9 +302,9 @@ func unstoredSources(tables []string) []unstoredSource {
 	carried := excused(add("check_results", "the pass that it carries", with(result, columnValues{"issue_key": "KXA-1", "commit_sha": "c2", "carried_from": "c1", "event_seq": 20}), "check_results"), "the server reads the earlier pass before it stores the copy")
 	carried.source.values = with(result, columnValues{"id": unstoredID, "issue_key": "KXB-1", "commit_sha": "c1", "event_seq": 10})
 	filing := homesOf["issue_filings"]
-	excused(add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above this one")
-	excused(add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above the filed one")
-	excused(add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues"), "a filing stands in the project that the key of its filer's issue names")
+	add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues")
+	add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues")
+	add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues")
 
 	key := columnValues{"login": unstoredLogin, "idempotency_key": "key", "method": "POST", "path": "/path"}
 	for _, bound := range []struct {
@@ -502,7 +504,7 @@ func (s *sourceTrial) read(ctx context.Context, db pgx.Tx, table, row string) (t
 	err = db.QueryRow(ctx, `select (`+metadata.Complete+`) is true,
 		(select jsonb_object_agg(held.key, held.value) from jsonb_each(to_jsonb(t)) held where held.key = any($2))::text, array[`+strings.Join(conditions, ", ")+`]::boolean[]
 		from public.`+pgx.Identifier{table}.Sanitize()+` t where to_jsonb(t) @> $1::jsonb`,
-		row, []string{class.KeyColumn(), "owner", class.PartiesColumn(), class.TargetColumn(), "target_owner_required", "target_parties"}).Scan(&reading.complete, &reading.keys, &reading.found)
+		row, []string{class.KeyColumn(), class.OwnerColumn(), class.PartiesColumn(), class.TargetColumn(), "target_owner_required", "target_parties"}).Scan(&reading.complete, &reading.keys, &reading.found)
 	if err != nil {
 		return trialReading{}, fmt.Errorf("read %s: %w", table, err)
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -987,6 +988,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			probe := &apitest.HoldConversationStatement{Prefix: "\n\t\tselect t.seq, t.to_id, n.id, n.attributes, n.made_at,"}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+			storetest.TurnRowSecurityOn(t, database)
 			apitest.CreateTestProject(t, handler, "VAULT")
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
 			issue := testserver.CreateProjectIssue(t, handler, "VAULT", "A run saved after a project became private", "")
@@ -1133,6 +1135,7 @@ func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T)
 			t.Parallel()
 			probe := &holdReadOfTheTest{apitest.HoldConversationStatement{Prefix: tc.hold}}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+			storetest.TurnRowSecurityOn(t, database)
 			vault, open := createRoutedIssues(t, handler, "VAULT", 4), createRoutedIssues(t, handler, "OPEN", 4)
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
 			for _, key := range vault {

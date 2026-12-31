@@ -12,7 +12,7 @@
 #   server   only the server itself reads it
 #   none     no row names or quotes anything of a project
 #   asker    a view that reads with the rights of whoever asks (security_invoker), so that the rules of its tables hold
-#   open     nobody has decided yet. Each such line has to be decided before the first project can be private.
+#   open     nobody has decided yet. Each such line has to be decided before row security can be switched on.
 #
 # Write open if you do not know the class: the test passes, and a comment on #14294 tells those who decide it.
 #
@@ -77,14 +77,14 @@ ci_head_evidence server repositories
 ci_lane_controls none repositories
 ci_lane_covers server repositories
 ci_lane_head_holds server repositories
-ci_lane_serving open repositories
+ci_lane_serving asker repositories
 ci_loss_interior_scan none repositories
 ci_loss_recovery none repositories
 ci_merged_head_runs link repositories
 ci_receipt_debts server repositories
-ci_receipt_uncovered open repositories
+ci_receipt_uncovered asker repositories
 ci_reconcile_passes server repositories
-ci_repair_needs open repositories
+ci_repair_needs asker repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
 comment_block_refs link repositories
@@ -138,7 +138,7 @@ doc_guarded_ranges owned content
 doc_pending_authors owned content
 doc_refused_clients owned content
 doc_retired_clients owned content
-doc_room_state open content
+doc_room_state owned content
 doc_settlements_pending server content
 doc_snapshots owned content
 doc_updates owned content
@@ -163,7 +163,7 @@ embeddings_rate_limit none content
 embeddings_write_counts none content
 event_horizon none content
 event_recipients server content
-event_recipients_catch_up server content
+event_recipients_catch_up none content
 event_recipients_written server content
 event_write_ids project content
 events link content
@@ -192,7 +192,7 @@ going_run_grants server content
 going_run_steps link content
 going_runs link content
 graph_backfill_horizon none repositories
-graph_edges open repositories
+graph_edges asker repositories
 graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
@@ -200,8 +200,8 @@ index_build_declarations none operations
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content
-issue_continuation_keys server issues
-issue_continuations server issues
+issue_continuation_keys open issues
+issue_continuations open issues
 issue_external_links project content
 issue_facts link content
 issue_facts_computed server issues
@@ -210,7 +210,7 @@ issue_filings link content
 issue_folds project issues
 issue_last_event project issues
 issue_links link content
-issue_list_times project issues
+issue_list_times open issues
 issue_resolved project repositories
 issue_role_holder_revisions project content
 issue_role_holders project content
@@ -219,8 +219,9 @@ issue_sessions project content
 issue_task_progress_rules project content
 issues project issues
 issues_never_appended project issues
-item_person_mentions owned content
-kept_delivery_expiries owned content
+item_person_mentions link content
+kept_delivery_expiries link content
+key_fill_control server content
 key_fills server content
 legion_current project content
 legion_event_cursors project content
@@ -262,7 +263,7 @@ merge_group_cancel_runs server repositories
 merge_window_base_force_pushes server repositories
 merge_window_base_moves_owed server repositories
 merge_window_code_owners owned repositories
-merge_window_current_file_lists open repositories
+merge_window_current_file_lists asker repositories
 merge_window_decision_inputs server repositories
 merge_window_decisions server repositories
 merge_window_dispatch_changes server repositories
@@ -286,21 +287,21 @@ merge_window_repositories owned repositories
 merge_window_stack_lending link repositories
 merge_window_verdicts server repositories
 message_block_refs link repositories
-message_block_state owned content
-message_blocks owned content
+message_block_state link content
+message_blocks link content
 message_deliveries link content
-message_send_request_keys owned content
+message_send_request_keys link content
 messages link content
 near_copy_checks project content
 new_issue_settings server issues
 outbox_kept_expiry_cursor none content
-outbox_role_copy_expiries owned content
+outbox_role_copy_expiries link content
 outbox_role_undelivered_notes server content
 people none issues
-person_answers project content
+person_answers open content
 podview_metric_cache server content
 podview_metric_refreshes none content
-post_body_history owned content
+post_body_history link content
 priority_members project repositories
 priority_nodes owned repositories
 priority_tuples link repositories
@@ -326,7 +327,7 @@ pull_request_link_reads link repositories
 pull_request_moves_owed server repositories
 pull_request_reads_owed link repositories
 pull_request_reviews link repositories
-pull_request_serving_window_checks open repositories
+pull_request_serving_window_checks asker repositories
 pull_request_texts server repositories
 pull_request_window_check_first_reads link repositories
 pull_request_window_checks link repositories
@@ -335,8 +336,8 @@ pull_request_window_files link repositories
 push_deliveries server content
 push_subscriptions server content
 push_waits project content
-qualified_need_activation server repositories
-qualified_need_legacy_instances server repositories
+qualified_need_activation none repositories
+qualified_need_legacy_instances none repositories
 question_document_removals server content
 question_document_revisions owned content
 question_owner_revisions owned content
@@ -366,6 +367,7 @@ request_key_steps server content
 request_keys server content
 route_roster owned content
 route_roster_session_projects server content
+row_security_switch server content
 schema_migrations none issues
 search_builtin_ranking server content
 search_coverage_counts server content
@@ -400,6 +402,7 @@ server_process_keyword_spec_vectors none content
 server_process_mergeable_barriers none content
 server_process_rank_lock_order none content
 server_process_search_upkeep none content
+server_process_session_recording server content
 server_process_version_forms none content
 server_processes none issues
 session_history_complete server content
@@ -423,15 +426,15 @@ user_agent_pin owned content
 user_agent_read owned content
 user_agent_reply_read owned content
 user_agent_state owned content
-user_agent_thread_dismissed owned content
+user_agent_thread_dismissed link content
 user_ask_snooze project content
 user_document_reads owned content
 user_issue_state project content
 user_sessions none issues
-user_threads project content
+user_threads link content
 word_questions link content
 word_records_cursor server content
-workflow_launch_task_texts project repositories
+workflow_launch_task_texts open repositories
 workflow_merge_inclusions open repositories
 workflow_nodes owned repositories
 workflow_people_waits open repositories
@@ -443,12 +446,12 @@ workflow_run_report_acceptances open repositories
 workflow_run_report_refusals open repositories
 workflow_run_reports project repositories
 workflow_step_counts asker repositories
-workflow_step_fill server repositories
+workflow_step_fill open repositories
 workflow_step_groups asker repositories
-workflow_step_order project repositories
+workflow_step_order open repositories
 workflow_task_attempt_inputs open repositories
-workflow_task_attempt_keys link repositories
-workflow_task_attempt_keys_fill server repositories
+workflow_task_attempt_keys open repositories
+workflow_task_attempt_keys_fill open repositories
 workflow_task_attempts open repositories
 workflow_task_carried_heads open repositories
 workflow_task_ci_failures open repositories
@@ -457,7 +460,7 @@ workflow_task_failure_rounds open repositories
 workflow_task_github_readiness_owed open repositories
 workflow_task_import_continuations open repositories
 workflow_task_imports open repositories
-workflow_task_issue_lifecycle open content
+workflow_task_issue_lifecycle asker content
 workflow_task_pull_requests open repositories
 workflow_task_readiness_base_tips open repositories
 workflow_task_readiness_repositories open repositories

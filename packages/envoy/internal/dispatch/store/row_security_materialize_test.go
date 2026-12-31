@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,7 +30,17 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	policies, err := RowSecurityPolicyMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range policies {
+		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
+		matchContentMigration(t, path, migration.Up)
+	}
 	requireNoOtherContentFile(t, rendered)
+	matchContentMigration(t, "migrations/20261229080405_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
@@ -41,6 +53,14 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
 			}
 			return RowSecuritySessionTuplesDownSQL()
+		}},
+		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
+		{"20261229080307_check_result_supersession_keys", RowSecuritySupersessionsSQL, RowSecuritySupersessionsDownSQL},
+		{"20261229080525_missing_issue_names", func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) }, func() (string, error) {
+			return RowSecurityIssueNamesDownSQL(RowSecurityClasses)
+		}},
+		{"20261229080519_content_key_lookups", func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) }, func() (string, error) {
+			return RowSecurityKeyLookupDownSQL(), nil
 		}},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
 	} {
@@ -56,8 +76,19 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
+	rooms, err := RowSecurityDocumentRoomsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20261229080306_doc_room_state_keys.up.sql", rooms)
+	revisions, err := RowSecurityRoleHolderRevisionsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchOtherPolicies(t)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -84,9 +115,13 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if *updateContentRowSecurity {
 		files = os.DirFS(".")
 	}
-	held, err := fs.Glob(files, "migrations/*_"+contentStampsAlone.Step+"*.up.sql")
-	if err != nil {
-		t.Fatal(err)
+	var held []string
+	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step} {
+		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, found...)
 	}
 	for _, path := range held {
 		if rendered[path] {
@@ -145,6 +180,32 @@ func matchIssueListStamps(t *testing.T) {
 	matchContentMigration(t, path, triggersAtOnce(written))
 }
 
+// otherPoliciesTables are the tables whose policies came after the busy ones and those of content_policy_other.
+var otherPoliciesTables = []string{
+	"duty_lease_generations",
+	"issue_folds",
+	"issue_last_event",
+	"issues_never_appended",
+	"outbox_role_undelivered_notes",
+	"search_builtin_ranking",
+	"workflow_run_launch_seals",
+	"workflow_run_launches",
+	"workflow_run_reports",
+}
+
+func matchOtherPolicies(t *testing.T) {
+	t.Helper()
+	var policies strings.Builder
+	for _, table := range otherPoliciesTables {
+		policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policies.WriteString(policy)
+	}
+	matchContentMigration(t, "migrations/20261229080524_other_policies.up.sql", RowSecurityClasses.readsStopped(contentPolicies.Wait, otherPoliciesTables, policies.String()))
+}
+
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
 // before the first stamp is.
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
@@ -169,6 +230,131 @@ func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
 		if stamps := "migrations/" + migrations[first].Name; path > stamps {
 			t.Errorf("%s adds a protection column after %s, whose stampers can read it", path, stamps)
 		}
+	}
+}
+
+const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
+	create table public.project_privacy_preparations (project_key text, revision integer, state text);
+	`
+
+func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	ctx := t.Context()
+	changeRow(t, database, `create table public.retention_parent (id text);
+		create table public.required_content (id text)`)
+	classes := RowSecurityList{
+		"retention_parent": {Class: RowSecurityServer},
+		"retired_content":  {Class: RowSecurityServer, Retirable: true, PartitionOf: "retention_parent"},
+		"required_content": {Class: RowSecurityServer},
+	}
+	for _, name := range []string{"retired_content", "required_content"} {
+		sql, err := rowSecurityPolicySQL(classes, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "required_content" {
+			changeRow(t, database, "drop table public.required_content")
+		}
+		_, err = database.Pool.Exec(ctx, sql)
+		if name == "retired_content" && err != nil {
+			t.Fatalf("retired partition prevents rollout: %v", err)
+		}
+		if name == "required_content" && !ReadSQLState(err).Is("42P01") {
+			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
+		}
+	}
+	changeRow(t, database, viewerFunctionTables)
+	for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
+		body, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changeRow(t, database, string(body))
+	}
+	changeRow(t, database, "create table public.retired_content (id text)")
+	present, err := rowSecurityPolicySQL(classes, "retired_content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, present)
+	var enabled bool
+	if err := database.Pool.QueryRow(ctx, `select relrowsecurity and exists (select from pg_policy where polrelid = pg_class.oid)
+		from pg_class where oid = 'public.retired_content'::regclass`).Scan(&enabled); err != nil || !enabled {
+		t.Fatalf("present retirable relation enabled with policies = %t (%v), want true", enabled, err)
+	}
+	changeRow(t, database, "drop table public.retired_content")
+	changeRow(t, database, "drop table public.retention_parent")
+	sql, err := rowSecurityPolicySQL(classes, "retired_content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, sql); !ReadSQLState(err).Is("42P01") {
+		t.Fatalf("retired partition without its required parent = %v, want SQLSTATE 42P01", err)
+	}
+}
+
+func TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads(t *testing.T) {
+	database := openMigratedTestStore(t, 20261229080301)
+	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
+	changeRow(t, database, `insert into messages (id, issue_key, author, body)
+		values ('e7000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'original text')`)
+	changeRow(t, database, `insert into comments (id, issue_key, author, body)
+		values ('e7000000-0000-4000-8000-000000000002', 'KEYCASE-2', '{"kind":"user","id":"dave"}', 'original text')`)
+	viewers := []Viewer{{}, {Open: true, Person: "carol"}, {Person: "carol", Sees: []string{"SEEDA"}}}
+	previous := make([][]string, len(viewers))
+	read := func(viewer Viewer) []string {
+		t.Helper()
+		var visible []string
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), "set local role dispatch_app"); err != nil {
+				return err
+			}
+			if err := SetViewer(t.Context(), tx, viewer); err != nil {
+				return err
+			}
+			return tx.QueryRow(t.Context(), `select array(
+				select 'message' from messages where id = 'e7000000-0000-4000-8000-000000000001'
+				union all select 'comment' from comments where id = 'e7000000-0000-4000-8000-000000000002'
+				order by 1)`).Scan(&visible)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return visible
+	}
+	for index, viewer := range viewers {
+		previous[index] = read(viewer)
+	}
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version <= 20261229080301 || migration.Version > 20261229080502 {
+			continue
+		}
+		t.Run(migration.Name, func(t *testing.T) {
+			if err := database.applyMigration(t.Context(), shippedMigrations(t), migration); err != nil {
+				t.Fatal(err)
+			}
+			changeRow(t, database, `insert into messages (issue_key, author, body)
+				values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'older writer')`)
+			changeRow(t, database, `insert into comments (issue_key, author, body)
+				values ('KEYCASE-2', '{"kind":"user","id":"dave"}', 'older writer')`)
+			changeRow(t, database, `update messages set body = body || ' updated'
+				where id = 'e7000000-0000-4000-8000-000000000001'`)
+			changeRow(t, database, `update comments set body = body || ' updated'
+				where id = 'e7000000-0000-4000-8000-000000000002'`)
+			for index, viewer := range viewers {
+				visible := read(viewer)
+				for _, row := range visible {
+					if !slices.Contains(previous[index], row) {
+						t.Errorf("viewer %+v gained %s across %s", viewer, row, migration.Name)
+					}
+				}
+				previous[index] = visible
+			}
+		})
+	}
+	if limited := previous[2]; !slices.Equal(limited, []string{"message"}) {
+		t.Errorf("after the last policy file the limited member of SEEDA reads %q, want the message of SEEDA alone", limited)
 	}
 }
 

@@ -12,3 +12,14 @@ const OwnerRecordsWithdrawals OwnerRule = "record every message the stopped sess
 
 // OwnerStoresPullRequestHeads preserves attribution and events across hidden prior and new issue targets.
 const OwnerStoresPullRequestHeads OwnerRule = "store pull request heads independently of the caller"
+
+// OwnerAnswersReceivedMessage reads and writes one message's delivery for the session that a delivery of it reached
+// or is on its way to. Dispatch delivers a message to a session whose person may not read it, as where others have used
+// that session too, and its sender still waits for the answer. The route admits only a credential that proves
+// that session, and answers it nothing of the message but the words it was sent. An address alone admits nobody.
+const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller's session received"
+
+// OwnerAttributesTaskPulls credits the pull request that a selected plan binds to the plan's issue, and announces the
+// issues that its merge delivers to every issue that waits for them, one hidden from the caller too. It answers none of
+// those issues.
+const OwnerAttributesTaskPulls OwnerRule = "credit a selected plan's pull request and announce its merge"

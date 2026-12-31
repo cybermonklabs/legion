@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,6 +86,9 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			return model.Actor{}, false, err
 		}
 	}
+	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -129,7 +131,7 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 
 func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
-	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	oneProject := heldToOneProject(caller)
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
@@ -240,6 +242,7 @@ const sessionRecordsLimit = 4096
 type sessionRecord struct {
 	session string
 	person  string
+	use     store.SessionUse
 }
 
 // sessionRecords is the sessions this process tied (recordSessionToken), each with the person it
@@ -253,6 +256,7 @@ type sessionRecords struct {
 	order     list.List
 	items     map[string]*list.Element
 	forgotten uint64
+	missed    map[missedRecord]int
 }
 
 func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
@@ -272,7 +276,7 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := access.TieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
+	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 	}
 	records.mu.Lock()
