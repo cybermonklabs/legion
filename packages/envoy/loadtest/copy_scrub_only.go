@@ -123,7 +123,7 @@ func (rec *copyRecord) multiplyScrubbed(opts copyOptions, target copyTargetInfo)
 func (rec *copyRecord) ownTimeSQL(col, shifted string) string {
 	own := col
 	if rec.ScrubStartedAt != nil {
-		own = "case when " + col + " < $3 then " + col + " + make_interval(secs => $4) else " + col + " end"
+		own = "case when " + col + " < $3::timestamptz + interval '1 day' then " + col + " + make_interval(secs => $4) else " + col + " end"
 	}
 	return "case when " + col + " > $2 then " + own + " else " + shifted + " end"
 }
