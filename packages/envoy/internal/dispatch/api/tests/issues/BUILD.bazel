@@ -426,13 +426,15 @@ test_parts(
                 ":flat_cost_fingerprint.json",
                 ":flat_cost_large.dump",
                 ":flat_cost_small.dump",
+                "//bazel/postgres:bin_postgres",
+                "//bazel/postgres:postgres",
             ],
             "env": {
                 "DISPATCH_FLAT_COST_FINGERPRINT": "$(rlocationpath :flat_cost_fingerprint.json)",
                 "DISPATCH_FLAT_COST_LARGE": "$(rlocationpath :flat_cost_large.dump)",
+                "DISPATCH_FLAT_COST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
                 "DISPATCH_FLAT_COST_SMALL": "$(rlocationpath :flat_cost_small.dump)",
             },
-            "tools": ["postgresql"],
         },
     },
 )

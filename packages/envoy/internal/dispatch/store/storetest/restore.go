@@ -25,6 +25,22 @@ const postgresLibraries = "/usr/lib/postgresql"
 
 var clientMajor = regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
 
+// DeclaredClients uses the two PostgreSQL clients in directory and refuses an unusable input.
+func DeclaredClients(t testing.TB, directory string) Clients {
+	t.Helper()
+	if !filepath.IsAbs(directory) {
+		t.Fatalf("PostgreSQL clients need an absolute directory, got %q", directory)
+	}
+	clients := Clients{dump: filepath.Join(directory, "pg_dump"), restore: filepath.Join(directory, "pg_restore")}
+	for _, path := range []string{clients.dump, clients.restore} {
+		version, err := exec.CommandContext(t.Context(), path, "--version").CombinedOutput()
+		if err != nil || !clientMajor.Match(version) {
+			t.Fatalf("read the version of declared PostgreSQL client %s: %v\n%s", path, err, version)
+		}
+	}
+	return clients
+}
+
 // RequireClients takes the pg_dump and the pg_restore that PATH gives where both are of the major
 // version of database's server or later, else the two of the newest /usr/lib/postgresql/<major>/bin
 // that holds both: PATH's pg_wrapper can run an older client after a newer one is installed. It fails

@@ -30,6 +30,7 @@ runfiles=$PWD/$builder.runfiles
 DISPATCH_TEST_DATABASE_URL=$url BROKER_TEST_DATABASE_URL=$url DISPATCH_TEST_BAZEL_TEMPLATE=1 \
   DISPATCH_FLAT_COST_BUILD_SMALL="$PWD/$small" DISPATCH_FLAT_COST_BUILD_LARGE="$PWD/$large" \
   DISPATCH_FLAT_COST_BUILD_FINGERPRINT="$PWD/$fingerprint" DISPATCH_FLAT_COST_BUILD_TIME=$fixed \
+  DISPATCH_FLAT_COST_POSTGRES="$PWD/$postgres" \
   TMPDIR=$work TEST_TMPDIR=$work TEST_SRCDIR=$runfiles TEST_WORKSPACE=$workspace RUNFILES_DIR=$runfiles \
   PATH="$PWD/$bin:$PATH" \
   "$builder" -test.v -test.timeout=5m -test.run='^TestThePrioritiesReadCostDoesNotGrowWithTheIssues$'

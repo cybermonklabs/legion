@@ -3,6 +3,8 @@
 package issues_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"os"
@@ -68,7 +70,7 @@ func buildFlatCostFixture(t *testing.T) {
 	seedSmallPriorityWriteFixtureOnClock(t, handler, database, clock.Now)
 	stop()
 	database = withJITOff(t, database)
-	clients := storetest.RequireClients(t, database)
+	clients := storetest.DeclaredClients(t, filepath.Dir(flatCostFixturePath(t, "DISPATCH_FLAT_COST_POSTGRES")))
 	smallIssues, _ := flatCostCensus(t, database)
 	if smallIssues*flatCostSmallGrowth != flatCostAddedIssues {
 		t.Fatalf("seed has %d issues. Growth at %d per issue must add exactly %d", smallIssues, flatCostSmallGrowth, flatCostAddedIssues)
@@ -101,7 +103,7 @@ func readRestoredFlatCostFixture(t *testing.T) {
 		t.Fatal("the fixture fingerprint has no build clock")
 	}
 
-	clients := storetest.RequireClients(t, storetest.Open(t))
+	clients := storetest.DeclaredClients(t, filepath.Dir(flatCostFixturePath(t, "DISPATCH_FLAT_COST_POSTGRES")))
 	smallDump := flatCostFixturePath(t, "DISPATCH_FLAT_COST_SMALL")
 	small := clients.OpenRestored(t, smallDump)
 	large := clients.OpenRestored(t, flatCostFixturePath(t, "DISPATCH_FLAT_COST_LARGE"))
@@ -140,8 +142,40 @@ func flatCostFixturePath(t *testing.T, variable string) string {
 
 func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTableFingerprint {
 	t.Helper()
-	tables := flatCostCatalog(t, database)
+	rows, err := database.Pool.Query(t.Context(), `
+		select format('%I.%I', n.nspname, c.relname), c.relkind = 'p',
+			array(select format('%I', a.attname) from pg_attribute a
+				where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped order by a.attnum),
+			case when c.relkind = 'p' then array(
+				select format('%I.%I', pn.nspname, pc.relname)
+				from pg_partition_tree(c.oid::regclass) p
+				join pg_class pc on pc.oid = p.relid
+				join pg_namespace pn on pn.oid = pc.relnamespace
+				where p.isleaf
+				order by format('%I.%I', pn.nspname, pc.relname) collate "C"
+			) else array[]::text[] end
+		from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
+		order by format('%I.%I', n.nspname, c.relname) collate "C"`)
+	if err != nil {
+		t.Fatalf("list the flat-cost fixture tables: %v", err)
+	}
+	type catalogEntry struct {
+		name        string
+		partitioned bool
+		columns     []string
+		leaves      []string
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (catalogEntry, error) {
+		var table catalogEntry
+		return table, row.Scan(&table.name, &table.partitioned, &table.columns, &table.leaves)
+	})
+	if err != nil || len(tables) == 0 {
+		t.Fatalf("list the flat-cost fixture catalog: got %d tables: %v", len(tables), err)
+	}
 	fingerprint := make([]flatCostTableFingerprint, len(tables))
+	stored := make(map[string]int, len(tables))
 	batch := &pgx.Batch{}
 	for i, table := range tables {
 		columns := []string{}
@@ -151,9 +185,13 @@ func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTa
 			}
 		}
 		fingerprint[i] = flatCostTableFingerprint{Table: table.name, Columns: columns}
-		rows := `select '[]' as row_text from ` + table.name
+		if table.partitioned {
+			continue
+		}
+		stored[table.name] = i
+		rows := `select '[]' as row_text from only ` + table.name
 		if len(columns) > 0 {
-			rows = `select row_to_json(kept)::text as row_text from (select ` + strings.Join(columns, ", ") + ` from ` + table.name + `) kept`
+			rows = `select row_to_json(kept)::text as row_text from (select ` + strings.Join(columns, ", ") + ` from only ` + table.name + `) kept`
 		}
 		batch.Queue(`select count(*), coalesce(md5(string_agg(row_text, chr(10) order by row_text collate "C")), '') from (` + rows + `) as rows`).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&fingerprint[i].Rows, &fingerprint[i].Digest)
@@ -161,6 +199,28 @@ func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTa
 	}
 	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
 		t.Fatalf("read the flat-cost fixture fingerprint: %v", err)
+	}
+	// A partitioned parent has no storage. Represent its rows by all its leaf fingerprints,
+	// so the leaf rows are read only once and the parent's catalog entry still participates.
+	for i, table := range tables {
+		if !table.partitioned {
+			continue
+		}
+		leaves := make([]flatCostTableFingerprint, 0, len(table.leaves))
+		for _, leaf := range table.leaves {
+			index, ok := stored[leaf]
+			if !ok {
+				t.Fatalf("partition %s of %s is absent from the fixture fingerprint", leaf, table.name)
+			}
+			leaves = append(leaves, fingerprint[index])
+			fingerprint[i].Rows += fingerprint[index].Rows
+		}
+		encoded, err := json.Marshal(leaves)
+		if err != nil {
+			t.Fatalf("encode the partition fingerprints of %s: %v", table.name, err)
+		}
+		hash := sha256.Sum256(encoded)
+		fingerprint[i].Digest = hex.EncodeToString(hash[:])
 	}
 	return fingerprint
 }
