@@ -137,6 +137,28 @@ The three share one module, which pins their dependency versions, and one image;
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `worker` and pause on a load signal read at the database, since the load that matters is the whole database's, not one process's.
 
+- A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
+  Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
+  Two changed neighbours can each stand in the other's place, so such readings never agree, and past its bound the comparison decides nothing for the blocks that are left.
+  Where a comment's mark lies inside one block and no block stands for that one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
+  The one uploaded block left that holds the comment's quote stands in if the two share more than half of their words and neither has another block as alike that can hold the mark.
+  A second such block that holds the quote leaves the comment an orphan, and so does the end of that comparison's own budget.
+  When a matched span changes, its marked text must occur exactly once in each span, at the marked range in the live span, without Markdown interpretation.
+  The document service reads the parse's stand-ins rather than aligning again, so one work budget covers both operations; the comparison by words has a budget of its own.
+  Each step of the search is charged to that budget before it is built, so an upload's alignment stops at its share instead of after the work that passes it.
+  The trees are cut into parts only where no best reading crosses the cut, so the parts aligned apart give the readings of the whole.
+  Past a part's share, a block unique by whole content keeps its id, one unique by written content keeps its comment place, and a fallback carries other ids through the original recursive positional pairing, then by the common ends of each run between two unique blocks that keep their order, where it moves a repeated leaf's id onto its block only to keep one more id of that content, without granting stand-ins.
+  Reservations prevent conflicting assignments without changing that traversal, and an unfinished free-order comparison preserves completed strict ids.
+  Before any reading is ranked, each top-level block of the unchanged start and end the two texts share is paired at its place when no copy of its written content lies between them, so such a certain comment place holds at every budget.
+  In a part of paragraphs, headings and code blocks under one matched parent, an unchanged block stands in wherever its pair lies in every longest common subsequence of the two child lists, a step that decides stand-ins only.
+  An unfinished comparison can orphan a comment whose place is not certain and that a complete comparison would keep; each upload logs that count separately from anchors whose text it deleted.
+  A peer can write a copy of marked text with its mark, so one mark can cover several places.
+  A refresh then moves no anchor to another block, because the first place in document order can be the copy, while the quote of an open anchor still follows that first place.
+  A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it, and while a mark is left an upload marks the whole quote again.
+  An issue's close that only gives blocks their ids writes no version either, and there a quote follows the first place of its mark.
+  Only an upload chooses among the places, once, in the live document, before it looks for the block that stands in.
+  It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
+
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
   A client built while the configuration loads keeps the default logger of that moment, so the first default logger already writes through the switch that later leads to the queue.
@@ -165,6 +187,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
+  The document ledger keeps the pending anchor of each comment with its write policy and event builder, and that of an ask until the ask is opened; `asks.Unsent` keeps the anchor of every other ask that the transaction changes.
+  A refresh reads both, so it finds an anchor whose row no table holds yet.
   A private API edit and its events are published only after a successful commit, by the caller of `Commit` and not by the queue.
   A commit that is proven to have stored nothing releases that private edit without failing the shared room or consuming another editor's pending update and author credit; an unknown outcome fails and reloads the room.
   Settlement can expose a repair before its commit, so a repair not stored still requires failure and reload even when COMMIT was unsent.
@@ -193,8 +217,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
   A settlement goes on past an install that lands before its version, because one that stopped would leave a question without its author, and the next pass credits whoever edited last.
-  Where two overtake the version of a settlement that made no repairs, or one moves a default under it, or one lands before repairs that the item limit refuses, it stores the stamp and the author it chose for each question, and schedules another pass without counting a failure.
-  So an install wins over the item limit for the repairs, which the next pass plans again; block ids that do not fit put the document off, whatever the schema.
+  Where two overtake the version of a settlement that made no repairs, or one moves a default under it, or one lands before repairs that the item limit refuses, it stores the stamp and the author it chose for each question, places each anchor in the document as stored, and schedules another pass without counting a failure.
+  So an install wins over the item limit for the repairs, which the next pass plans again; block ids that do not fit put the document off, whatever the schema, with its anchors placed in the document as stored.
   It stores them in the transaction it already has: the version's writes still wait in the queue, so dropping them undoes nothing in the database, and it never waits again for the owner lock while it keeps its room from closing, because the close of a deleted document holds that lock while it waits for the room.
   A count of the document's items holds for one block schema, because a write also stores the defaults that the served schema fills in; an install after the count makes the server count again before the write, and only a later edit uses up one of its few counts.
   Where two installs overtake the version of a settlement that has already changed its room through repairs, or one moves a default under it, the settlement reads the room and its authors again under the installed schema and runs the version stage once more, and takes the ordinary abandon path if that stage is overtaken in the same way, because another pass would not recreate the repair events.
@@ -205,7 +229,9 @@ The three share one module, which pins their dependency versions, and one image;
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it.
+  `asks.RespellAnchor` hands out none: it writes the id of the document in its canonical spelling, and the ask quotes the same text of the same document as before.
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
+  `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
 
 - Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules, and the decisions step of `docs`, until that step goes.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
@@ -482,6 +508,9 @@ The three share one module, which pins their dependency versions, and one image;
   Its logical step keys address generation-scoped rows in the existing keyed-write engine, never the owner's plain-key rows.
   The invocation's shared logical expiry makes those rows unreachable together, while each physical row retains its own lifetime so an admitted late handler and its owed delivery can finish.
   The invocation read is a read-only projection: it claims and resumes nothing and exposes no stored answer.
+  A step that changes something outside Dispatch's database stores a recovery point before it calls out, because no transaction of ours can say afterwards whether the change landed.
+  A stored success removes the point, and a stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside.
+  So a point that is left means that an attempt may have landed: a step with no stored answer asks again when it is repeated, and a step with a stored refusal repeats that refusal.
 
 - An issue-state PUT prepares the complete status plan, pending documents, decision withdrawals, comments and optional reason before applying the plan in one joined ledger transaction.
   The completed recovery point commits with those writes, so a retry returns the final answer without repeating the status or reason.
@@ -613,10 +642,15 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
-  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or a write fails, also where that write used up the time of the pass.
-  The repository that has waited longest goes first, so failing repositories cannot keep the others out.
-  GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
+  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or when the write of its answer fails.
+  A repository without a recorded GitHub id goes first until it fails, and then the one that has waited longest.
+  Where the time of a pass is over, only its first repository gets a retry time, so failing repositories cannot keep the others out.
+  Another process's record of the branch ends the wait of a refused read, because the App then sees the repository, and leaves the wait of a failed write.
+  The read that a project's setup makes stores no retry time, so the next pass tries again a repository that the App did not see yet.
+  GitHub reads finish before Dispatch opens the transaction that stores a default branch and the first batch of its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
+  Only the refresh writes the later batches, each in a transaction of its own, and `repository_default_branches.corrections_after` keeps the place, so a request that changes a branch waits for one batch however many finished pull requests the repository has.
+  They need no answer of GitHub, so a repository that the App has lost still gets them.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
@@ -764,6 +798,12 @@ The three share one module, which pins their dependency versions, and one image;
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
+
+- A close of a Verification that nobody approved, where the close does not write that document itself, starts from the block index and only takes results away.
+  Where the document is what its latest version holds and that version is indexed, each check keeps its row.
+  Otherwise a check keeps its row only where its text is the row's, differs from it in `branches` alone, or is one that the settlement's rule takes for another renderer's spelling; no recorded result counts for any other check.
+  An edit that only an open room holds can still be lost, so a pass counted for it could leave the issue closed on other words.
+  A `PUT /api/v2/issues/{key}/state` that writes the document in its own transaction compares the words that it writes.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
@@ -1077,18 +1117,26 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
-- The listener's owed-copy presence and Dispatch's interior CI receipt recovery share one exact-sequence membership proof in the bus.
+- The listener's owed-copy presence, CI-copy reference resolution and Dispatch's interior CI receipt recovery share one exact-sequence membership proof in the bus, on the stream each caller names.
   An exact message GET's not-found reply alone cannot distinguish removal from unreadable storage.
   Each batch collects its selected exact GETs before at most one final leader-authoritative detailed stream-info response; that response never decides a later GET.
   Readable positives survive unrelated failures.
   No exact GET or final detailed request is asked again, so a transport failure stops the batch with its first cause, and an unanswered request holds the batch until its context ends, which is the client's request wait (10 s by default) when the caller sets no deadline.
-  Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch and receipt tail on that same response.
+  Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch on that same response; interior receipt recovery also requires the receipt to remain within that stream's final tail.
   Explicitly lost, above-tail, and in-range unlisted targets remain unresolved without settlement, positive caching, or repair authorization.
+  A CI-copy reference whose exact read answers not-found is acknowledged as absent on that proof for its recorded copy-stream epoch.
+  It is also acknowledged as absent where the copy stream's leader answers that final observation at a newer epoch with complete, consistent state that places the reference's sequence below its first sequence, among its listed deletions, or above its last; interior receipt recovery leaves that answer unresolved.
+  An epoch is only the stream's creation time, so an older epoch or an in-range sequence the newer stream does not list proves nothing.
+  Those answers, a lost sequence, incomplete state, a missing copy stream and any other not-found are logged and returned to the existing NAK retry.
+  Session-serving Listener, ListenerHost and Edge grants include the copy stream's exact INFO request beside their existing GET, without adding copy writes or incarnation-advisory subscriptions.
+  Broker-issued grants require the updated issuing service and renewed issuance; static built grants require the updated infrastructure release and applied configuration, and explicit custom grants need the same exact read.
+  Existing connections with an older issued grant remain unresolved until ordinary renewal or reconnect supplies it.
   Independent prefix expiry remains separate.
   Independently proven loss authorizes a canonical GitHub object read; only its matching usable answer applied by the intake covers matching object debts through the read-start boundary.
   That coverage may include another unreadable raw copy of the same object, without proving that copy absent or delivered.
   A claim, failed read, or unusable answer is not coverage, and canonical recovery does not reconstruct every historical webhook field.
-  A legacy interior sweep reads at most one page of up to 128 exact targets per pass and keeps its upper sequence bound through a blocked cycle.
+
+- A legacy interior sweep reads at most one page of up to 128 exact targets per pass and keeps its upper sequence bound through a blocked cycle.
   When selected Unknown proof constrains a pass with zero effective progress, the saved position wraps only when eligible debt remains at or before it and no cancellation or local repair database failure occurred.
   This includes an ordinary unsent token, read or budget failure that exhausts the attempt allowance before the loop reaches the selected Unknown.
   An Unknown proof error does not prohibit wrapping, but a claim begin, lock, update, commit, compensating release or skip-record database failure on a page with selected Unknown saves and wraps nothing.

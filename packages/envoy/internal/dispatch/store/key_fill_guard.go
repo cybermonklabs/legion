@@ -283,7 +283,7 @@ func (s *Store) ClearKeyFillStop(ctx context.Context, stop, repair string) error
 	}
 	var stands string
 	if err := s.Pool.QueryRow(ctx, `select coalesce(stopped_because, '') from key_fill_control`).Scan(&stands); err != nil {
-		return fmt.Errorf("read the key fill's stop: %w", progressRowGone(ErrKeyFillsGone, err))
+		return fmt.Errorf("read the key fill's stop: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	if stands == "" {
 		return errors.New("the key fill has no stop")

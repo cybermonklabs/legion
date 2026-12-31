@@ -80,7 +80,7 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 		var start string
 		if err := s.Pool.QueryRow(ctx, `select paused, `+keyFillUnwatched+`, duty, wal_bytes_per_second, pg_current_wal_insert_lsn()::text from key_fill_control`).
 			Scan(&paused, &unwatched, &duty, &walBytesPerSecond, &start); err != nil {
-			return false, fmt.Errorf("read the key fill's pause and pace: %w", progressRowGone(ErrKeyFillsGone, err))
+			return false, fmt.Errorf("read the key fill's pause and pace: %w", ProgressRowGone(ErrKeyFillsGone, err))
 		}
 		if paused {
 			return false, ErrKeyFillPaused
