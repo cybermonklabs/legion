@@ -27,8 +27,8 @@ var RoutePostV1IssuesKeyHandoffsPhase = core.DeclareRoute(core.RouteDecl{
 		"record another version.",
 		contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).createHandoff(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).createHandoff(arg0, arg1)
 	},
 	BodyLimit:  handoffBodyLimit,
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/handoffs"),

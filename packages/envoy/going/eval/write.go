@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -719,7 +719,7 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 		if strings.Contains(artifact.Owner, "-") {
 			where = owner{issue: &artifact.Owner}
 		}
-		created, err := apiMoveDocuments.SeedArtifactCreatedPayload(ctx, w.tx, id, model.ReferenceChanges{})
+		created, err := documents.SeedArtifactCreatedPayload(ctx, w.tx, id, model.ReferenceChanges{})
 		if err == nil {
 			err = writeDeclaredEvent(ctx, w, where, model.ArtifactCreated, creator, created, artifact.CreatedAt)
 		}

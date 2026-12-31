@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -943,7 +943,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	run("a-again", "owner", "session-a-reconnected", a, "pass", aPull)
 	run("b-reviewed", "reviewer-b", "session-review-b", b, "pass", bPull)
 	run("joined-reviewed", "reviewer-j", "session-review-j", head, "pass", joinedPull)
-	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apidelivery.NewGateReader(deps, h.Evaluator.Worker)
 	failing, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, joinedPull)
 	if err != nil || !failing.Read || !slices.Equal(failing.Failing, []string{"task_check:a-aliased", "task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("merge before an independent pass of A: %+v, err=%v", failing, err)

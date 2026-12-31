@@ -26,12 +26,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"removes the change before version rendering, the accept returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE " +
 		"and leaves the suggestion open. If it removes the change after rendering but before the version " +
 		"reaches the room, the accept stands and returns 200 with lost: true.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).acceptComment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).acceptComment(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteLeftOutToolCall,
-	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-		(&Server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
+	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+		(&Server{Server: s}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass: core.ScopeProjectForAPI,

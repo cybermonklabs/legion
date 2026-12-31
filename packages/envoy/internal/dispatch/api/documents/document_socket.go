@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -51,7 +50,7 @@ func RoomReadsFrom(r *http.Request) <-chan time.Time {
 
 type PlanDocumentSocket struct {
 	DocumentSocket `json:"-" dispatch:"private"`
-	Server         *apiMoveCore.Server `json:"-" dispatch:"private"`
+	Server         *core.Server `json:"-" dispatch:"private"`
 }
 
 func (socket PlanDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -163,7 +163,7 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 			t.Fatalf("the gate's read of %s: %v", apitest.SnapshotReader, err)
 		}
 		if hold {
-			apiMoveAccess.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
+			apiaccess.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
 		}
 		ctx, own, err := core.SnapshotViewerOfForTest(ctx, rig.Database.Pool)
 		if err != nil {

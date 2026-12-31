@@ -3,9 +3,9 @@ package delivery
 import (
 	"context"
 
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *Server) ReadIssueWorkflow(ctx context.Context, key string) (answer apiMoveCore.IssueWorkflowSnapshot, err error) {
+func (s *Server) ReadIssueWorkflow(ctx context.Context, key string) (answer core.IssueWorkflowSnapshot, err error) {
 	return s.ReadIssueWorkflowFor(ctx, key, nil)
 }
