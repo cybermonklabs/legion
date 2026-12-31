@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -53,12 +54,18 @@ func (rig TaskWorkflowRig) HoldSettlementRepository(t *testing.T) {
 
 func (f TaskSettlementFixture) ConfirmAt(t *testing.T, attempt string, worker TourCaller, head string) string {
 	t.Helper()
+	response, binding := f.LaunchAt(t, attempt, worker, head)
+	apitest.WantStatus(t, "confirm the task's exact pull request and revision", response, http.StatusOK)
+	return binding
+}
+
+func (f TaskSettlementFixture) LaunchAt(t *testing.T, attempt string, worker TourCaller, head string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
 	binding := uuid.NewString()
-	apitest.WantStatus(t, "confirm the task's exact pull request and revision", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+	return f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
 		"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 		"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": head, "readiness_revision": f.LaunchRevision(t, attempt),
-	}), http.StatusOK)
-	return binding
+	}), binding
 }
 
 func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *string, states ...api.CheckStateAtForTest) []model.Event {

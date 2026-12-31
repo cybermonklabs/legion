@@ -74,7 +74,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	var sweeper *redeliver.Sweeper
 	var err error
 	if runner.allows(jobWebhookRedelivery) {
-		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls, startup.gitHubConditional)
+		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, serverSweepAppID, gitHubCalls, startup.gitHubConditional)
 		if err != nil {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()
@@ -132,7 +132,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository).
+			WithFileListBaseWorker(appCtx.ConflictWorker())
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}

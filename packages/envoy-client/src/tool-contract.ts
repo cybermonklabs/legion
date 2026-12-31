@@ -30,8 +30,7 @@ const SESSION_STATE_GUIDE =
   "It is then `unresponsive` through one hour after `last_seen`. " +
   `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
 
-const DELIVERY_CONTRACT =
-  "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
+const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
 const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +

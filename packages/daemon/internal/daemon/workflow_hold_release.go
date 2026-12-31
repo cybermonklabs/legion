@@ -77,7 +77,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		if !position.Reached(target) {
 			continue
 		}
-		if position.CoveredThrough > position.AckFloorStream {
+		if position.CoveredThrough > position.AckFloorStream || position.Idle && position.AckFloorStream < target {
 			position.HoldVersion = hold
 		}
 		if haveLast && position == last && hold == lastHold {

@@ -16,10 +16,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -446,7 +446,7 @@ func (w simWriter) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest,
 	return reads, err
 }
 
-func (w simWriter) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+func (w simWriter) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cirecord.VerifyPlace, error) {
 	defer w.answers.clock.preparingCall()()
 	if w.preparation != nil {
 		close(w.preparation.places)
@@ -597,7 +597,7 @@ func (k slowReadWatches) Watch(ctx context.Context, keys string, opts ...jetstre
 
 type simSlowReadListing struct {
 	nats.KeyValue
-	kv  bus.KeyValue
+	kv  envoybustest.KeyValue
 	sim *verifySim
 }
 
@@ -662,16 +662,16 @@ func (s slowReadStreamStates) Stream(ctx context.Context, name string) (jetstrea
 
 func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, error) {
 	h := s.h
-	requests := cistore.NewVerifyWatch(logging.New("writer"))
+	requests := cirecord.NewVerifyWatch(logging.New("writer"))
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	writerClock := clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now))
-	options := []cistore.WriterOption{cistore.WithWriterClock(simWriterClock{Clock: writerClock, sim: s.clock})}
-	options = append(options, cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+	options := []cirecord.WriterOption{cirecord.WithWriterClock(simWriterClock{Clock: writerClock, sim: s.clock})}
+	options = append(options, cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
 		if s.storage != nil {
 			legacy := simStorageLegacy{KeyValue: kv.Legacy(), kv: kv, storage: s.storage}
 			watch := simStorageWatch{KeyValue: kv.WatchHandle(), storage: s.storage}
 			streams := simStorageStreams{JetStream: kv.Streams(), storage: s.storage}
-			return bus.NewKeyValue(legacy, watch, streams)
+			return envoybustest.NewKeyValue(legacy, watch, streams)
 		}
 		if readWatchOpens == 0 && s.readListingDelay == 0 && s.placementDelay == 0 && s.readListingFailure == nil && s.placementFailure == nil {
 			return kv
@@ -689,7 +689,7 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 		if s.readListingDelay > 0 {
 			streams = slowReadStreamStates{JetStream: streams, sim: s}
 		}
-		return bus.NewKeyValue(legacy, watch, streams)
+		return envoybustest.NewKeyValue(legacy, watch, streams)
 	}))
 	return func() (Writer, error) {
 		if s.storage != nil && s.storage.active.Load() {
@@ -697,7 +697,7 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 				s.storage.advance("bind lookup")
 			}
 		}
-		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, options...)
+		writer, err := cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, options...)
 		if err != nil {
 			return nil, err
 		}
@@ -1226,7 +1226,7 @@ func TestAReadBurstBesideYoungerVerifiesIsAnsweredWithinTenMinutesWithHealthyPre
 	s.clock.Advance(time.Millisecond)
 	younger := s.opened(40000, verifyHeads, "open", openKind)
 	for _, request := range younger {
-		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cistore.State{})
+		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cirecord.State{})
 		if request.revision <= reads[len(reads)-1].revision || !request.written.After(reads[len(reads)-1].written) {
 			t.Fatalf("verify request %+v is not younger than the complete read snapshot's last request %+v", request, reads[len(reads)-1])
 		}
@@ -1674,7 +1674,7 @@ type slowPlaces struct {
 	once  *sync.Once
 }
 
-func (w slowPlaces) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+func (w slowPlaces) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cirecord.VerifyPlace, error) {
 	places, err := w.Writer.VerifyPlaces(ctx, requests)
 	w.once.Do(func() { w.clock.Advance(verifyPassTimeout) })
 	return places, err

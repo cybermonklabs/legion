@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -14,7 +13,7 @@ type approveRoute struct {
 }
 
 // (refuseLimitedToken), so a route added later stays closed to it until its file states
-func ApproveList(declared []registeredDecl) []approveRoute {
+func ApproveList(declared []RegisteredDecl) []approveRoute {
 	var list []approveRoute
 	for _, declaration := range declared {
 		if route := declaration.Decl; route.ApproveOnly {
@@ -103,14 +102,4 @@ func (d *V2Request) StateOutside(allowed []string) (string, bool) {
 		}
 	}
 	return "", !found
-}
-
-func approveOnlyRequest(r *http.Request) bool {
-	credential := ResolvedCredential(r.Context())
-	return credential != nil && credential.ApproveOnly
-}
-
-func PersonPodDecisionRefusal(why string) string {
-	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
-		why + ": nothing was recorded"
 }

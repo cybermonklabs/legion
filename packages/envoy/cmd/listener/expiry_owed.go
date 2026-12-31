@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,13 @@ func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Du
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage) session.ExpiryCandidate {
 	return session.ExpiryCandidate{StreamID: streamID, Sequence: stored.Sequence, StoredAt: stored.Time.UnixMilli(), AccessFacts: m.expiryAccessFacts(sessionID, stored)}
+}
+
+func (m *sessionRelays) recipientCandidate(sessionID string, shared session.ExpiryCandidate, stored bus.StoredMessage) session.ExpiryCandidate {
+	if !bytes.Contains(stored.Data, []byte(sessionID)) {
+		return shared
+	}
+	return m.expiryCandidate(sessionID, shared.StreamID, stored)
 }
 
 func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (bool, error) {
@@ -168,8 +176,10 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 			add(record, m.expiryCandidate(sessionID, streamID, stored))
 		}
 	} else {
-		owed := m.expiryCandidate("", streamID, stored)
-		known.MatchEach(stored.Subject, func(record session.KnownSession) { add(record, owed) })
+		shared := m.expiryCandidate("", streamID, stored)
+		known.MatchEach(stored.Subject, func(record session.KnownSession) {
+			add(record, m.recipientCandidate(record.SessionID, shared, stored))
+		})
 	}
 	if err := known.ReadErr(); err != nil {
 		return nil, err

@@ -194,6 +194,7 @@ export const CENSUS_ROWS: Readonly<Record<string, readonly string[]>> = {
   merge_bot_squash_merge: ["merge_bot"],
   merge_bot_merge_stack: ["merge_bot"],
   merge_bot_stack_merge: ["merge_bot"],
+  merge_bot_member_reviews: ["merge_bot"],
   merge_bot_issue_results: [],
   merge_bot_staging_readiness: [],
   merge_bot_results: [],

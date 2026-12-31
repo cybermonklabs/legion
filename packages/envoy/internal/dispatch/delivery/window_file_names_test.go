@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -607,7 +608,7 @@ func anApprovalsRefreshNamesTheFilesInItsOwnQuery(t *testing.T) {
 		files         []any
 		refused       bool
 		reply         func(t *testing.T, w http.ResponseWriter)
-		slow          time.Duration
+		waits, slow   time.Duration
 		graphQL, rest int
 		logged        string
 	}{
@@ -619,6 +620,7 @@ func anApprovalsRefreshNamesTheFilesInItsOwnQuery(t *testing.T) {
 		{name: "the query failed", files: []any{owned}, reply: func(_ *testing.T, w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
 			graphQL: 2, rest: 2, logged: "map[query_failed:1]"},
 		{name: "the query too slow", files: []any{owned}, slow: windowFileNamesTimeout + time.Second, graphQL: 2, rest: 2, logged: "map[query_failed:1]"},
+		{name: "a long wait for the slot", files: []any{owned}, waits: windowFileNamesTimeout + time.Second, graphQL: 1, logged: "map[]"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -629,6 +631,7 @@ func anApprovalsRefreshNamesTheFilesInItsOwnQuery(t *testing.T) {
 			fake := r.clock.(*clocktest.Fake)
 			g.mu.Lock()
 			g.files[9], g.namesRefusedOf = row.files, map[int]bool{9: row.refused}
+			g.beforeSlot = func(context.Context, bool) { fake.Advance(row.waits) }
 			g.slowQuery = func(_, query string) {
 				if strings.Contains(query, "files(first:") {
 					fake.Advance(row.slow)

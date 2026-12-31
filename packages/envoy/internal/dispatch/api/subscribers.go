@@ -74,7 +74,7 @@ func (s *server) seenIssueProject(w http.ResponseWriter, r *http.Request, key st
 }
 
 func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
-	if err := refuseNoProjectDocument(r, artifact); err != nil {
+	if err := core.RefuseNoProjectDocument(core.RequestAPIVersion(r), artifact); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}

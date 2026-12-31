@@ -1,15 +1,11 @@
+//go:build testhooks
+
 package session
 
 import "sync/atomic"
 
 type storedByWriterSeam struct {
 	overrides atomic.Pointer[map[string]storedByWriterResult]
-}
-
-type storedByWriterResult struct {
-	entry   SessionEntry
-	written bool
-	err     error
 }
 
 func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {

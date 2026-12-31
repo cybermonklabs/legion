@@ -540,8 +540,8 @@ const UPLOAD_GLYPH = textGlyph("↑");
 const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
-  const { pathname } = usePageAddress();
-  const route = unknownToShell(pathname) ? undefined : parseIssuePath(pathname);
+  const { pathname, search } = usePageAddress();
+  const route = unknownToShell(pathname, search) ? undefined : parseIssuePath(pathname);
   const issueKey = route?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();

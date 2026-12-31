@@ -17,13 +17,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -36,7 +36,7 @@ type headBatchStorage struct {
 	mu     sync.Mutex
 	reads  int
 	writes int
-	states []cistore.State
+	states []cirecord.State
 	before func(int) error
 }
 
@@ -69,7 +69,7 @@ func (k headBatchWatch) write(value []byte, call func() (uint64, error)) (uint64
 	}
 	revision, err := call()
 	if err == nil {
-		var st cistore.State
+		var st cirecord.State
 		if json.Unmarshal(value, &st) == nil {
 			k.calls.mu.Lock()
 			k.calls.states = append(k.calls.states, st)
@@ -90,33 +90,33 @@ func (k headBatchWatch) Update(ctx context.Context, key string, value []byte, re
 type headBatchRig struct {
 	t        *testing.T
 	r        *Reconciler
-	writer   *cistore.Writer
-	listener *cistore.Store
-	kv       bus.KeyValue
+	writer   *cirecord.Writer
+	listener *cirecordtest.Store
+	kv       envoybustest.KeyValue
 	calls    *headBatchStorage
 	head     pullHead
 }
 
 func newHeadBatchRig(t *testing.T) *headBatchRig {
 	t.Helper()
-	conn := bustest.Connect(t, testnats.URL(t))
+	conn := envoybustest.ConnectFixture(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener := listenertest.OpenCIStore(t, conn, cistore.WithReplicas(1))
+	listener := cirecordtest.OpenStore(t, conn, cirecordtest.WithReplicas(1))
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := bus.OpenKeyValue(t.Context(), conn, js, bus.CIStateBucket)
+	kv, err := envoybustest.OpenKeyValue(t.Context(), conn, js, cievidence.BucketName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := &headBatchStorage{}
-	requests := cistore.NewVerifyWatch(logging.New("batch requests"))
+	requests := cirecord.NewVerifyWatch(logging.New("batch requests"))
 	t.Cleanup(func() { requests.End(testnats.Context(t)) })
-	writer, err := cistore.OpenWriter(conn, js, logging.New("batch writer"), requests,
-		cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), func() time.Time { return headBatchTime }))),
-		cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-			return bus.NewKeyValue(headBatchLegacy{kv.Legacy(), calls}, headBatchWatch{kv.WatchHandle(), calls}, kv.Streams())
+	writer, err := cirecord.OpenWriter(conn, js, logging.New("batch writer"), requests,
+		cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), func() time.Time { return headBatchTime }))),
+		cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+			return envoybustest.NewKeyValue(headBatchLegacy{kv.Legacy(), calls}, headBatchWatch{kv.WatchHandle(), calls}, kv.Streams())
 		}))
 	if err != nil {
 		t.Fatal(err)
@@ -128,24 +128,24 @@ func newHeadBatchRig(t *testing.T) *headBatchRig {
 	}
 }
 
-func (h *headBatchRig) stored(sha string) (cistore.State, uint64) {
+func (h *headBatchRig) stored(sha string) (cirecord.State, uint64) {
 	h.t.Helper()
-	entry, err := h.kv.GetFromLeader(h.t.Context(), cistore.Key(h.head.owner, h.head.repo, h.head.number, sha))
+	entry, err := h.kv.GetFromLeader(h.t.Context(), cirecord.Key(h.head.owner, h.head.repo, h.head.number, sha))
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		h.t.Fatal(err)
 	}
 	return st, entry.Revision()
 }
 
-func (h *headBatchRig) seed(room int, statuses map[string]cistore.Status) {
+func (h *headBatchRig) seed(room int, statuses map[string]cirecord.Status) {
 	h.t.Helper()
-	st := cistore.State{
+	st := cirecord.State{
 		Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: h.head.sha,
-		Checks:   map[string]cistore.Check{"seed": {Name: "seed", CheckRunID: 1, Status: "completed", Conclusion: "success"}},
+		Checks:   map[string]cirecord.Check{"seed": {Name: "seed", CheckRunID: 1, Status: "completed", Conclusion: "success"}},
 		Statuses: statuses, Generation: 1, Schema: 1, RunsWhole: true,
 	}
 	data, err := json.Marshal(st)
@@ -159,7 +159,7 @@ func (h *headBatchRig) seed(room int, statuses map[string]cistore.Status) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if _, err := h.kv.Put(cistore.Key(h.head.owner, h.head.repo, h.head.number, h.head.sha), data); err != nil {
+	if _, err := h.kv.Put(cirecord.Key(h.head.owner, h.head.repo, h.head.number, h.head.sha), data); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -226,7 +226,7 @@ func TestHeadEvidenceBatchDoesNotRetryItemsAfterStorageFailure(t *testing.T) {
 	if changed || ok || h.calls.writes != 1 {
 		t.Fatalf("failed group = changed %v, ok %v, %d writes; want no change, not ok, one attempt without item fallback", changed, ok, h.calls.writes)
 	}
-	if _, err := h.kv.GetFromLeader(t.Context(), cistore.Key(h.head.owner, h.head.repo, h.head.number, headSHA)); !errors.Is(err, nats.ErrKeyNotFound) {
+	if _, err := h.kv.GetFromLeader(t.Context(), cirecord.Key(h.head.owner, h.head.repo, h.head.number, headSHA)); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("failed group left a record: %v; want key not found", err)
 	}
 }
@@ -278,8 +278,8 @@ func TestHeadEvidenceBatchCombinedSizeFallsBackWithoutLosingFittingPeers(t *test
 func TestHeadEvidenceBatchAtBoundRestoresStatusesAfterSuiteDropsThem(t *testing.T) {
 	t.Parallel()
 	h := newHeadBatchRig(t)
-	old := cistore.Status{Context: "ci/large", State: "success", Description: strings.Repeat("x", 2000), CreatedAt: headBatchTime.Format(time.RFC3339)}
-	h.seed(100, map[string]cistore.Status{old.Context: old})
+	old := cirecord.Status{Context: "ci/large", State: "success", Description: strings.Repeat("x", 2000), CreatedAt: headBatchTime.Format(time.RFC3339)}
+	h.seed(100, map[string]cirecord.Status{old.Context: old})
 	large := headBatchStatus(old.Context, "success")
 	large.Description = new(old.Description)
 	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{

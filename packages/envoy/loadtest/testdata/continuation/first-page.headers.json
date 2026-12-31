@@ -1,0 +1,25 @@
+{
+  "Cache-Control": [
+    "private, no-cache"
+  ],
+  "Content-Type": [
+    "application/json"
+  ],
+  "Date": [
+    "Sat, 19 Dec 2026 03:38:54 GMT"
+  ],
+  "Etag": [
+    "\"220b16b97e3ac02cac1277e16fd0e3aa3154435eb5dd5f1163f397c036a7a4bb\""
+  ],
+  "Link": [
+    "\u003c/api/v2/openapi\u003e; rel=\"service-desc\"",
+    "\u003c/api/v2/issues?limit=50\u0026project=WALK\u0026page_token=AfROltoI63YJP-Xa9sFC1TkAAAAyAAZi9JLIvOs\u003e; rel=\"next\""
+  ],
+  "Vary": [
+    "Accept-Encoding",
+    "Dispatch-Trees"
+  ],
+  "X-Content-Type-Options": [
+    "nosniff"
+  ]
+}

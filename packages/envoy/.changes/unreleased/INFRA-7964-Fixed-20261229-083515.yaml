@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A merge-window check that cannot judge a pull request now says why it names another one. Where a conflict question of that verdict asked about another pull request, and that pull request's own unread fact decides whether it holds the subject, the title reads "Not judged: whether #<other> holds it; <the fact not read>" and the line reads "is not judged: the window cannot tell whether #<other> holds it". Before, both named the other pull request's unread fact and no relation, so a reader took it for a fault of their own pull request. A verdict whose unread facts decide something else, the subject's own stack or a place under the queue cap for instance, keeps the words it had.
+time: 2026-12-29T08:35:15Z
+custom:
+  Issue: INFRA-7964

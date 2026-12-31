@@ -161,7 +161,6 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, js natsgo.JetStreamCo
 
 func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t *testing.T) {
 	t.Parallel()
-	const tookHold = `msg="dispatch outbox: took the publisher hold"`
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	conn := testnats.Connect(t, builds.nats)
@@ -171,7 +170,7 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 		t.Fatal(err)
 	}
 	previous := builds.startPrevious(t, nil)
-	previous.WaitForOutput(t, tookHold)
+	previous.awaitLoggedLine(t, outboxHoldTookLine)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "ROLL")
 	previous.createProject(t, project, "The outbox across a roll")
@@ -179,13 +178,13 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	waitForEveryEventPublished(t, builds.database)
 
 	sentByPrevious := sendKilledBeforeMark(t, builds, js, current, previous, issue, "Sent by the previous build.")
-	current.WaitForOutput(t, tookHold)
+	current.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
 	requireStoredOnce(t, js, sentByPrevious)
 
 	previous = builds.startPrevious(t, nil)
 	sentByCurrent := sendKilledBeforeMark(t, builds, js, previous, current, issue, "Sent by this tree's build.")
-	previous.WaitForOutput(t, tookHold)
+	previous.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
 	requireStoredOnce(t, js, sentByCurrent)
 	stop(t, previous)

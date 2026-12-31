@@ -590,3 +590,93 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
     await pane.close()
   }
 })
+
+test("a restarted Claude pane goes on with a report Dispatch cannot confirm, answers a repeat at once and hears a refusal", async () => {
+  useRowGuard(45_000)
+  const pane = await legionPaneFixture({
+    role: "implementer",
+    claimToken: "legion-legion-legion-208-implementer",
+  })
+  const run = "00000000-0000-4000-8000-000000000301"
+  const token = fixtureSecret("dsp")
+  const unconfirmed = "Dispatch cannot confirm the original identity of acme/widgets#16 yet."
+  const answers = {
+    lost: () => new Response("bad gateway", { status: 502 }),
+    unconfirmed: () =>
+      Response.json(
+        { code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: unconfirmed },
+        { status: 503 },
+      ),
+    refused: () =>
+      Response.json({ code: "RUN_REPORT_CONFLICT", error: "the run ended" }, { status: 409 }),
+  }
+  let answer: keyof typeof answers = "lost"
+  const sent: Array<{ key: string | null; body: string }> = []
+  const dispatch = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    async fetch(request) {
+      if (new URL(request.url).pathname !== `/api/v2/issues/LEGION-208/runs/${run}/reports`) {
+        return new Response(null, { status: 404 })
+      }
+      sent.push({ key: request.headers.get("idempotency-key"), body: await request.text() })
+      return answers[answer]()
+    },
+  })
+  try {
+    const env = {
+      DISPATCH_URL: dispatch.url.origin,
+      DISPATCH_TOKEN: token,
+      LEGION_ISSUE: "LEGION-208",
+      LEGION_WORKSPACE: pane.root,
+      PATH: `${pane.root}:${process.env["PATH"] ?? ""}`,
+    }
+    await writeFile(join(pane.root, "jj"), `#!/bin/sh\nprintf '%s\\n' '${"a".repeat(40)}'\n`, {
+      mode: 0o700,
+    })
+    const call = {
+      name: "legion",
+      arguments: {
+        op: "handoff_complete",
+        summary: "Implemented.",
+        report: JSON.stringify({ head: "a".repeat(40) }),
+        task_report: {
+          run,
+          launch: 1,
+          binding_id: "00000000-0000-4000-8000-000000000302",
+          phase: "implementing",
+          report_write_route: "reports",
+        },
+      },
+    }
+    const ready = () => pane.daemonCalls.filter(({ path }) => path === "/legion/v1/claims/ready")
+    await pane.writeTranscript()
+    const first = await pane.connect(env)
+    await waitFor(async () => ready().length === 1, "the reporting pane to register", first.output)
+    await expect(
+      toolAnswer(first.client, "the answer to the report whose reply was lost", call),
+    ).rejects.toThrow("Dispatch did not confirm the task report.")
+    await first.close()
+
+    answer = "unconfirmed"
+    const restarted = await pane.connect(env)
+    await waitFor(async () => sent.length >= 2, "the restarted pane to replay", restarted.output)
+    const repeated = await toolAnswer(restarted.client, "the answer to the repeated call", call)
+    expect(repeated).toMatchObject({
+      content: [{ type: "text", text: expect.stringContaining(unconfirmed) }],
+    })
+    answer = "refused"
+    await waitFor(
+      async () => pane.inboxLines.length > 0,
+      "the refusal to reach the agent",
+      () => `Dispatch saw ${sent.length} writes\n${restarted.output()}`,
+    )
+    expect(pane.inboxLines.map(({ content }) => content)).toEqual([
+      expect.stringContaining("RUN_REPORT_CONFLICT: the run ended"),
+    ])
+    expect(new Set(sent.map((request) => JSON.stringify(request))).size).toBe(1)
+  } finally {
+    dispatch.stop(true)
+    await pane.close()
+  }
+})

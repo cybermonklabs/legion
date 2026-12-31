@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -140,6 +141,38 @@ type windowTestGitHub struct {
 	holdReviews          func()
 	requestID            string
 	initialReads         map[int]int
+	asked                func(query string, variables map[string]any)
+	perPage              int
+	listOrder            []int
+	refuseCursor         bool
+	hold                 func(query string) bool
+	cost                 func(query string) int
+}
+
+func (g *windowTestGitHub) defaultBranch() map[string]any {
+	base := g.base
+	if base == "" {
+		base = "base"
+	}
+	return map[string]any{"name": "main", "target": map[string]any{"oid": base}}
+}
+
+func (g *windowTestGitHub) listPage(cursor string) (start, end int, next string) {
+	behind, _ := strconv.Atoi(cursor)
+	perPage := cmp.Or(g.perPage, 100)
+	if g.listOrder == nil {
+		end = min(behind+perPage, len(g.pulls))
+		return behind, end, strconv.Itoa(end)
+	}
+	place := func(pull map[string]any) int { return slices.Index(g.listOrder, pull["number"].(int)) }
+	for start < len(g.pulls) && place(g.pulls[start]) < behind {
+		start++
+	}
+	end = min(start+perPage, len(g.pulls))
+	if end > start {
+		behind = place(g.pulls[end-1]) + 1
+	}
+	return start, end, strconv.Itoa(behind)
 }
 
 func (g *windowTestGitHub) internal() string {
@@ -293,11 +326,14 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
+		if state.asked != nil {
+			state.asked(body.Query, body.Variables)
+		}
 		allowRollup := state.readinessRepos[scope] && readinessRollup &&
 			!strings.Contains(body.Query, "updatedAt headRefOid headRefName")
 		readinessQueryTime := state.readinessQueryTime
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
-		beforeList, beforeReviews := state.beforeList, state.beforeReviews
+		beforeList, beforeReviews, hold := state.beforeList, state.beforeReviews, state.hold
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if rollup && !allowRollup {
@@ -335,12 +371,20 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			<-req.Context().Done()
 			return
 		}
+		if hold != nil && hold(body.Query) {
+			<-req.Context().Done()
+			return
+		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		if state.reply != nil && state.reply(w, req.URL.Path, body.Query) {
 			return
 		}
-		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
+		cost := 1
+		if state.cost != nil {
+			cost = state.cost(body.Query)
+		}
+		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": cost, "remaining": 4999}}, nil)
 		var errs []any
 		if state.limitedInstallation != 0 && !state.limitRules && installationIDFromToken(req) == state.limitedInstallation {
 			w.Header().Set("X-RateLimit-Remaining", "0")
@@ -363,12 +407,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
-			base := state.base
-			if base == "" {
-				base = "base"
-			}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
+				"defaultBranchRef": state.defaultBranch(),
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
@@ -391,14 +431,19 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				return
 			}
 			cursor, _ := body.Variables["cursor"].(string)
-			start, _ := strconv.Atoi(cursor)
-			end := min(start+100, len(state.pulls))
+			if cursor != "" && state.refuseCursor {
+				mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables), "pullRequests": nil}},
+					"errors": []any{map[string]any{"type": "INVALID_CURSOR_ARGUMENTS", "path": []any{"repository", "pullRequests"}, "message": fmt.Sprintf("`%s` does not appear to be a valid cursor.", cursor)}}})
+				return
+			}
+			start, end, next := state.listPage(cursor)
 			source := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				source[i] = pull
 			}
 			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": source}}, state.readers)
+				"defaultBranchRef": state.defaultBranch(),
+				"pullRequests":     map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": next}, "nodes": source}}, state.readers)
 			list, _ := repository["pullRequests"].(map[string]any)
 			nodes, _ := list["nodes"].([]any)
 			for i, value := range nodes {

@@ -41,7 +41,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	spec.NakDelay = time.Millisecond
-	wake, dispatch := WakeConsumerName(spec.Project), dispatchConsumerName(spec.Project)
+	wake, dispatch := wakeConsumerName(spec.Project), dispatchConsumerName(spec.Project)
 	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -122,7 +122,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -219,7 +219,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	notice := expiredKeptNotice()
 	publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
-	awaitWaiting(t, stream, WakeConsumerName(spec.Project), 3)
+	awaitWaiting(t, stream, wakeConsumerName(spec.Project), 3)
 	awaitWaiting(t, stream, keptConsumerName(spec.Project), 1)
 	clock.Advance(consumerStallAfter + time.Second)
 
@@ -232,7 +232,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
 	want := []ConsumerLag{
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
-		{Name: WakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
+		{Name: wakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
 		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 	}
 	if !slices.Equal(lags, want) {

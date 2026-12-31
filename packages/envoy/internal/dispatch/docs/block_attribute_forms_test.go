@@ -96,8 +96,18 @@ Which transports should we expose?
 				t.Errorf("parseAskBlock = id %q, urgency %q, multiple %t, question %q, options %+v; want the written ask and options %+v",
 					got.id, got.urgency, got.multiple, got.question, got.options, wantOptions)
 			}
-			if rollWindowAskWrite(ask, copied, true)(node) {
-				t.Error("rollWindowAskWrite changed attributes that already match the answered copy")
+			view := pmdoc.AskOf(node)
+			if selected, _ := view.Selected(); !slices.Equal(selected, ask.Answer.Selected) {
+				t.Errorf("the answered copy holds the selection %q, want %q", selected, ask.Answer.Selected)
+			}
+			if words, _ := view.Answer(); words != *ask.Answer.Text {
+				t.Errorf("the answered copy holds the answer %q, want %q", words, *ask.Answer.Text)
+			}
+			if !withoutUnkeptAskAttributes(node) {
+				t.Error("withoutUnkeptAskAttributes took no selection and no answer off the answered copy")
+			}
+			if keptAskState(ask, copied)(node) {
+				t.Error("keptAskState changed attributes that already match the answered copy")
 			}
 		})
 	}

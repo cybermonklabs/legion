@@ -73,12 +73,8 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 
 func (r *rig) connect(t *testing.T, name string) *envoybus.PrivateProjects {
 	t.Helper()
-	bucket, err := envoybus.ConnectPrivateProjects(name, []string{r.server}, func(name string) (string, bool) {
-		if name == natscred.NkeySeedEnvVar {
-			return r.seed, true
-		}
-		return "", false
-	})
+	bucket, err := envoybus.ConnectPrivateProjects(name, []string{r.server}, func(string) (string, bool) { return "", false },
+		natscred.Credential{Seed: r.seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true})
 	require.NoError(t, err)
 	t.Cleanup(bucket.Close)
 	testwait.Eventually(t, "the writer's connection to come up", bucket.Connected)

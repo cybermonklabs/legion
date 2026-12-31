@@ -1,0 +1,18 @@
+# nats-session-list-no-hub-own-database: a copy without a hub compares a token's list of projects with the auth service's own database, whatever address the login's database has.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/with-a-held-list
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -447,6 +447,12 @@
+ 		defer pathPool.Close()
+ 	}
+ 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
++	if !cfg.NATS.Enabled() {
++		_, err = st.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
++			projects text[] not null, identity text not null, ends_at timestamptz not null)`)
++		fatal(err)
++		paths.lists.Pool, paths.lists.Schema = st.Pool, "public"
++	}
+ 	paths.log()
+ 	provider, err := oauth.New(oauth.Config{
+ 		DeviceLifetime:  machineLoginPendingTTL,

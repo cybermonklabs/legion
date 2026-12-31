@@ -74,6 +74,9 @@ export function createButton(doc: Document, options: DomButtonOptions): HTMLButt
     button.setAttribute("data-design-focus", "");
   }
   button.type = type;
+  button.addEventListener("keydown", (event) => {
+    if (event.repeat && event.key === "Enter") event.preventDefault();
+  });
   if (icon !== undefined) button.append(createIcon(doc, icon));
   if (label !== undefined) button.append(label);
   return button;

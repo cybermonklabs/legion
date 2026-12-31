@@ -146,11 +146,12 @@ func Assemble(files map[string][]byte) ([]byte, error) {
 		return nil, err
 	}
 	return encode(struct {
-		OpenAPI    json.RawMessage `json:"openapi"`
-		Info       json.RawMessage `json:"info"`
-		Paths      json.RawMessage `json:"paths"`
-		Components json.RawMessage `json:"components"`
-	}{document["openapi"], document["info"], document["paths"], document["components"]})
+		OpenAPI     json.RawMessage `json:"openapi"`
+		Info        json.RawMessage `json:"info"`
+		Paths       json.RawMessage `json:"paths"`
+		Components  json.RawMessage `json:"components"`
+		Invocations json.RawMessage `json:"x-dispatch-invocations,omitempty"`
+	}{document["openapi"], document["info"], document["paths"], document["components"], document["x-dispatch-invocations"]})
 }
 
 func Check(path string, data []byte) error {
@@ -164,7 +165,7 @@ func Check(path string, data []byte) error {
 	}
 	for name, expected := range want {
 		if !bytes.Equal(got[name], expected) {
-			return fmt.Errorf("%s is stale: regenerate with envoy-dispatch openapi", filepath.Join(Directory(path), name))
+			return fmt.Errorf("%s is stale", filepath.Join(Directory(path), name))
 		}
 	}
 	for name := range got {

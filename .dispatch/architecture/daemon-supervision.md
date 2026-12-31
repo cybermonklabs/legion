@@ -2,6 +2,7 @@
 title: Process supervision and runtimes
 parent: daemon
 depends_on:
+  claude-envoy-bridge: runtime
   clock: build
   daemon: build
   daemon-identity: build

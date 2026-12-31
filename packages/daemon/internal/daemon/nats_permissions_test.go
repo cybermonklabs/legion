@@ -103,10 +103,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			awaitWaiting(t, stream, name, 1)
 		}
 		lags := restarted.consumers.Lag(t.Context())
-		if len(lags) != len(consumers) {
-			t.Fatalf("lag under the daemon grant = %+v, want each of the three consumers", lags)
-		}
-		requireDaemonGrantLag(t, lags)
+		requireDaemonGrantLag(t, lags, consumers)
 
 		handler := &failFirstOfEachDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
@@ -246,10 +243,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			awaitWaiting(t, stream, name, 1)
 		}
 		lags := restarted.consumers.Lag(t.Context())
-		if len(lags) != len(currents) {
-			t.Fatalf("lag on fresh names under the daemon grant = %+v, want each of the three consumers", lags)
-		}
-		requireDaemonGrantLag(t, lags)
+		requireDaemonGrantLag(t, lags, currents)
 		handler := &failFirstOfEachDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
@@ -301,6 +295,46 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		})
 		t.Logf("observed daemon refusal: %s", daemonLine)
 		t.Logf("observed server refusal: %s", serverLine)
+	})
+	run("an old grant keeps on-demand default branch refresh", func(t *testing.T) {
+		const cacheSubject = "notifications.github.repository_cache"
+		grant := natsgrant.Daemon()
+		grant.Subscribe = slices.DeleteFunc(grant.Subscribe, func(subject string) bool { return subject == cacheSubject })
+		seed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
+		createDaemonNotificationStream(t, js)
+		logs := &syncBuffer{}
+		w := grantWorkflow(t, logs)
+		github := newRepositoryGitHub(t, "main")
+		now := time.Now()
+		w.defaultBranches = newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return now })
+		if err := w.connect(t.Context(), daemonGrantConfig(uri), natsConnection{seed: seed}); err != nil {
+			t.Fatalf("connect with the old grant: %v", err)
+		}
+		testwait.Eventually(t, "the server refusing the optional subscription", func() bool {
+			return matchingLogLine(daemonGrantServerLogs(t, server), "Subscription Violation", cacheSubject) != ""
+		})
+		testwait.Eventually(t, "the daemon noticing the refusal", func() bool {
+			return matchingLogLine(logs.String(), "level=WARN", "recheck on demand", cacheSubject) != ""
+		})
+		repo := ghrepo.MustParse("acme/widgets")
+		expect := func(want string) {
+			t.Helper()
+			got, err := w.defaultBranches.Named(t.Context(), repo)
+			if err != nil || got.DefaultBranch != want {
+				t.Fatalf("named default branch = %q, %v; want %q", got.DefaultBranch, err, want)
+			}
+		}
+		expect("main")
+		github.mu.Lock()
+		github.defaultBranch = "trunk"
+		github.mu.Unlock()
+		now = now.Add(23 * time.Hour)
+		expect("main")
+		now = now.Add(time.Hour)
+		expect("trunk")
+		if got := github.reads.Load(); got != 2 {
+			t.Fatalf("GitHub metadata reads = %d, want two", got)
+		}
 	})
 	wait()
 }
@@ -565,8 +599,11 @@ func publishDaemonGrantEnvelope(t *testing.T, js jetstream.JetStream, subject, s
 	}
 }
 
-func requireDaemonGrantLag(t *testing.T, lags []intake.ConsumerLag) {
+func requireDaemonGrantLag(t *testing.T, lags []intake.ConsumerLag, consumers []string) {
 	t.Helper()
+	if len(lags) != len(consumers) {
+		t.Fatalf("lag under the daemon grant = %+v, want one of each consumer %q", lags, consumers)
+	}
 	for _, lag := range lags {
 		first, unavailable := lag.Name == dispatchGrantConsumer, intake.OldestNotHeld
 		if first {

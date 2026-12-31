@@ -24,8 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-func writeRoleSend(event model.Event, role string) {
-	eventline.NewOutboxRoleSend(role, strconv.FormatInt(event.ID, 10), event.Actor.ID).Write()
+func writeRoleSends(event *batchEvent, state outcomeState) {
+	for _, send := range event.sends {
+		settled := send.state == reached || send.state == refused
+		decided := send.state == failed || send.state == skipped
+		if send.dest.role != "" && (settled || decided && state != released) {
+			eventline.NewOutboxRoleSend(send.dest.role, strconv.FormatInt(event.event.ID, 10), event.event.Actor.ID).Write()
+		}
+	}
 }
 
 // roleForwardAckTimeout bounds the wait for the stream's acknowledgement of a role forward's

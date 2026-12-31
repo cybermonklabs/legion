@@ -30,8 +30,8 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 	return "session " + actor.ID + " (" + title + ")"
 }
 
-type ClaimConflict struct {
-	Claim      model.IssueClaim `json:"-" dispatch:"private"`
+type claimConflict struct {
+	claim      model.IssueClaim
 	liveTitle  string
 	state      string
 	lastSeen   time.Time
@@ -39,34 +39,40 @@ type ClaimConflict struct {
 	forcible   bool
 }
 
-func (c *ClaimConflict) Error() string {
-	at := c.Claim.At.UTC().Format(time.RFC3339)
+func (c *claimConflict) Error() string {
+	at := c.claim.At.UTC().Format(time.RFC3339)
 	alternative := "or any human can"
 	if c.forcible {
 		alternative = "or a human can force the claim"
 	}
-	if c.Claim.Actor.Kind != "session" {
+	if c.claim.Actor.Kind != "session" {
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
-			ClaimHolder(c.Claim.Actor, ""), at, c.Claim.Actor.ID, alternative)
+			ClaimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
 	}
 	switch {
 	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
 		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive, not gone; ask that session to release it, %s",
-			ClaimHolder(c.Claim.Actor, c.liveTitle), at, alternative,
+			ClaimHolder(c.claim.Actor, c.liveTitle), at, alternative,
 		)
 	case c.state == envoy.StateUnresponsive:
 		return fmt.Sprintf(
 			"%s claimed this issue at %s and is unresponsive since %s, not gone: it keeps the claim until %s; "+
 				"ask that session to release it, %s",
-			ClaimHolder(c.Claim.Actor, c.liveTitle), at,
+			ClaimHolder(c.claim.Actor, c.liveTitle), at,
 			c.lastSeen.UTC().Format(time.RFC3339), c.takeableAt.UTC().Format(time.RFC3339), alternative,
 		)
 	}
 	return fmt.Sprintf(
 		"%s claimed this issue at %s and is still running; ask that session to release it, %s",
-		ClaimHolder(c.Claim.Actor, c.liveTitle), at, alternative,
+		ClaimHolder(c.claim.Actor, c.liveTitle), at, alternative,
 	)
+}
+
+type IssueClaimedError struct {
+	Claim *model.IssueClaim `json:"claim"`
+	Code  string            `json:"code"`
+	Error string            `json:"error"`
 }
 
 type holderLiveness struct {
@@ -117,7 +123,7 @@ func ClaimBlockedBy(
 		return nil
 	}
 	if current.Actor.Kind != "session" {
-		return &ClaimConflict{Claim: *current, forcible: rule.Forcible}
+		return &claimConflict{claim: *current, forcible: rule.Forcible}
 	}
 	if !judged.Live.fetched {
 		return ErrHolderUnjudged
@@ -130,8 +136,8 @@ func ClaimBlockedBy(
 	if taking.takeable {
 		return nil
 	}
-	return &ClaimConflict{
-		Claim: *current, liveTitle: holder.Title, state: holder.State,
+	return &claimConflict{
+		claim: *current, liveTitle: holder.Title, state: holder.State,
 		lastSeen: taking.lastSeen, takeableAt: taking.takeableAt, forcible: rule.Forcible,
 	}
 }

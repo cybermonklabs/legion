@@ -214,11 +214,16 @@ func refuseRoleClaimView(t *testing.T, registry *store.Registry) func() {
 
 func replaceRoleClaimWatcher(t *testing.T, registry *store.Registry, handle func(bus.KeyValue) bus.KeyValue) *kvwatch.Watcher {
 	t.Helper()
-	field := reflect.ValueOf(registry).Elem().FieldByName("roleWatcher")
+	return replaceUnfedWatcher(t, registry, "roleWatcher", "role claims", handle)
+}
+
+func replaceUnfedWatcher(t *testing.T, registry *store.Registry, slot, name string, handle func(bus.KeyValue) bus.KeyValue) *kvwatch.Watcher {
+	t.Helper()
+	field := reflect.ValueOf(registry).Elem().FieldByName(slot)
 	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
 	current := watcher.Interface().(*kvwatch.Watcher)
 	current.Stop()
-	replacement := kvwatch.New("role claims", handle(current.KV()), feedsNothing{})
+	replacement := kvwatch.New(name, handle(current.KV()), feedsNothing{})
 	watcher.Set(reflect.ValueOf(replacement))
 	t.Cleanup(replacement.Stop)
 	return replacement

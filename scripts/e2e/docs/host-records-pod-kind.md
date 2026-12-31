@@ -1,0 +1,140 @@
+# host-records-pod-kind
+
+Run this proof on native amd64 Linux with privileged Docker.
+An ordinary build Job or a gVisor issue pod does not provide that Docker daemon.
+The driver uses the existing kind, Agent Sandbox and gVisor helpers.
+It creates its own cluster and PostgreSQL container, deletes only its own resources, and retains evidence outside the checkout.
+
+Run the [local keeper startup check](host-records-relay.md#local-keeper-startup-check) before building the worker image.
+The same command runs in an issue pod and in the scratch job.
+It uses the real pinned host, the packed plugin and a scripted model without a cluster.
+`--host claude` checks the production keeper and isolated SQL too.
+
+## Candidate image
+
+The worker image must contain the selected source commit and production packed plugins.
+The script checks the OCI revision label, `legion version`, and for each selected host:
+
+- Claude Code: `/opt/legion/claude-code/package.json` pins `@anthropic-ai/claude-code` 2.1.311, and `/opt/legion/claude-envoy/dist/build-commit` matches `HEAD`.
+
+- Oh My Pi: `/opt/omp/bin/omp --version` matches `.omp-pin`, and `/opt/legion/pi-envoy/dist/build-commit` matches `HEAD`.
+
+Each host agent checks its executable's version again inside the pod.
+When Pi starts a rollback on the base image, its agent omits the candidate version comparison because that image carries its own pin.
+
+For a published test image, use the immutable digest from the workflow summary.
+`release.yaml` on a non-main ref builds test images, and the publisher on main publishes `test-<full commit SHA>` after that build succeeds.
+See `docs/deployment.md` for the release procedure.
+
+```sh
+LEGION_E2E_IMAGE='ghcr.io/cybermonklabs/legion-worker@sha256:<digest>' \
+  bash scripts/e2e/host-records-pod-kind.sh \
+  --host claude --case conformance \
+  --evidence-dir /work/out/claude-pod-conformance
+```
+
+A read-only scratch workflow can build the normal worker image locally instead.
+Set its OCI revision label and production `LEGION_REVISION` build argument to the candidate's full SHA.
+The local tag must end in that SHA.
+Supply the normal worker Dockerfile's other release build arguments and `worker-notice-sources` context from the selected source.
+This script does not invent a second worker build.
+
+```sh
+LEGION_E2E_LOCAL_IMAGE="host-records-worker:$commit" \
+  bash scripts/e2e/host-records-pod-kind.sh \
+  --host pi --case conformance \
+  --evidence-dir /work/out/pi-pod-conformance
+```
+
+Set exactly one image variable.
+The local route loads the image into kind, checks the node's image ID and records the image/cluster preflight.
+The published route pulls by digest.
+Neither route writes to a registry.
+
+## Prerequisites
+
+Required executables are Docker, Go, Bun, npm, psql, jq, curl, Python 3, socat, setsid, sha256sum, sha512sum, tar, Git, kubectl, zstd and timeout.
+Install the checked-out frozen Bun workspace before the run.
+The helpers download pinned kind, Sandbox and gVisor releases.
+Claude pods install the committed pinned Claude npm lockfile into a disposable directory; Pi pods run `/opt/omp/bin/omp` directly without Claude npm setup or `LEGION_CLAUDE_SESSION_ID`.
+
+## Selectors and pod cases
+
+Options are `--host pi|claude`, `--case conformance|handled|upgrade|lost-record|follows|stop|rollback|receipt-time|all`, optional `--schedule`, `--base-image` and `--evidence-dir`.
+Omitting `--host` runs every applicable host for the selected case and schedule.
+Codex has no pod placement and is refused with exit 2.
+Unknown and inapplicable schedules are refused with exit 2 before cluster creation.
+`HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection without requiring Docker or kind.
+`--base-image` must be an immutable digest (`<ref>@sha256:<64-hex>`) and is required whenever `rollback`, `upgrade/cut-command` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case lost-record` and `--case all`).
+
+The launcher is the production `legion launcher`, controlled through its real launcher protocol.
+Resume reads the transcript or journal and HostRecords from the isolated PostgreSQL database alone.
+The root PostgreSQL connection remains loopback on the VM.
+Pods reach the forwarded services through the host gateway in the PostgreSQL container's `NetworkSettings.Networks.kind.Gateway` endpoint field.
+The driver's own servers and forwards listen on that address alone, because the scratch Dispatch takes the person's name from a header.
+`HOST_RECORDS_ADVERTISE_HOST` gives the address to the driver, which refuses a pod run (exit 2) where it is missing, no IPv4 address or `0.0.0.0`.
+The SQL session store uses that container's kind-network IP.
+For `old-pod-saves`, the replacement reaches the store through a [route on the VM](lib/host-records-database-gate.md) that can hold it.
+For scoped Pi schedules, the [host helper](lib/host-records-host.md) mounts each phase's `token.json` and `key.pem` read-only at `/credentials`.
+It removes the temporary Kubernetes Secret manifest after creation.
+The [access helper](lib/host-records-access.md) describes the credential rotation and listener-state checks.
+
+### Claude Code pod schedules
+
+- `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `replacement-fence`, `queue-operation-only`.
+
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `nats-restore`, `answer-behind-a-proxy`.
+  The first four run for a session message and for a person's message, and resume on a new pod and disk.
+  The [Claude handled helper](lib/host-records-claude-handled.md) describes the next three; in a pod `message-kinds` kills topic posts only.
+  `side-question` and `answer-behind-a-proxy` need a session that offers side questions, which a Legion pane does once Claude Code has connected to the plugin's socket.
+  The [answer schedules](lib/host-records-answers.md) describe `answer-behind-a-proxy`, whose [proxy](lib/host-records-dispatch-gate.md) runs on the VM.
+
+- `upgrade`: `keeper-blank-line`, `cut-command`.
+  The [cut command](lib/host-records-cut-command.md) starts on the base image, goes to the candidate, back while a command runs, and forward again.
+
+- `lost-record`: `record-deleted`, `quoted-native-line`, `unseen-post`, `old-pod-saves`, `old-launcher-saves`.
+  `unseen-post` starts on the base image, which leaves its record on the old disk, and goes on with the candidate on a new one.
+  [`old-launcher-saves`](lib/host-records-old-launcher.md) lets the old pod write on after its replacement took the session, and needs no message records.
+  `old-pod-saves` lets the old pod go on with a message while its replacement stands between its read of the conversation and its read of the records.
+  The [session helper](lib/host-records-claude-sessions.md) describes both.
+
+- `follows`: `restart-backlog`, `new-session`.
+  In a pod `new-session` starts a second host, because a new session of a Legion agent is a new process.
+
+- `rollback`: `new-old-new`.
+
+- `receipt-time`: `requested-save`, `periodic-save-control` (needs `HOST_RECORDS_WORKLOAD_FILE` described in [host-records-relay](host-records-relay.md)).
+  The control needs an image whose launcher leaves each requested save to its periodic tick.
+  It replays only the quiet part of the window, must exceed the 2,000 ms limit, and fails on an ordinary image.
+
+### Oh My Pi pod schedules
+
+- `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
+
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-behind-a-proxy`.
+
+- `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-moved`, `role-released`, `access-changed`, `access-changed-role-moved`.
+
+- `stop`: `still-in-envoy`.
+
+- `rollback`: `new-old-new`.
+
+- `receipt-time`: `requested-save` (needs `HOST_RECORDS_WORKLOAD_FILE`).
+
+Excluded for Oh My Pi in pods: `lost-record` (Pi records live in the conversation journal) and Claude-specific keeper schedules (`replacement-fence`, `queue-operation-only`, `periodic-save-control`).
+
+## Evidence
+
+Keep the evidence directory private.
+It contains source identity, OCI image metadata and ID, host pins, preflight, raw launcher frames, pod UIDs and image IDs, local and SQL transcript/journal/record copies, sanitized source boundaries, relay frames and replies, negative controls and per-schedule verdicts under `<evidence-dir>/<host>/<case>/<schedule>/`.
+`report.json` reports failure or refusal without treating either as a pass.
+Failure evidence includes remaining pod and cluster state.
+`postgres.log` holds the output of the isolated PostgreSQL container.
+If that container does not become ready within 90 seconds, the script also prints its state and the last 100 lines of its log.
+If a host's first pod does not open its control endpoint within 120 seconds, no later schedule starts.
+A launcher `lastExit` for that generation also fails the startup gate immediately.
+The driver saves that agent's `pod-<generation>.log` before cleanup, along with launcher frames and pod state.
+The failed verdict includes `startupFailure` and `startupLog`.
+The root report names `startupGate` and the schedules in `notRun`.
+Scenario failures after startup still aggregate.
+No production database, pod or session is used.

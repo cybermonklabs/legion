@@ -218,6 +218,23 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 	}
 }
 
+func TestATaskThatHoldsADecisionIsWrittenWithTheLaunchAPauseOwes(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	architect, confirm, owed := taskThatHoldsADecision(t, r.st, "LEGION-301")
+	held := r.pauseLegion()
+	if err := r.pauses.launchOwed(r.ctx, architect, held.ID, confirm); err != nil {
+		t.Fatalf("write the confirmation with the launch that pause %d owes: %v", held.ID, err)
+	}
+	var launches int
+	if err := r.pool.QueryRow(r.ctx, "select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and launch_owed", held.ID, string(architect.Token)).Scan(&launches); err != nil {
+		t.Fatal(err)
+	}
+	if owed() != 0 || launches != 1 {
+		t.Fatalf("the daemon still owes %d decisions and the pause %d launches, want no decision and one launch", owed(), launches)
+	}
+}
+
 func TestAPauseStopWhoseEndCannotWriteTheClaimLeavesNoStopOwingALaunchOverALiveClaim(t *testing.T) {
 	t.Parallel()
 	r := newPauseScopeRig(t)

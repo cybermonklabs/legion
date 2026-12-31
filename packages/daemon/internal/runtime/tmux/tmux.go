@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -118,6 +119,7 @@ type Runtime struct {
 
 	run         func(ctx context.Context, argv []string) (result, error)
 	readProc    func(path string) ([]byte, error)
+	listProc    func(dir string) ([]string, error)
 	writeBundle func(root string, bundle ghconfig.Bundle, modes paneuser.Modes) ([]string, error)
 
 	launchMu sync.Mutex
@@ -266,6 +268,7 @@ func New(opts Options) (*Runtime, error) {
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
 		readProc:                os.ReadFile,
+		listProc:                procchildren.Names,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},

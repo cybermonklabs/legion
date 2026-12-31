@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -788,4 +790,122 @@ func oomScoreAdj(t *testing.T, pid string) int {
 		t.Fatal(err)
 	}
 	return score
+}
+
+func classesOfARealAgentRun(t *testing.T, m *manager, classify func(*memoryguard.Table) map[int]memoryguard.Class) {
+	t.Helper()
+	const orphan, build, beside = 1, 2, 3
+	slept := func(which int) string { return fmt.Sprintf("1%d%d%d", os.Getpid(), len(m.role), which) }
+	ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
+	defer cancel()
+	active := &child{generation: 5, unproven: make(chan struct{}), done: make(chan struct{}),
+		agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
+	host := &agentHost{m: m, generation: 5, active: active}
+	process, err := host.Start(ctx, agentrun.Command{Environment: os.Environ(), Argv: []string{"/bin/sh", "-c",
+		"(setsid sleep " + slept(orphan) + " &); /bin/sh -c 'sleep " + slept(build) + " & wait' claude & wait", "adapter"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.child = active
+	m.mu.Unlock()
+	besides, endBesides := context.WithCancel(ctx)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- m.Beside(besides, roleCommand{Argv: []string{"/bin/sh", "-c", "sleep " + slept(beside) + "; :"}})
+	}()
+	defer func() {
+		endBesides()
+		if err := <-ended; !errors.Is(err, context.Canceled) {
+			t.Errorf("the command beside the program ended with %v, want %v", err, context.Canceled)
+		}
+		if err := process.End(ctx); err != nil {
+			t.Errorf("end the run: %v", err)
+		}
+		_ = process.Close()
+	}()
+
+	var table *memoryguard.Table
+	at := map[int]*memoryguard.Process{}
+	defer func() {
+		if left := at[orphan]; left != nil {
+			_ = syscall.Kill(left.PID, syscall.SIGKILL)
+		}
+	}()
+	settled := testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		if table, err = memoryguard.Scan("/proc"); err != nil {
+			t.Fatal(err)
+		}
+		clear(at)
+		for _, p := range table.Processes() {
+			for _, which := range []int{orphan, build, beside} {
+				if slices.Equal(p.Args, []string{"sleep", slept(which)}) {
+					at[which] = p
+				}
+			}
+		}
+		if len(at) < 3 {
+			return false
+		}
+		parent, _ := table.Get(at[orphan].PPID)
+		return parent == nil || filepath.Base(argument(parent, 0)) != "sh"
+	})
+	if !settled {
+		t.Fatalf("the run's processes never settled: %+v", at)
+	}
+	claude, _ := table.Get(at[build].PPID)
+	if claude == nil || !slices.Contains(claude.Args, "claude") {
+		t.Fatalf("the parent of the build is %+v, want the stand-in of Claude Code", claude)
+	}
+	adapter, _ := table.Get(claude.PPID)
+	if adapter == nil || !slices.Contains(adapter.Args, "adapter") {
+		t.Fatalf("the parent of Claude Code's stand-in is %+v, want the adapter's", adapter)
+	}
+	shell, _ := table.Get(at[beside].PPID)
+	if shell == nil {
+		t.Fatal("the command beside the program has no parent in the table")
+	}
+	classes := classify(table)
+	for _, tc := range []struct {
+		pid  int
+		want memoryguard.Class
+		what string
+	}{
+		{active.pid, memoryguard.Class{Role: m.role, Protected: true, Session: true}, "the process the launcher started for the program"},
+		{adapter.PID, memoryguard.Class{Role: m.role, Protected: true, Session: true}, "the adapter"},
+		{claude.PID, memoryguard.Class{Role: m.role, Protected: true}, "Claude Code"},
+		{at[build].PID, memoryguard.Class{Role: m.role}, "the build"},
+		{at[orphan].PID, memoryguard.Class{Role: m.role}, "the orphan"},
+		{shell.PID, memoryguard.Class{Role: m.role, Protected: true}, "the command beside the program"},
+		{at[beside].PID, memoryguard.Class{Role: m.role, Protected: true}, "what that command started"},
+	} {
+		if got := classes[tc.pid]; got != tc.want {
+			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
+		}
+	}
+}
+
+func TestTheControllersGuardKnowsARealRunOfTheLaunchersOwn(t *testing.T) {
+	t.Parallel()
+	m := agentManager(t)
+	m.role = "controller"
+	classesOfARealAgentRun(t, m, newControllerClassifier(m, m.guard, os.Getpid()).classify)
+}
+
+func TestThePodsGuardKnowsARealRunOfTheLaunchersOwn(t *testing.T) {
+	t.Parallel()
+	r := newRoleCommandRig(t)
+	launch := r.m.cfg.roleInitLaunch
+	r.m.cfg.roleInitLaunch = func(cfg RoleInitConfig) ([]string, []string, error) {
+		argv, env, err := launch(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		shipped, err := RoleInitArgv(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		return append(argv, shipped[1:]...), env, nil
+	}
+	classesOfARealAgentRun(t, r.m, newPodClassifier(r.cover.RolesDir, []*manager{r.m}, r.m.guard, os.Getpid()).classify)
 }

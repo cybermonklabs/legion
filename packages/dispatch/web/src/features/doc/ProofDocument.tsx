@@ -16,6 +16,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -814,6 +815,14 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
+  // The document each row this page saves names, as it stands when the row is saved: the writer
+  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
+  // keeps the artifact's id and reconnects nothing, name the new name.
+  const writerDocument = useEffectEvent(() => ({
+    issue: owner.kind === "issue" ? owner.key : null,
+    name: artifact.name,
+    slug: artifact.slug,
+  }));
   useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
 
   useEffect(() => {
@@ -1091,10 +1100,8 @@ export function ProofDocument({
               }
             },
             writer: {
-              document: {
-                issue: owner.kind === "issue" ? owner.key : null,
-                name: artifact.name,
-                slug: artifact.slug,
+              get document() {
+                return writerDocument();
               },
               login: userRef.current.login,
             },

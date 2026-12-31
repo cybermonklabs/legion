@@ -31,6 +31,11 @@ func EvaluateJudged(s Snapshot, a Answers) Evaluation {
 	return w.evaluate(a)
 }
 
+// ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
+func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
+	return slices.Clone(v.confirmed)
+}
+
 // JournalVerdicts is the verdict the decision journal records for each pull request of e
 // (decisionsOf), by pull request number, for those tests.
 func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
@@ -107,6 +112,18 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 
 func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
 	e.memo(repo, base).answers = answers
+}
+
+// PeerReadDeferred is, by pull request number, whether the window keeps the run already posted at
+// its head while only a peer's facts are unread (judgement.peerReadOnly), for those tests.
+func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
+	deferred := map[int]bool{}
+	for _, h := range Evaluate(s, a).Heads {
+		for _, v := range h.PullRequests {
+			deferred[v.Number] = v.peerReadOnly
+		}
+	}
+	return deferred
 }
 
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  In a repository with more than 2,000 open pull requests, the merge window's complete read of the list takes several passes, so its GraphQL cost in an hour no longer grows with the number of open pull requests.
+  Owed repairs, new approvals and the conflicts of approved pull requests are read in each pass, and the window keeps judging while the list is read.
+  Right before the merge bot starts a staging, it asks GitHub whether the approvals of the members still count, and starts nothing if one was lost.
+  After GitHub refuses a merge, no staging with that pull request starts until the window has read its approvals again.
+time: 2026-12-30T18:00:00Z
+custom:
+  Issue: merge-window-list-in-parts

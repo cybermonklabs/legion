@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A start's lookup or create of a bucket, a start's or the stream keeper's read of a stream, and a
+  start's open of a bucket handle, that drew no answer now waits for NATS to reconnect when the
+  connection drops before it is sent again, and is sent again once connected. It was sent into the
+  outage, where nats.go, or for a lookup or a create the read of the server's version, refused it,
+  and the step ended with `bus: NATS is reconnecting`. A first send refused while NATS reconnects
+  still answers at once, and a server reply that came as the connection dropped is still the
+  answer. A bucket lookup on a closed or draining connection now fails with
+  `the connection reports no server version, as one that is not connected does`, where it failed
+  with nats.go's `nats: key-value requires at least server version 2.6.2`. When the server answers
+  `envoy-infra buckets create`'s create of a bucket and the connection drops before the lookup
+  that follows, the run now refuses for no server version and says that the bucket may have been
+  created, where it ended with `KV_<bucket> STREAM.INFO: bus: NATS is reconnecting`. While the
+  keeper waits for a reconnect between two reads of a bucket, it no longer holds its probe of that
+  bucket, so a listener's check of the bucket reads within its deadline.
+time: 2026-12-18T04:42:53Z
+custom:
+    Issue: pr10314

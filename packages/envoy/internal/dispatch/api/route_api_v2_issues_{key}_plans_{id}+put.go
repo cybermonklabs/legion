@@ -63,7 +63,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
 			return core.KeyedRoute{Unkeyed: true}, core.V2Body[core.PlanRecordInput](r).PreviousVersion != nil
 		},
-		IDs: &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredPlanEdit,
+		IDs:                    &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal,
 			runReportForbiddenRefusal, runReportConflictRefusal,

@@ -73,6 +73,7 @@ go_library(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -160,6 +161,7 @@ go_test(
         "order_test.go",
         "owed_keys_test.go",
         "owner_lane_test.go",
+        "payload_decode_test.go",
         "prior_sends_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
@@ -226,6 +228,7 @@ go_test(
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",  # keep
     ],
     deadline = 300,  # keep
     embed = [":outbox"],
@@ -260,6 +263,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",

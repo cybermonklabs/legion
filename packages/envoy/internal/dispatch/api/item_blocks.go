@@ -39,7 +39,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	if !ok {
 		return
 	}
-	answer, err := s.itemBlocks(r.Context(), s.Deps.Store.Pool, who, kind, r.PathValue("id"))
+	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -48,27 +48,55 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) itemBlocks(ctx context.Context, q core.Queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
-	stored, err := readItemBlockRows(ctx, q, kind, id)
+func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
+	var b pgx.Batch
+	read, err := s.queueItemBlocks(ctx, &b, who, kind, id)
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
-	if who, err = s.GraphReader(ctx, who); err != nil {
+	if err := s.Deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
-	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)
+	return read.answer()
+}
+
+type queuedItemBlocks struct {
+	kind      refs.ItemKind
+	id        string
+	stored    storedItemBlocks
+	item      func() (model.GraphNode, bool)
+	embedding map[string]string
+}
+
+func (s *server) queueItemBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, kind refs.ItemKind, id string) (*queuedItemBlocks, error) {
+	who, err := s.GraphReader(ctx, who)
 	if err != nil {
-		return displaymodel.ItemBlocks{}, err
+		return nil, err
 	}
+	read := &queuedItemBlocks{kind: kind, id: id}
+	b.Queue(itemBlockRowsQueries[kind], id).QueryRow(func(row pgx.Row) error {
+		var err error
+		read.stored, err = scanItemBlockRows(ctx, row, kind, id)
+		return err
+	})
+	if read.item, err = refs.QueueItemNode(b, who, kind, id); err != nil {
+		return nil, err
+	}
+	refs.QueueBlockEmbeddingStates(b, kind.WindowKind(), kind.WindowOwnerKey(id), &read.embedding)
+	return read, nil
+}
+
+func (read *queuedItemBlocks) answer() (displaymodel.ItemBlocks, error) {
+	item, found := read.item()
 	if !found {
 		return displaymodel.ItemBlocks{}, pgx.ErrNoRows
 	}
 	answer := displaymodel.ItemBlocks{Item: item, Blocks: []displaymodel.ItemBlock{}}
-	if kind == refs.ItemComment {
-		revision := stored.commentRevision()
+	if read.kind == refs.ItemComment {
+		revision := read.stored.commentRevision()
 		answer.Revision = &revision
 	}
-	indexed, ok, err := indexedBlocks(kind, id, stored)
+	indexed, ok, err := indexedBlocks(read.kind, read.id, read.stored)
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
@@ -86,14 +114,8 @@ func (s *server) itemBlocks(ctx context.Context, q core.Queryer, who model.Actor
 			To:              block.to,
 			ChangedRevision: block.row.changedRevision,
 			ChangedAt:       block.row.changedAt,
+			Embedding:       core.BlockEmbedding(read.embedding, block.row.blockID),
 		}
-	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
-	if err != nil {
-		return displaymodel.ItemBlocks{}, err
-	}
-	for index := range blocks {
-		blocks[index].Embedding = core.BlockEmbedding(embedding, blocks[index].ID)
 	}
 	answer.Indexed, answer.Blocks = true, blocks
 	return answer, nil
@@ -201,14 +223,14 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 		where m.id = $1`,
 }
 
-func readItemBlockRows(ctx context.Context, q core.Queryer, kind refs.ItemKind, id string) (storedItemBlocks, error) {
+func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
 	var positions []int
 	var revisions []*int
 	var ats []*time.Time
 	var authorJSON []byte
-	err := q.QueryRow(ctx, itemBlockRowsQueries[kind], id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
+	err := row.Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
 		&ids, &types, &sums, &positions, &revisions, &ats, &authorJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedItemBlocks{}, err

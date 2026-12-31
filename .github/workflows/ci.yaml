@@ -15,13 +15,14 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
-# A ready pull request's new head cancels an older first attempt. Reruns use a separate group so an
-# old rerun cannot replace a pending run for the current head: GitHub replaces a waiting run even when
-# cancellation of an in-progress run is disabled.
+# Each ready CI head has a group, which ci-replaced-head.yaml cancels when a push replaces the head.
+# Full CI has one group per pull request. Reruns have their own group: GitHub replaces a waiting
+# run even where it cancels no running one.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -32,6 +33,8 @@ jobs:
     timeout-minutes: 6
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
+      merge: ${{ steps.merge.outputs.merge }}
+      base: ${{ steps.merge.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env: &planner-checkout
@@ -42,24 +45,13 @@ jobs:
           fetch-depth: 2
           sparse-checkout: .github/scripts
           persist-credentials: false
-      - name: Verify the merge and check whether the planner changed
+      - name: Choose the tested merge and check whether the planner changed
         id: merge
         working-directory: source
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          read -r head base proposed extra <<< "$(git rev-list --parents -1 HEAD)"
-          if [[ $GITHUB_REF != "refs/pull/$PR_NUMBER/merge" || $head != "$GITHUB_SHA" ||
-                -z $base || -z $proposed || $proposed != "$PR_HEAD" || -n $extra ]]; then
-            echo '::error::Expected the exact GitHub merge commit and pull request head.'
-            exit 1
-          fi
-          if ! git diff-tree -r --quiet --no-renames "$base" "$head" -- \
-            .github/scripts/ci-{package-parts,required}.py .github/changelog-packages; then
-            printf 'helper_ref=%s\n' "$base" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 -I .github/scripts/ci-merge.py choose
       - name: Get the original helpers when the merge has different files
         if: steps.merge.outputs.helper_ref != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -74,18 +66,19 @@ jobs:
         working-directory: source
         env:
           HELPER_REF: ${{ steps.merge.outputs.helper_ref }}
+          BASE: ${{ steps.merge.outputs.base }}
+          MERGE: ${{ steps.merge.outputs.merge }}
           GIT_NO_LAZY_FETCH: '1'
         run: |
           set -euo pipefail
-          base=$(git rev-parse HEAD^1)
           repository=.
           if [[ -n $HELPER_REF ]]; then repository=$GITHUB_WORKSPACE/helpers; fi
           trusted=$(mktemp -d "$RUNNER_TEMP/prepare-packages.XXXXXXXX")
           mkdir "$trusted/scripts"
           for helper in scripts/ci-package-parts.py scripts/ci-required.py changelog-packages; do
-            git -C "$repository" cat-file blob "$base:.github/$helper" > "$trusted/$helper"
+            git -C "$repository" cat-file blob "$BASE:.github/$helper" > "$trusted/$helper"
           done
-          parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$base" "$GITHUB_SHA")
+          parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE")
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
   ci:
@@ -197,6 +190,8 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_HEAD: ${{ github.event.after }}
+          CI_MERGE: ${{ needs.prepare-packages.outputs.merge }}
+          CI_MERGE_BASE: ${{ needs.prepare-packages.outputs.base }}
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
@@ -205,15 +200,14 @@ jobs:
             git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
           }
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            if [[ "$GITHUB_REF" != "refs/pull/$PR_NUMBER/merge" || "$head" != "$GITHUB_SHA" ]]; then
-              echo '::error::Expected the GitHub pull request merge commit; resolve any merge conflict shown on the pull request.' >&2
-              exit 1
-            fi
-            fetch_history "$head"
-            parents=$(git show -s --format=%P "$head")
-            read -r base pr_parent extra <<< "$parents"
-            if [[ -z "$base" || -z "$pr_parent" || "$pr_parent" != "$PR_HEAD" || -n "$extra" ]]; then
-              echo '::error::Expected the pull request head as the second parent of the GitHub merge commit; resolve any merge conflict shown on the pull request.' >&2
+            pair=$(python3 -I .github/scripts/ci-merge.py checkout)
+            read -r head base <<< "$pair"
+            found=$(git rev-parse HEAD "$head^1" "$head^2" "$head^{tree}" 2>/dev/null | tr '\n' ' ' || true)
+            changes=$(git status --porcelain --ignored)
+            tree=$(git rev-parse "$GITHUB_SHA^{tree}")
+            if [[ "$head" != "$GITHUB_SHA" ]]; then tree=$(git merge-tree --write-tree --no-messages "$base" "$PR_HEAD") || tree=conflict; fi
+            if [[ "$found" != "$head $base $PR_HEAD $tree " || -n "$changes" ]]; then
+              printf '::error::The tested merge %s is not the pull request head %s merged into %s, or its checkout has changes.\n' "$head" "$PR_HEAD" "$base" >&2
               exit 1
             fi
             git update-ref "refs/remotes/origin/$PR_BASE_REF" "$base"
@@ -390,8 +384,8 @@ jobs:
         timeout-minutes: 6
         run: |
           set -euo pipefail
-          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            echo 'Main cache checks the test inventory on pushes to main.'
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
+            echo 'The first required job checks the test inventory.'
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
@@ -706,6 +700,8 @@ jobs:
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
@@ -819,7 +815,6 @@ jobs:
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
-              # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
@@ -845,123 +840,7 @@ jobs:
           done
           if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             check_results() {
-              python3 -I - "$1" "$2" "$3" <<'PY'
-          import json
-          import os
-          import sys
-          from pathlib import Path
-
-          def require(ok, reason):
-              if not ok:
-                  sys.exit(f'::error::{reason}')
-
-          def key(identity):
-              return json.dumps(identity, sort_keys=True)
-
-          def test_children(kind, identity, event, children):
-              label = identity['label']
-              if kind == 'targetConfigured':
-                  require(event['configured'].get('testSize') and len(children) == 1 and 'targetCompleted' in children[0],
-                          f'{label}: expected one configured test')
-                  config = children[0]['targetCompleted'].get('configuration', {}).get('id')
-                  require(isinstance(config, str) and config, f'{label}: missing configuration')
-                  announced.add(key({'configuration': {'id': config}}))
-                  return [{'targetCompleted': {'label': label, 'configuration': {'id': config}}}]
-              if kind == 'targetCompleted':
-                  count = sum('testResult' in child for child in children)
-                  require(event['completed'].get('success') is True and count, f'{label}: no successful test build')
-                  shards[label] = count
-                  return [{'testSummary': identity}] + [
-                      {'testResult': dict(identity, run=1, shard=shard, attempt=1)} for shard in range(1, count + 1)]
-              if kind == 'testResult':
-                  status = event['testResult'].get('status')
-                  require(status == 'PASSED', f'{label}: shard {identity["shard"]} reported {status}')
-              else:
-                  summary = event['testSummary']
-                  status = summary.get('overallStatus')
-                  require(status == 'PASSED' and not summary.get('failed'), f'{label}: non-passing summary ({status})')
-                  counts = [summary.get(name) for name in ('runCount', 'attemptCount', 'totalRunCount')]
-                  count = summary.get('shardCount', 0)
-                  require(all(type(value) is int for value in [count, *counts]) and count >= 0
-                          and counts == [1, 1, shards[label]] and (count or 1) == shards[label],
-                          f'{label}: expected one pass per shard, got runs, attempts, total {counts} for {count} shards')
-              return []
-
-          payloads = {'targetConfigured': 'configured', 'targetCompleted': 'completed',
-                      'testResult': 'testResult', 'testSummary': 'testSummary'}
-          labels = Path(sys.argv[1]).read_text().splitlines()
-          pending = {key({'targetConfigured': {'label': label}}) for label in labels}
-          require(pending and len(pending) == len(labels), 'Empty or duplicate package selection.')
-          announced = set()
-          seen = set()
-          shards = {}
-          part = sys.argv[3]
-          metadata = None
-          started = finished = last = False
-          with open(sys.argv[2]) as events:
-              for line in events:
-                  event = json.loads(line)
-                  (kind, identity), = event['id'].items()
-                  if part and kind == 'buildMetadata':
-                      require(metadata is None and identity == {}, 'Duplicate or malformed package metadata.')
-                      metadata = event['buildMetadata']['metadata']
-                      require(metadata.get('COMMIT_SHA') == os.environ['TESTED_SHA'], 'Package tests ran on a different commit.')
-                      receipt = f"{os.environ['GITHUB_RUN_ID']}:{os.environ['GITHUB_RUN_ATTEMPT']}:{part}"
-                      require(metadata.get('LEGION_PACKAGE_RECEIPT') == receipt, 'Wrong package job, run or attempt.')
-                  require(not last and 'aborted' not in event, 'Aborted or concatenated Bazel test event file.')
-                  last = event.get('lastMessage') is True
-                  if kind == 'started':
-                      require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
-                      start_ms = event['started'].get('startTimeMillis')
-                      started = True
-                  require(started or kind in ('progress', 'fetch'), 'Missing Bazel test start.')
-                  if part and kind == 'optionsParsed':
-                      flags = event['optionsParsed']['cmdLine']
-                      commits = {flag for flag in flags if flag.startswith('--build_metadata=COMMIT_SHA=')}
-                      require(commits == {f"--build_metadata=COMMIT_SHA={os.environ['TESTED_SHA']}"},
-                              'Bazel command line and package commit disagree.')
-                      if any(flag.startswith('--target_pattern_file=') for flag in flags):
-                          require(key({'pattern': {'pattern': labels}}) in announced,
-                                  'Bazel did not announce the selected package tests.')
-                  if part and kind == 'testResult':
-                      result = event['testResult']
-                      execution = result.get('executionInfo', {})
-                      if (execution.get('strategy') == 'linux-sandbox' and not result.get('cachedLocally')
-                              and not execution.get('cachedRemotely')):
-                          require(int(result['testAttemptStartMillisEpoch']) >= int(start_ms),
-                                  f'{identity["label"]}: uncached local test predates this Bazel command.')
-                  if kind == 'buildFinished':
-                      exit_code = event['finished']['exitCode']
-                      require(not finished and event['finished'].get('overallSuccess') is True
-                              and exit_code.get('name') == 'SUCCESS' and exit_code.get('code', 0) == 0,
-                              'Expected one successful Bazel finish.')
-                      finished = True
-                  current = key(event['id'])
-                  if kind == 'configuration':
-                      require('configuration' in event and current not in seen, 'Invalid or duplicate configuration.')
-                  seen.add(current)
-                  announced.update(map(key, event.get('children', [])))
-                  children = [child for child in event.get('children', [])
-                              if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
-                  if kind not in payloads:
-                      require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
-                      if not started:
-                          require(isinstance(identity, dict) and isinstance(event.get(kind), dict)
-                                  and event.keys() <= {'id', 'children', 'lastMessage', kind},
-                                  f'Malformed Bazel {kind} event before test start.')
-                      continue
-
-                  require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')
-                  pending.remove(current)
-                  require(event.keys() & payloads.values() == {payloads[kind]}, f'Wrong payload for {current}')
-                  expected = sorted(map(key, test_children(kind, identity, event, children)))
-                  require(sorted(map(key, children)) == expected, f'{identity["label"]}: wrong children of {kind}')
-                  pending.update(expected)
-          require(finished and last, 'Incomplete Bazel test event file.')
-          require(not part or metadata is not None, 'Missing package metadata.')
-          require(not pending, f'Missing test events: {sorted(pending)}')
-          require(announced <= seen, f'Missing announced events: {sorted(announced - seen)}')
-          PY
+              python3 -I .github/scripts/ci-package-results.py "$1" "$2" "$3"
             }
             if [[ -n $collect_parts ]]; then
               test -s "$RUNNER_TEMP/checked-parts"
@@ -979,11 +858,10 @@ jobs:
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
-          # Bazel can outlive the step above, and the clean-up below can make it report false failures.
-          # So the record of a stopped command counts only the events that are in its file now.
-          for events in test-build bep go-work-sum-bep build; do
-            stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
-          done
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" sizes ||
+            for events in test-build bep go-work-sum-bep build; do # Old helpers lack sizes.
+              stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
+            done
           df -B1 /
           df -i / || true
 
@@ -1007,6 +885,7 @@ jobs:
         run: |
           set -euo pipefail
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" publish || :
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"

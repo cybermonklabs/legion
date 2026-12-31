@@ -419,10 +419,10 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if !slices.Equal(core.CommentPartiesTargetsForTest(&parties), tc.targets) || !slices.Equal(core.CommentPartiesPeopleForTest(&parties), tc.people) ||
-				core.CommentPartiesNamedForTest(&parties) != tc.named {
+			if !slices.Equal(parties.Targets, tc.targets) || !slices.Equal(parties.People, tc.people) ||
+				parties.Named != tc.named {
 				t.Errorf("commentPartiesOf(%q) = %#v / people %#v / named %v, want %#v / people %#v / named %v",
-					tc.body, core.CommentPartiesTargetsForTest(&parties), core.CommentPartiesPeopleForTest(&parties), core.CommentPartiesNamedForTest(&parties), tc.targets, tc.people, tc.named)
+					tc.body, parties.Targets, parties.People, parties.Named, tc.targets, tc.people, tc.named)
 			}
 		})
 	}
@@ -437,11 +437,11 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("commentPartiesOf(%q) = %v", body, err)
 	}
-	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(core.CommentPartiesPeopleForTest(&parties), want) {
-		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", core.CommentPartiesPeopleForTest(&parties), want)
+	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(parties.People, want) {
+		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", parties.People, want)
 	}
-	if len(core.CommentPartiesTargetsForTest(&parties)) != 0 {
-		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", core.CommentPartiesTargetsForTest(&parties))
+	if len(parties.Targets) != 0 {
+		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", parties.Targets)
 	}
 }
 

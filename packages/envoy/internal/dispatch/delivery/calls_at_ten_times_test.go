@@ -288,19 +288,27 @@ func TestTheWindowsCompleteReadCallsAtTenTimes(t *testing.T) {
 		for _, pull := range w.pulls {
 			pull["mergeable"] = "UNKNOWN"
 		}
+		fake.cost = gitHubCost
 		fake.mu.Unlock()
-		if err := r.Pass(ctx); err != nil {
+		if _, err := r.pool.Exec(ctx, `update merge_window_repositories set repair_passes = $1`, windowColdReadPeriods); err != nil {
 			t.Fatal(err)
+		}
+		if err := r.WithEventFeed(&partsFeed{}).Repair(ctx); err != nil {
+			t.Fatal(err)
+		}
+		pages, unknown := (open+99)/100, int64(1)
+		if open > windowListWhole {
+			pages, unknown = windowListPoints/6, 0
 		}
 		var base string
 		var unknownReads int64
 		if err := r.pool.QueryRow(ctx, `select base_sha, mergeable_unknown_reads from merge_window_repositories where repo = $1`, callsRepo).
-			Scan(&base, &unknownReads); err != nil || base != "base-2" || unknownReads != 1 {
-			t.Fatalf("the pass recorded the base %q and %d reads that GitHub answered UNKNOWN, %v; want the pushed base, read whole once", base, unknownReads, err)
+			Scan(&base, &unknownReads); err != nil || base != "base-2" || unknownReads != unknown {
+			t.Fatalf("the pass recorded the base %q and %d whole reads that GitHub answered UNKNOWN, %v; want the pushed base, and %d", base, unknownReads, err, unknown)
 		}
 		counted := w.counts.log(t, "pass", open, mergewindow.GitHubCaller, mergewindow.GitHubListCaller)
-		if list := counted[mergewindow.GitHubListCaller]; list.graphQL < (open+99)/100 {
-			t.Errorf("a pass read %d open pull requests in %d queries", open, list.graphQL)
+		if list := counted[mergewindow.GitHubListCaller]; list.graphQL != pages {
+			t.Errorf("a pass read %d open pull requests in %d queries, want %d", open, list.graphQL, pages)
 		}
 		w.counts.requireNoRESTFileLists(t)
 		requireRenewedLists(t, r, windowAgedFileReads)

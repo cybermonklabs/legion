@@ -30,13 +30,11 @@ const (
 	ciMapRace   = "go / race"
 )
 
-const ciMapCommit = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
-
 var ciMapCheck = apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`)
 
 func storeCIJobMap(t *testing.T, database *store.Store, names ...string) {
 	t.Helper()
-	apitest.StoreCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{ciMapOldJob: names})
+	apitest.StoreCIChecksMap(t, database, "acme/widgets", apitest.CiMapCommit, nil, nil, map[string][]string{ciMapOldJob: names})
 }
 
 type ciMappedRun struct {
@@ -388,8 +386,8 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
 	}
 
-	apitest.StoreCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
-	apitest.StoreCIChecksMap(t, database, "acme/infra", ciMapCommit, new(int64(15368)), nil, nil)
+	apitest.StoreCIChecksMap(t, database, "acme/widgets", apitest.CiMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
+	apitest.StoreCIChecksMap(t, database, "acme/infra", apitest.CiMapCommit, new(int64(15368)), nil, nil)
 	mapped, mapReads, mappedRequests := read(issue.Key)
 	if mapReads != 1 {
 		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps, want 1 for both repositories", mapReads)
@@ -466,8 +464,8 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
 	}
 
-	apitest.StoreCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
-	apitest.StoreCIChecksMap(t, database, "acme/infra", ciMapCommit, new(int64(15368)), nil, nil)
+	apitest.StoreCIChecksMap(t, database, "acme/widgets", apitest.CiMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
+	apitest.StoreCIChecksMap(t, database, "acme/infra", apitest.CiMapCommit, new(int64(15368)), nil, nil)
 	mapped, mappedCost := read(issue.Key)
 	if mappedCost.mapReads != 1 || mappedCost.asks != 0 {
 		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
@@ -534,7 +532,7 @@ func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 		core.NewCiRunForTest(core.CiRunFieldsForTest{Id: 72, Name: ciMapRace, Status: core.CiRunCompletedForTest, Conclusion: "success", Summary: long, HtmlURL: apitest.CiRunURL(72)}),
 	}
 	check := displaymodel.CheckBlock{BlockID: "c1"}
-	head := delivery.NewestHead{Repo: "acme/widgets", Number: 1, HeadSHA: ciMapCommit}
+	head := delivery.NewestHead{Repo: "acme/widgets", Number: 1, HeadSHA: apitest.CiMapCommit}
 	result, url := core.CiMappedResultForTest(check, head, runs, model.CIStatePass)
 	if url != "" {
 		t.Fatalf("the aggregate result has a single-job URL %q, want none", url)
@@ -602,7 +600,7 @@ func storeUndecodableCIChecksMap(t *testing.T, database *store.Store) {
 		)
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
 		select 'acme/widgets', id, $1, nextval('ci_check_map_read_seq') from version
-	`, ciMapCommit); err != nil {
+	`, apitest.CiMapCommit); err != nil {
 		t.Fatalf("store a CI checks map of acme/widgets whose apps names an App id that is no number: %v", err)
 	}
 }

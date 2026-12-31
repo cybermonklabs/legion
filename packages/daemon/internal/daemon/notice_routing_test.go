@@ -695,12 +695,14 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 		session string
 		status  string
 		lingers bool
+		stopped int64
 		starts  bool
 		rows    int
 	}{
 		{name: "its session ended", session: "ses-root", starts: true, rows: 2},
 		{name: "control: the root moved to backlog", session: "ses-root", status: "backlog", rows: 1},
 		{name: "control: an architect that never launched", rows: 1},
+		{name: "control: an architect that somebody stopped", session: "ses-root", stopped: -1, rows: 1},
 		{name: "control: its tree lingers", session: "ses-root", lingers: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -716,7 +718,7 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session}); err != nil {
+				Role: claim.RoleArchitect, State: supervise.StateQueued, Session: tc.session, StoppedStartRow: tc.stopped}); err != nil {
 				t.Fatalf("create the root architect's claim: %v", err)
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))

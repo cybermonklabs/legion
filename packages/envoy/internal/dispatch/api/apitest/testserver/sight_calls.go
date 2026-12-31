@@ -74,13 +74,13 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 	}
 	path := f.Path(route, of, false)
 	calls := []apitest.SightCall{{Target: path, Sent: sent(path)}}
-	if row, held := core.SightStatementsForTest[route.ProjectOf]; held && core.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == core.SightRowKindForTest(&row) {
+	if row, held := core.SightRowsForTest[route.ProjectOf]; held && core.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == core.SightRowKindForTest(&row) {
 		short := f.Path(route, of, true)
 		calls = append(calls, apitest.SightCall{Target: short, Sent: append(sent(short), apitest.SightPrefix(f.Value(route, "id", of))), Short: true})
 	}
 	var keys []string
 	if route.Query != nil {
-		keys = apitest.DeclaredQueryKeys(route.Query)
+		keys = DeclaredQueryKeys(route)
 	}
 	for _, key := range keys {
 		if value, takes := f.sightQueryValue(key, of); takes {
@@ -110,7 +110,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 }
 
 func (f *SightFixture) MissingCall(route core.ApiRouteForTest, call apitest.SightCall) apitest.SightCall {
-	held := f.Value(route, core.SightRowValueOfForTest(core.SightStatementsForTest[route.ProjectOf]), f.Hidden)
+	held := f.Value(route, core.SightRowValueOfForTest(core.SightRowsForTest[route.ProjectOf]), f.Hidden)
 	if call.File {
 		held = f.HiddenFile
 	}

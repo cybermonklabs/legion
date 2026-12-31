@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 
 test("an icon button is named by its label and draws only its icon", () => {
@@ -55,6 +56,19 @@ test("an icon button keeps the caller's description when it has no count", () =>
     "Shows the filters"
   );
 });
+
+test("a small secondary icon button has the box of the small button with words", () => {
+  render(
+    <>
+      <Button variant="secondary-small">Details</Button>
+      <IconButton icon="menu" label="Open navigation" variant="secondary-small" />
+    </>
+  );
+  const words = screen.getByRole("button", { name: "Details" });
+  const icon = screen.getByRole("button", { name: "Open navigation" });
+  expect(icon.className).toBe(words.className);
+});
+
 test("an icon button's type requires its label", () => {
   // @ts-expect-error: an icon button with no label has no accessible name.
   const unnamed = <IconButton icon="more" />;

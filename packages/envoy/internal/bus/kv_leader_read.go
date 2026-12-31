@@ -138,14 +138,20 @@ func leaderReadOf(entry nats.KeyValueEntry, err error) (LeaderEntry, error) {
 // the sequence it is stored at. An entry a direct get answered carries none of the headers that
 // tell the server's put from a writer's, so it is no entry to classify here.
 func LeaderEntryOf(newest nats.KeyValueEntry) LeaderEntry {
+	return leaderEntryOf(newest.Operation(), leaderHeader(newest), newest.Revision(), newest.Value())
+}
+
+func leaderEntryOf(operation nats.KeyValueOp, header nats.Header, revision uint64, value []byte) LeaderEntry {
+	entry := LeaderEntry{Kind: LeaderPut, Revision: revision, Header: header}
 	switch {
-	case newest.Operation() != nats.KeyValuePut:
-		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision(), Header: leaderHeader(newest)}
-	case isServerWritten(newest):
-		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision(), Header: leaderHeader(newest)}
+	case operation != nats.KeyValuePut:
+		entry.Kind = LeaderMarker
+	case serverWroteHeaders(header):
+		entry.Kind = LeaderServerWritten
 	default:
-		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}
+		entry.Value = value
 	}
+	return entry
 }
 
 func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {

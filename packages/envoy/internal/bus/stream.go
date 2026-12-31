@@ -655,6 +655,11 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
+// KeptFilter names the whole kept lane, including role copies, cursors and notices.
+func KeptFilter() string {
+	return KeptTopicPrefix + ">"
+}
+
 // ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
 // services alone read. A list is no message, so no session may register a topic under it, its own list
 // included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
@@ -1741,7 +1746,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, err
 		}
 		limit := readLimitOf(ctx)
-		awaitReconnect(ctx, limit.clock, err)
+		awaitReconnect(ctx, limit.clock, nil, err)
 		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
 		eventline.APIError("updateStream", "STREAM.INFO", readErr)
 		switch {

@@ -325,7 +325,8 @@ enabled-bot cutoff, including when that holder's repositories are off.
 Each refresh, before its other reads, and each reconcile pass, in the time its repository reads
 leave, reads at most 20 stale current-head candidates: first those with no read or try on record, then the
 stalest by the later of their last dedicated read and their last repair attempt, so omitted aliases
-and a slow repository cannot keep other heads from their turn. C stable stale candidates receive a fresh read within
+and a slow repository cannot keep other heads from their turn. In a repository with more than 2,000 open pull
+requests, one query asks for the next 200 candidates of that repository. In every other one, C stable stale candidates receive a fresh read within
 `ceil(C / 20)` successful lease passes on the five-minute cadence. A pass has a four-minute deadline.
 The two-second wake gap can finish pending batches sooner. This bound assumes GitHub and database
 availability, a pass whose repository reads leave it time, and no event that fences out the read. Fenced and omitted aliases, and failed ones but
@@ -356,6 +357,17 @@ head. It keeps no answer from a list that GitHub cut short. The build, each push
 the lists from GitHub again. Where the store refuses the start, the bot logs `dispatch: merge bot: a
 staging may not start` at INFO with the `reason` and the `group`, once for each change of one of
 them, and asks again at its next staging step.
+
+No event says that a reviewer lost write access. So where the store would allow the start and the
+rules require no approval check, the bot asks GitHub once, right before the start, for the reviews
+of the group's members by reviewers who can write. It compares them with the approvals by which the
+window judged the members. Where the bot does not hold the latest judgement, it takes the approvals
+that Dispatch has stored, and starts nothing if one of them was written after the judgement that
+made the group. A staging starts only if each of these approvals still counts and no such reviewer
+asks for changes. Otherwise the bot logs `dispatch: merge bot: GitHub no longer counts an approval of
+a member` with the member's number, and marks its reviews as not read. No staging with that member
+starts until the window has read it again. Where GitHub does not answer, or not for each member at
+its tested head, nothing starts, and the bot asks again at its next staging step.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
@@ -764,6 +776,11 @@ A refused merge and a failed stack merge stay on their journal row. So where the
 lost the lease before it recorded the stop, the next step stops the landing from that row and does
 not ask GitHub for that merge again. If the bot sees that a refused unit's heads merged in another
 way before it posts the failure, the landing goes on.
+
+GitHub can refuse a merge because an approval no longer counts, which no event may have told
+Dispatch. So the first time that the bot records a refused merge or a failed stack merge, it marks
+the reviews of that unit's pull requests, or their approval check, as not read. The window reads them
+again soon, and until then no staging with one of them starts.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any

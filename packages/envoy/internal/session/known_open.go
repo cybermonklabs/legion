@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -68,8 +69,8 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
-	if err == nil && s.bucketWrap != nil {
-		kv = s.bucketWrap(kv)
+	if err == nil {
+		kv = s.bucketWrap.Apply(kv)
 	}
 	return kv, err
 }
@@ -79,6 +80,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, opening
 		kv, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
 			return opening.KeyValue(bus.KnownSessionBucket)
 		})
+		eventline.APIError("openKnownBucket", "STREAM.INFO", err)
 		return kv, err
 	})
 	if errors.Is(err, nats.ErrBucketNotFound) {

@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -125,5 +126,81 @@ func TestAProjectReleasesEndKeepsThePendingPhaseTaskForTheBootsStart(t *testing.
 	}
 	if prompts := h.wantPrompts(2); prompts[1].Message != prompts[0].Message {
 		t.Fatalf("the boot's start sent %q, want the task the ended session was given, %q", prompts[1].Message, prompts[0].Message)
+	}
+}
+
+type releaseLaunchWriteFault struct {
+	*memStore
+	err error
+}
+
+func (s releaseLaunchWriteFault) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	if c.State == StateLaunching {
+		return false, s.err
+	}
+	return s.memStore.PutClaim(ctx, c)
+}
+
+func TestAReleasedClaimKeepsItsMarkWhenTheLaunchWriteFails(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+	fault := brokenConnection()
+	h.deps.Store = releaseLaunchWriteFault{memStore: h.store, err: fault}
+	h.restart()
+
+	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, fault) {
+		t.Fatalf("start the released claim: %v, want the launch write error", err)
+	}
+	h.wantStarts(h.token, 1)
+	if stored := h.store.load(h.token); !stored.ProjectReleased() || stored.Generation != released.Generation || stored.Locator != nil {
+		t.Errorf("store after the failed launch write: state=%s generation=%d release stop=%t locator=%+v, want the original queued release",
+			stored.State, stored.Generation, stored.ProjectReleaseStopped, stored.Locator)
+	}
+	if held := h.claim(); !held.ProjectReleaseStopped {
+		t.Errorf("the machine lost the release stop while the launch write is owed")
+	}
+
+	h.deps.Store = h.store
+	h.restart()
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 2)
+	if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Generation != released.Generation+1 ||
+		stored.ProjectReleaseStopped || stored.Locator == nil {
+		t.Fatalf("store after the restored start: state=%s generation=%d release stop=%t locator=%+v, want the replacement launch",
+			stored.State, stored.Generation, stored.ProjectReleaseStopped, stored.Locator)
+	}
+}
+
+func TestAReleasedClaimKeepsItsMarkThroughARebootWhilePaced(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	generation := h.generation()
+
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantWaitingWake(WakeLaunch)
+	h.wantStarts(h.token, 1)
+	if stored := h.store.load(h.token); !stored.UnfinishedLaunch() || stored.Generation != generation || !stored.ProjectReleaseStopped {
+		t.Errorf("store while pacing holds the launch: state=%s generation=%d release stop=%t, want the original generation and its release stop",
+			stored.State, stored.Generation, stored.ProjectReleaseStopped)
+	}
+
+	h.restart()
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
+		t.Fatalf("release the unfinished launch: %t, %v", released, err)
+	}
+	if stored := h.store.load(h.token); !stored.ProjectReleased() || stored.Generation != generation {
+		t.Errorf("store after requeueing: state=%s generation=%d release stop=%t, want the original queued release",
+			stored.State, stored.Generation, stored.ProjectReleaseStopped)
+	}
+	h.must(RequestSpawn{Claim: h.token, Unfinished: true})
+	h.wantStarts(h.token, 2)
+	if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Generation != generation+1 || stored.ProjectReleaseStopped {
+		t.Fatalf("store after the unfinished launch starts: state=%s generation=%d release stop=%t, want the replacement launch",
+			stored.State, stored.Generation, stored.ProjectReleaseStopped)
 	}
 }

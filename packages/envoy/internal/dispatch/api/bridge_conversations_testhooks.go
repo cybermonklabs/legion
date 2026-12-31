@@ -216,8 +216,6 @@ var ServerLiveSocketAgeForTest = (*server).liveSocketAge
 
 var ServerLoadOwnerCommentsForTest = (*server).LoadOwnerComments
 
-var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
-
 var ServerRecordCommentIntentResolutionForTest = (*server).recordCommentIntentResolution
 
 var ServerReplayAgentStreamForTest = (*server).replayAgentStream

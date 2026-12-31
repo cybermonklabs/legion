@@ -64,10 +64,10 @@ func (f *composedOutside) admitWithApprovedSpec(r *personHandoverRig, issue scra
 	if status != http.StatusOK {
 		f.t.Fatalf("register the original approved spec on the root %s: HTTP %d %s", issue.Key, status, answer)
 	}
-	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", func() bool {
-		gate := r.d.state().Issues[issue.Key].DesignGate
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", r.d.stateMeets(func(s api.State) bool {
+		gate := s.Issues[issue.Key].DesignGate
 		return gate != nil && gate.ApprovedVersion != nil && *gate.ApprovedVersion == review.Version
-	})
+	}))
 }
 
 func (f *composedOutside) admitPlannedChild(r *personHandoverRig, issue scratchIssue) {

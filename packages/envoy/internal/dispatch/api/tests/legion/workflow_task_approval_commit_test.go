@@ -59,6 +59,7 @@ import (
 // no retry mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
 // fail).
 func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T) {
+	t.Parallel()
 	type event func(t *testing.T, r *approvalCommitRig) string
 	ordinary := func(message string) event {
 		return func(t *testing.T, r *approvalCommitRig) string {
@@ -155,6 +156,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r := newApprovalCommitRig(t)
 			moved := c.event(t, r)
 			if moved != r.reported && c.name != "case4_base_branch_change" {

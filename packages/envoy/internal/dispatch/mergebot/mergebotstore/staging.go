@@ -8,7 +8,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -109,56 +111,85 @@ func (s *Store) StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, e
 // drops, each a member the half's selection or a read of its head left out, as departures of the
 // split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops.
 func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
-	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
-		return false, errors.New("staging needs a version-7 id and members")
-	}
-	if staging.HalfOf == uuid.Nil && len(drops) > 0 {
-		return false, errors.New("only a half's start records drops of its split")
-	}
+	err := inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return startStagingTx(ctx, tx, staging, drops) })
+	return err == nil, err
+}
+
+// TryStartStaging answers with StartStaging's error for staging and drops, and starts nothing.
+func (s *Store) TryStartStaging(ctx context.Context, staging mergebot.Staging, drops []mergebot.StagingDrop) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Serialize starts even when the preceding in-flight row ends between reads.
-	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
-		return false, err
+	return startStagingTx(ctx, tx, staging, drops)
+}
+
+func startStagingTx(ctx context.Context, tx pgx.Tx, staging mergebot.Staging, drops []mergebot.StagingDrop) error {
+	if staging.ID.Version() != 7 || len(staging.Members) == 0 {
+		return errors.New("staging needs a version-7 id and members")
 	}
+	if staging.HalfOf == uuid.Nil && len(drops) > 0 {
+		return errors.New("only a half's start records drops of its split")
+	}
+	// Serialize starts even when the preceding in-flight row ends between reads.
+	if err := lockStagingStarts(ctx, tx, staging.Repo); err != nil {
+		return err
+	}
+	var judgedAt time.Time
 	if staging.RequireCurrentGroup {
 		var judged, current bool
-		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement,
+		err := tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement,
 			coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
 			join merge_bot_judgements j on j.repo=d.repo
 			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&judged, &current)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return false, err
+			return err
 		}
 		if !judged {
-			return false, mergebot.RefusedNotJudged
+			return mergebot.RefusedNotJudged
 		}
 		if !current {
-			return false, mergebot.RefusedInputAhead
+			return mergebot.RefusedInputAhead
 		}
 		var latest uuid.UUID
-		err = tx.QueryRow(ctx, `select id from merge_bot_groups where repo=$1
-			order by judgement desc,pass_at desc,id desc limit 1`, staging.Repo).Scan(&latest)
+		err = tx.QueryRow(ctx, `select id,pass_at from merge_bot_groups where repo=$1
+			order by judgement desc,pass_at desc,id desc limit 1`, staging.Repo).Scan(&latest, &judgedAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return false, err
+			return err
 		}
 		if latest != staging.Group {
-			return false, mergebot.RefusedNewerGroup
+			return mergebot.RefusedNewerGroup
 		}
 	}
 	// An ending active row may publish a unit hold. Observe that ending before
 	// checking holds, rather than waiting on the unique index after stale reads.
 	var active uuid.UUID
-	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
+	err := tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
 	if err == nil {
-		return false, mergebot.RefusedInFlight
+		return mergebot.RefusedInFlight
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return err
+	}
+	if staging.RequireCurrentGroup {
+		doubted, err := delivery.ApprovalsDoubted(ctx, tx, staging.Repo, numbersOf(staging.Members), !staging.ChecksApprove, !staging.ReviewsApprove)
+		if err != nil {
+			return err
+		}
+		if doubted {
+			return mergebot.RefusedApprovalUnread
+		}
+	}
+	if staging.StoredApprovals {
+		judged, err := delivery.StoredApprovalsJudged(ctx, tx, staging.Repo, numbersOf(staging.Members), judgedAt)
+		if err != nil {
+			return err
+		}
+		if !judged {
+			return mergebot.RefusedApprovalUnjudged
+		}
 	}
 	var half any
 	if staging.HalfOf != uuid.Nil {
@@ -166,10 +197,10 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	}
 	holds, err := mergebot.ReadStagingHolds(ctx, holdReader{tx}, staging.Repo, staging.Members)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
-		return false, mergebot.RefusedHeld
+		return mergebot.RefusedHeld
 	}
 	members := memberRowsOf(staging.Members)
 	// The latest staging that ended on a result stands for the same contents at the same base,
@@ -182,25 +213,34 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
  on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return false, mergebot.RefusedTested
+		return mergebot.RefusedTested
 	}
 	if staging.HalfOf != uuid.Nil {
 		claimed, err := consumeStartedHalfTx(ctx, tx, staging, drops)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if !claimed {
-			return false, mergebot.RefusedHalfWasClosed
+			return mergebot.RefusedHalfWasClosed
 		}
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
+	return nil
 }
+
+func (s *Store) StoredApprovals(ctx context.Context, repo string, numbers []int) (map[int][]mergewindow.Approval, error) {
+	return delivery.StoredApprovals(ctx, s.pool, repo, numbers)
+}
+
+// DoubtApprovals leaves the approval check alone: a start asks about reviews only where they approve.
+func (s *Store) DoubtApprovals(ctx context.Context, repo string, numbers []int) error {
+	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		return delivery.DoubtApprovals(ctx, tx, repo, numbers, mergewindow.ApprovalCheck{}, "")
+	})
+}
+
 func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Staging, time.Time, bool, error) {
 	r, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.ended_at is null`, repo)
 	return r.staging, r.now, found, err

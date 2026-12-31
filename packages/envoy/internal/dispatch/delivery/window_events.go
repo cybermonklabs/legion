@@ -218,7 +218,7 @@ func windowQueueEventAt(ctx context.Context, github *githubapp.Client, repo stri
 	if err != nil {
 		return time.Time{}, fmt.Errorf("read the time of %s#%d's %s: %w", repo, number, typename, err)
 	}
-	body, status, header, err := github.GraphQL(ctx, token, windowQueueEventQuery, map[string]any{"owner": owner, "repo": name, "number": number, "type": itemType})
+	body, status, header, err := github.GraphQL(ctx, token, windowQueueEventQuery, windowQueueEventVariables{Number: number, Owner: owner, Repo: name, Type: itemType})
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
 	}

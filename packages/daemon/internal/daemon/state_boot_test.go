@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -139,10 +138,7 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 			if got := slices.Sorted(maps.Keys(keys)); !reflect.DeepEqual(got, []string{"kind", "schemaVersion", "seq", "settings"}) {
 				t.Fatalf("the boot event carries the keys %v, want seq, kind, settings and schemaVersion alone", got)
 			}
-			status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-			if status != http.StatusOK {
-				t.Fatalf("GET the state = %d %s", status, body)
-			}
+			body := d.stateBody()
 			var state struct {
 				Settings json.RawMessage `json:"settings"`
 				Daemon   struct {
@@ -196,10 +192,7 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	}
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d %s", status, body)
-	}
+	body := d.stateBody()
 	var state struct {
 		Daemon map[string]json.RawMessage `json:"daemon"`
 	}
@@ -262,7 +255,7 @@ func newResetBootRig(t *testing.T) *resetBootRig {
 }
 
 func (r *resetBootRig) boot(run string, records record.Store) error {
-	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, dispatchProject: "LEGION",
+	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: records, project: "LEGION"}, projectID: "legion", dispatchProject: "LEGION",
 		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)}
 	err := w.recordBoot(context.Background(), r.st, run, api.Settings{})

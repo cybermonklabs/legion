@@ -17,6 +17,25 @@ func HoldWriter(release <-chan struct{}, held func()) {
 	Hand(holdHandler{release: release, held: held}, slog.Record{})
 }
 
+// Held counts the entries that wait behind a hold of the process's Log's writer (HoldWriter), by
+// their message. It takes each entry off the queue and puts it back, which keeps their order only
+// while the writer is held. It is for a program's test build; before Start it returns nil.
+func Held() map[string]int {
+	l := installed.Load()
+	if l == nil {
+		return nil
+	}
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	messages := map[string]int{}
+	for range len(l.queue) {
+		entry := <-l.queue
+		messages[entry.record.Message]++
+		l.queue <- entry
+	}
+	return messages
+}
+
 type holdHandler struct {
 	release <-chan struct{}
 	held    func()

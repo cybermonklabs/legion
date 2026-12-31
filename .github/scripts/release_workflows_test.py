@@ -369,7 +369,13 @@ case $program in
         printf 'digest=%s\nsigned=false\n' "$3"
       fi
     fi ;;
-  release-publish-index.sh) event index "$1"; printf 'digest=%s\nsigned=false\n' "$FIXTURE_DIGEST" ;;
+  release-publish-index.sh)
+    image=$1; shift
+    archives=()
+    for archive in "$@"; do archives+=("${archive##*/}"); done
+    event index-archives "$image" "${archives[@]}"
+    event index "$image"
+    printf 'digest=%s\nsigned=false\n' "$FIXTURE_DIGEST" ;;
   skopeo)
     if [ "$1 $2" = 'inspect --raw' ]; then
       case $3 in
@@ -587,6 +593,7 @@ class ReleaseFixtures:
             "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
             "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
+            "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
         ):
             target = repo / path
@@ -710,7 +717,7 @@ def expected_effects(sha):
         "worker_version": [("image", f"{WORKER_IMAGE}:11.2.3")],
         "legion_release": [("release", "legion-v11.2.3")],
         "dist": [("image", f"{DIST_IMAGE}:11.2.3")],
-        "listener": [(kind, f"{LISTENER_IMAGE}{part}{commit}") for part in ("", "-merge-window", "-intake-receiver")
+        "listener": [(kind, f"{LISTENER_IMAGE}{part}{commit}") for part in ("", "-merge-window", "-intake-receiver", "-merge-proofs")
                      for kind, commit in (("index", ""), ("image", f":{sha}"))],
         "listener_version": [("image", f"{LISTENER_IMAGE}:22.3.4"), ("release", "legion-envoy-v22.3.4"), ("pin", "legion-envoy-v22.3.4")],
         "infra": [("release", "envoy-infra-v66.7.8")],

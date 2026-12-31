@@ -1,0 +1,229 @@
+package claudecode
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+)
+
+const (
+	rawMessage     = "_claude/sdkMessage"
+	noSession      = -32002
+	claudeIsGone   = "Please start a new session."
+	internalPrefix = "Internal error: "
+)
+
+type turn struct {
+	model  string
+	cost   float64
+	status int
+	result *result
+}
+
+type result struct {
+	Cost    float64  `json:"total_cost_usd"`
+	Failed  bool     `json:"is_error"`
+	Status  int      `json:"api_error_status"`
+	Subtype string   `json:"subtype"`
+	Text    string   `json:"result"`
+	Errors  []string `json:"errors"`
+	ID      string   `json:"uuid"`
+	Origin  origin   `json:"origin"`
+	Prompts []string `json:"user_message_uuids"`
+}
+
+var ownWork = []string{"task-notification", "peer", "coordinator", "observer", "observer-activity"}
+
+func (r result) prompt() string {
+	switch {
+	case len(r.Prompts) > 0:
+		return r.Prompts[0]
+	case slices.Contains(ownWork, r.Origin.Kind):
+		return ""
+	default:
+		return cmp.Or(r.ID, "a prompt without an ID")
+	}
+}
+
+// Update reads the model of the turn, and whether Claude Code works.
+func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch update.Kind {
+	case "usage_update":
+		var params struct {
+			Update struct {
+				Meta struct {
+					Model string `json:"_claude/model"`
+				} `json:"_meta"`
+			} `json:"update"`
+		}
+		if json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Model != "" {
+			c.turn.model = params.Update.Meta.Model
+		}
+	case "agent_message_chunk", "agent_thought_chunk", "tool_call":
+		return agentrun.Signal{Working: true}
+	}
+	return agentrun.Signal{}
+}
+
+// Nested says whether the adapter marks the update as one of a subagent, with the tool call that
+// started it.
+func (c *Claude) Nested(update acpclient.Update) bool {
+	var params struct {
+		Update struct {
+			Meta struct {
+				Claude struct {
+					Parent string `json:"parentToolUseId"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	return json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Claude.Parent != ""
+}
+
+// Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
+// prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
+// them apart in the same way.
+func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
+	if method != rawMessage {
+		return agentrun.Signal{}
+	}
+	var raw struct {
+		Message json.RawMessage `json:"message"`
+	}
+	var message struct {
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+		State   string `json:"state"`
+		Command string `json:"command_uuid"`
+		Status  int    `json:"error_status"`
+	}
+	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
+		return agentrun.Signal{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case message.Subtype == "session_state_changed":
+		if message.State == "running" {
+			c.turn = turn{}
+		}
+		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}
+	case message.Type == "command_lifecycle" && message.State == "started":
+		return agentrun.Signal{Took: message.Command}
+	case message.Subtype == "api_retry":
+		c.turn.status = message.Status
+	case message.Type == "result":
+		var ended result
+		if json.Unmarshal(raw.Message, &ended) != nil {
+			return agentrun.Signal{}
+		}
+		c.turn.result, c.turn.cost = &ended, max(0, ended.Cost-c.spent)
+		c.spent = max(c.spent, ended.Cost)
+		c.over = append(c.over, c.turn)
+		c.turn = turn{}
+		return agentrun.Signal{Took: ended.prompt(), Result: true}
+	}
+	return agentrun.Signal{}
+}
+
+// Ending reads how a turn ended. The adapter answers end_turn also when Claude Code died, so a turn
+// completed only when Claude Code gave its result. A turn that Claude Code started itself can have
+// none, such as a compaction.
+func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Ending {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ended := c.turn
+	if len(c.over) > 0 {
+		ended, c.over = c.over[0], c.over[1:]
+	} else {
+		c.turn = turn{}
+	}
+	ending := journal.Ending{Model: ended.model, CostUSD: ended.cost}
+	switch {
+	case failure != nil && isGone(failure):
+		ending.Reason = launcherwire.EndReasonInterrupted
+	case failure != nil:
+		ending.Reason = launcherwire.EndReasonFailed
+		ending.Error = ended.failure(failure)
+	case response.StopReason == acp.StopReasonCancelled:
+		ending.Reason = launcherwire.EndReasonStopped
+	case ended.result == nil && response.StopReason != "":
+		ending.Reason = launcherwire.EndReasonInterrupted
+	case ended.result != nil && ended.result.Failed:
+		ending.Reason = launcherwire.EndReasonFailed
+		ending.Error = ended.failure(errors.New(cmp.Or(ended.result.Text, strings.Join(ended.result.Errors, " "), ended.result.Subtype)))
+	default:
+		ending.Reason = launcherwire.EndReasonCompleted
+	}
+	return ending
+}
+
+type errorData struct {
+	Kind     string    `json:"errorKind"`
+	ResetsAt time.Time `json:"resetsAt"`
+	Limit    struct {
+		ResetsAt int64 `json:"resetsAt"`
+	} `json:"rateLimit"`
+}
+
+func isGone(failure error) bool {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	if !answered {
+		return false
+	}
+	kind := readData(refused).Kind
+	return refused.Code == noSession || strings.Contains(refused.Message, claudeIsGone) ||
+		kind == "transport_lost" || kind == "worker_shutdown"
+}
+
+func readData(refused *acp.RequestError) errorData {
+	var data errorData
+	_ = json.Unmarshal(refused.Data, &data)
+	return data
+}
+
+func (t turn) failure(failure error) journal.TurnError {
+	read := journal.TurnError{Message: failure.Error()}
+	status := t.status
+	if t.result != nil && t.result.Status != 0 {
+		status = t.result.Status
+	}
+	if refused, answered := errors.AsType[*acp.RequestError](failure); answered {
+		data := readData(refused)
+		read.Message = strings.TrimPrefix(refused.Message, internalPrefix)
+		read.Code = cmp.Or(data.Kind, strconv.Itoa(refused.Code))
+		read.RetryAt = data.ResetsAt
+		if read.RetryAt.IsZero() && data.Limit.ResetsAt != 0 {
+			read.RetryAt = time.Unix(data.Limit.ResetsAt, 0).UTC()
+		}
+	}
+	if status != 0 {
+		read.Code = strconv.Itoa(status)
+		read.Retryable = helps(status)
+	}
+	return read
+}
+
+func helps(status int) *bool {
+	switch {
+	case status == http.StatusRequestTimeout, status == http.StatusConflict, status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return new(true)
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return nil
+	default:
+		return new(false)
+	}
+}

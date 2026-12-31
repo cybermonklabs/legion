@@ -75,7 +75,7 @@ func readSkippedRows(t *testing.T, project string, workflows map[string]string, 
 	handler, database, rig, github := testserver.ResultsGitHubCI(t)
 	testserver.IssueInRepository(t, handler, project, "acme/widgets", "Skipped runs")
 	if workflows != nil {
-		apitest.StoreCIChecksMapWith(t, database, "acme/widgets", ciMapCommit, nil, nil, nil, workflows)
+		apitest.StoreCIChecksMapWith(t, database, "acme/widgets", apitest.CiMapCommit, nil, nil, nil, workflows)
 	}
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -233,7 +233,7 @@ func TestAMappedNameTakesItsRunByTheSkippedRule(t *testing.T) {
 			t.Parallel()
 			handler, database, rig, _ := testserver.ResultsGitHubCI(t)
 			testserver.IssueInRepository(t, handler, "RESKM", "acme/widgets", "A mapped name's skipped run")
-			apitest.StoreCIChecksMapWith(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{
+			apitest.StoreCIChecksMapWith(t, database, "acme/widgets", apitest.CiMapCommit, nil, nil, map[string][]string{
 				ciMapOldJob: {ciSkippedTasksJob},
 				uiOldJob:    {ciSkippedShareJob, ciSkippedLintJob},
 			}, config.workflows)

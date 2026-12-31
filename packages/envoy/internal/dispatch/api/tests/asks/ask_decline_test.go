@@ -11,25 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func requireAskState(t *testing.T, database *store.Store, what, askID, state string) {
-	t.Helper()
-	var stored string
-	if err := database.Pool.QueryRow(context.Background(), `select state from asks where id = $1`, askID).Scan(&stored); err != nil {
-		t.Fatalf("read ask %s's state: %v", askID, err)
-	}
-	if stored != state {
-		t.Fatalf("%s: the ask is %q, want it %q", what, stored, state)
-	}
-}
 
 func requireNotDeclinable(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
@@ -57,14 +49,14 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.V1Name() {
 		t.Fatalf("a decline by the shared token: status=%d body=%s, want 403 %s", refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
-	requireAskState(t, database, "after the shared token's decline", scopeless, "open")
+	apitest.RequireAskState(t, database, "after the shared token's decline", scopeless, "open")
 
 	browser := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of a browser?")
 	if declined := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+browser+"/decline",
 		apitest.DeclineBody(&note), "alice"); declined.Code != http.StatusOK {
 		t.Fatalf("a person's decline: status=%d body=%s", declined.Code, declined.Body.String())
 	}
-	requireAskState(t, database, "after the person's decline", browser, "resolved")
+	apitest.RequireAskState(t, database, "after the person's decline", browser, "resolved")
 
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 	byAgent := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of an agent?")
@@ -83,7 +75,13 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	requireNotDeclinable(t, "an agent's decline of an approval request with the person's token",
 		apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approval+"/decline?session="+apitest.ActingSession,
 			apitest.DeclineBody(nil), token.Token))
-	requireAskState(t, database, "after the refused declines", approval, "open")
+	requireNotDeclinable(t, "a person's decline of an approval request on /api/v2",
+		apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+approval+"/state",
+			map[string]any{"state": "declined", "reason": note}, "alice"))
+	requireNotDeclinable(t, "an agent's decline of an approval request on /api/v2 with the person's token",
+		apitest.AgentRequest(t, handler, http.MethodPut, "/api/v2/asks/"+approval+"/state",
+			map[string]any{"state": "declined", "actor": map[string]any{"kind": "session", "id": apitest.ActingSession}}, token.Token))
+	apitest.RequireAskState(t, database, "after the refused declines", approval, "open")
 	options := []string{}
 	for _, option := range testserver.ReadBlockAsk(t, handler, approval).Options {
 		options = append(options, option.Label)
@@ -101,7 +99,7 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 			t.Fatalf("a %s with a blank reason: status=%d body=%s, want 400 INVALID_RESOLUTION",
 				kind, response.Code, response.Body.String())
 		}
-		requireAskState(t, database, "after the blank-reason "+kind, ask, "open")
+		apitest.RequireAskState(t, database, "after the blank-reason "+kind, ask, "open")
 	}
 
 	t.Run("a token scoped to one project", func(t *testing.T) {
@@ -117,7 +115,7 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 			t.Fatalf("a decline by a project-scoped token: status=%d body=%s, want 403 %s",
 				refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
-		requireAskState(t, rig.Database, "after the project-scoped token's decline", fixture.Ask, "open")
+		apitest.RequireAskState(t, rig.Database, "after the project-scoped token's decline", fixture.Ask, "open")
 	})
 }
 
@@ -186,7 +184,7 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		apitest.DeclineBody(&over), "alice")
 	testserver.AssertCapExceeded(t, "a decline's note", refused, "note",
 		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
-	requireAskState(t, database, "after the note over the bound", overTheBound, "open")
+	apitest.RequireAskState(t, database, "after the note over the bound", overTheBound, "open")
 
 	for _, ask := range []string{withNote, withoutNote} {
 		if read := testserver.ReadBlockAsk(t, handler, ask); read.State != "resolved" || read.Answer != nil {
@@ -246,4 +244,76 @@ func declinedAskJSON(t *testing.T, handler http.Handler, askID string) string {
 		t.Fatalf("the served ask %s carries no resolution", askID)
 	}
 	return string(resolution)
+}
+
+type declineRoute struct {
+	route string
+	code  func(apicode.Code) string
+	send  func(ask, note string) *httptest.ResponseRecorder
+}
+
+func declineRoutes(t *testing.T, handler http.Handler) []declineRoute {
+	return []declineRoute{
+		{route: "POST /api/v1/asks/{id}/decline", code: apicode.Code.V1Name, send: func(ask, note string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/decline", map[string]any{"note": note}, "alice")
+		}},
+		{route: "PUT /api/v2/asks/{id}/state", code: apicode.Code.Name, send: func(ask, note string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask+"/state", map[string]any{"state": "declined", "reason": note}, "alice")
+		}},
+	}
+}
+
+func TestADeclineOfAReadableOpenApprovalRequestAnswersItsNoteAndIssueStatusChecksBeforeAskNotDeclinable(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	routes := declineRoutes(t, handler)
+	const note = "A note within its bound."
+
+	open := apitest.CreateInteractionIssue(t, handler, "DCO", "An open approval request declined", "A spec")
+	approval := testserver.OpenApprovalAsk(t, handler, open.PrimaryArtifactID)
+	over := strings.Repeat("a", contracts.DispatchEventBodyMax+1)
+	for _, each := range routes {
+		refused := each.send(approval, over)
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != each.code(apicode.CapExceeded) {
+			t.Errorf("%s of an open approval request with a note past its bound: %d %s, want 400 %s, the note's check, before 409 ASK_NOT_DECLINABLE",
+				each.route, refused.Code, strings.TrimSpace(refused.Body.String()), each.code(apicode.CapExceeded))
+		}
+		requireNotDeclinable(t, each.route+" of an open approval request with a note within its bound", each.send(approval, note))
+	}
+	apitest.RequireAskState(t, database, "after the refused declines of the open approval request", approval, "open")
+
+	closed := apitest.CreateInteractionIssue(t, handler, "DCC", "An approval request whose issue closed", "A spec")
+	closedApproval := testserver.OpenApprovalAsk(t, handler, closed.PrimaryArtifactID)
+	apitest.SeedExec(t, database, "close "+closed.Key+" with its approval request still open", `update issues set status = 'done', closed_at = now() where key = $1`, closed.Key)
+	for _, each := range routes {
+		refused := each.send(closedApproval, note)
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != each.code(apicode.IssueClosed) {
+			t.Errorf("%s of an approval request on a closed issue: %d %s, want 409 %s, the issue status's check, before 409 ASK_NOT_DECLINABLE",
+				each.route, refused.Code, strings.TrimSpace(refused.Body.String()), each.code(apicode.IssueClosed))
+		}
+	}
+	apitest.RequireAskState(t, database, "after the refused declines on the closed issue", closedApproval, "open")
+
+	hidden := apitest.CreateInteractionIssue(t, handler, "DCH", "An approval request its decliner may not read", "A spec")
+	hiddenApproval := testserver.OpenApprovalAsk(t, handler, hidden.PrimaryArtifactID)
+	const carol = "carol-owns-the-declined-project@example.com"
+	apitest.SeedExec(t, database, "carol, a full member", `insert into people (email, member_kind) values ($1, 'full') on conflict (email) do nothing`, carol)
+	apitest.AccessWrite(t, database, "give DCH to carol and make it private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(context.Background(), tx, deps.Events, "DCH", carol, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(context.Background(), tx, deps.Events, "DCH", model.ProjectPrivate, by)
+		return err
+	})
+	for _, each := range routes {
+		absent := uuid.NewString()
+		hiddenAnswer, missing := each.send(hiddenApproval, note), each.send(absent, note)
+		if want := strings.ReplaceAll(missing.Body.String(), absent, hiddenApproval); missing.Code != http.StatusNotFound ||
+			hiddenAnswer.Code != missing.Code || hiddenAnswer.Body.String() != want {
+			t.Errorf("%s of an approval request alice may not read: %d %s, and of an id no ask holds %d %s, want 404 and one answer but for the id",
+				each.route, hiddenAnswer.Code, strings.TrimSpace(hiddenAnswer.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+		}
+	}
+	apitest.RequireAskState(t, database, "after the declines of the approval request alice may not read", hiddenApproval, "open")
 }

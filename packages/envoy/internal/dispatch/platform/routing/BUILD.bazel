@@ -8,9 +8,11 @@ go_library(
         "compare.go",
         "doc.go",
         "mount.go",
+        "query.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/dispatchwire"],
 )
 
 go_test(

@@ -1,0 +1,341 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const readerFixtures = "leanreader/testdata"
+
+const readerWitness = "Witness.lean"
+
+type readerDeclaration struct {
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Const       string `json:"const"`
+	Count       uint32 `json:"count"`
+	SyntaxCount uint32 `json:"syntax_count"`
+}
+
+type readerAnswer struct {
+	Version               int                 `json:"v"`
+	File                  string              `json:"file"`
+	Module                string              `json:"module"`
+	HeaderErrors          int                 `json:"header_errors"`
+	Errors                int                 `json:"errors"`
+	Declarations          []readerDeclaration `json:"declarations"`
+	CustomCommandTheorems []string            `json:"custom_command_theorems"`
+}
+
+type readerOptions struct {
+	File     string          `json:"file"`
+	Module   string          `json:"module"`
+	Options  json.RawMessage `json:"options"`
+	LeanPath []string        `json:"lean_path"`
+}
+
+type leanOracleDeclaration struct {
+	Name        string  `json:"name"`
+	Kind        string  `json:"kind"`
+	Const       string  `json:"const"`
+	Count       *uint32 `json:"count"`
+	HasSorry    *bool   `json:"has_sorry"`
+	SyntaxCount *uint32 `json:"syntax_count"`
+}
+
+type leanOracleCase struct {
+	Error                 bool                    `json:"error"`
+	Declarations          []leanOracleDeclaration `json:"declarations"`
+	CustomCommandTheorems []string                `json:"custom_command_theorems"`
+}
+
+// The build checks the duration of top-level tests, including their subtests.
+const leanFixtureGroups = 24
+
+func TestLeanReaderMatchesLean1(t *testing.T)  { testLeanFixtures(t, 0) }
+func TestLeanReaderMatchesLean2(t *testing.T)  { testLeanFixtures(t, 1) }
+func TestLeanReaderMatchesLean3(t *testing.T)  { testLeanFixtures(t, 2) }
+func TestLeanReaderMatchesLean4(t *testing.T)  { testLeanFixtures(t, 3) }
+func TestLeanReaderMatchesLean5(t *testing.T)  { testLeanFixtures(t, 4) }
+func TestLeanReaderMatchesLean6(t *testing.T)  { testLeanFixtures(t, 5) }
+func TestLeanReaderMatchesLean7(t *testing.T)  { testLeanFixtures(t, 6) }
+func TestLeanReaderMatchesLean8(t *testing.T)  { testLeanFixtures(t, 7) }
+func TestLeanReaderMatchesLean9(t *testing.T)  { testLeanFixtures(t, 8) }
+func TestLeanReaderMatchesLean10(t *testing.T) { testLeanFixtures(t, 9) }
+func TestLeanReaderMatchesLean11(t *testing.T) { testLeanFixtures(t, 10) }
+func TestLeanReaderMatchesLean12(t *testing.T) { testLeanFixtures(t, 11) }
+func TestLeanReaderMatchesLean13(t *testing.T) { testLeanFixtures(t, 12) }
+func TestLeanReaderMatchesLean14(t *testing.T) { testLeanFixtures(t, 13) }
+func TestLeanReaderMatchesLean15(t *testing.T) { testLeanFixtures(t, 14) }
+func TestLeanReaderMatchesLean16(t *testing.T) { testLeanFixtures(t, 15) }
+func TestLeanReaderMatchesLean17(t *testing.T) { testLeanFixtures(t, 16) }
+func TestLeanReaderMatchesLean18(t *testing.T) { testLeanFixtures(t, 17) }
+func TestLeanReaderMatchesLean19(t *testing.T) { testLeanFixtures(t, 18) }
+func TestLeanReaderMatchesLean20(t *testing.T) { testLeanFixtures(t, 19) }
+func TestLeanReaderMatchesLean21(t *testing.T) { testLeanFixtures(t, 20) }
+func TestLeanReaderMatchesLean22(t *testing.T) { testLeanFixtures(t, 21) }
+func TestLeanReaderMatchesLean23(t *testing.T) { testLeanFixtures(t, 22) }
+func TestLeanReaderMatchesLean24(t *testing.T) { testLeanFixtures(t, 23) }
+
+func testLeanFixtures(t *testing.T, group int) {
+	t.Helper()
+	lean := readerToolchain(t, "LEAN_READER_R24")
+	data, err := os.ReadFile(filepath.Join(readerFixtures, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected map[string]leanOracleCase
+	if err := json.Unmarshal(data, &expected); err != nil {
+		t.Fatal(err)
+	}
+	witnesses, err := filepath.Glob(filepath.Join(readerFixtures, "*", readerWitness))
+	if err != nil || len(witnesses) < leanFixtureGroups || len(witnesses) != len(expected) {
+		t.Fatalf("found %d fixture projects and %d oracle answers: %v", len(witnesses), len(expected), err)
+	}
+	for i, witness := range witnesses {
+		name := filepath.Base(filepath.Dir(witness))
+		want, ok := expected[name]
+		if !ok {
+			t.Fatalf("no oracle answer for %s", name)
+		}
+		if i%leanFixtureGroups != group {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			project := stageLeanFixture(t, name)
+			buildLeanFixtureImports(t, lean, project)
+			got := runLeanReader(t, lean, project, readerWitness)
+			if want.Error {
+				if got.HeaderErrors+got.Errors == 0 || name == "LakeOptionAutoImplicit" && got.Errors == 0 {
+					t.Errorf("Lean rejected the file, but the reader returned %d header and %d command errors", got.HeaderErrors, got.Errors)
+				}
+				return
+			}
+			assertLeanOracleAnswer(t, got, want)
+		})
+	}
+}
+
+func assertLeanOracleAnswer(t *testing.T, got readerAnswer, want leanOracleCase) {
+	t.Helper()
+	if got.HeaderErrors != 0 || got.Errors != 0 {
+		t.Errorf("Lean compiled the file, but the reader returned %d header and %d command errors", got.HeaderErrors, got.Errors)
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(got.CustomCommandTheorems)), want.CustomCommandTheorems) {
+		t.Errorf("custom command theorems = %q, want %q", got.CustomCommandTheorems, want.CustomCommandTheorems)
+	}
+	byName := make(map[string]readerDeclaration, len(got.Declarations))
+	for _, declaration := range got.Declarations {
+		if _, duplicate := byName[declaration.Name]; duplicate {
+			t.Errorf("duplicate declaration %q", declaration.Name)
+		}
+		byName[declaration.Name] = declaration
+	}
+	for _, expected := range want.Declarations {
+		declaration, found := byName[expected.Name]
+		if !found {
+			t.Errorf("missing declaration %q", expected.Name)
+			continue
+		}
+		delete(byName, expected.Name)
+		if expected.Kind != "" && declaration.Kind != expected.Kind {
+			t.Errorf("%s kind = %q, want %q", expected.Name, declaration.Kind, expected.Kind)
+		}
+		if declaration.Const != expected.Const {
+			t.Errorf("%s constant kind = %q, want %q", expected.Name, declaration.Const, expected.Const)
+		}
+		if expected.Count != nil && declaration.Count != *expected.Count {
+			t.Errorf("%s placeholder count = %d, want %d", expected.Name, declaration.Count, *expected.Count)
+		}
+		if expected.HasSorry != nil && (declaration.Count > 0) != *expected.HasSorry {
+			t.Errorf("%s placeholder count = %d, want presence %t", expected.Name, declaration.Count, *expected.HasSorry)
+		}
+		if expected.SyntaxCount != nil && declaration.SyntaxCount != *expected.SyntaxCount {
+			t.Errorf("%s syntax count = %d, want %d", expected.Name, declaration.SyntaxCount, *expected.SyntaxCount)
+		}
+	}
+	if len(byName) != 0 {
+		t.Errorf("unexpected declarations: %+v", byName)
+	}
+}
+
+func TestLeanReaderToolchainImport(t *testing.T) {
+	r24 := readerToolchain(t, "LEAN_READER_R24")
+	r26 := readerToolchain(t, "LEAN_READER_R26")
+	project := stageLeanFixture(t, "ImportedSorryAxTerm")
+	const r26Pin = "theorem-labs/lean4:v4.36-r26-507b0038b9\n"
+	if err := os.WriteFile(filepath.Join(project, "lean-toolchain"), []byte(r26Pin), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	leanPath := filepath.Join(project, ".lake", "build", "lib", "lean")
+	if err := os.MkdirAll(leanPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	build := fixtureLeanCommand(t, r26, project, r26, "-o", filepath.Join(leanPath, "Helpers.olean"), "Helpers.lean")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("compile the r26 import: %v\n%s", err, output)
+	}
+	want := leanOracleCase{Declarations: []leanOracleDeclaration{{Name: "t", Kind: "theorem", Const: "thm", Count: new(uint32(1))}}}
+	t.Run("MatchingToolchain", func(t *testing.T) {
+		assertLeanOracleAnswer(t, runLeanReader(t, r26, project, readerWitness), want)
+	})
+	t.Run("DifferentToolchain", func(t *testing.T) {
+		cmd := fixtureLeanCommand(t, r24, project, r24, readerWitness)
+		cmd.Env = append(cmd.Env, "LEAN_PATH="+leanPath)
+		output, err := cmd.CombinedOutput()
+		got := runLeanReader(t, r24, project, readerWitness)
+		if err != nil {
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !bytes.Contains(output, []byte("incompatible header")) {
+				t.Fatalf("r24 compiler did not report a toolchain mismatch: %v\n%s", err, output)
+			}
+			if got.HeaderErrors == 0 {
+				t.Errorf("r24 reader accepted an import that the r24 compiler refused: %s", output)
+			}
+			return
+		}
+		t.Log("The r24 compiler accepted this r26-built import.")
+		assertLeanOracleAnswer(t, got, want)
+	})
+}
+
+func readerToolchain(t *testing.T, variable string) string {
+	t.Helper()
+	lean := os.Getenv(variable)
+	if lean == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatalf("Bazel did not supply %s", variable)
+		}
+		t.Skipf("set %s to the pinned bin/lean or run the Bazel target", variable)
+	}
+	if !filepath.IsAbs(lean) {
+		t.Fatalf("%s must be an absolute path to bin/lean, got %q", variable, lean)
+	}
+	return lean
+}
+
+func stageLeanFixture(t *testing.T, name string) string {
+	t.Helper()
+	root := t.TempDir()
+	project := filepath.Join(root, name)
+	copyLeanFixture(t, filepath.Join(readerFixtures, name), project)
+	if name == "BatteriesLemma" || name == "BatteriesLemmaOff" {
+		copyLeanFixture(t, filepath.Join(readerFixtures, "batteries"), filepath.Join(root, "batteries"))
+	}
+	return project
+}
+
+func copyLeanFixture(t *testing.T, source, destination string) {
+	t.Helper()
+	err := fs.WalkDir(os.DirFS(source), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".lake" {
+				return fs.SkipDir
+			}
+			return os.Mkdir(filepath.Join(destination, path), 0o700)
+		}
+		if entry.Name() == "lake-manifest.json" {
+			return nil
+		}
+		contents, err := os.ReadFile(filepath.Join(source, path))
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(destination, path), contents, 0o600)
+	})
+	if err != nil {
+		t.Fatalf("copy fixture %s: %v", source, err)
+	}
+}
+
+func buildLeanFixtureImports(t *testing.T, lean, project string) {
+	t.Helper()
+	var target string
+	switch filepath.Base(project) {
+	case "BatteriesLemma", "BatteriesLemmaOff":
+		target = "+Batteries.Tactic.Lemma:olean"
+	case "StopMacro":
+		target = "+Bridge:olean"
+	case "DotMacroImported":
+		target = "+Grammar:olean"
+	case "InterpolationThroughImports":
+		target = "+InterpSay:olean"
+	default:
+		if _, err := os.Stat(filepath.Join(project, "Helpers.lean")); os.IsNotExist(err) {
+			return
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		target = "+Helpers:olean"
+	}
+	lake := filepath.Join(filepath.Dir(lean), "lake")
+	cmd := fixtureLeanCommand(t, lean, project, lake, "build", target)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fixture import %s: %v\n%s", target, err, output)
+	}
+}
+
+func runLeanReader(t *testing.T, toolchain, project, file string) readerAnswer {
+	t.Helper()
+	source := os.Getenv("LEAN_READER_SOURCE")
+	if source == "" {
+		source = filepath.Join("leanreader", "Reader.lean")
+	}
+	source, err := filepath.Abs(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal(err)
+	}
+	optionsCmd := fixtureLeanCommand(t, toolchain, project, toolchain, "--run", source, "options", project, file)
+	var options readerOptions
+	readFixtureJSON(t, optionsCmd, &options)
+	if options.File != file || options.Module == "" || len(options.Options) == 0 || options.Options[0] != '{' || options.LeanPath == nil {
+		t.Fatalf("invalid reader options for %s: %+v", file, options)
+	}
+	cmd := fixtureLeanCommand(t, toolchain, project, toolchain, "--run", source, "read", file, options.Module, string(options.Options))
+	cmd.Env = append(cmd.Env, "LEAN_PATH="+strings.Join(options.LeanPath, string(os.PathListSeparator)))
+	var answer readerAnswer
+	readFixtureJSON(t, cmd, &answer)
+	module := strings.ReplaceAll(strings.TrimSuffix(file, ".lean"), "/", ".")
+	if answer.Version != 1 || answer.File != file || answer.Module != module || answer.HeaderErrors < 0 || answer.Errors < 0 || answer.Declarations == nil || answer.CustomCommandTheorems == nil {
+		t.Fatalf("invalid reader answer for %s: %+v", file, answer)
+	}
+	return answer
+}
+
+func fixtureLeanCommand(t *testing.T, lean, project, command string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), command, args...)
+	cmd.Dir = project
+	cmd.Env = []string{
+		"PATH=" + filepath.Dir(lean) + ":/usr/bin:/bin",
+		"HOME=" + filepath.Dir(project),
+		"TMPDIR=" + filepath.Dir(project),
+	}
+	return cmd
+}
+
+func readFixtureJSON(t *testing.T, cmd *exec.Cmd, result any) {
+	t.Helper()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%v: %v\n%s\n%s", cmd.Args, err, output, &stderr)
+	}
+	if err := json.Unmarshal(output, result); err != nil {
+		t.Fatalf("%v: invalid JSON: %v\n%s\n%s", cmd.Args, err, output, &stderr)
+	}
+}

@@ -1,0 +1,8 @@
+{
+  "type": "issue.stopped",
+  "payload": {
+    "by": "ACME-1",
+    "cause": "backlog",
+    "by_seq": 14
+  }
+}

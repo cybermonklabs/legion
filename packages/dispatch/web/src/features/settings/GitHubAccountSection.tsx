@@ -33,7 +33,7 @@ export function GitHubAccountSection(): ReactNode {
     inline: true,
     label: () => "Disconnect GitHub",
     method: "DELETE",
-    write: (_input: void, bounds) => api.disconnectGitHubAccount(bounds),
+    write: (_variables, bounds) => api.disconnectGitHubAccount(bounds),
     onMutate: pressOfWrite,
     onSuccess: (status, _input, press: WritePress) => {
       invalidateGitHubSnippets();

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -29,7 +30,7 @@ type IssueComponentsInput struct {
 }
 
 func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
-	return DecodeTriState(raw, func() *componentsInput {
+	return apiform.TriState(raw, func() *componentsInput {
 		return &componentsInput{Mode: "inherit"}
 	}, parseIssueComponentsValue)
 }
@@ -45,10 +46,10 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 		return parsed, nil
 	case "explicit":
 		if input.IDs == nil || len(*input.IDs) == 0 {
-			return nil, Errorf(apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
+			return nil, InputErrorf("components.ids", apicode.ComponentsInput, "components.ids must name at least one component for mode explicit")
 		}
 		if len(*input.IDs) > contracts.MaxIssueComponents {
-			return nil, CountExceededError(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
+			return nil, apiform.CountExceeded(apicode.ComponentsInput, "components.ids", len(*input.IDs), contracts.MaxIssueComponents)
 		}
 		seen := make(map[string]struct{}, len(*input.IDs))
 		for _, raw := range *input.IDs {
@@ -70,7 +71,7 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 			reason = strings.TrimSpace(lineending.ToLF(*input.Reason))
 		}
 		if reason == "" {
-			return nil, Errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
+			return nil, InputErrorf("components.reason", apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
 		}
 		parsed.Reason = reason
 		return parsed, nil

@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-func carryBlock(statement string) string {
-	return fmt.Sprintf(":::ask{#which urgency=\"med\" multiple=\"false\"}\nWhich statement does this spec keep?\n\n"+
-		"- **%s** `keep-comments` · under: `dispatch` · check: none\n- Keep it: The spec keeps the statement.\n:::\n", statement)
-}
-
-func carrySpec(statement string) string {
-	return "# Spec\n\n:::requirement{#keep}\n" + statement + "\n:::\n"
-}
-
 func approvedVersions(t *testing.T, tree testserver.SpecFormTree, artifactID string) []int {
 	t.Helper()
 	var versions []int
@@ -41,8 +32,8 @@ func approvedVersions(t *testing.T, tree testserver.SpecFormTree, artifactID str
 func answeredUnderTheRoot(t *testing.T, statement string) (testserver.SpecFormTree, string) {
 	t.Helper()
 	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	document := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Keep each message", carrySpec("Dispatch keeps each message."))
-	apitest.InsertDecisionMarkdown(t, tree.Handler, document.PrimaryArtifactID, carryBlock(statement), 2)
+	document := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Keep each message", apitest.CarrySpec("Dispatch keeps each message."))
+	apitest.InsertDecisionMarkdown(t, tree.Handler, document.PrimaryArtifactID, apitest.CarryBlock(statement), 2)
 	testserver.AwaitSettled(t, tree.Database, document.PrimaryArtifactID)
 	asks := apitest.IndexedDecisionBlocks(t, tree.Handler, document.Key, document.PrimaryArtifactID, map[string]string{"which": "Which statement does this spec keep?"})
 	apitest.ApproveVersion(t, tree.Handler, document.PrimaryArtifactID, "alice", 2)
@@ -74,7 +65,7 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 		t.Run(test.claim, func(t *testing.T) {
 			t.Parallel()
 			tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-			issue := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Keep each message", carrySpec("Dispatch keeps each message."))
+			issue := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Keep each message", apitest.CarrySpec("Dispatch keeps each message."))
 			verification := testserver.UploadFormDocument(t, tree.Handler, issue.Key, "verification.md", "# Verification\n\n:::check{#c-merge}\n"+test.claim+"\n:::\n")
 			apitest.ReviewDocument(t, tree.Handler, issue.PrimaryArtifactID, "alice", "approved", "")
 			apitest.ReviewDocument(t, tree.Handler, verification.ID, "alice", "approved", "")

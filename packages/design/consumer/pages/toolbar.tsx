@@ -43,13 +43,7 @@ export function Page() {
             <ToolbarButton aria-disabled label="Held" size={size} />
             <ToolbarButton aria-disabled label="Held, filled" size={size} tone="filled" />
             <div className="flex">
-              <ToolbarButton
-                joined="left"
-                label="Filtered"
-                onClick={press}
-                size={size}
-                tone="tint"
-              />
+              <ToolbarButton joined="left" label="A" onClick={press} size={size} tone="tint" />
               <ToolbarButton
                 glyph={{ text: "×" }}
                 glyphOnly

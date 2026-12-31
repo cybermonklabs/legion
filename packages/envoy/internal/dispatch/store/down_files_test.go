@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"os/exec"
@@ -195,6 +196,19 @@ func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *template
 }
 
 func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	return applyOutsideTheRunner(store, ctx, migrations, migration, false)
+}
+
+// applyRecheckingForTemplate applies migration as applyForTemplate does, after the ledger check the
+// runner makes at each step (applyMigrationOnce): pgmigrate.RecheckRecorded, in the transaction
+// that runs the file, refuses a recorded row this build's files do not accept and skips a file
+// whose version is recorded. So a file that writes a wrong row of the version table is refused at
+// the next file, as the runner refuses it, even when a later file would put the row right.
+func applyRecheckingForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	return applyOutsideTheRunner(store, ctx, migrations, migration, true)
+}
+
+func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, recheck bool) error {
 	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
 		return store.applyMigration(ctx, migrations, migration)
 	}
@@ -203,7 +217,17 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 		return err
 	}
 	defer conn.Release()
+	var fixes []pgmigrate.Fix
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if recheck {
+			applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+			if err != nil {
+				return fmt.Errorf("check migration: %w", err)
+			}
+			if fixes = recorded; applied {
+				return nil
+			}
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
 		}
@@ -211,45 +235,14 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	}); err != nil {
 		return err
 	}
+	pgmigrate.LogFixes(versionTable, fixes)
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
-func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
-	t.Parallel()
+func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []downRange) [][]string {
+	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
-	}
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load the set the down files belong to: %v", err)
-	}
-	modes := map[downRunMode]int{}
-	topLevelLocks := 0
-	for _, migration := range migrations {
-		if migration.DownName == "" {
-			continue
-		}
-		mode, err := downRunModeOf(migration.DownName, migration.Down)
-		if err != nil {
-			t.Fatal(err)
-		}
-		modes[mode]++
-		statements, err := parsedStatements(migration.Down)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, statement := range statements {
-			if statement.GetStmt().GetLockStmt() != nil {
-				topLevelLocks++
-				break
-			}
-		}
-	}
-	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
-		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
-	ranges := downRanges(migrations, 8)
-	if len(ranges) == 0 {
-		t.Fatal("the loaded migration set contains no down files")
 	}
 	ladder := newDownFileLadder(t, migrations)
 	admin := adminDatabaseURL(t)
@@ -273,35 +266,78 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			})
 		}
 	})
+	return results
+}
+
+const downFileRanges = 16
+
+var (
+	downFilePartIndex = flag.Int("down-file-part-index", 0, "zero-based part of the down-file walk")
+	downFilePartCount = flag.Int("down-file-part-count", 1, "number of parts of the down-file walk")
+)
+
+func downNames(migrations []pgmigrate.Migration) []string {
+	var names []string
+	for _, migration := range migrations {
+		if migration.DownName != "" {
+			names = append(names, migration.DownName)
+		}
+	}
+	return names
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
+	t.Parallel()
+	index, count := *downFilePartIndex, *downFilePartCount
+	if index < 0 || index >= count {
+		t.Fatalf("part %d of %d is no part of the down-file walk", index, count)
+	}
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("load the set the down files belong to: %v", err)
+	}
+	var ranges []downRange
+	var walked, want []string
+	for i, r := range downRanges(migrations, downFileRanges) {
+		names := downNames(migrations[r.start:r.end])
+		walked = append(walked, names...)
+		if i%count == index {
+			ranges = append(ranges, r)
+			want = append(want, names...)
+		}
+	}
+	requireEveryDownFile(t, walked)
+	if len(ranges) == 0 {
+		t.Fatalf("part %d of %d of the walk holds no down file", index, count)
+	}
+	results := walkDownRanges(t, migrations, ranges)
 	for _, ran := range results {
 		if ran == nil {
-			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
+			t.Fatal("a range stopped before its last down file, as its failure above says, so the files that ran are not checked")
 		}
 	}
 	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
+	if !slices.Equal(ran, want) {
+		t.Errorf("part %d of %d ran the down files %v, want %v", index, count, ran, want)
+	}
+}
+
+func requireEveryDownFile(t *testing.T, walked []string) {
+	t.Helper()
 	paths, err := fs.Glob(migrationFiles, "migrations/*.down.sql")
 	if err != nil {
 		t.Fatalf("list the down files of the migrations directory: %v", err)
 	}
-	want := make([]string, 0, len(paths))
 	for _, p := range paths {
-		want = append(want, path.Base(p))
-	}
-	for _, name := range want {
-		if !slices.Contains(ran, name) {
-			t.Errorf("the walk did not run %s, a down file of the migrations directory", name)
+		if !slices.Contains(walked, path.Base(p)) {
+			t.Errorf("no part of the walk holds %s, a down file of the migrations directory", path.Base(p))
 		}
 	}
-	for _, name := range ran {
-		if !slices.Contains(want, name) {
-			t.Errorf("the walk ran %s, which is no *.down.sql file of the migrations directory", name)
-		}
-	}
-	if len(ran) != len(want) {
-		t.Errorf("the walk ran %d down files, want %d", len(ran), len(want))
+	if len(walked) != len(paths) {
+		t.Errorf("the parts of the walk hold %d down files, want the %d of the migrations directory", len(walked), len(paths))
 	}
 }
 
@@ -487,14 +523,42 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 	}
 }
 
-func TestTheDownFileWalkRunsTransactionRequiredSQL(t *testing.T) {
+func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 	t.Parallel()
-	ran, failures := checkCraftedDownFiles(t, t.Context(), fstest.MapFS{
-		"migrations/0001_t.up.sql":   {Data: []byte("create table down_walk_probe (a integer)")},
-		"migrations/0002_b.up.sql":   {Data: []byte("alter table down_walk_probe add column b integer")},
-		"migrations/0002_b.down.sql": {Data: []byte("lock table down_walk_probe in access exclusive mode nowait; alter table down_walk_probe drop column b")},
-	}, 1)
-	if !slices.Equal(ran, []string{"0002_b.down.sql"}) || len(failures) != 0 {
-		t.Fatalf("walk ran %v and failed %v, want the transaction-required down file and no failure", ran, failures)
+	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"migrations/0001_t.up.sql":             {Data: []byte("create table down_ranges_probe (a integer)")},
+		"migrations/0002_b.up.sql":             {Data: []byte("alter table down_ranges_probe add column b integer")},
+		"migrations/0002_b.down.sql":           {Data: []byte("lock table down_ranges_probe in access exclusive mode nowait; alter table down_ranges_probe drop column b")},
+		"migrations/0003_i.up.sql":             {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists down_ranges_probe_b on down_ranges_probe (b)")},
+		"migrations/0003_i.down.sql":           {Data: []byte("drop index concurrently if exists down_ranges_probe_b")},
+		"migrations/0004_c.up.sql":             {Data: []byte("alter table down_ranges_probe add column c integer")},
+		"migrations/0004_c.down.sql":           {Data: []byte("begin; alter table down_ranges_probe drop column c; commit")},
+		"migrations/20261221100612_w.up.sql":   {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists down_ranges_probe_c on down_ranges_probe (c)")},
+		"migrations/20261221100612_w.down.sql": {Data: []byte("drop index concurrently if exists down_ranges_probe_c")},
+	}, "migrations")
+	if err != nil {
+		t.Fatalf("load the crafted migrations: %v", err)
+	}
+	var modes []downRunMode
+	var waiting []string
+	for _, migration := range migrations[1:] {
+		if deferredIndexVersion(migration.Version) {
+			waiting = append(waiting, migration.DownName)
+		}
+		mode, err := downRunModeOf(migration.DownName, migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes = append(modes, mode)
+	}
+	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downOutsideATransaction}; !slices.Equal(modes, want) {
+		t.Fatalf("the crafted down files run as %v, want %v", modes, want)
+	}
+	if want := []string{"20261221100612_w.down.sql"}; !slices.Equal(waiting, want) {
+		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
+	}
+	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "20261221100612_w.down.sql"}}
+	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
+		t.Fatalf("the ranges ran %v, want %v", ran, want)
 	}
 }

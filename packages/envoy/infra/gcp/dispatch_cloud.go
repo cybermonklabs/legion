@@ -52,6 +52,7 @@ type dispatchDatabase struct {
 	listenerSeedAccessor      *secretmanager.SecretIamMember
 	azureKeyAccessor          *secretmanager.SecretIamMember
 	chatTokenAccessor         *secretmanager.SecretIamMember
+	webSearchKeyAccessor      *secretmanager.SecretIamMember
 	legionStateTokenAccessors []*secretmanager.SecretIamMember
 }
 
@@ -349,6 +350,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
+	var webSearchKeyAccessor *secretmanager.SecretIamMember
+	if s.webSearch.key {
+		webSearchKeyAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-web-search-key-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.WebSearchKeySecret, dispatch, "webSearchKeySecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
+		if err != nil {
+			return nil, err
+		}
+	}
 	var legionStateTokenAccessors []*secretmanager.SecretIamMember
 	for i, key := range s.legionStateTokens {
 		accessor, err := secretmanager.NewSecretIamMember(ctx, s.hostname+"-legion-state-token-"+strings.ToLower(key)+"-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.LegionStateTokens[i].Secret, dispatch, "legionStateTokens"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
@@ -361,7 +369,7 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		connectionName: connectionName, waitFor: waitFor, migrateWaitFor: migrateWaitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
+		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, webSearchKeyAccessor: webSearchKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 

@@ -39,6 +39,7 @@ func framed(body string) string {
 func fixtureReading(t *testing.T) Reading {
 	t.Helper()
 	return Reading{
+		Hub:       Hub{Namespace: "hub", StatefulSet: "hub", UID: "hub-uid", Generation: 1},
 		StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000",
 		Servers: []ServerReading{{
 			Name: "hub-2", ID: "SERVER2",
@@ -62,7 +63,7 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 	parsed, health, err := parseLog(framed(body))
 	require.NoError(t, err)
 	want := fixtureReading(t)
-	want.GuardLookbackNanos = ""
+	want.GuardLookbackNanos, want.Hub.UID, want.Hub.Generation = "", "", 0
 	require.Equal(t, want, parsed)
 	require.Equal(t, map[string]Health{"hub-2": {OK: true, Message: "ok"}}, health)
 	legacy, err := os.ReadFile("testdata/legacy-capture.txt")

@@ -391,6 +391,27 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				}
 			}
 		}
+		countAssignments := ""
+		args := []any{e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
+			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack)}
+		if changedFiles != nil || additions != nil || deletions != nil {
+			countAssignments = `
+				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
+				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
+				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
+				file_counts_read_at = stamp.written_at,`
+			args = append(args, changedFiles, additions, deletions)
+		} else if head != "" {
+			// If this event advances the head, discard the old head's counts in the same transaction.
+			if _, err := tx.Exec(ctx, `
+				update pull_request_window_facts
+				set changed_files = null, additions = null, deletions = null, file_counts_read_at = null
+				where repo = $1 and number = $2 and head_sha <> $3
+					and ($4::timestamptz is null or event_at is null or $4 >= event_at)`,
+				e.repo, number, head, eventAt); err != nil {
+				return false, err
+			}
+		}
 		tag, err := tx.Exec(ctx, `
 			with stamp as materialized (select clock_timestamp() as written_at)
 			update pull_request_window_facts f
@@ -401,18 +422,13 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				stack_base = case when $6 then $7 else f.stack_base end,
 				stack_number = case when $6 then $8 else f.stack_number end,
 				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
-				event_at = greatest(f.event_at, $10),
-				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
-				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
-				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
+				event_at = greatest(f.event_at, $10), `+countAssignments+`
 				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
 					then null else f.closed_head end,
 				updated_at = stamp.written_at,
 				`+unreadSetDropping("f.", "'{}'", "$11", "(case when $3 <> '' and $3 <> f.head_sha then $13::text[] else '{}'::text[] end)", "null")+`
 			from stamp
-			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
-			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
-			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack), changedFiles, additions, deletions)
+			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`, args...)
 		if err != nil {
 			return false, err
 		}
@@ -598,6 +614,75 @@ func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writ
 			> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')`,
 		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt, writeAccess)
 	return err
+}
+
+// DoubtApprovals has the window read the pull requests numbers of repo again before the merge bot may
+// take one of them. GitHub did not take their approvals as the window has stored them, and no event says
+// why, so what is stored stays wrong until a read. Their reviews count as unread at once, and so does
+// the run of the approval check where the deployment has one. A read that began before tx stores nothing.
+func DoubtApprovals(ctx context.Context, tx pgx.Tx, repo string, numbers []int, check mergewindow.ApprovalCheck, cause string) error {
+	repo = strings.ToLower(repo)
+	if _, err := tx.Exec(ctx, `
+		select from pull_request_window_facts where repo = $1 and number = any($2::integer[]) order by number for update`, repo, numbers); err != nil {
+		return err
+	}
+	set, args := `updated_at = clock_timestamp()`, []any{repo, numbers}
+	if check.Name != "" {
+		set += `, approval_check_asked_at = clock_timestamp(), ` + unreadSet("$3", "$4", "$5")
+		args = append(args, windowNames(mergewindow.UnreadApprovalCheck), windowNames(), windowCauses(cause, mergewindow.UnreadApprovalCheck))
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_window_facts set `+set+` where repo = $1 and number = any($2::integer[])`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_reviews r set write_access = false
+		where r.repo = $1 and r.number = any($2::integer[]) and r.state in ('APPROVED', 'CHANGES_REQUESTED')`, repo, numbers); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo)
+	return err
+}
+
+// ApprovalsDoubted answers whether a pull request among numbers has an approval that no read has
+// confirmed: a review in review mode, and the run of the approval check in check mode.
+func ApprovalsDoubted(ctx context.Context, q store.Queryer, repo string, numbers []int, reviews, checks bool) (bool, error) {
+	var doubted bool
+	err := q.QueryRow(ctx, `
+		select exists (select from pull_request_reviews r where $3 and r.repo = $1 and r.number = any($2::integer[]) and `+unconfirmedReview+`)
+			or exists (select from pull_request_window_facts f where $4 and f.repo = $1 and f.number = any($2::integer[]) and $5 = any(f.unread))`,
+		strings.ToLower(repo), numbers, reviews, checks, mergewindow.UnreadApprovalCheck).Scan(&doubted)
+	return doubted, err
+}
+
+// StoredApprovals is the approvals of the pull requests numbers of repo that a read has confirmed.
+func StoredApprovals(ctx context.Context, q store.Queryer, repo string, numbers []int) (map[int][]mergewindow.Approval, error) {
+	rows, err := q.Query(ctx, `
+		select r.number, r.reviewer, r.commit_sha, r.review_id, r.submitted_at from pull_request_reviews r
+		where r.repo = $1 and r.number = any($2::integer[]) and r.state = 'APPROVED' and r.write_access`, strings.ToLower(repo), numbers)
+	if err != nil {
+		return nil, err
+	}
+	approvals := map[int][]mergewindow.Approval{}
+	var number int
+	var a mergewindow.Approval
+	_, err = pgx.ForEachRow(rows, []any{&number, &a.Reviewer, &a.Commit, &a.ReviewID, &a.At}, func() error {
+		approvals[number] = append(approvals[number], a)
+		return nil
+	})
+	return approvals, err
+}
+
+// StoredApprovalsJudged answers whether each pull request among numbers has a confirmed approval, and the
+// store has taken nothing about it since at. Every write of a review also writes the facts' updated_at.
+func StoredApprovalsJudged(ctx context.Context, q store.Queryer, repo string, numbers []int, at time.Time) (bool, error) {
+	var judged bool
+	err := q.QueryRow(ctx, `
+		select count(*) = cardinality($2::integer[]) from unnest($2::integer[]) as m (number)
+		where exists (select from pull_request_window_facts f where f.repo = $1 and f.number = m.number and f.updated_at <= $3)
+			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = m.number and r.state = 'APPROVED' and r.write_access)`,
+		strings.ToLower(repo), numbers, at).Scan(&judged)
+	return judged, err
 }
 
 func windowReviewer(login string) string {

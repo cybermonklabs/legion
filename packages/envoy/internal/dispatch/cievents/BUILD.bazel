@@ -79,6 +79,7 @@ go_test(
         "runs_test.go",
         "selection_test.go",
         "settled_receipts_test.go",
+        "status_wire_pins_test.go",
         "statuses_test.go",
         "stubs_test.go",
         "suite_facts_test.go",
@@ -93,11 +94,12 @@ go_test(
     services = ["postgres_dispatch"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cichecks",

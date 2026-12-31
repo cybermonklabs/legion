@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-const (
-	taskFormTask = "- [x] <!-- -->\n  # KEEP\n"
-	taskFormHead = taskFormTask + "\n"
-)
-
 type taskFormFixture struct{ name, text string }
 
 func taskFormCutFixtures() []taskFormFixture {
@@ -52,10 +47,10 @@ func taskFormCutFixtures() []taskFormFixture {
 		taskFormFixture{"a *** line with words", "- [x] <!-- -->\n*** words\n"},
 		taskFormFixture{"a --- line with words", "- [x] <!-- -->\n--- words\n"},
 		taskFormFixture{"a ___ line with words", "- [x] <!-- -->\n___ words\n"},
-		taskFormFixture{"a definition of [x] after the task", taskFormHead + "[x]: /url\n"},
+		taskFormFixture{"a definition of [x] after the task", apitest.TaskFormHead + "[x]: /url\n"},
 		taskFormFixture{"a definition of [ ] after the task", "- [ ] <!-- -->\n  # KEEP\n\n[ ]: /url\n"},
-		taskFormFixture{"a table row wider than its header", taskFormHead + "  | H |\n  | - |\n  | a | EXTRA |\n"},
-		taskFormFixture{"the weighed element limit", taskFormHead + strings.Repeat("# a\n", pmdoc.MaxDocumentElements/4+1)},
+		taskFormFixture{"a table row wider than its header", apitest.TaskFormHead + "  | H |\n  | - |\n  | a | EXTRA |\n"},
+		taskFormFixture{"the weighed element limit", apitest.TaskFormHead + strings.Repeat("# a\n", pmdoc.MaxDocumentElements/4+1)},
 	)
 }
 
@@ -114,17 +109,17 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 	t.Parallel()
 	const cut = "- [x] <!-- -->"
 	words := "- [x] <!-- --> words\n  # KEEP\n"
-	stopped := taskFormHead + strings.Repeat("a\n", 70_000)
+	stopped := apitest.TaskFormHead + strings.Repeat("a\n", 70_000)
 	for _, row := range []struct {
 		name   string
 		whole  api.ExcerptWholeForTest
 		hidden []int
 		cause  string
 	}{
-		{"an item's head", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: taskFormTask}), []int{6}, ""},
-		{"a block's text with its sum", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: taskFormTask, Sum: refs.BlockTextSum(taskFormTask)}), []int{6}, ""},
+		{"an item's head", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: apitest.TaskFormTask}), []int{6}, ""},
+		{"a block's text with its sum", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: apitest.TaskFormTask, Sum: refs.BlockTextSum(apitest.TaskFormTask)}), []int{6}, ""},
 		{"a block's text with words after the comment", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: words, Sum: refs.BlockTextSum(words)}), nil, ""},
-		{"a block's text without its sum", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: taskFormTask, Sum: refs.BlockTextSum(words)}), nil, api.GraphExcerptMissNoProofForTest},
+		{"a block's text without its sum", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: apitest.TaskFormTask, Sum: refs.BlockTextSum(words)}), nil, api.GraphExcerptMissNoProofForTest},
 		{"a text that does not hold the cut", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: "Other words.\n"}), nil, api.GraphExcerptMissNoProofForTest},
 		{"a cut that carries no proof", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Cause: api.GraphExcerptMissNoProofForTest}), nil, api.GraphExcerptMissNoProofForTest},
 		{"a source with no text", *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Cause: api.GraphExcerptMissGoneForTest}), nil, api.GraphExcerptMissGoneForTest},
@@ -147,7 +142,7 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 	}
 	t.Run("the guard's text cut where its heading closes the task", func(t *testing.T) {
 		t.Parallel()
-		drawing := api.DrawExcerptCommentsForTest(taskFormTask, *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: stopped}))
+		drawing := api.DrawExcerptCommentsForTest(apitest.TaskFormTask, *api.NewExcerptWholeForTest(api.ExcerptWholeFieldsForTest{Text: stopped}))
 		if !slices.Equal(api.ExcerptDrawingHiddenForTest(&drawing), []int{6}) || len(api.ExcerptDrawingMissesForTest(&drawing)) != 0 {
 			t.Errorf("the cut leaves out %v and misses %v, want the comment at 6 left out on the cut", api.ExcerptDrawingHiddenForTest(&drawing), api.ExcerptDrawingMissesForTest(&drawing))
 		}
@@ -183,11 +178,11 @@ func TestOnlyACutWithTheCommentOnItsLastLineAsksForAWholeText(t *testing.T) {
 		{"- [x] <!-- -->\n  # KE", true},
 		{"- [x] <!-- -->\r\n  # KE", true},
 		{"- [x] <!-- -->\n- [ ] <!-- -->", true},
-		{taskFormTask + "- [ ] <!-- -->", true},
-		{taskFormTask, false},
+		{apitest.TaskFormTask + "- [ ] <!-- -->", true},
+		{apitest.TaskFormTask, false},
 		{"- [x] <!-- -->\n\n", false},
 		{"- [x] <!-- -->\r\n  # KEEP\r\n", false},
-		{taskFormTask + "- [ ] <!-- -->\n  > K\n", false},
+		{apitest.TaskFormTask + "- [ ] <!-- -->\n  > K\n", false},
 		{"- [x] <!-- c -->", false},
 		{"words", false},
 	} {
@@ -224,35 +219,13 @@ func excerptEventsOf(records []slog.Record, node string) excerptEvents {
 	return events
 }
 
-type drawnNode struct {
-	Type    string         `json:"type"`
-	Attrs   map[string]any `json:"attrs"`
-	Content []drawnNode    `json:"content"`
-}
-
-func drawnTask(node drawnNode) (*drawnNode, bool) {
-	var task *drawnNode
-	html := node.Type == "html"
-	if _, boxed := node.Attrs["checked"].(bool); node.Type == "list_item" && boxed {
-		task = &node
-	}
-	for _, child := range node.Content {
-		held, holds := drawnTask(child)
-		if task == nil {
-			task = held
-		}
-		html = html || holds
-	}
-	return task, html
-}
-
 func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 	t.Parallel()
 	records := &logtest.Recorder{}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{GraphExcerptLogs: slog.New(records)})
 	apitest.CreateReferenceAPIProject(t, handler, "BODY")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "BODY")
-	body := taskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
+	body := apitest.TaskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, body)
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
 	for _, source := range []struct{ kind, id string }{
@@ -300,11 +273,11 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 							t.Fatalf("read %d: body tree is %s, want its unchanged drawing %s", read, got, want)
 						}
-						var tree drawnNode
+						var tree apitest.DrawnNode
 						if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
 							t.Fatal(err)
 						}
-						task, html := drawnTask(tree)
+						task, html := apitest.DrawnTask(tree)
 						if html || task == nil || task.Attrs["checked"] != true || len(task.Content) != 2 || task.Content[0].Type != "paragraph" || len(task.Content[0].Content) != 0 || task.Content[1].Type != "heading" {
 							t.Fatalf("read %d: the body tree %s must keep the checked task and its heading, with an empty first paragraph and no HTML node", read, excerpt.TextTree)
 						}

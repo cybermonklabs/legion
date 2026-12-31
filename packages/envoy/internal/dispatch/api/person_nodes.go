@@ -7,6 +7,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +22,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	limit, offset, err := core.ParseMyAnswersPage(r)
+	limit, offset, err := ownhistory.Page(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -32,7 +36,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	core.PersonNodeTitleTrees(read.Rows, core.WantsDisplayTrees(r))
+	core.PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -72,6 +76,6 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.PersonNodeTitleTrees(read.Rows, core.WantsDisplayTrees(r))
+	core.PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }

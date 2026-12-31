@@ -511,20 +511,28 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	return out, nil
 }
 
+// StatePublication is how far the state lane has published a project.
+// ClaimsVisibleAt is the instant as of which a publishing daemon's state reads show the project's
+// claims, in place of their own clock; it is zero until the first publication of claims.
 type StatePublication struct {
-	Seq     int64
-	StateID string
+	Seq             int64
+	StateID         string
+	ClaimsVisibleAt time.Time
 }
 
 func (s *Postgres) StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error) {
 	var published StatePublication
 	var id *string
-	if err := tx.QueryRow(ctx, `select coalesce(max(last_seq), 0), max(store_id::text) from state_publication where project = $1`,
-		project).Scan(&published.Seq, &id); err != nil {
+	var visibleAt *time.Time
+	if err := tx.QueryRow(ctx, `select coalesce(max(last_seq), 0), max(store_id::text), max(claims_visible_at) from state_publication where project = $1`,
+		project).Scan(&published.Seq, &id, &visibleAt); err != nil {
 		return StatePublication{}, fmt.Errorf("read the state publication of %s: %w", project, err)
 	}
 	if id != nil {
 		published.StateID = *id
+	}
+	if visibleAt != nil {
+		published.ClaimsVisibleAt = visibleAt.UTC()
 	}
 	return published, nil
 }

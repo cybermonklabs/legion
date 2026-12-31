@@ -302,6 +302,10 @@ type registrationRecoveryDispatch struct {
 	retiredFirst      bool
 }
 
+func (*registrationRecoveryDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
+}
+
 func (d *registrationRecoveryDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, n uint64, binding report.Binding) (report.Confirmation, error) {
 	if issue != custodyTestIssue || attempt != custodyTestAttempt || binding.TeamRun != d.team || binding.BindingID == "" || binding.ReadinessRevision != 6 {
 		return report.Confirmation{}, errors.New("confirmation did not use the exact task launch fence")

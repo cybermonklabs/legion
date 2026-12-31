@@ -212,7 +212,7 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 		NATSURL: server.URL(), SkipProvision: true, Env: map[string]string{bus.NkeySeedEnvVar: seed},
 	})
 	process.waitHealthy(t)
-	if !process.logged("level=WARN", machineIDSetting+" is unset") {
+	if !process.loggedLine(logLineStarting("dispatch: " + machineIDSetting + " is unset").at("WARNING")) {
 		t.Fatalf("no Warn line says that %s is unset", machineIDSetting)
 	}
 	sent := func(what string) {

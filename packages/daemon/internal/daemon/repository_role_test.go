@@ -239,8 +239,8 @@ func TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit(t *testing.T) {
 	if role, err := files.read(context.Background(), widgets, "release/v7.1", claim.RoleReviewer); err != nil || role.Text != "" {
 		t.Fatalf("read of a file the repository does not hold = %q, %v; want no text and no error", role.Text, err)
 	}
-	if heads := github.branchReads(); !slices.Equal(heads, []string{"release/v7.1", "release/v7.1"}) {
-		t.Fatalf("GitHub was asked the head of %q, want release/v7.1 before each read", heads)
+	if heads := github.branchReads(); !slices.Equal(heads, []string{"release/v7.1"}) {
+		t.Fatalf("GitHub was asked the head of %q, want release/v7.1 once for both role files", heads)
 	}
 	reads := github.contentsReads()
 	if len(reads) != 2 {
@@ -261,18 +261,41 @@ func TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit(t *testing.T) {
 	}
 }
 
+func TestRepeatedRoleLaunchesUseTheKeptHeadAndFile(t *testing.T) {
+	t.Parallel()
+	const text = "Use the repository's test commands.\n"
+	github := newRoleFileGitHub(t, map[string]string{
+		"/repos/acme/widgets/contents/.legion/roles/tester.md": text,
+	})
+	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+	repo := ghrepo.MustParse("acme/widgets")
+
+	for range 2 {
+		role, err := files.read(t.Context(), repo, "main", claim.RoleTester)
+		if err != nil || role.Text != text {
+			t.Fatalf("launch role = %q, %v; want %q", role.Text, err, text)
+		}
+	}
+	if heads, contents := len(github.branchReads()), len(github.contentsReads()); heads != 1 || contents != 1 {
+		t.Fatalf("two launches on the same head asked GitHub for %d heads and %d files, want one of each", heads, contents)
+	}
+}
+
 func TestABranchMovedBetweenTwoLaunchesIsReadAtEachCommit(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
 	github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: "Rules before the merge.\n", path + "@" + movedHead: "Rules after the merge.\n"})
 	var logs bytes.Buffer
 	files := newTestRoleFiles(github, nil, &logs)
+	now := time.Now()
+	files.now = func() time.Time { return now }
 	widgets := ghrepo.MustParse("acme/widgets")
 
 	if role, err := files.read(context.Background(), widgets, "main", claim.RoleImplementer); err != nil || role.Text != "Rules before the merge.\n" {
 		t.Fatalf("the first launch's read = %q, %v; want the text at %s", role.Text, err, mainHead)
 	}
 	github.moveBranch("main", movedHead)
+	now = now.Add(30 * time.Minute)
 	if role, err := files.read(context.Background(), widgets, "main", claim.RoleImplementer); err != nil || role.Text != "Rules after the merge.\n" {
 		t.Fatalf("the second launch's read = %q, %v; want the text at %s", role.Text, err, movedHead)
 	}
@@ -300,6 +323,7 @@ func TestAPushThatDeletesARoleFileGivesTheNextLaunchNoFile(t *testing.T) {
 		t.Fatalf("read before the push = %q, %v; want the file at %s", role.Text, err, mainHead)
 	}
 	github.moveBranch("main", movedHead)
+	files.invalidateHead(widgets, "main")
 	if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != "" {
 		t.Fatalf("read after deletion = %q, %v; want no role file at %s", role.Text, err, movedHead)
 	}
@@ -328,6 +352,7 @@ func TestAFailedRoleFileReadKeepsTheLastGoodCopy(t *testing.T) {
 		t.Fatalf("first read of a missing file = %q, %v; want no text", role.Text, err)
 	}
 	github.answer(http.StatusBadGateway)
+	files.invalidateHead(widgets, "main")
 	if role, err := files.read(ctx, widgets, "main", claim.RoleMerger); err != nil || role.Text != merger {
 		t.Fatalf("read GitHub refused = %q, %v; want the last good copy", role.Text, err)
 	}
@@ -366,6 +391,7 @@ func TestNoSuchCommitForTheFileAtAHeadReadsCommitIsAFailedRead(t *testing.T) {
 		t.Fatalf("initial role = %q, %v, want %q", role.Text, err, before)
 	}
 	github.moveBranch("main", movedHead)
+	files.invalidateHead(repo, "main")
 	github.serveLater(movedHead, 2)
 	if role, err := files.read(ctx, repo, "main", claim.RoleTester); err != nil || role.Text != before {
 		t.Fatalf("role when GitHub cannot read the new commit = %q, %v, want the earlier file", role.Text, err)
@@ -448,6 +474,8 @@ func TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile(t *testing.T) {
 	if role, err := files.controller(ctx); err != nil || role.Text != controller {
 		t.Fatalf("initial controller role = %q, %v; want the default repository's file", role.Text, err)
 	}
+	github.moveBranch("trunk", movedHead)
+	files.invalidateHead(ghrepo.MustParse("acme/widgets"), "trunk")
 	github.answerFiles(http.StatusNotFound)
 	if role, err := files.controller(ctx); err != nil || role.Text != "" {
 		t.Fatalf("controller role after an ambiguous GitHub 404 = %q, %v; want no file", role.Text, err)
@@ -475,6 +503,7 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 		t.Fatalf("read of a file whose mode is replace = %+v, %v; want %+v", role, err, replaced)
 	}
 	github.moveBranch("main", movedHead)
+	files.invalidateHead(widgets, "main")
 	if role, err := files.read(ctx, widgets, "main", claim.RoleTester); err != nil || role != replaced {
 		t.Fatalf("read of a file whose mode is merge = %+v, %v; want the last good copy, %+v", role, err, replaced)
 	}
@@ -548,6 +577,7 @@ func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
 	}
 
 	github.answer(http.StatusBadGateway)
+	files.invalidateHead(widgets, "release/v7.1")
 	for what, roleFiles := range map[string]*repositoryRoles{"with the copy kept": files, "with no copy kept": newTestRoleFiles(github, nil, &logs)} {
 		defined, refused, err := roleFiles.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"})
 		if err == nil || !strings.Contains(err.Error(), ".legion/roles/fuzzer.md") || !strings.Contains(err.Error(), "acme/widgets") {
@@ -589,6 +619,7 @@ func TestAnOwnerIsToldTheRolesItsRepositorysFilesDefine(t *testing.T) {
 	}
 
 	github.answer(http.StatusBadGateway)
+	files.invalidateHead(widgets, "release/v7.1")
 	if got, err := files.definedRoles(ctx, widgets, "release/v7.1"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("definedRoles while GitHub refuses = %+v, %v; want the roles last read, %+v", got, err, want)
 	}
@@ -696,6 +727,7 @@ func TestCustomRoleFileReadsStopAtTheSizeLimit(t *testing.T) {
 					t.Fatalf("owner's first directory read: %v", err)
 				}
 				github.moveBranch("main", movedHead)
+				files.invalidateHead(widgets, "main")
 				github.mu.Lock()
 				github.unservedPath = dir + "/large.md"
 				github.mu.Unlock()
@@ -785,6 +817,7 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	}
 
 	github.moveBranch("trunk", movedHead)
+	files.invalidateHead(ghrepo.MustParse("acme/widgets"), "trunk")
 	github.answerBlobs(http.StatusBadGateway)
 	if read, err := files.controllerRepository(ctx); err != nil || read.Role != file || !reflect.DeepEqual(read.Skills, want) {
 		t.Fatalf("controllerRepository while GitHub refuses a blob = %q, %+v, %v; want the last good copy", read.Role, read.Skills, err)

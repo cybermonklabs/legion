@@ -12,13 +12,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,7 +26,7 @@ import (
 
 func TestObsoleteRunningSuiteStaysRetiredWithoutAnotherRead(t *testing.T) {
 	t.Parallel()
-	h, settlements, writes := runningSuiteHarness(t, cistore.WithTTL(24*time.Hour))
+	h, settlements, writes := runningSuiteHarness(t, cirecordtest.WithTTL(24*time.Hour))
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	request := h.waitForRequest(0)
 	h.verifyPass()
@@ -362,10 +362,10 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
-		outcome cistore.Retirement
+		outcome cirecord.Retirement
 	}{
-		{name: "answered", outcome: cistore.RetirementAnswered},
-		{name: "refused", outcome: cistore.RetirementRefused},
+		{name: "answered", outcome: cirecord.RetirementAnswered},
+		{name: "refused", outcome: cirecord.RetirementRefused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -379,7 +379,7 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 				return writer.Writer.DoneVerifying(ctx, request)
 			}
 			h.duringProofRead(namedPullPath, h.verifyPass, func() {
-				if row.outcome == cistore.RetirementAnswered {
+				if row.outcome == cirecord.RetirementAnswered {
 					if changed, err := writer.MarkVerified(h.ctx, request.Head, request.Revision, request.Stream); err != nil || !changed {
 						t.Fatalf("answer the real request without deleting it: changed %v, %v", changed, err)
 					}
@@ -428,7 +428,7 @@ func TestAnObsoleteEpisodeFoundEndedLogsNoRetirement(t *testing.T) {
 	request := h.waitForRequest(0)
 	writer := h.interposeProofWriter()
 	h.duringProofRead(namedPullPath, h.verifyPass, func() {
-		if outcome, revision, err := writer.RetireVerify(h.ctx, request); err != nil || outcome != cistore.RetirementStopped || revision == 0 {
+		if outcome, revision, err := writer.RetireVerify(h.ctx, request); err != nil || outcome != cirecord.RetirementStopped || revision == 0 {
 			t.Fatalf("the other process's stop = %v at revision %d (%v), want a stop", outcome, revision, err)
 		}
 	})
@@ -498,7 +498,7 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	h, settlements, writes := runningSuiteHarness(t)
 	request := h.waitForRequest(0)
 	before, _, _ := h.record()
-	before.Checks["merge-window"] = cistore.Check{Name: "merge-window", CheckRunID: 3, AppID: verdictAppID, MergeWindow: true, Status: "completed", Conclusion: "success"}
+	before.Checks["merge-window"] = cirecord.Check{Name: "merge-window", CheckRunID: 3, AppID: verdictAppID, MergeWindow: true, Status: "completed", Conclusion: "success"}
 	h.putProofRecord(before)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	if before.Claim == nil || before.Claim.ID == "" || before.Claim.ClaimedAt == 0 {
@@ -538,7 +538,7 @@ func TestARecreatedRecordKeepsItsNewClaimAndRequestDuringRetirement(t *testing.T
 			before, _, _ := h.record()
 			var fresh contracts.CIVerifyRequest
 			recreate := func() {
-				if err := h.ci.Delete(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
+				if err := h.ci.Delete(cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
 					t.Fatalf("delete the earlier incarnation: %v", err)
 				}
 				before.Claim = nil
@@ -590,11 +590,11 @@ func TestARefreshOrTakeoverDuringCurrentnessReadStillRetiresTheEpisode(t *testin
 			h.duringProofRead(namedPullPath, h.verifyPass, func() {
 				if takeover {
 					fake := clocktest.New(h.ciClock.Now().Add(5 * time.Minute))
-					other, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("takeover"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithVerify(true), cistore.WithClock(fake))
+					other, err := cirecordtest.Open(h.ctx, h.bus.Conn, logging.New("takeover"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour), cirecordtest.WithVerify(true), cirecordtest.WithClock(fake))
 					if err != nil {
 						t.Fatalf("open the taking-over listener: %v", err)
 					}
-					state, taken, err := other.TakeOverClaim(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA), request.Episode,
+					state, taken, err := other.TakeOverClaim(cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA), request.Episode,
 						before.Claim.Hash, fake.Now().Add(-4*time.Minute).UnixMilli(), fake.Now().UnixMilli(), listenerDebounce)
 					if err != nil || !taken || state.Claim.ID != request.ClaimID || state.Claim.ClaimedAt == before.Claim.ClaimedAt {
 						t.Fatalf("the real takeover did not retain the ID and change the holder: %+v, %v, %v", state, taken, err)
@@ -679,7 +679,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
-	h.reconciler.Open = h.openWriter(h.ciClock.Now, kvwatch.WithStreamProbeInterval(0))
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, cirecordtest.WithWatchStreamProbeInterval(0))
 	old := h.waitForRequest(0)
 	before, _, _ := h.record()
 	writer := h.interposeProofWriter()
@@ -707,7 +707,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	}
 
 	var fresh contracts.CIVerifyRequest
-	var freshRecord cistore.State
+	var freshRecord cirecord.State
 	var freshRecordRev uint64
 	var newReader Writer
 	writer.afterRequests = func() {
@@ -807,19 +807,19 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 func TestACachedGiveUpKeepsARecreatedBucketsUnreadRequestWhileItsProbeIsInFlight(t *testing.T) {
 	t.Parallel()
 	const ttl = 7 * 24 * time.Hour
-	h, settlements, _ := runningSuiteHarness(t, cistore.WithTTL(ttl))
+	h, settlements, _ := runningSuiteHarness(t, cirecordtest.WithTTL(ttl))
 	var waits watchWaits
-	requests := cistore.NewVerifyWatch(logging.New("writer"), append(waits.options(), kvwatch.WithNow(h.ciClock.Now))...)
+	requests := cirecord.NewVerifyWatch(logging.New("writer"), append(waits.options(), cirecordtest.WithWatchNow(h.ciClock.Now))...)
 	t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	var probe *kvwatchtest.HeldStreamRead
+	var probe *envoybustest.HeldStreamRead
 	h.reconciler.Open = func() (Writer, error) {
-		return cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests,
-			cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), h.ciClock.Now))),
-			cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+		return cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests,
+			cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), h.ciClock.Now))),
+			cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
 				if probe == nil {
-					probe = kvwatchtest.NewHeldStreamRead(t, kv.Streams())
+					probe = envoybustest.NewHeldStreamRead(t, kv.Streams())
 				}
-				return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), probe)
+				return envoybustest.NewKeyValue(kv.Legacy(), kv.WatchHandle(), probe)
 			}))
 	}
 	old := h.waitForRequest(0)
@@ -860,13 +860,13 @@ func TestACachedGiveUpKeepsARecreatedBucketsUnreadRequestWhileItsProbeIsInFlight
 	testwait.Receive(t, "the real verify watch's in-flight stream probe", probe.Reached())
 	defer probe.Let()
 	replacedAt := h.ciClock.Now()
-	if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
+	if err := h.bus.JS().DeleteKeyValue(cievidence.BucketName); err != nil {
 		t.Fatalf("delete the old CI bucket: %v", err)
 	}
 	testnats.RecreateKeyValue(t, h.bus.JS(), &nats.KeyValueConfig{
-		Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: ttl,
+		Bucket: cievidence.BucketName, Replicas: 1, Storage: nats.FileStorage, TTL: ttl,
 	})
-	ci, err := bus.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
+	ci, err := envoybustest.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), cievidence.BucketName)
 	if err != nil {
 		t.Fatalf("bind the replacement CI bucket: %v", err)
 	}

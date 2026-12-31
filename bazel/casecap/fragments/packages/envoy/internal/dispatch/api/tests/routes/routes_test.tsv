@@ -8,7 +8,6 @@
 ["TestACommitThatFailsAfterTheMarkLeavesNoMark"]	300
 ["TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain"]	300
 ["TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot"]	300
-["TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends"]	300
 ["TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID"]	300
 ["TestADeliveryWhoseStateNoEventDatesIsNamedAbsent"]	300
@@ -78,8 +77,6 @@
 ["TestARunningHandlerRenewsItsKeyPastTheLease"]	300
 ["TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession"]	300
-["TestASlugPathOfItsOwnKindReachesItsDocument"]	300
-["TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne"]	300
 ["TestASlugRowLinksTheValueItsHandlerResolved"]	300
 ["TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld"]	300
 ["TestAThreadReadWaitsForAWritersReadPhase"]	300
@@ -185,8 +182,6 @@
 ["TestEventLogRefusesAnInvalidQuery"]	300
 ["TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes"]	300
 ["TestEventPayloadsAreServedAsStoredForEveryEventKind"]	300
-["TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen"]	300
-["TestEveryCreateStoresItsNode"]	300
 ["TestEveryGETThatWritesMakesItsWrite"]	300
 ["TestEveryKeyedAnswerNamesItsKey"]	300
 ["TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange"]	300
@@ -195,11 +190,9 @@
 ["TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken"]	300
 ["TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter"]	300
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
-["TestEveryResolvingIDRouteAnswersTheNotFoundItNames"]	300
 ["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
 ["TestEveryRowAnswersEachReadOnlyTokenByItsClass"]	300
-["TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken"]	300
 ["TestEveryRowThatDoesNotAnswerAsOfRefusesIt"]	300
 ["TestEveryV2CreateStoresItsNode"]	300
 ["TestExternalIssueCreationReusesPullRequestLink"]	300
@@ -276,10 +269,8 @@
 ["TestThePastTimeIssueListingRefusesAFilterWithNoHistory"]	300
 ["TestTheReaderWordsArePaged"]	300
 ["TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed"]	300
-["TestTheStoreAddsNoReachAndNoReadChangesShape"]	300
 ["TestTheTwoINFRA979ReadsAnswerAnETagAndA304"]	300
 ["TestTheV1AskAnswersKeepTheirBytes"]	300
-["TestTheV1ConditionalReadsAnswerAnETagAndA304"]	300
 ["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300
 ["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300
 ["TestTheV2CatalogueServesEachArgumentsBounds"]	300
@@ -327,14 +318,11 @@
 ["TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone"]	300
 ["TestV2ProjectPatchNamingRankOrderChangesNothingByIt"]	300
 ["TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit"]	300
-["TestV2Refusals"]	300
 ["TestV2RefusesAResultWhoseLinkedReadDidNotAnswer"]	300
 ["TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows"]	300
 ["TestV2Retries"]	300
 ["TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing"]	300
 ["TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing"]	300
-["TestV2RouteTour"]	300
-["TestV2RouteTourRefusalsAreListedOnTheirOperations"]	300
 ["TestV2StepTasksMatchV1AndPage"]	300
 ["TestV2StepWriteOfWhatTheRecordHoldsWritesNothing"]	300
 ["TestV2UploadReplacingADocumentChecksTheBaseItNames"]	300

@@ -138,7 +138,7 @@ func (s *Sender) runHeld(ctx context.Context, hold *duty.Hold) {
 			}
 			lastCompare, compareAt = now, now.Add(comparePeriod)
 			var err error
-			pairs, err = s.reconcile(ctx, now)
+			pairs, err = s.reconcile(ctx)
 			if err != nil && ctx.Err() == nil {
 				s.cfg.Logger.Warn("dispatch: could not compare the push sender's waits", "error", err)
 				compareAt = now.Add(compareGap)

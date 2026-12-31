@@ -75,10 +75,13 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	embedder.DocumentsHeld = make(chan struct{}, 1)
 	embedder.ReleaseDocuments = make(chan struct{})
 	apitest.CreateInteractionIssue(t, handler, "SAT", "Other bulk content that never finishes embedding", "Body.")
+	apitest.ApplySearchUpkeep(t, database)
 
 	bgCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	backgroundDeps := embedqueue.Deps{Store: database, Embedder: embedder}.Paced()
+	backgroundDeps, releaseHold := apitest.HeldSearchQueue(t, database, embedder)
+	defer releaseHold()
+	backgroundDeps = backgroundDeps.Paced()
 	floor := backgroundDeps.PaceIntervalForTest()
 	done := make(chan struct{})
 	go func() {

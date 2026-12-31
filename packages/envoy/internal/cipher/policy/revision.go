@@ -85,19 +85,21 @@ var ErrPolicyStale = errors.New("the policy is behind the committed head")
 // OnKey is null when a preceding rule refused the source. Duplicates is each source of a name that
 // more than one secret of the store holds (secretstore.Listing.Duplicates), sorted, and absent for
 // a name one secret holds, so a second secret taking a name moves the observation, and the commit
-// records its ReasonNameDuplicated as it records every other refusal. Value version, value bytes,
+// records its ReasonNameDuplicated as it records every other refusal. DuplicateTags is the tags of
+// each of those sources, by source, where the store gives them. Value version, value bytes,
 // callbacks, process-local value failures and the clock-dependent pending/refused classification
 // are absent.
 type sourceMetadata struct {
-	ID              string            `json:"id"`
-	Source          string            `json:"source"`
-	Tags            map[string]string `json:"tags"`
-	KeyReference    string            `json:"key_reference"`
-	OnKey           *bool             `json:"on_key"`
-	HasCurrentValue bool              `json:"has_current_value"`
-	Unfilled        bool              `json:"unfilled"`
-	Created         time.Time         `json:"created"`
-	Duplicates      []string          `json:"duplicates,omitempty"`
+	ID              string                       `json:"id"`
+	Source          string                       `json:"source"`
+	Tags            map[string]string            `json:"tags"`
+	KeyReference    string                       `json:"key_reference"`
+	OnKey           *bool                        `json:"on_key"`
+	HasCurrentValue bool                         `json:"has_current_value"`
+	Unfilled        bool                         `json:"unfilled"`
+	Created         time.Time                    `json:"created"`
+	Duplicates      []string                     `json:"duplicates,omitempty"`
+	DuplicateTags   map[string]map[string]string `json:"duplicate_tags,omitempty"`
 }
 
 func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata) {
@@ -109,6 +111,7 @@ func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata
 		HasCurrentValue: ls.HasCurrentValue, Unfilled: ls.Unfilled, Created: ls.Created.UTC()}
 	if len(ls.Duplicates) > 1 {
 		observation.Duplicates = slices.Sorted(slices.Values(ls.Duplicates))
+		observation.DuplicateTags = maps.Clone(ls.DuplicateTags)
 	}
 	check := ls.OnKey
 	ls.OnKey = func(ctx context.Context) (bool, error) {
@@ -127,6 +130,7 @@ func observeSource(ls secretstore.Listing) (secretstore.Listing, *sourceMetadata
 func (o *sourceMetadata) listing() secretstore.Listing {
 	return secretstore.Listing{ID: o.ID, Source: o.Source, Tags: maps.Clone(o.Tags), KeyReference: o.KeyReference,
 		HasCurrentValue: o.HasCurrentValue, Unfilled: o.Unfilled, Created: o.Created, Duplicates: slices.Clone(o.Duplicates),
+		DuplicateTags: maps.Clone(o.DuplicateTags),
 		OnKey: func(context.Context) (bool, error) {
 			if o.OnKey == nil {
 				return false, fmt.Errorf("the committed head recorded no agent-secrets key check of %s", o.ID)
@@ -155,7 +159,7 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	effective := loader.Profiles.apply(set, loader.Configuration.Prefix, loader.Configuration.UppercaseNamesOff)
+	effective := loader.effective(set)
 	fields := make(map[string]policyrev.Fields, len(effective.Secrets))
 	for name, secret := range effective.Secrets {
 		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}
@@ -169,7 +173,18 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot}, nil
+	tags := make(map[string]*string, len(set.observed))
+	for id, source := range set.observed {
+		name, ok := NameOfSlug(strings.TrimPrefix(id, loader.Configuration.Prefix))
+		if !ok {
+			continue
+		}
+		tags[name] = nil
+		if value, tagged := source.Tags[TagOneLiveToken]; tagged {
+			tags[name] = &value
+		}
+	}
+	return policyrev.Candidate{SnapshotDigest: digest, ProfileGeneration: loader.Profiles.Generation(), ProfileFileDigest: loader.Profiles.FileDigest(), ConfigurationDigest: configurationDigest, DescriptorVersion: DescriptorVersion, Snapshot: snapshot, OneLiveTokenTags: tags}, nil
 }
 
 func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {

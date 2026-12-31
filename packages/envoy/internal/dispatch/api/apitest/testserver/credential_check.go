@@ -35,7 +35,7 @@ type CheckProcess struct {
 	Counter   *apitest.StatementCounter
 	sessions  *peoplestore.PgSessionStore
 	people    *peoplestore.PgPeopleStore
-	cache     *identity.Cache
+	Cache     *identity.Cache
 	Clock     *clocktest.Fake
 	Reads     *apitest.VerifierClock
 	Documents *docs.Service
@@ -80,7 +80,7 @@ func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	server := httptest.NewServer(sockets.Serve(mux.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 	return &CheckProcess{
-		Database: traced, Counter: counter, sessions: sessions, people: people, cache: cache, Clock: fake, Reads: reads,
+		Database: traced, Counter: counter, sessions: sessions, people: people, Cache: cache, Clock: fake, Reads: reads,
 		Documents: documents, handler: mux, server: server, sockets: sockets, Served: served,
 	}
 }
@@ -133,7 +133,7 @@ func (p *CheckProcess) SignOut(t *testing.T) {
 	if err := p.people.End(ctx, apitest.CheckPerson); err != nil {
 		t.Fatalf("forget the sign-in: %v", err)
 	}
-	p.cache.ForgetLogin(apitest.CheckPerson)
+	p.Cache.ForgetLogin(apitest.CheckPerson)
 }
 
 func LiveSocketOpen(client *SocketClient) func() (bool, string) {

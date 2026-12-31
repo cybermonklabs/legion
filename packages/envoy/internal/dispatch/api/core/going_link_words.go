@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -148,8 +149,8 @@ var (
 		refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3")
 	goingAnswerDocumentQuery = `select a.name from artifacts a where a.ref_key = $1 and ` +
 		refs.VisibleKind("artifact", "a.ref_key", "$2") + ` and ` + access.DocumentClause("a", "$3")
-	goingAnswerAskQuery = `select k.question from asks k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("ask", "k.id::text", "$2") + ` and ` + access.ItemClause("k", "$3")
+	goingAnswerAskQuery = `select k.question from ` + askrows.Seen("$3", askrows.ID, askrows.Question) + ` k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
+		refs.VisibleKind("ask", "k.id::text", "$2")
 	goingAnswerCommentQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
 		where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
 		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.ItemClause("c", "$3")

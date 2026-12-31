@@ -76,6 +76,8 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 				if !h.safeAt.IsZero() {
 					passLag = append(passLag, "lag_ids", h.newest-h.safe, "safe_horizon", h.safe)
 				}
+				longest := h.takeLongestLocked()
+				passLag = append(passLag, "acquire_max_ms", longest.acquire.Milliseconds(), "observe_max_ms", longest.observe.Milliseconds(), "persist_max_ms", longest.persist.Milliseconds())
 			}
 			h.started++
 			flight = &horizonFlight{

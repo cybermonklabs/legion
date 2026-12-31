@@ -63,23 +63,59 @@ func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
 
 func TestAQuietPositionProofCannotReleaseAReplacementHoldAtTheSameTarget(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		position intake.DispatchConsumerPosition
+		stale    int
+	}{
+		{name: "quiet coverage", position: intake.DispatchConsumerPosition{CoveredThrough: 10}},
+		{name: "idle", position: intake.DispatchConsumerPosition{AckFloorStream: 9, Idle: true}},
+		{name: "busy lanes beside idle lanes", position: intake.DispatchConsumerPosition{AckFloorStream: 9, CoveredThrough: 11}},
+		{name: "sufficient acknowledgement with coverage", position: intake.DispatchConsumerPosition{AckFloorStream: 10, CoveredThrough: 11}, stale: 2},
+		{name: "sufficient acknowledgement while idle", position: intake.DispatchConsumerPosition{AckFloorStream: 10, Idle: true}, stale: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admission, _ := lateRelease(t)
+			version, target := admission.HoldTarget()
+			confirmed := tc.position
+			confirmed.HoldVersion = version
+			if got := len(admission.releasable(confirmed)); got != 2 {
+				t.Fatalf("control: proof for hold version %d can release %d roots, want two", version, got)
+			}
+
+			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 6}}, target)
+			next, sameTarget := admission.HoldTarget()
+			if next == version || sameTarget != target {
+				t.Fatalf("replacement hold = (%d, %d), want a new version at target %d", next, sameTarget, target)
+			}
+			if got := len(admission.releasable(confirmed)); got != tc.stale {
+				t.Fatalf("the old position can release %d roots after a replacement hold, want %d", got, tc.stale)
+			}
+			confirmed.HoldVersion = next
+			if got := len(admission.releasable(confirmed)); got != 2 {
+				t.Fatalf("confirmation for the replacement hold can release %d roots, want two", got)
+			}
+		})
+	}
+}
+
+func TestAnIdleReadReleasesOnlyTheHoldItWasReadFor(t *testing.T) {
+	t.Parallel()
 	admission, _ := lateRelease(t)
 	version, target := admission.HoldTarget()
-	confirmed := intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version}
-	if got := len(admission.releasable(confirmed)); got != 2 {
-		t.Fatalf("control: proof for hold version %d can release %d roots, want two", version, got)
-	}
-
-	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 6}}, target)
-	next, sameTarget := admission.HoldTarget()
-	if next == version || sameTarget != target {
-		t.Fatalf("replacement hold = (%d, %d), want a new version at target %d", next, sameTarget, target)
-	}
-	if got := len(admission.releasable(confirmed)); got != 0 {
-		t.Fatalf("the old position can release %d roots after a replacement hold, want zero", got)
-	}
-	confirmed.HoldVersion = next
-	if got := len(admission.releasable(confirmed)); got != 2 {
-		t.Fatalf("confirmation for the replacement hold can release %d roots, want two", got)
+	for _, tc := range []struct {
+		name     string
+		position intake.DispatchConsumerPosition
+		want     int
+	}{
+		{name: "quiet coverage that names no hold", position: intake.DispatchConsumerPosition{CoveredThrough: target}},
+		{name: "coverage beside a lower ack floor that names no hold", position: intake.DispatchConsumerPosition{AckFloorStream: target - 1, CoveredThrough: target + 1}},
+		{name: "an idle read short of the target that names no hold", position: intake.DispatchConsumerPosition{AckFloorStream: target - 1, Idle: true}},
+		{name: "an idle read short of the target for this hold", position: intake.DispatchConsumerPosition{AckFloorStream: target - 1, Idle: true, HoldVersion: version}, want: 2},
+		{name: "an ack floor at the target, whatever hold it was read for", position: intake.DispatchConsumerPosition{AckFloorStream: target, Idle: true}, want: 2},
+	} {
+		if got := len(admission.releasable(tc.position)); got != tc.want {
+			t.Errorf("%s can release %d roots, want %d", tc.name, got, tc.want)
+		}
 	}
 }
