@@ -10,7 +10,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
-  A successful repair that leaves only missing copied buckets resets the restart count and keeps reporting them, since a listener never recreates a bucket it copies.
+  A successful repair that leaves only missing operator-provisioned buckets (`bus.CopiedBuckets`) resets the restart count and keeps reporting them until the operator creates them.
   Its own durable always uses `listener-<machine id>`, while `ENVOY_CONSUMER_NAMES` selects session consumer names alone.
   The sessions' selection marker gates their consumer calls, never the listener's own durable bind or correction.
   The listener saves a verified checks settlement under its claim ID before sending it, so a replacement listener can resend the same envelope without another GitHub read.
@@ -762,8 +762,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
-- Package `api`'s refusals write through `internal/dispatch/apirefusal`, as `{code, error}` or as an RFC 9457 problem, in the form their route declares (`RefusalForm`).
-  Every `/api/v2` route takes the plain form from its module's defaults until its declaration states the problem form, and only a row the rules of `/api/v2` bind may state it.
+- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.v2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `OfINFRA979` marks and on the test hooks.
   The router's refusals that write through `apirefusal` follow the version of the path.
   The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form.
 
@@ -905,6 +904,16 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base and a new subscription owe a read.
+  A push uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
+  The listener copies the selected pull requests, applied sequence, and count of all watched subjects before asking the leader.
+  When the leader confirms the sequence, each stored subject also appears in the watch, and the bucket holds one message per subject, including delete markers.
+  Equal counts prove that the watch holds the same subjects, so an ordinary push needs one leader reply.
+  A physical purge sends no watch entry and can leave an extra subject in the watch.
+  Once a full watch read finishes, it can credit the stream sequence at the start of that read, including a purged tail.
+  A purge can leave that sequence beyond the last entry JetStream delivers during the full read.
+  A count mismatch starts one key listing at a time, and the listener removes absent subjects only if the stream and watch stayed at the sampled revision.
+  If writes interrupt reconciliation, the listener starts a fresh watch.
+  The listener scans the repository's records whenever it cannot prove the index current, and rereads each selected record before marking it.
   Each delivery lease holder refreshes subscribed records when its term starts.
   Any pod that accepted a delivery before its merge-state store opened also refreshes those records once after opening, whether active or standby.
   Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
@@ -1609,7 +1618,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a new line of a delivery is held once a test reaches it with such a message.
   A line that another logger writes, such as the webhooks' or the CI repairs', needs a test that gives that log to `requireNoLogText` (`cmd/listener/log_text_test.go`).
 
-- The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
+- The operator creates the buckets in `bus.CopiedBuckets`, since recreating them under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.
   The known-session bucket is the one the listener can serve without, and a session's own entry then decides who may change the session.
   The [infrastructure bucket command](infra/docs/buckets.md) owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
@@ -2602,6 +2611,29 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Another is a write that computes the edits of a document, which no limit ends: a second after it began its edits, its session may sit idle for 75 seconds, and if the session still ends first, nothing is stored, because the edits run on a copy.
   The operator's commands that read in transactions of their own have no limit on their work either: their session may sit idle for 5 minutes and 15 seconds, and holds no lock that a write waits for.
   A lock that a session holds outside a transaction has no such limit.
+  A `worker` process that takes the events outbox from a process whose hold lapsed first ends the other's sessions that wait for their client inside a transaction begun before the lapse.
+  The take itself can still wait for the 15-second limit if the other process froze between its lock of the hold's own row, which a write under the hold takes last (`lockPublisherHold`, `internal/dispatch/outbox/role_expiry.go`), and the commit.
+
+- Each session of a Dispatch server process ends its `application_name` with the process's identity, a random UUID (`store.WithIdentity`), and the events outbox's hold names its holder by it.
+  A take-over cannot find a session that hides the identity (a name set by hand, a connection opened outside `store.Pool`), so name one through `Pool.SessionName`.
+  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, an index build's session and the meaning vector prewarm pass's reading transactions (`internal/dispatch/store/maintenance_identity.go`).
+  If such a process freezes inside a transaction, only the session's idle limit ends it: 30 seconds for a compaction step (`SearchIndexStepIdleTimeout`), 15 seconds for the others.
+  None of them locks a row that the outbox needs, so the first batch does not wait for them.
+  When a process takes a lapsed hold, it finds the replaced holder's transactions in the same database and under the same login, and ends only the sessions that wait for their client inside a transaction begun before the lapse (`internal/dispatch/outbox/replaced_sessions.go`).
+  A process that froze inside a transaction keeps its locks, and the first batch would wait on them.
+  The client can owe a statement or have stopped reading an answer (`pg_stat_activity.wait_event_type = 'Client'`); a statement at work, such as an index build or a VACUUM, goes on.
+  A freed lock can pass to another transaction of the frozen process, so the ending waits until each ended backend is gone, pauses for 50 milliseconds and looks again.
+  After its last ending it looks again only while one of that process's transactions is at work, and at most 10 times, which takes about half a second: a transaction that got a freed lock usually waits for its client again by then, and an index build would hold up the first batch for nothing.
+  The database's clock gives both times (`duty_holds.expires_at` and `pg_stat_activity.xact_start`), and a process that froze as the holder began all of its open transactions before the lapse.
+  A process that lost its hold without freezing can lose a transaction from before the lapse if it waits for its client at that moment, and that operation then fails.
+  It keeps each transaction that it began after the lapse, even in a session that it opened before.
+  A transaction that only holds a lock for work outside Postgres learns of that loss from its rollback alone, so such a caller returns the rollback's error and the work is done again (`writeUnderHeadLock`, `internal/dispatch/cireconcile/pass.go`).
+  The statement that ends them also requires this take's own live row in `duty_holds`, so a process that has lost the hold ends nothing.
+  `pg_terminate_backend` only sends a signal, so the ending waits until those backends are gone.
+  All looks share 2 seconds, less than a frozen session's 15, and a failure costs neither the hold nor the batch: the process logs it, publishes, and tries once more beside its first batch.
+  A statement still at work at the last look can keep its locks, and the idle limit above applies once it ends and its transaction waits for the client.
+  A turn that ends before that second try is done leaves the ending to the same process's next turn, unless it ended because NATS was lost, after which the process tries no hold until NATS answers, or the process finds in between that another one has the hold: the replaced process can have had the hold since.
+  A process knows only the holder that it replaced itself: when A freezes, and B takes the hold and freezes before it ends A's sessions, C ends B's sessions alone, and A's locks go free only when the limits above end its transactions.
 
 - Each Go client of the hub that ships connects through `internal/bus`, `natsconn.Connect` or `natsdial.Connect`, never through `nats.Connect`.
   The one exception is `envoy-infra topology`, which keeps hold of the socket to end a wait for its admission, so it gives `nats.Connect` a `natsconn.ClientDialer` of its own.

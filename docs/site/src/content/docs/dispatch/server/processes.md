@@ -66,6 +66,7 @@ A rebuild is refused in the same way while a process of another build is live, a
 What several processes share, and what each keeps of its own:
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
+  A process that takes a lapsed hold first ends the replaced process's sessions that wait for their client inside a transaction begun before the lapse, and leaves work in progress to end.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
