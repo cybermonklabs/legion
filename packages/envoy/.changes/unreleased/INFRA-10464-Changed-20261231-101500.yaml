@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An edit or an accepted suggestion no longer removes an image, a footnote reference or inline HTML without a word. A quote of the words around such an element matches across it, and before, the element went with them. Now a `replace` or a `delete` whose `find` skips it is `400 FIND_CROSSES_SPAN`, and an accept of a suggestion whose quote skips it is `400 INVALID_OP`, on `/api/v1` and `/api/v2`. Each refusal names the element and what to do, and a refused suggestion stays open. New text that holds the element is taken, as is a `find` that names the image or the HTML, a `delete` of a whole block, and a `delete` that picks a list item by its marker. An accepted replacement that writes `[^n]` for a footnote of the document now refers to it, as an edit's does; before, it wrote the characters.
+time: 2026-12-31T10:15:00Z
+custom:
+  Issue: INFRA-10464

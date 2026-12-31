@@ -24,7 +24,10 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(tree, match.From), nil, budget, tree); err != nil {
+	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(tree, match.From), newBatchTree(tree).inlineFootnoteLabels(with, match, pmdoc.Spelling{}), budget, tree); err != nil {
+		return nil, err
+	}
+	if err := refuseHiddenLoss(tree, match, replacement); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
@@ -93,6 +96,18 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 		"replace_with %q replaces part of the link %q, which is written as its own text, so accepting it would leave a link that shows one address and goes to another; reject the suggestion, or reply asking for a suggestion over the whole link (%q)",
 		with, link.Text, link.Text,
+	)}
+}
+
+func refuseHiddenLoss(tree *pmdoc.Node, match pmdoc.Range, replacement *pmdoc.Node) error {
+	lost := pmdoc.LostElements(pmdoc.InlineElementsWithin(tree, match), pmdoc.Spelling{}, replacement)
+	if len(lost) == 0 {
+		return nil
+	}
+	list, object := nameElements(lost)
+	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
+		"accepting the suggestion would remove %s, which the text that it quotes skips and replace_with does not hold; reject the suggestion, or reply asking for one that keeps %s",
+		list, object,
 	)}
 }
 

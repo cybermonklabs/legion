@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -310,6 +311,83 @@ func (at TextblockAt) AnotherLink(r, removed Range, spelled Spelling) (link Span
 		return !found
 	})
 	return link, found
+}
+
+// InlineElement is a part of a line that holds no text of its own, so that a quote of the text on both sides of it matches across it.
+type InlineElement struct {
+	Type, Markdown string
+	withoutLink    string
+}
+
+func inlineElement(node *Node) (element InlineElement, ok bool) {
+	switch node.Type {
+	case "image", "footnote_reference":
+		bare := &Node{Type: node.Type, Attrs: node.Attrs}
+		element = InlineElement{Type: node.Type, Markdown: lineMarkdown(&Node{Type: "paragraph", Children: []*Node{bare}})}
+	case "html":
+		element = InlineElement{Type: node.Type, Markdown: attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()}
+	default:
+		return InlineElement{}, false
+	}
+	element.withoutLink = element.Markdown
+	if _, _, linked := imageLink(node); linked {
+		image := attrsOf[ImageAttrs](node.Attrs.Core)
+		image.Link, image.LinkTitle = Attr[string]{}, Attr[string]{}
+		unlinked, _ := inlineElement(&Node{Type: node.Type, Attrs: Attrs{Core: image}})
+		element.withoutLink = unlinked.Markdown
+	}
+	return element, true
+}
+
+// InlineElementsWithin returns the inline elements of doc that lie inside r.
+func InlineElementsWithin(doc *Node, r Range) []InlineElement {
+	var elements []InlineElement
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if r.From <= pos && end <= r.To {
+			if element, ok := inlineElement(node); ok {
+				elements = append(elements, element)
+			}
+		}
+		return pos < r.To
+	})
+	return elements
+}
+
+// InlineElementsWithin returns the inline elements of the textblock that lie inside r.
+func (at TextblockAt) InlineElementsWithin(r Range) []InlineElement {
+	before := at.Content.From - boundaryTokens(at.Node.Type)/2
+	return InlineElementsWithin(at.Node, Range{From: r.From - before, To: r.To - before})
+}
+
+// LostElements returns the elements of held that the quote does not write in their order and that the text written in
+// the quote's place does not hold. A written image that is the held one with a link around it holds it.
+func LostElements(held []InlineElement, quoted Spelling, written *Node) []InlineElement {
+	var lost []InlineElement
+	named := quoted.elements
+	for _, element := range held {
+		if index := slices.Index(named, element); index >= 0 {
+			named = named[index+1:]
+			continue
+		}
+		lost = append(lost, element)
+	}
+	kept := inlineElements(written)
+	without := func(same func(lost, kept InlineElement) bool) {
+		lost = slices.DeleteFunc(lost, func(element InlineElement) bool {
+			index := slices.IndexFunc(kept, func(written InlineElement) bool { return same(element, written) })
+			if index >= 0 {
+				kept = slices.Delete(kept, index, index+1)
+			}
+			return index >= 0
+		})
+	}
+	without(func(lost, kept InlineElement) bool { return lost == kept })
+	without(func(lost, kept InlineElement) bool { return lost.Markdown == kept.withoutLink })
+	return lost
+}
+
+func inlineElements(doc *Node) []InlineElement {
+	return InlineElementsWithin(doc, Range{To: math.MaxInt})
 }
 
 func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {

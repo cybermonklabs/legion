@@ -180,6 +180,7 @@ go_test(
         "stored_tree_reads_hooks_test.go",
         "stored_tree_reads_test.go",
         "stored_version_hook_test.go",
+        "skipped_element_accept_test.go",
         "suggestion_offers_test.go",
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
