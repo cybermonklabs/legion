@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 const conversation = "162655f5-d0d9-4808-a794-129605d48102"
@@ -27,7 +29,7 @@ func prepare(t *testing.T) (*claudecode.Claude, claudecode.Settings) {
 	settings := claudecode.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/adapter/dist/index.js"},
 		Claude:      "/opt/claude/bin/claude",
-		Environment: []string{"HOME=/home/legion", "ANTHROPIC_API_KEY=x", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
+		Environment: []string{"HOME=/home/legion", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
 		Directory:   filepath.Join(dir, "work"),
 		ConfigDir:   filepath.Join(dir, "config"),
 		Temporary:   "/tmp/a7",
@@ -60,7 +62,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	for _, want := range []string{
 		"HOME=/home/legion", "CLAUDE_CODE_EXECUTABLE=/opt/claude/bin/claude", "CLAUDE_CONFIG_DIR=" + settings.ConfigDir,
 		"CLAUDE_CODE_DISABLE_CRON=1", "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=65536", "CLAUDE_CODE_THINKING_DISPLAY=summarized", "CLAUDE_CODE_TMPDIR=/tmp/a7",
-		"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
+		"ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment lacks %s", want)
@@ -134,6 +136,53 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatalf("the program got the option %s (%v)", requests[2].Params, err)
 			}
 		})
+	}
+}
+
+func TestOpenGivesTheModelRouteAsSettings(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		route claudelaunch.ModelRouteSettings
+		want  string
+	}{
+		"in a file": {claudelaunch.ModelRouteSettings{File: "/tmp/a7/route.json"}, `"/tmp/a7/route.json"`},
+		"in words":  {claudelaunch.ModelRouteSettings{Inline: `{"env":{"A":"0"}}`}, `{"env":{"A":"0"}}`},
+		"none":      {},
+	} {
+		for _, id := range []string{"", conversation} {
+			t.Run(name+" with the conversation "+strconv.Quote(id), func(t *testing.T) {
+				t.Parallel()
+				_, settings := prepare(t)
+				settings.ModelRoute = tc.route
+				claude, err := claudecode.Prepare(settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+				if id != "" {
+					agent.Put(id, "an old message")
+				}
+				if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id); err != nil {
+					t.Fatal(err)
+				}
+				var opened struct {
+					Meta struct {
+						Claude struct {
+							Options struct {
+								Settings json.RawMessage `json:"settings"`
+							} `json:"options"`
+						} `json:"claudeCode"`
+					} `json:"_meta"`
+				}
+				params := agent.Requests()[1].Params
+				if err := json.Unmarshal(params, &opened); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(opened.Meta.Claude.Options.Settings); got != tc.want {
+					t.Errorf("the program got the settings %s, want %s", got, tc.want)
+				}
+			})
+		}
 	}
 }
 

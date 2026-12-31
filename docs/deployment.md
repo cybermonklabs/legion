@@ -1493,13 +1493,14 @@ Set `model_key_command` to a shell command that prints the current model gateway
 The file or program it names must be available inside the role.
 Legion checks the command at launch and resume, and Claude Code runs it again after its cached credential expires.
 The cached credential expires after five minutes by default.
-The bridge supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
+Legion supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
+For a role in `acp_roles`, the pod's launcher supplies it: it checks the command as the role, and never holds the credential itself.
 The role and repository keep their other settings and hooks.
 Put `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
 Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
 
 For an environment key, name `ANTHROPIC_API_KEY` in `provider_keys`.
-Where `ANTHROPIC_API_KEY` is in the role's environment, `legion claude-bridge` sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
+Where `ANTHROPIC_API_KEY` is in the role's environment, Legion sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
 Claude Code then takes its model address, its proxy and its key from that environment and from no settings file, so the repository's `.claude/settings.json` and `.claude/settings.local.json` cannot send a role's model calls to another address.
 It also ignores the variables of a settings file that it counts to a model route, a proxy, certificates, or git's TLS, proxy or configuration (such as `GIT_SSL_CAINFO` and `GIT_CONFIG_GLOBAL`), `AWS_REGION` and `GOOGLE_CLOUD_PROJECT` among them: put one that a role needs in the role's environment.
 The same holds for the role's own `settings.json`; the hooks of both still load.
