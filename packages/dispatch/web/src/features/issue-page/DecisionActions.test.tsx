@@ -473,6 +473,11 @@ test("Send change keeps the focus while its change is out, held rather than disa
     await user.click(send);
     expect(text, "a second press read the document again").toHaveBeenCalledTimes(1);
     expect(createComment, "a second press sent the change again").toHaveBeenCalledTimes(1);
+    const field = screen.getByLabelText(CONTROL_LABELS.your_change);
+    await user.clear(field);
+    act(() => field.focus());
+    await user.tab();
+    expect(send, "Tab stops at Send change while its box is blank").not.toHaveFocus();
   } finally {
     stopFocusFixup();
     unmount();

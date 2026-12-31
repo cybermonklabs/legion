@@ -465,6 +465,7 @@ describe("the boxes and the send (R9, R11)", () => {
           close === "Escape in the field"
             ? field
             : within(box(id) as HTMLElement).getByRole("button", { name: close });
+        expect(control).toHaveAttribute("data-palette", "page");
         act(() => control.focus());
 
         await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
@@ -528,6 +529,10 @@ describe("the boxes and the send (R9, R11)", () => {
           discard = await within(entry(id) as HTMLElement).findByRole("button", {
             name: "Discard draft",
           });
+          expect(discard).toHaveAttribute("data-palette", "page");
+          expect(
+            within(entry(id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.retry })
+          ).toHaveAttribute("data-palette", "page");
         } else {
           await user.click(field);
           await user.paste(BODY);
@@ -688,9 +693,11 @@ describe("the boxes and the send (R9, R11)", () => {
       );
       await within(box("foot") as HTMLElement).findByText(REFUSAL.message);
       expect(replyField("foot").value, "the refusal took the reader's words").toBe("At the foot.");
-      await user.click(
-        within(box("foot") as HTMLElement).getByRole("button", { name: CONTROL_LABELS.retry })
-      );
+      const retry = within(box("foot") as HTMLElement).getByRole("button", {
+        name: CONTROL_LABELS.retry,
+      });
+      expect(retry).toHaveAttribute("data-palette", "page");
+      await user.click(retry);
       await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
       expect(create.mock.calls[1]?.[1]).toEqual(create.mock.calls[0]?.[1]);
     } finally {

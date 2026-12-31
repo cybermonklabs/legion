@@ -3,7 +3,7 @@
  * one in the new issue page's Decisions view: Ctrl+Enter in its Your change box sends the change,
  * as its Send change button does, the key every Dispatch text box sends on
  * (`web/src/hooks/submitOnModifiedEnter.ts`). An empty box refuses Send change in place, and a
- * kept Change holds its Discard while Dispatch answers its Send. */
+ * kept Change holds its Discard, and Shift+K from there, while Dispatch answers its Send. */
 import type { Route } from "@playwright/test";
 
 import { DECISION_ACT_WORDS } from "../web/src/features/decision-card/decision-card-words";
@@ -150,16 +150,26 @@ test("Discard of a kept Change is held, and keeps the focus, while Dispatch read
     await expect(discard).toBeVisible();
     await page.unroute(comments, disconnected);
 
+    const keeps: string[] = [];
+    page.on("request", (request) => {
+      if (/\/blocks\/[^/]+\/keep$/.test(new URL(request.url()).pathname)) keeps.push(request.url());
+    });
     const read = await holdRequests(page, "GET", /\/api\/v1\/artifacts\/[^/]+\/text$/);
     try {
       await send.press("Enter");
       await expect.poll(read.count).toBeGreaterThan(0);
+      await page.keyboard.press("Shift+K");
+      await afterPress(page);
+      expect(keeps, "Shift+K on the held Send change keeps the decision").toEqual([]);
       await page.keyboard.press("Tab");
       await expect(discard, "Tab passes Discard by while the Send is out").toBeFocused();
       await page.keyboard.press("Enter");
       await afterPress(page);
       await expect(discard, "a press of the held Discard takes the kept Change away").toBeFocused();
       await expect(discard).toHaveAttribute("aria-disabled", "true");
+      await page.keyboard.press("Shift+K");
+      await afterPress(page);
+      expect(keeps, "Shift+K on the held Discard keeps the decision").toEqual([]);
     } finally {
       await read.release();
     }

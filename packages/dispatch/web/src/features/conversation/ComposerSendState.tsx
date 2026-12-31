@@ -2,6 +2,7 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import type { MouseEvent, ReactNode } from "react";
 
 import { awayKey } from "./ComposerKeptDrafts";
+import type { TONES } from "./composer-look";
 import { type KeptReplyWords, keptAwayLine } from "./KeptReply";
 import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
@@ -57,10 +58,12 @@ export function ComposerRefusalRow({
   keepFocusOnPress,
   onDiscard,
   outline,
+  palette,
 }: Pick<SendStateProps, "children" | "outline"> & {
   readonly discardLabel: string | undefined;
   readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
   readonly onDiscard: () => void;
+  readonly palette: keyof typeof TONES;
 }): ReactNode {
   return (
     <div
@@ -68,7 +71,7 @@ export function ComposerRefusalRow({
     >
       {children}
       {discardLabel === undefined ? null : (
-        <PaletteScope name={outline === undefined ? null : "page"}>
+        <PaletteScope name={palette === "page" ? "page" : null}>
           <div className="flex items-center any-pointer-coarse:min-h-11">
             <Button
               onClick={onDiscard}

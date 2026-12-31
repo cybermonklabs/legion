@@ -12,7 +12,7 @@ import {
 } from "react";
 import { api } from "../../api/client";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
-import { armHeldClick, refusedFor } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageFailedText, pageWordsText, textMutedOnCanvas } from "../../theme/classes";
@@ -408,9 +408,10 @@ function ChangeComposer({
         <PaletteScope name={tones.palette}>
           <Button
             pending={pending}
+            refused={blank && !pending ? DECISION_ACT_WORDS.change_blank : undefined}
+            tabIndex={blank ? -1 : undefined}
             type="submit"
             variant="primary"
-            {...refusedFor(blank && !pending ? DECISION_ACT_WORDS.change_blank : undefined)}
             {...pageChrome}
           >
             {CONTROL_LABELS.send_change}

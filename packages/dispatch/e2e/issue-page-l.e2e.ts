@@ -1,12 +1,13 @@
 /** @stack real
  *  Each row writes from the box at the foot and then reads its own write: the comment, reply or
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   ANSWER_LINES,
+  COMPOSER_ANSWER_WORDS,
   CONTROL_LABELS,
   CURRENT_POINT,
   NODE_TYPE_NAMES,
@@ -22,6 +23,7 @@ import {
   createMessage,
   createProject,
   deleteComment,
+  editComment,
   getArtifactBlocks,
   getIssueEvents,
   getMessage,
@@ -33,7 +35,7 @@ import { holdFirstRequest } from "./editor";
 import { serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
-import { afterPress, holdEnter } from "./held-press";
+import { afterPress, holdEnter, holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {
@@ -1887,6 +1889,79 @@ test("a touch just under the close button of a reply ends the reply, and sends n
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): a reply refused twice, with its comment edited and then deleted between, each waited on in the box.
+test("the line of a refused reply has room beside a long name for its comment's words of now, and none of them once the comment is deleted", async ({
+  browser,
+}) => {
+  const author = {
+    actor: {
+      id: "e2e-long-title",
+      kind: "session" as const,
+      origin: { session_title: "An agent whose title fills the line ".repeat(6).trim() },
+    },
+    as: "agent" as const,
+  };
+  const seed = async () => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "A reply that is refused" });
+    const comment = await createComment(issue.key, { body: "First words." }, author);
+    await createComment(issue.key, { body: "Bob's.", reply_to: comment.id }, { login: "bob" });
+    return { comment: comment.id, key: issue.key };
+  };
+  await phase(browser, seed, async (page, { comment, key }) => {
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    const comments = new RegExp(`/api/v1/issues/${key}/comments$`);
+    const refuse = async (route: Route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await route.fulfill({ json: { code: "INVALID_INPUT", error: "Refused." }, status: 400 });
+    };
+    await page.route(comments, refuse);
+    await untilRoutesSeeRequests(page);
+    await rowAct(await focusRow(page, comment), "reply").click();
+    await expect(composerField(page)).toBeFocused();
+    await page.keyboard.press("End");
+    await page.keyboard.type("An answer.");
+    await page.keyboard.press("Enter");
+    const line = composerTarget(page);
+    await expect(line).toContainText("First words.");
+    for (const viewport of [DESKTOP, PHONE]) {
+      await page.setViewportSize(viewport);
+      expect(
+        await line.evaluate((whole) => {
+          const texts = document.createTreeWalker(whole, NodeFilter.SHOW_TEXT);
+          while (texts.nextNode() !== null) {
+            if (texts.currentNode.textContent !== "First words.") continue;
+            const words = document.createRange();
+            words.selectNodeContents(texts.currentNode);
+            return words.getBoundingClientRect().right <= whole.getBoundingClientRect().right;
+          }
+          return "UNKNOWN: the line draws no such words";
+        }),
+        `the long name takes the room of the words at ${viewport.width} px`
+      ).toBe(true);
+    }
+
+    await editComment(comment, { body: "The words of now." }, author);
+    await expect(line).toContainText("The words of now.");
+    await expect(line).not.toContainText("First words.");
+
+    await page.unroute(comments, refuse);
+    const sends = await holdRequests(page, "POST", comments);
+    await composer(page)
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.retry })
+      .press("Enter");
+    await expect.poll(sends.count).toBe(1);
+    await deleteComment(comment, author);
+    await sends.release();
+    await expect(composer(page).getByRole("alert")).toContainText(
+      COMPOSER_ANSWER_WORDS.refused.POST_DELETED
+    );
+    await expect(line).toContainText("Deleted by An agent whose title");
+    await expect(line).not.toContainText("The words of now.");
+  });
 });
 
 // SLOW(>=2s): five writes from the box, each read back from the server and the outline.

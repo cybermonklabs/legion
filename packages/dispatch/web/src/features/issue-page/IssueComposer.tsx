@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { ApiError } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
+import { issueAsksQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
@@ -23,6 +25,7 @@ import {
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import { PlainText } from "../refs/plain-text";
+import { type DeletablePost, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { AgentStateWords } from "../refs/SessionName";
@@ -36,6 +39,7 @@ import {
 } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { DeletedLine } from "./node-line";
 import {
   conversationItem,
   type Landing,
@@ -308,10 +312,18 @@ function WriteLine({
 }): ReactNode {
   const { reply, statement } = writer;
   const held = useHeldSend(writer.sendKey);
-  const refusedHere =
-    reply !== null && held?.status === "refused" && held.request.replyTo?.id === reply.id;
+  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
+  const replyParent = replyParentOf(reply, comments.data ?? [], messages.data ?? []);
+  const answered =
+    reply !== null && held?.status === "refused" && held.request.replyTo?.id === reply.id
+      ? answeredPost(
+          held.refusal,
+          replyParent,
+          replyParent?.body ?? asks.data?.find((ask) => ask.id === reply.id)?.question
+        )
+      : undefined;
   const anchor = useMemo(
     () =>
       statement === undefined
@@ -383,7 +395,7 @@ function WriteLine({
     target:
       aim === undefined ? undefined : (
         <TargetNamed
-          answers={refusedHere ? reply.excerpt : undefined}
+          answered={answered}
           author={aim.author}
           doing={CONTROL_LABELS.replying_to}
           kind={aim.kind}
@@ -410,7 +422,7 @@ function WriteLine({
       outline={look}
       owner={owner}
       replyKept={writer.replyKept}
-      replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
+      replyParent={replyParent}
       replyTo={reply}
     />
   );
@@ -497,38 +509,57 @@ function EditLine({
   );
 }
 
+type AnsweredPost = { readonly deleted: PostDeletion } | { readonly words: string };
+
+function answeredPost(
+  refusal: Error,
+  post: DeletablePost | undefined,
+  words: string | undefined
+): AnsweredPost | undefined {
+  const deleted = postDeletion(post);
+  if (deleted !== null) return { deleted };
+  const gone = refusal instanceof ApiError && refusal.code === "POST_DELETED";
+  return gone || words === undefined || words === "" ? undefined : { words };
+}
+
 function TargetNamed({
-  answers,
+  answered,
   author,
   doing,
   kind,
 }: {
-  answers?: string;
+  answered?: AnsweredPost | undefined;
   author: Actor | undefined;
   doing: string;
   kind: NodeType;
 }): ReactNode {
-  return (
+  const named = (
     <>
       <span {...pageChrome}>{doing}</span>{" "}
       {author === undefined ? null : (
         <>
-          <b className="font-semibold text-page-ink">
+          <b className="min-w-0 truncate font-semibold text-page-ink">
             <AgentName actor={author} author inline stateWords={TARGET_STATE_WORDS} />
           </b>{" "}
           <span aria-hidden="true">{CONTROL_LABELS.target_separator}</span>{" "}
         </>
       )}
       <span {...pageChrome}>{NODE_TYPE_NAMES[kind]}</span>
-      {answers === undefined ? null : (
-        <>
-          {" "}
-          <span aria-hidden="true">{CONTROL_LABELS.target_separator}</span>{" "}
-          <PlainText markdown={answers} taskComments={WHOLE_TEXT}>
-            {(words) => words ?? answers}
-          </PlainText>
-        </>
-      )}
     </>
+  );
+  if (answered === undefined) return named;
+  return (
+    <span className="flex min-w-0 gap-1 [&>:not(b)]:shrink-0">
+      {named} <span aria-hidden="true">{CONTROL_LABELS.target_separator}</span>{" "}
+      <span className="max-w-max grow basis-1/3 truncate">
+        {"words" in answered ? (
+          <PlainText markdown={answered.words} taskComments={WHOLE_TEXT}>
+            {(words) => words ?? answered.words}
+          </PlainText>
+        ) : (
+          <DeletedLine deleted={answered.deleted} />
+        )}
+      </span>
+    </span>
   );
 }

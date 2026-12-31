@@ -1,5 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
-import { Button, GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
@@ -30,6 +30,7 @@ import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
@@ -194,18 +195,16 @@ export function MessageBox({
                 : ANSWER_LINES.threads_reply_not_sent}
             </span>
           )}
-          <PaletteScope name="page">
-            <Button
-              onClick={(event) => {
-                armHeldClick(event);
-                if (!sendingNow()) write.retry();
-              }}
-              pending={held}
-              {...pageChrome}
-            >
-              {CONTROL_LABELS.retry}
-            </Button>
-          </PaletteScope>
+          <PageButton
+            onClick={(event) => {
+              armHeldClick(event);
+              if (!sendingNow()) write.retry();
+            }}
+            pending={held}
+            variant="secondary"
+          >
+            {CONTROL_LABELS.retry}
+          </PageButton>
         </p>
       ) : null}
     </form>
