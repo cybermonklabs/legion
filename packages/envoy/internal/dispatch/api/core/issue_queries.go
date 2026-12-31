@@ -560,6 +560,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		credential := *src.Credential
 		credential.Scopes = slices.Clone(src.Credential.Scopes)
 		credential.Projects = slices.Clone(src.Credential.Projects)
+		credential.LostProjects = slices.Clone(src.Credential.LostProjects)
 		if src.Credential.CI != nil {
 			run := *src.Credential.CI
 			credential.CI = &run
