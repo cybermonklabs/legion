@@ -8,7 +8,7 @@ import {
   unsettled,
 } from "./harness-invariants";
 import { createScheduler, type ScheduledProcess } from "./harness-scheduler";
-import { createListenerModel } from "./listener-model";
+import { createListenerModel, type ListenerAge } from "./listener-model";
 
 export type ReferenceFault = "parallel" | "debt-cleared" | "expansion-redone" | "never-ending";
 
@@ -50,10 +50,11 @@ interface Host {
 
 export async function openReference(
   fault: ReferenceFault | undefined,
-  run: number
+  run: number,
+  age?: ListenerAge
 ): Promise<ExploreRun> {
   const session = `ses_reference_${run}`;
-  const model = createListenerModel();
+  const model = createListenerModel(age === undefined ? {} : { age });
   const scheduler = createScheduler({ seed: run, listener: model });
   const follows = new Map<string, number>();
   const debt = new Map<string, number>();
@@ -163,6 +164,7 @@ export async function openReference(
     started += 1;
     const name = `p${started}`;
     const process = scheduler.start(name, { offset: started * 1_000 });
+    const found = saved();
     const host: Host = {
       process,
       followed: new Map([...follows.keys()].map((topic) => [topic, process.now()])),
@@ -170,7 +172,11 @@ export async function openReference(
     };
     hosts.set(name, host);
     await inject(host, "start", () =>
-      recordStep(schedule, (outcome) => ({ kind: "start", process: name, outcome }), register(host))
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "start", process: name, outcome, saved: found }),
+        register(host)
+      )
     );
   };
 

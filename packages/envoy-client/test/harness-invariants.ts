@@ -21,7 +21,13 @@ export type StepOutcome = "done" | "pending" | { readonly threw: string };
 
 export type ScheduleEntry =
   | {
-      readonly kind: "start" | "visit" | "claim";
+      readonly kind: "start";
+      readonly process: string;
+      readonly outcome: StepOutcome;
+      readonly saved: LedgerState | undefined;
+    }
+  | {
+      readonly kind: "visit" | "claim";
       readonly process: string;
       readonly outcome: StepOutcome;
     }
@@ -122,11 +128,18 @@ type Removal = Extract<ScheduleEntry, { readonly kind: "removal" }>;
 
 type Placed = (Act | Removal) & { readonly position: number; readonly owed: boolean };
 
-type Intent = { readonly intent: "followed" | "removed" | "pending"; readonly by: Placed };
+type Settled = "followed" | "removed" | "pending" | undefined;
+
+type Intent = { readonly intent: Exclude<Settled, undefined>; readonly by: Placed };
 
 type Ending = Extract<ScheduleEntry, { readonly kind: "crash" | "stop" }>;
 
-type Life = { readonly from: number; until: number; end?: Ending };
+type Life = {
+  readonly from: number;
+  until: number;
+  end?: Ending;
+  savedAtNextStart?: LedgerState | undefined;
+};
 
 type Report = (finding: Finding) => void;
 
@@ -241,6 +254,9 @@ function livesOf(schedule: readonly ScheduleEntry[]): Map<string, Life> {
   const lives = new Map<string, Life>();
   schedule.forEach((entry, position) => {
     if (entry.kind === "start" && !lives.has(entry.process)) {
+      for (const life of lives.values()) {
+        if (life.until < position) life.savedAtNextStart ??= entry.saved;
+      }
       lives.set(entry.process, { from: position, until: Number.POSITIVE_INFINITY });
     }
     if (entry.kind === "crash" || entry.kind === "stop") {
@@ -262,10 +278,20 @@ function reading({ schedule, log }: Observation) {
     const second = lives.get(other) ?? forever;
     return one !== other && first.from < second.until && second.from < first.until;
   };
+  const settledAs = (act: Placed, topic: string): Settled => {
+    if (act.kind === "removal") return "removed";
+    if (act.outcome === "failed") return undefined;
+    if (act.outcome !== "pending") return act.kind === "follow" ? "followed" : "removed";
+    const life = lives.get(act.process);
+    if (life?.end === undefined || isPending(life.end)) return "pending";
+    if (holds((life.savedAtNextStart ?? life.end.saved)?.topics, topic)) return "followed";
+    return act.kind === "unfollow" ? "removed" : undefined;
+  };
   return {
     acts,
     lives,
     concurrent,
+    settledAs,
     topics: new Set(acts.flatMap((act) => act.topics.map(topicIdentity))),
     alive: (process: string): boolean =>
       (lives.get(process) ?? forever).until === Number.POSITIVE_INFINITY,
@@ -290,19 +316,13 @@ function reading({ schedule, log }: Observation) {
 function intentOf(
   acts: readonly Placed[],
   topic: string,
-  resolve: (act: Placed) => Intent["intent"] | undefined = () => "pending"
+  settledAs: (act: Placed, topic: string) => Settled
 ): Intent | undefined {
   let intent: Intent | undefined;
   for (const act of acts) {
     if (!holds(act.topics, topic)) continue;
-    if (act.kind !== "removal" && act.outcome === "pending") {
-      const resolved = resolve(act);
-      if (resolved !== undefined) intent = { intent: resolved, by: act };
-    } else if (act.kind === "follow" && act.outcome === "followed") {
-      intent = { intent: "followed", by: act };
-    } else if (isRemoving(act)) {
-      intent = { intent: "removed", by: act };
-    }
+    const settled = settledAs(act, topic);
+    if (settled !== undefined) intent = { intent: settled, by: act };
   }
   return intent;
 }
@@ -448,7 +468,7 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
 function restartFollowsUser(observation: Observation, report: Report): void {
   if (!observation.quiet) return;
   const { schedule, hosts } = observation;
-  const { acts, lives, alive, topics, undoneByOther } = reading(observation);
+  const { acts, lives, alive, settledAs, topics, undoneByOther } = reading(observation);
   schedule.forEach((entry, position) => {
     if (entry.kind !== "start" || lives.get(entry.process)?.from !== position) return;
     const earlier = [...lives.values()].filter((life) => life.from < position);
@@ -457,12 +477,7 @@ function restartFollowsUser(observation: Observation, report: Report): void {
     if (host === undefined || !alive(entry.process)) return;
     const known = acts.filter((act) => act.position < position || act.process === entry.process);
     for (const topic of topics) {
-      const intent = intentOf(known, topic, (pending) => {
-        const end = lives.get(pending.process)?.end;
-        if (end === undefined || isPending(end)) return "pending";
-        if (holds(end.saved?.topics, topic)) return "followed";
-        return pending.kind === "unfollow" ? "removed" : undefined;
-      });
+      const intent = intentOf(known, topic, settledAs);
       if (intent === undefined || intent.intent === "pending") continue;
       const follows = holds(host.followed, topic);
       if (follows === (intent.intent === "followed")) continue;
@@ -479,10 +494,10 @@ function restartFollowsUser(observation: Observation, report: Report): void {
 
 function followedSurvives(observation: Observation, report: Report): void {
   const { log, row, drained } = observation;
-  const { acts, topics, concurrent, running, undoneByOther } = reading(observation);
+  const { acts, topics, concurrent, running, settledAs, undoneByOther } = reading(observation);
   if (!drained || !running) return;
   for (const topic of topics) {
-    const intent = intentOf(acts, topic);
+    const intent = intentOf(acts, topic, settledAs);
     if (intent?.intent !== "followed" || holds(row?.topics, topic)) continue;
     const follow = intent.by;
     const removal = lastApplied(log, "unsubscribe", topic);
@@ -514,17 +529,20 @@ function followedSurvives(observation: Observation, report: Report): void {
 
 function debtApplied(observation: Observation, report: Report): void {
   const { log, row, drained } = observation;
-  const { acts, concurrent, running, restartedAfter } = reading(observation);
+  const { acts, concurrent, running, restartedAfter, settledAs } = reading(observation);
   if (!drained || !running) return;
   for (const removal of acts) {
-    if (!isRemoving(removal) || (removal.owed && !restartedAfter(removal))) continue;
+    if (removal.kind === "follow") continue;
+    const isDueAtRestart = removal.owed || isPending(removal);
+    if (isDueAtRestart && !restartedAfter(removal)) continue;
     for (const topic of new Set(removal.topics.map(topicIdentity))) {
+      if (settledAs(removal, topic) !== "removed") continue;
       const followedAgain = acts.some(
         (act) =>
           act.kind === "follow" &&
           act.position > removal.position &&
-          act.outcome !== "failed" &&
-          holds(act.topics, topic)
+          holds(act.topics, topic) &&
+          settledAs(act, topic) !== undefined
       );
       if (followedAgain || !holds(row?.topics, topic)) continue;
       const applied = log.some(

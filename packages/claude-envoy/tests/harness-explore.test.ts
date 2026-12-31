@@ -104,7 +104,8 @@ async function unfollowed(
   const identities = topics.map(topicIdentity)
   const followed = session.topics().some((each) => identities.includes(topicIdentity(each)))
   const { removed, registrationError } = await session.unfollow([topic])
-  if (!followed || !removed.some((each) => identities.includes(topicIdentity(each)))) return "failed"
+  if (!followed || !removed.some((each) => identities.includes(topicIdentity(each))))
+    return "failed"
   return registrationError === undefined ? "removed" : "owed"
 }
 
@@ -167,6 +168,7 @@ function openRun(run: number): ExploreRun {
     started += 1
     const name = `p${started}`
     const claude = start(name, { offset: started * 1_000 })
+    const found = saved(sessionID).state ?? { topics: [] }
     const notifier = new FakeNotifier()
     const openSession = async () => {
       const session = await claude.start(stateDirectory, sessionID, {
@@ -176,7 +178,11 @@ function openRun(run: number): ExploreRun {
       hosts.set(name, { claude, session, notifier, handoff })
     }
     await inject({ claude }, "start", () =>
-      recordStep(schedule, (outcome) => ({ kind: "start", process: name, outcome }), openSession()),
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "start", process: name, outcome, saved: found }),
+        openSession(),
+      ),
     )
   }
 

@@ -77,6 +77,14 @@ describe("the invariants and the search over a reference host", () => {
     }
   );
 
+  test("a follow that a crash cut off is reported as lost where the older listener carries the killed process's unfollow out after the restart", async () => {
+    const steps = ["p1:unfollow:team:hold", "p1:follow:team", "kill:p1", "start"];
+    const found = await playSteps(await openReference(undefined, 1, "older"), steps);
+    expect(found.map(({ invariant, topic }) => [invariant, topic])).toEqual([
+      ["followed-survives", REFERENCE_TEAM],
+    ]);
+  });
+
   test("with no fault planted every row passes, and the same search finds nothing", async () => {
     expect({ rows: await failingRows(undefined), search: await searched(undefined) }).toEqual({
       rows: {},

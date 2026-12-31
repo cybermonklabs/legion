@@ -131,7 +131,7 @@ function openRun(run: number): ExploreRun {
     await scheduler.inject(`${process.name}:${what}#${steps}`, work);
   };
 
-  const step = (host: PiHost, kind: "start" | "visit" | "claim", work: () => Promise<unknown>) =>
+  const step = (host: PiHost, kind: "visit" | "claim", work: () => Promise<unknown>) =>
     inject(host, kind, () =>
       recordStep(schedule, (outcome) => ({ kind, process: host.process.name, outcome }), work())
     );
@@ -157,9 +157,16 @@ function openRun(run: number): ExploreRun {
     started += 1;
     const name = `p${started}`;
     const process = processes.start(name, { offset: started * 1_000 });
+    const found = savedIn(entries).state ?? { topics: [] };
     const host = await processes.boot(process, { sessionID, entries, controller });
     hosts.set(name, host);
-    await step(host, "start", () => host.handle("session_start"));
+    await inject(host, "start", () =>
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "start", process: name, outcome, saved: found }),
+        host.handle("session_start")
+      )
+    );
   };
 
   const act = async (

@@ -51,8 +51,8 @@ function call(
   };
 }
 
-function start(process: string, outcome: StepOutcome = "done"): ScheduleEntry {
-  return { kind: "start", process, outcome };
+function start(process: string, outcome: StepOutcome = "done", saved?: LedgerState): ScheduleEntry {
+  return { kind: "start", process, outcome, saved };
 }
 
 function crash(process: string, saved?: LedgerState): ScheduleEntry {
@@ -292,6 +292,88 @@ describe("an act a crash or a hang leaves pending is judged", () => {
       debtSavedAtTheStop: [["restart-follows-user", T]],
       debtSavedAtACrashInTheStop: [["restart-follows-user", T]],
       followSavedAtTheCrash: [],
+    });
+  });
+
+  test("a stop that ends only after the next process started is judged by what was saved at that start, also when a crash cuts it off", () => {
+    const debtSaved = { topics: [], unfollowed: [T] };
+    const resaved = { topics: [T], unfollowed: [] };
+    const following = (stopped: ScheduleEntry, ...later: readonly ScheduleEntry[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [T]),
+          act("unfollow", "p1", 1, [T], { outcome: "pending" }),
+          stopped,
+          start("p2", "done", debtSaved),
+          ...later,
+        ],
+        log: [call(0, "p1", "subscribe", [T]), call(1, "p2", "subscribe", [T])],
+        row: { topics: [AGENT, T] },
+        hosts: [{ process: "p2", followed: [T] }],
+        durable: { state: resaved },
+        drained: false,
+      });
+    expect({
+      endedLate: following(stop("p1", { saved: resaved })),
+      killedLate: following(
+        stop("p1", { outcome: "pending", saved: debtSaved }),
+        crash("p1", resaved)
+      ),
+    }).toEqual({
+      endedLate: [["restart-follows-user", T]],
+      killedLate: [["restart-follows-user", T]],
+    });
+  });
+
+  test("a follow that a crash cut off and that was saved is lost when an older unfollow reaches the listener after the restart", () => {
+    const lost = (saved: LedgerState) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [T]),
+          act("unfollow", "p1", 1, [T], { outcome: "pending" }),
+          act("follow", "p1", 2, [T], { outcome: "pending" }),
+          crash("p1", saved),
+          start("p2"),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p1", "unsubscribe", [T], { appliedAt: 3 }),
+          call(2, "p2", "subscribe", [T], { appliedAt: 2 }),
+        ],
+        row: { topics: [AGENT] },
+      });
+    expect({
+      saved: lost({ topics: [T], unfollowed: [] }),
+      notSaved: lost({ topics: [], unfollowed: [T] }),
+    }).toEqual({ saved: [["followed-survives", T]], notSaved: [] });
+  });
+
+  test("an unfollow that a crash cut off and that was saved is due at the restart, and a follow after it that was not saved does not end it", () => {
+    const kept = (saved: LedgerState, ...later: readonly ScheduleEntry[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [T]),
+          act("unfollow", "p1", 1, [T], { outcome: "pending" }),
+          ...later,
+          crash("p1", saved),
+          start("p2"),
+        ],
+        log: [call(0, "p1", "subscribe", [T]), call(1, "p2", "subscribe", [])],
+        row: { topics: [AGENT, T] },
+      });
+    const debtSaved = { topics: [], unfollowed: [T] };
+    const followedAgain = act("follow", "p1", 1, [T], { outcome: "pending" });
+    expect({
+      debtSaved: kept(debtSaved),
+      followNotSaved: kept(debtSaved, followedAgain),
+      followSaved: kept({ topics: [T], unfollowed: [] }, followedAgain),
+    }).toEqual({
+      debtSaved: [["debt-applied", T]],
+      followNotSaved: [["debt-applied", T]],
+      followSaved: [],
     });
   });
 
