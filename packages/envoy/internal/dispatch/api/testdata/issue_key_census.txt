@@ -2235,7 +2235,6 @@ routes.AnswerAskStateInput state none
 routes.AnswerAskStateInput text none
 routes.AskAskedOfInput asked_of none
 routes.AskRewriteInput instructions none
-routes.AskSnoozeInput snoozed_until none
 routes.CreateAskInput actor.act.agent none
 routes.CreateAskInput actor.act.run none
 routes.CreateAskInput actor.act.scopes[] none
@@ -2309,6 +2308,7 @@ routes.DeclineAskStateInput actor.owner none
 routes.DeclineAskStateInput actor.project none
 routes.DeclineAskStateInput actor.proven none
 routes.DeclineAskStateInput actor.service none
+routes.DeclineAskStateInput expected_edited_at none
 routes.DeclineAskStateInput reason none
 routes.DeclineAskStateInput state none
 routes.EditAskInput actor.act.agent none

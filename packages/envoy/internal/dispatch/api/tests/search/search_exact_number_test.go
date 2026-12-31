@@ -500,8 +500,13 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	referenceIssue := apitest.CreateSearchIssue(t, handler, "LINKS", "Sandpiper\nreference ledger", "Daily entries.")
 	referenceDocument := apitest.ReadIssue(t, handler, referenceIssue, "alice").PrimaryArtifactID
 	w.names[referenceIssue], w.names[referenceDocument] = "leading reference issue", "leading reference document"
+	documents, ok := testserver.DocumentServiceOf(served.Deps.Docs)
+	if !ok {
+		t.Fatalf("the server's document service is a %T, want *docs.Service", served.Deps.Docs)
+	}
 	storeVersion := func(document, markdown string) {
 		t.Helper()
+		apitest.SettleNow(t, documents, database, document)
 		if written, err := database.Pool.Exec(t.Context(), `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			select artifact_id, max(number) + 1, $2, '[]'::jsonb
