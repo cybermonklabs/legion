@@ -51,6 +51,13 @@ type item struct {
 	numbers map[string]uint64
 }
 
+func (i *item) number() uint64 {
+	if i.give.Gap != nil {
+		return i.give.Gap.LastLost
+	}
+	return i.at.seq
+}
+
 type refusing struct {
 	asking
 	reason native.SessionRefuseReason
@@ -807,6 +814,11 @@ func (c *sample) giveNext() {
 			return
 		}
 		next := c.row[at]
+		if _, off := c.offTill[next.id]; off && !c.is(comesAgainBesideALaterOne) && slices.ContainsFunc(c.row, func(i *item) bool {
+			return i.open && i.number() > next.number() && c.givenBox[i.id] == c.mailbox
+		}) {
+			return
+		}
 		if left := time.Until(c.offTill[next.id]); left > 0 && !c.is(givesAgainAtOnce) {
 			return
 		} else if left > 0 {

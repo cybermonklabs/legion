@@ -21,7 +21,9 @@ type endKnown struct {
 	over        bool
 	starts      map[string]bool
 	beatWasOpen bool
-	endsNone    bool
+	// beatsOut are the heartbeats that nobody has heard an answer to: one of them can still be written after the end.
+	beatsOut map[string]bool
+	endsNone bool
 }
 
 type endTries struct {
@@ -72,6 +74,7 @@ func (w *world) startHeard(c call, a answer) {
 	if c.heartbeat != nil && c.heartbeat.End != "" && a.heartbeat != nil && a.heartbeat.Presence == native.HeartbeatPresenceEnded {
 		w.gone = true
 	}
+	delete(w.beatsOut, c.requestID)
 	if c.list == nil {
 		return
 	}
@@ -129,8 +132,11 @@ func (w *world) judgeGoodbye() {
 	if first {
 		w.beatWasOpen, w.endsNone = w.paceOf(callHeartbeat).open != nil, w.listID == ""
 	}
-	if w.gone && !w.beatWasOpen {
+	if w.gone && !w.beatWasOpen && len(w.beatsOut) == 0 {
 		w.fail("stop", "the presence ends again, and the service has answered that it ended")
+	}
+	if w.gone {
+		clear(w.beatsOut)
 	}
 	switch waits := w.waitsAtStop(); {
 	case !w.stopping && !w.ending:
