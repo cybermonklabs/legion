@@ -105,6 +105,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
   When the launcher finds the message only after the next turn began, it waits for the end of that turn, and starts one of its own if that turn did not read the message.
   After a person's stop, a full context or a refusal of the model no such turn starts.
+  A compaction reads no message for the agent, so the turn comes after it.
   The journal says until then that the message is unread, so a new launcher does the same.
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.

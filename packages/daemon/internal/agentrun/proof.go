@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -225,8 +224,7 @@ func (r *runner) readsNow(id, conversation string) bool {
 		return false
 	}
 	end, _ := r.journal.LastEnd()
-	held := end.Reason == launcherwire.EndReasonStopped || end.Error.Code == journal.CodeContextOverflow || end.Error.Code == journal.CodeModelRefused
-	if held || end.Conversation != conversation || !r.journal.Message(id).Unread || !r.free() || r.owes() || r.triesAgain() {
+	if end.Holds() || end.Conversation != conversation || !r.journal.Message(id).Unread || !r.free() || r.owes() || r.triesAgain() {
 		return true
 	}
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {

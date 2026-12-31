@@ -170,6 +170,12 @@ type Ending struct {
 	NextTry time.Time              `json:"next_try,omitzero"`
 }
 
+// Holds says whether no turn starts by itself after this end: a person stopped the turn, the conversation is too
+// long for the model, or the model refused to answer.
+func (e Ending) Holds() bool {
+	return e.Reason == launcherwire.EndReasonStopped || e.Error.Code == CodeContextOverflow || e.Error.Code == CodeModelRefused
+}
+
 // Call is a tool call of the agent program, by its ID and its title. A title can be a whole command
 // line.
 type Call struct {
@@ -548,6 +554,8 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // held back is owed again. actor is who sent the message, and words is a key of the words of a client's
 // message, and empty for each other one. An empty one keeps the actor or the words from before. The good
 // end of the turn proves a client's message, as Shown does.
+// A new turn reads each unread message. Only a compaction does not, so the message stays unread, unless no turn is
+// to start for it by itself.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, error) {
@@ -563,8 +571,10 @@ func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, erro
 		}
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
+		last, _ := s.lastEnd()
+		unread := kind == KindCompact && !last.Holds()
 		for id, m := range s.Messages {
-			m.Stopped, m.Inside = false, m.Inside && m.Proof == ""
+			m.Stopped, m.Inside = false, m.Inside && (m.Proof == "" || unread)
 			if m.Window.Conversation != "" && m.Window.Until.IsZero() && !m.Inside {
 				m.Window.Until = now
 			}
