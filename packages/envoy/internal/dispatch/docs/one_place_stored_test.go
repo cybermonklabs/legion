@@ -164,28 +164,57 @@ func TestADocumentStoredWithTwoPlacesIsSettledBeforeItsFirstEdit(t *testing.T) {
 
 func TestAnEditIsComparedWithTheDocumentAfterItsMarksArePlaced(t *testing.T) {
 	t.Parallel()
-	stored, _ := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
-	open := stored.anchors[0]
-	const drawn = "A blue sky. | Intro. | A [blue] sky. | Other. | Tail."
-	var write batchWrite
-	err := joinedWrite(stored.service, func(ctx context.Context) error {
-		return stored.service.applyLiveOperation(ctx, stored.artifactID, model.Actor{Kind: "user", ID: "alice"}, write.options(),
-			func(_ *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), _ func(func(*crdt.Transaction))) error {
-				if got := drawPlaces(current.Node(), open.mark, open.id); got != drawn {
-					t.Errorf("the edit starts at %q, want %q", got, drawn)
+	for _, row := range []struct {
+		name           string
+		opened, loaded bool
+	}{
+		{"read under the lock", false, false},
+		{"loaded before the lock", false, true},
+		{"open on a page, and copied before the lock", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+			if row.opened {
+				connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+			}
+			ctx, edit := context.Background(), &preloadedEdit{}
+			if row.loaded {
+				var err error
+				if ctx, err = loadEdit(ctx, stored.service, stored.artifactID); err != nil {
+					t.Fatalf("load the document before the lock: %v", err)
 				}
-				before, err := previous()
-				if err != nil {
-					return err
+				edit = ctx.Value(preloadedEditKey{}).(*preloadedEdit)
+				if copied := edit.room != nil; edit.read.tree.Node() == nil || copied != row.opened {
+					t.Fatalf("the load read a tree: %t, from an open document: %t; want a tree, and %t", edit.read.tree.Node() != nil, copied, row.opened)
 				}
-				if got := drawPlaces(before.Tree, open.mark, open.id); got != drawn {
-					t.Errorf("the edit is compared with %q, want %q", got, drawn)
-				}
-				return nil
+			}
+			open := stored.anchors[0]
+			const drawn = "A blue sky. | Intro. | A [blue] sky. | Other. | Tail."
+			var write batchWrite
+			err := joinedWriteContext(ctx, stored.service, func(ctx context.Context) error {
+				return stored.service.applyLiveOperation(ctx, stored.artifactID, model.Actor{Kind: "user", ID: "alice"}, write.options(),
+					func(_ *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), _ func(func(*crdt.Transaction))) error {
+						if edit.loaded.Doc != nil {
+							t.Error("the edit did not take the document that was loaded before the lock")
+						}
+						if got := drawPlaces(current.Node(), open.mark, open.id); got != drawn {
+							t.Errorf("the edit starts at %q, want %q", got, drawn)
+						}
+						before, err := previous()
+						if err != nil {
+							return err
+						}
+						if got := drawPlaces(before.Tree, open.mark, open.id); got != drawn {
+							t.Errorf("the edit is compared with %q, want %q", got, drawn)
+						}
+						return nil
+					})
 			})
-	})
-	if !errors.Is(err, websocket.ErrNoChanges) {
-		t.Fatalf("an edit that writes nothing: %v, want %v", err, websocket.ErrNoChanges)
+			if !errors.Is(err, websocket.ErrNoChanges) {
+				t.Fatalf("an edit that writes nothing: %v, want %v", err, websocket.ErrNoChanges)
+			}
+		})
 	}
 }
 
