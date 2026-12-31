@@ -776,7 +776,7 @@ its role. The next session to hold the role live before `kept_until` is handed e
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
 session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy.
-The dead letter is an Envoy message on `notifications.envoy.notice._.<session id>` where the stream stores that lane, and on the session's agent subject otherwise.
+The dead letter is an Envoy message on `notifications.envoy.notice._.<session id>` where the stream stores that lane, and on the session's agent subject where that lane cannot take it and source checking is off.
 It names the role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author
@@ -798,7 +798,7 @@ holder's session answers the message done to the listener that relays it, the li
 naming the session that took the message, the role, the message's event id, its first line, when
 Envoy kept it or stored it for that session, and when the session took it. The daemon's dead
 letters go to that subject too.
-Other senders' dead letters and pending hand-over notices use their no-project notice lane where it is stored, and their agent subject otherwise.
+Other senders' dead letters and pending hand-over notices use their no-project notice lane where it is stored, and their agent subject where that lane cannot take them and source checking is off.
 Each notice stored on an agent subject is logged with its event id and session.
 A shared listener may publish every project's report subject and an edge listener only those of the
 projects it serves; the publish route refuses one. The
