@@ -158,10 +158,7 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 // stays a plain '…' literal with its quotes doubled.
 func quoteLiteral(s string) string {
 	quoted := strings.ReplaceAll(s, `'`, `''`)
-	if !strings.Contains(s, `\`) {
-		return `'` + quoted + `'`
-	}
-	return ` E'` + strings.ReplaceAll(quoted, `\`, `\\`) + `'`
+	return `'` + quoted + `'`
 }
 
 func ExplainAfter(t testing.TB, ctx context.Context, db Beginner, before []Statement, statement Statement, mode, format string) []byte {
