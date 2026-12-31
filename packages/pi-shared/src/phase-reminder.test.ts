@@ -1877,10 +1877,7 @@ test("a reply a turn overtook is sent nowhere, and a pending delivery's is named
       sent.filter((text) => text === recordedTask(TASK)),
       label
     ).toEqual([]);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([...forgets]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([...forgets]);
   }
 });
 
@@ -1897,10 +1894,7 @@ test("a failed send of a pending delivery's task names it back to the daemon to 
     });
     await reminder.armResumeReminder();
     await fireLast(timers);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([...forgets]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([...forgets]);
     expect(
       timers.map((timer) => timer.delayMs),
       label
@@ -2405,10 +2399,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (seen) await reminder.inputStarted(recordedTask(TASK));
     if (turnStarts) reminder.turnStarted();
     await fireLast(timers);
-    expect(
-      listed(taskReads.map(forgetOf)),
-      label
-    ).toEqual([]);
+    expect(listed(taskReads.map(forgetOf)), label).toEqual([]);
     expect(
       timers.map((timer) => timer.delayMs),
       label
@@ -2422,10 +2413,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (!turnStarts) {
       reminder.turnStarted();
       await drained();
-      expect(
-        listed(taskReads.map(carriedOf)),
-        label
-      ).toEqual(seen ? ["outbox:42"] : []);
+      expect(listed(taskReads.map(carriedOf)), label).toEqual(seen ? ["outbox:42"] : []);
     }
   }
 });

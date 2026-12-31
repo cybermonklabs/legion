@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
@@ -471,6 +471,12 @@ func TestTreeRootCommentWindows(t *testing.T) {
 	if invalid.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 		t.Fatalf("a malformed cutoff must still be refused: %d %s", invalid.Code, invalid.Body.String())
 	}
+	for _, given := range []string{"branch=", "kind=", "cursor=", "comments_before="} {
+		empty := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?"+given, nil, "alice")
+		if code, _ := testserver.RefusalOf(t, empty); empty.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("%s must be refused as an empty value: %d %s", given, empty.Code, empty.Body.String())
+		}
+	}
 }
 
 func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
@@ -526,8 +532,8 @@ func TestATreeCursorADeployedBuildIssuedIsTaken(t *testing.T) {
 		"a person":               {model.Actor{Kind: "user", ID: "alice"}, "05fe03c16337516e073abfaf44cfc070"},
 		"a credential of nobody": {model.Actor{}, "879752336dd135e976a27c70c84f68e1"},
 	} {
-		cursor := api.TreeCursorForTest{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
-		if _, err := api.ParseIssueTreeQueryForTest(api.IssueTreeQueryForTest{Cursor: *api.TreeCursorEncodeForTest(cursor)}, issued.who, "TRBR"); err != nil {
+		cursor := issues.TreeCursorForTest{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
+		if _, err := issues.ParseIssueTreeQueryForTest(issues.IssueTreeQueryForTest{Cursor: *issues.TreeCursorEncodeForTest(cursor)}, issued.who, "TRBR"); err != nil {
 			t.Errorf("%s: a cursor a deployed build issued is refused: %v", name, err)
 		}
 	}

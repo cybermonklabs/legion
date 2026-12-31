@@ -209,6 +209,12 @@ func printedCause(err error, raw string, accepted func(named string) bool, serve
 	case ue == nil && err.Error() == checked:
 		return err
 	default:
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) {
+			if _, coded := codedAnswer(re); coded {
+				err = &printed{error: err, code: re.ErrorCode, description: Description(re.ErrorDescription)}
+			}
+		}
 		return &classified{checked, err}
 	}
 }
@@ -414,6 +420,13 @@ type classified struct {
 
 func (c *classified) Error() string { return c.text }
 func (c *classified) Unwrap() error { return c.err }
+
+type printed struct {
+	error
+	code, description string
+}
+
+func (p *printed) Unwrap() error { return p.error }
 
 const (
 	ClassNotAURL        = "not a valid URL"

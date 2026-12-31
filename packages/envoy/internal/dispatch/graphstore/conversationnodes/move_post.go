@@ -45,6 +45,16 @@ func postNodeOf(issue, address string) (nodeKey, bool) {
 	return node, true
 }
 
+// NamedNode is the node an op that is not create names on issue - a requirement or a check, or the
+// ask or the comment a move names - keyed as Apply answers it (Written).
+func NamedNode(issue, address string) (kind, id string, ok bool) {
+	node, ok := parseNodeAddress(address)
+	if !ok {
+		node, ok = postNodeOf(issue, address)
+	}
+	return node.kind, node.id, ok
+}
+
 func article(kind string) string {
 	if kind == graphstore.KindAsk {
 		return "an " + kind
@@ -98,8 +108,10 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 		changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
 	}
 	stays = stays || root && parent.kind == graphstore.KindIssue
-	if stays && op.After == "" {
-		return nil
+	if stays {
+		if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
+			return err
+		}
 	}
 	position, err := b.place(ctx, key, parent, op.Under, op.After)
 	if err != nil {
