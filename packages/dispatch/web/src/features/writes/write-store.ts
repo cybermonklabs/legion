@@ -27,7 +27,6 @@ import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
-  answeredAtEarlierAddress,
   endedWithoutVerdict,
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
@@ -197,11 +196,7 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
 export function writeDraft(write: Write): string | undefined {
   if (write.status !== "refused") return undefined;
   const kind = kinds.get(write.kind);
-  if (
-    !isConflict(write.refusal) &&
-    !answeredAtEarlierAddress(write.refusal) &&
-    kind?.recoverInIndicator?.(write.detail) !== true
-  ) {
+  if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
     return undefined;
   }
   return kind?.draft?.(write);
@@ -602,7 +597,7 @@ export class Writes {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
-    if (isConflict(entry.write.refusal) || answeredAtEarlierAddress(entry.write.refusal)) return;
+    if (isConflict(entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
