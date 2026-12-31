@@ -95,7 +95,7 @@ export function codexRoleAttachment(deps: CodexRoleAttachmentDeps): () => Promis
   return () => {
     attachment ??= attachCodexEnvoyRole(deps).then(
       (attached) => {
-        if (!attached) attachment = undefined
+        void attached
       },
       (error: unknown) => {
         if (!deps.signal.aborted)

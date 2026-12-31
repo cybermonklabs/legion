@@ -60,7 +60,7 @@ export async function claimLegionRole(deps: {
         `Envoy role ${role} is claimed under this session by the process this pane replaced; asking again every ${retryMs} ms for up to ${waitMs} ms, until nobody has answered for that claim inside the listener's live window`,
       )
     }
-    await delay(Math.min(retryMs, left), undefined, { signal: deps.signal })
+    await delay(retryMs, undefined, { signal: deps.signal })
   }
   return false
 }
