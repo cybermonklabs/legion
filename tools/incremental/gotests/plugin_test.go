@@ -44,15 +44,19 @@ func fillBuildCache() error {
 	if filled == "" {
 		return nil
 	}
-	from, err := inBazel(filled)
-	if err != nil {
-		return err
-	}
 	to, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "go-build-")
 	if err != nil {
 		return err
 	}
 	if err := os.Setenv("GOCACHE", to); err != nil {
+		return err
+	}
+	return copyBuildCache(filled, to)
+}
+
+func copyBuildCache(filled, to string) error {
+	from, err := inBazel(filled)
+	if err != nil {
 		return err
 	}
 	// A copy, since the go command writes in its cache and sets the times of what it takes from it.
@@ -92,6 +96,37 @@ type host struct {
 	// analysed says how often the last run of keptBy analysed each binary.
 	analysed map[string]int
 }
+
+// ownCache is a build cache for this test alone. It holds nothing that a test compiled: only the standard library, where Bazel gave
+// that ([fillBuildCache]).
+func ownCache(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	asNew(t, dir)
+	return dir
+}
+
+// asNew takes out of a cache of [ownCache] all that a test compiled.
+func asNew(t *testing.T, cache string) {
+	t.Helper()
+	if err := os.RemoveAll(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if filled := os.Getenv("GOTESTS_BUILD_CACHE"); filled != "" {
+		if err := copyBuildCache(filled, cache); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// part is what one of several tests takes of a long table: each row whose number leaves this rest. In Bazel a test may take a minute
+// (bazel/casecap), and several of them run at once.
+type part struct{ rest, of int }
+
+func (p part) has(row int) bool { return row%p.of == p.rest }
 
 func openPlaces(dir string) {
 	in, _ := os.ReadDir(dir)
