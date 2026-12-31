@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 )
 
 // TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord ends the sign-in of a stop at two moments.
@@ -63,7 +64,7 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 			api.ServerDepsForTest(pair.B.Served).AgentStream = stream
 
 			stop := func(signIn http.Header) *http.Request {
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, "")
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "")
 				request.Header = signIn.Clone()
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set(contracts.IdempotencyKeyHeader, "stop")
