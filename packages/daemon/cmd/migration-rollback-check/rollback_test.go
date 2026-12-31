@@ -1255,9 +1255,10 @@ const probeSQL = "create table probe (claim_token text primary key references cl
 
 var acceptedProbeRefusals = []*regexp.Regexp{
 	regexp.MustCompile(`(?m)^migration ` + regexp.QuoteMeta(recordedProbe) +
-		`: cannot classify migration statement: create trigger probe_fence .*\naccepted by record: the probe's audit$`),
+		`: cannot classify migration statement: create trigger probe_fence .*\nrecord finding: ` + regexp.QuoteMeta(probeTriggerFinding) +
+		`\naccepted by record: the probe's audit$`),
 	regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(recordedProbe+": public.probe adds a FOREIGN KEY referencing public.claims (previous release uses it at "+daemon+"/store/claims.go:3:") +
-		`\d+\)\naccepted by record: the probe's audit$`),
+		`\d+\)\nrecord finding: ` + regexp.QuoteMeta(probeForeignKeyFinding) + `\naccepted by record: the probe's audit$`),
 }
 
 func fileSum(text string) string {
@@ -1632,5 +1633,146 @@ func TestARecordedPathThatIsASymlinkIsNotARegularFile(t *testing.T) {
 		if got := listsRegularFile(listed, recordedProbe); got != want {
 			t.Errorf("listsRegularFile(%q) = %v, want %v", listed, got, want)
 		}
+	}
+}
+
+// taskFenceSQL is #18058's 20261231045510_task_fence_triggers.up.sql at d23f2d3e, byte for byte
+// (SHA-256 92465a39db2f165c6b7b45df978eb1e7acdd12542b33722f6eeb819361e6ace3): a SET and a DO
+// block that the classifier refuses, neither a CREATE TRIGGER.
+const taskFenceSQL = `-- 20261231045510_task_fence_triggers.up.sql — the fence triggers of the task workflow tables, made where they are missing.
+--
+-- 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody carry no way back, so a
+-- rollback keeps them recorded with their six tables, and a roll forward does not apply them again.
+-- The way back of 20261222035058_tree_fence drops legion_tree_fence() with cascade, and with it the
+-- fence triggers of these tables. This migration makes each of the twelve that is missing, as those
+-- two migrations make them. Its way back deletes only its version row, so a rollback below it leaves
+-- it unrecorded, and each roll forward that reaches it applies it again, also one that passes through
+-- a release in between, and on a store that an earlier release rolled forward without it.
+--
+-- It makes the triggers in tries, as 20261222035058_tree_fence does: lock_timeout ends one lock wait
+-- at 500 ms, the try rolls back to its savepoint, and the next try starts after a pause that doubles
+-- from 100 ms to at most 2 s. A lock timeout at or after 15 s fails the migration with SQLSTATE 55P03,
+-- and the daemon's restart retries the boot.
+--
+-- begin;
+-- delete from schema_version where version = 20261231045510;
+-- commit;
+set local lock_timeout = '500ms';
+
+do $fence$
+declare
+  started constant timestamptz := clock_timestamp();
+  budget constant interval := interval '15 seconds';
+  pause double precision := 0.1;
+  fenced text;
+begin
+  loop
+    begin
+      foreach fenced in array array['task_workflow_imports', 'task_workflow_import_reports', 'task_workflow_continuations',
+        'task_issue_custody', 'task_take_requests', 'task_agent_launches']
+      loop
+        if not exists (select from pg_trigger where tgrelid = fenced::regclass and tgname = fenced || '_tree_fence') then
+          execute format('create trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(%L, %L)',
+            fenced || '_tree_fence', fenced, 'issue', 'issue');
+        end if;
+        if not exists (select from pg_trigger where tgrelid = fenced::regclass and tgname = fenced || '_truncate_fence') then
+          execute format('create trigger %I before truncate on %I for each statement execute function legion_tree_fence()',
+            fenced || '_truncate_fence', fenced);
+        end if;
+      end loop;
+      return;
+    exception when lock_not_available then
+      if clock_timestamp() - started >= budget then
+        raise;
+      end if;
+      perform pg_sleep(least(pause, extract(epoch from budget - (clock_timestamp() - started))));
+      pause := least(pause * 2, 2);
+    end;
+  end loop;
+end $fence$;
+`
+
+const taskFencePath = daemon + "/internal/store/migrations/20261231045510_task_fence_triggers.up.sql"
+
+// The findings of taskFenceSQL's two statements: each statement's kind and the SHA-256 of its text,
+// computed outside the checker. The SET's text starts at the file's first byte, header included.
+const (
+	taskFenceSetFinding = "SET sha256:e3d0c99064ace3572c071f93469fa53a35651fea9f51efa8366cfa062d616681"
+	taskFenceDoFinding  = "DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d"
+)
+
+const taskFenceDo = "do $fence$"
+
+func taskFenceRecord(sql string, previous ...string) acceptedMigration {
+	return acceptedMigration{version: 20261231045510, path: taskFencePath, fileSHA256: fileSum(sql), previous: previous,
+		findings: []string{taskFenceSetFinding, taskFenceDoFinding}, reason: "the task fence audit"}
+}
+
+// TestEachRefusedStatementPrintsItsRecordFinding runs check on #18058's task fence migration with no
+// record. Both statements refuse, and each refusal prints the finding a record lists to accept it.
+func TestEachRefusedStatementPrintsItsRecordFinding(t *testing.T) {
+	if got := fileSum(taskFenceSQL); got != "92465a39db2f165c6b7b45df978eb1e7acdd12542b33722f6eeb819361e6ace3" {
+		t.Fatalf("taskFenceSQL has SHA-256 %s, not #18058's file", got)
+	}
+	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
+	useRecords(t)
+	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	for _, want := range []string{
+		"cannot classify migration statement: -- 20261231045510_task_fence_triggers.up.sql",
+		"set local lock_timeout = '500ms';\nrecord finding: " + taskFenceSetFinding + "\n",
+		"cannot classify migration statement: " + taskFenceDo,
+		"end $fence$;\nrecord finding: " + taskFenceDoFinding,
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("check = %v, want %q", err, want)
+		}
+	}
+}
+
+// TestARecordAcceptsTheTaskFenceStatementsByTheirFindings runs check on #18058's task fence migration
+// with a record of its file, its previous commit and the two findings. The record accepts both.
+func TestARecordAcceptsTheTaskFenceStatementsByTheirFindings(t *testing.T) {
+	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
+	useRecords(t, taskFenceRecord(taskFenceSQL, commitAt(t, "HEAD~1")))
+	var out strings.Builder
+	if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+		t.Errorf("check = %v, want the record to accept both statements", err)
+	}
+	for _, finding := range []string{taskFenceSetFinding, taskFenceDoFinding} {
+		if want := "\nrecord finding: " + finding + "\naccepted by record: the task fence audit\n"; !strings.Contains(out.String(), want) {
+			t.Errorf("output = %q, want %q", out.String(), want)
+		}
+	}
+}
+
+// TestARecordOfTwoFindingsDoesNotAcceptAnotherStatement runs check on files that differ from #18058's
+// task fence migration under a record whose SHA-256 is the changed file's and whose findings are the
+// original two: one more refused statement, a changed DO body, and the DO block a second time. The
+// record accepts only the statements whose text it lists, each once.
+func TestARecordOfTwoFindingsDoesNotAcceptAnotherStatement(t *testing.T) {
+	doBlock := taskFenceSQL[strings.Index(taskFenceSQL, taskFenceDo):]
+	for _, tc := range []struct {
+		name, sql, want string
+		accepted        int
+	}{
+		{"one more refused statement", taskFenceSQL + "set local statement_timeout = '5s';\n",
+			"cannot classify migration statement: set local statement_timeout = '5s';\nrecord finding: SET sha256:", 2},
+		{"a changed DO body", strings.Replace(taskFenceSQL, "pause := least(pause * 2, 2);", "pause := least(pause * 2, 4);", 1),
+			"cannot classify migration statement: " + taskFenceDo, 1},
+		{"the DO block a second time", taskFenceSQL + doBlock,
+			"cannot classify migration statement: " + taskFenceDo, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{taskFencePath: tc.sql})
+			useRecords(t, taskFenceRecord(tc.sql, commitAt(t, "HEAD~1")))
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want the refusal %q", err, tc.want)
+			}
+			if got := strings.Count(out.String(), "\naccepted by record: the task fence audit\n"); got != tc.accepted {
+				t.Errorf("accepted findings = %d, want %d; output %q", got, tc.accepted, out.String())
+			}
+		})
 	}
 }
