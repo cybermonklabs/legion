@@ -15,6 +15,7 @@ This package has no `AGENTS.md`.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
   A pending or refused `Button` stays focusable and suppresses activation.
   Its `compact` looks have words of 12 px and sides of 8 px at the height of the other buttons, for acts inside a line of small text.
+  A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
   A `StateChip` tells a state, a value or a choice in the content of a page and opens or changes it when pressed.
   Its tones read only colour roles that the palette of Dispatch's issue page sets, so a new tone comes with its roles in that palette.
   A `Checkbox` or a `Radio` with `labelHidden` draws its mark alone, inside a row of the caller's that takes the press.
