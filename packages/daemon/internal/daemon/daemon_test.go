@@ -674,7 +674,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case servedBootCall(t, w, r, project):
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 					now := time.Now()
 					listed.CompareAndSwap(nil, &now)
 					list(w, r)
@@ -684,9 +684,9 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			})
 		}
 	}
-	noIssues := func(w http.ResponseWriter, _ *http.Request) {
+	noIssues := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "[]")
+		_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{}))
 	}
 	daemonOverrides := func(t *testing.T) overrides {
 		o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -1661,7 +1661,7 @@ func locatorFromView(view *runtime.LocatorView) *runtime.Locator {
 		return nil
 	}
 	return &runtime.Locator{
-		Runtime: view.Runtime, Claim: view.Claim, Incarnation: view.Incarnation,
+		Runtime: view.Runtime, Claim: view.Claim, Incarnation: view.Incarnation, OutsideTask: view.OutsideTask,
 		Tmux: view.Tmux, Sandbox: view.Sandbox,
 	}
 }
@@ -1943,9 +1943,9 @@ func liveTreeBoard(t *testing.T, project string) string {
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		default:
@@ -2198,7 +2198,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				board.takeStatusWrite(key, r, w)
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
 				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
@@ -2215,7 +2215,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				}
 			})
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		})
@@ -2369,7 +2369,7 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
 				t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				return
 			}
@@ -2378,7 +2378,7 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		})
@@ -2424,9 +2424,9 @@ func workflowDispatch(t *testing.T, project string) string {
 		issue, id, step := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
@@ -2539,8 +2539,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
 	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
 		body = dispatchtest.Page(r.URL.Query(), []any{})
-	case r.URL.Path == "/api/v1/projects":
-		body = []map[string]string{{"key": project}}
+	case r.URL.Path == "/api/v2/projects":
+		body = dispatchtest.Page(r.URL.Query(), []map[string]string{{"key": project}})
 	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)

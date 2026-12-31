@@ -58,8 +58,14 @@ const listedNativeStepLaunch = `
 const listedNativeStepVisible = `k.plan_id <> '' and ($2::jsonb->i.key) ? k.plan_id
 	and (k.team_project in ('', i.project_key) or $3::text[] is null or k.team_project = any($3))`
 
-const listedNativeStepTwin = `exists (
+func listedStepWriterVisible(projects string) string {
+	return `coalesce(o.writer_projects, public.unfilled_step_writer_projects(o.id))
+		<@ array_append(` + projects + `::text[], i.project_key)`
+}
+
+var listedNativeStepTwin = `exists (
 	select from workflow_step_order o where o.id = k.id::text collate "C" and o.issue = i.key
+		and ($3::text[] is null or ` + listedStepWriterVisible("$3") + `)
 )`
 
 // ListedNativeStepCounts holds exact nonduplicate counts and tasks ordered by

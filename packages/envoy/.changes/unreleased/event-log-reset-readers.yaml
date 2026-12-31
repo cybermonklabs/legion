@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When Dispatch's event log is reset while the live delivery page starts, or while a pass of the Legion facts or of keyword search reads it, an event of the new log that was still open is no longer missed.
+  Each of the three read how far the old log was complete, and used that position in the new log when the reset fell between two of its reads; an event below it that was still open at that moment was then never read.
+  Now each of them compares the log's identity across those reads, and reads again where it differs.
+  As before, such a reset must also delete the cursors of the Legion facts.
+time: 2026-12-31T11:20:00Z
+custom:
+  Issue: event-log-reset-readers
