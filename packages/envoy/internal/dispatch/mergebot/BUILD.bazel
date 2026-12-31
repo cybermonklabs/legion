@@ -200,8 +200,12 @@ go_test(
         "window_checks_parity_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
-    data = glob(["testdata/**"]) + ["//:workflows"],  # keep
+    data = glob(["testdata/**"]) + [
+        "//:workflows",
+        "//bazel/tools:duckdb",
+    ],  # keep
     embed = [":mergebot"],
+    env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
     tools = [
@@ -220,8 +224,8 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
@@ -245,6 +249,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ordertest",

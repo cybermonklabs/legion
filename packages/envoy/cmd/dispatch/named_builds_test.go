@@ -426,7 +426,7 @@ func (run *namedBuildRun) start(t *testing.T, role buildRole, databaseURL string
 	if options.Binary != "" {
 		t.Fatalf("the run starts the %s build's own binary, %s, and options name %s", role.name, build.Binary, options.Binary)
 	}
-	options.Binary = build.Binary
+	options.Binary, options.EarlierBuild = build.Binary, role != headBuild
 	if options.SigningKey == "" {
 		options.SigningKey = previousBuildSigningKey
 	}

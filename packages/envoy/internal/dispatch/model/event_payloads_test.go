@@ -55,56 +55,9 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 	}
 }
 
-func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind  string
-		raw   string
-		value any
-	}{
-		{"ask.answered", `{"named_targets":["session:recipient","role:reviewer"]}`, &AskAnsweredEventPayload{}},
-		{"ask.resolved", `{"quiet":true}`, &AskEventPayload{}},
-	} {
-		if err := json.Unmarshal([]byte(tc.raw), tc.value); err != nil {
-			t.Fatal(err)
-		}
-		encoded, err := json.Marshal(tc.value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var before, after map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(tc.raw), &before); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(encoded, &after); err != nil {
-			t.Fatal(err)
-		}
-		for name, stored := range before {
-			if string(after[name]) != string(stored) {
-				t.Errorf("%s lost routing member %s: %s", tc.kind, name, encoded)
-			}
-		}
-	}
-}
-
 var retiredPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[CommentEventPayload]():        {"suppressed_authors"},
 	reflect.TypeFor[ProjectUpdatedEventPayload](): {ProjectRankOrderField},
-}
-
-var readOnlyPayloadMembers = map[reflect.Type][]string{
-	reflect.TypeFor[AskAnsweredEventPayload](): {
-		"anchor_block", "anchor_block_error", "quiet", "resolution", "rewrite", "under", "waiting_on",
-		"waiting_on_person",
-	},
-	reflect.TypeFor[AskEditEventPayload](): {
-		"anchor_block", "anchor_block_error", "resolution", "waiting_on", "waiting_on_person",
-	},
-	reflect.TypeFor[AskEventPayload](): {
-		"anchor_block", "anchor_block_error", "rewrite", "waiting_on", "waiting_on_person",
-	},
-	reflect.TypeFor[CommentEventPayload]():         {"anchor_block", "anchor_block_error"},
-	reflect.TypeFor[RoleUndeliveredEventPayload](): {"event_projects"},
 }
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
@@ -118,6 +71,7 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 		known[kind] = false
 	}
 	recordedMembers := map[reflect.Type]map[string]bool{}
+	shapes := map[string]reflect.Type{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
 			continue
@@ -144,34 +98,34 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): %v", path, recorded.Type, err)
 			continue
 		}
-		if stored, declared := payload.(storedEventPayload); declared {
-			var members map[string]json.RawMessage
-			if err := json.Unmarshal(recorded.Payload, &members); err != nil {
-				t.Fatal(err)
+		stored := payload.(storedEventPayload)
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(recorded.Payload, &members); err != nil {
+			t.Fatal(err)
+		}
+		shape := reflect.TypeOf(stored.value)
+		shapes[recorded.Type] = shape
+		if recordedMembers[shape] == nil {
+			recordedMembers[shape] = map[string]bool{}
+		}
+		value, err := json.Marshal(stored.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var roundTrip map[string]json.RawMessage
+		if err := json.Unmarshal(value, &roundTrip); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(path, "-writer") && !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, value)) {
+			t.Errorf("%s (%s): the declared payload stores %s, not what its writer stored", path, recorded.Type, value)
+		}
+		for name, before := range members {
+			recordedMembers[shape][name] = true
+			if slices.Contains(retiredPayloadMembers[shape], name) {
+				continue
 			}
-			shape := reflect.TypeOf(stored.value)
-			if recordedMembers[shape] == nil {
-				recordedMembers[shape] = map[string]bool{}
-			}
-			value, err := json.Marshal(stored.value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var roundTrip map[string]json.RawMessage
-			if err := json.Unmarshal(value, &roundTrip); err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(path, "-writer") && !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, value)) {
-				t.Errorf("%s (%s): the declared payload stores %s, not what its writer stored", path, recorded.Type, value)
-			}
-			for name, before := range members {
-				recordedMembers[shape][name] = true
-				if slices.Contains(retiredPayloadMembers[shape], name) {
-					continue
-				}
-				if after, exists := roundTrip[name]; !exists || !keepsRecorded(recordedJSON(t, before), recordedJSON(t, after)) {
-					t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
-				}
+			if after, exists := roundTrip[name]; !exists || !keepsRecorded(recordedJSON(t, before), recordedJSON(t, after)) {
+				t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
 			}
 		}
 		encoded, err := json.Marshal(payload)
@@ -184,13 +138,9 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 		}
 	}
 	for shape, members := range recordedMembers {
-		for _, field := range reflect.VisibleFields(shape) {
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if name == "" || name == "-" {
-				continue
-			}
-			if readOnly := slices.Contains(readOnlyPayloadMembers[shape], name); readOnly == members[name] {
-				t.Errorf("%s: member %s: read-only %t, in a recording %t", shape.Name(), name, readOnly, members[name])
+		for _, name := range declaredMembers(shape) {
+			if !members[name] {
+				t.Errorf("%s: no recording holds member %s", shape.Name(), name)
 			}
 		}
 		for _, name := range retiredPayloadMembers[shape] {
@@ -204,6 +154,52 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s has no stored payload recording", kind)
 		}
 	}
+	for _, stored := range storedPayloadShapes(t) {
+		shape := shapes[stored.kind]
+		if shape == nil {
+			t.Errorf("%s: production stores a type with no declared payload", stored.kind)
+			continue
+		}
+		for _, name := range stored.members {
+			if !slices.Contains(declaredMembers(shape), name) && !slices.Contains(retiredPayloadMembers[shape], name) {
+				t.Errorf("%s: %s declares no member %s, which production stores", stored.kind, shape.Name(), name)
+			}
+		}
+	}
+}
+
+func declaredMembers(shape reflect.Type) []string {
+	var names []string
+	for _, field := range reflect.VisibleFields(shape) {
+		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "" && name != "-" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+type storedPayloadShape struct {
+	kind    string
+	members []string
+}
+
+func storedPayloadShapes(t *testing.T) []storedPayloadShape {
+	t.Helper()
+	raw, err := os.ReadFile("../asof/testdata/payload_shapes.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if rows[0] != "type\tfirst_id\tfirst_at\tevents\tpayload_keys" || len(rows) == 1 {
+		t.Fatalf("payload_shapes.tsv starts with %q and holds %d rows", rows[0], len(rows)-1)
+	}
+	var shapes []storedPayloadShape
+	for _, row := range rows[1:] {
+		columns := strings.Split(row, "\t")
+		members := strings.Split(columns[4], ",")
+		shapes = append(shapes, storedPayloadShape{kind: columns[0], members: slices.DeleteFunc(members, func(name string) bool { return name == "" || name == "_broken" })})
+	}
+	return shapes
 }
 
 func keepsRecorded(before, after any) bool {

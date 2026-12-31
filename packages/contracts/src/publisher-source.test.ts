@@ -15,7 +15,7 @@ test("the shared vectors are written for this table's version", () => {
 });
 
 test("the shared vectors hold their rows", () => {
-  expect(vectors.length).toBeGreaterThanOrEqual(36);
+  expect(vectors.length).toBeGreaterThanOrEqual(80);
 });
 
 for (const { source, origin_subject: originSubject, allowed } of vectors) {

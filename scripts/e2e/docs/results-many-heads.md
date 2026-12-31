@@ -28,7 +28,7 @@ The wall times are the runner's, and the evidence records its CPU count.
 
 ## What it proves
 
-It proves `comparisonReader` (`packages/envoy/internal/dispatch/api/results_comparison.go`) on the wire, through the packaged client a reader runs:
+It proves `ComparisonReader` (`packages/envoy/internal/dispatch/api/core/results_comparison.go`) on the wire, through the packaged client a reader runs:
 the head's answer to an issue with ten open pull requests in three repositories, whose six history checks hold 630 results at 516 commits, equals the baseline's undelayed answer, every `before_merge` check names each of the ten heads as a subject, and nothing is cut.
 It also proves what the head answers where GitHub fails it:
 a failed discovery of a result's pull requests leaves the check not known, and a failure the baseline already answers as not known stays that way.
