@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -620,6 +621,22 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 			}
 			if got != tc.want {
 				t.Errorf("IssueSandboxHome = %q, want %q", got, tc.want)
+			}
+			homeLive, err := store.TreeLive(ctx, "legion", got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownLive, err := store.TreeLive(ctx, "legion", childIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			elsewhere, err := store.IssueRunsElsewhere(ctx, "legion", childIssue, got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := runtime.IssueHome{Tree: got, TreeLive: homeLive, OwnTreeLive: ownLive, RunsElsewhere: elsewhere}
+			if read, err := store.ReadIssueHome(ctx, "legion", childIssue); err != nil || read != want {
+				t.Errorf("ReadIssueHome = %+v, %v; want %+v, what the separate reads answer", read, err, want)
 			}
 		})
 	}

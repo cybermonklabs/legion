@@ -1006,11 +1006,13 @@ func claimStateNames(states []supervise.ClaimState) []string {
 	return names
 }
 
+const issueRunsElsewhere = `select token || ':' || state from claims where project = $1 and issue = $2 and tree <> $3
+	and ` + claimMayRun + ` order by token limit 1`
+
 func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error) {
 	var running string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select token || ':' || state from claims where project = $1 and issue = $2 and tree <> $3
-			and `+claimMayRun+` order by token limit 1`, project, issue, tree).Scan(&running)
+		return tx.QueryRow(ctx, issueRunsElsewhere, project, issue, tree).Scan(&running)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil

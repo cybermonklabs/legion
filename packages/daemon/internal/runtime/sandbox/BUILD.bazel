@@ -226,6 +226,7 @@ go_test(
         "merged_head_retry_test.go",
         "merged_heads_pod_test.go",
         "model_omp_test.go",
+        "moved_child_sandbox_test.go",
         "names_test.go",
         "no_process_started_test.go",
         "observe_test.go",

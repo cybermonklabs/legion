@@ -488,7 +488,8 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 // each one tried was changed since the store read it, and the launch makes the issue's own pod. The
 // pool makes another warm pod in the adopted one's place (warmPool.refill). The adoption's other
 // half, the secrets and the launcher's adoption, is completeAdoption's, which every launch into an
-// adopted warm pod's live pod runs.
+// adopted warm pod's live pod runs. A launch of a tree its issue left is refused before it takes
+// a warm pod (refuseLeftTree), so no warm pod is labelled for it and the pool makes none in its place.
 func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
 	if l.runsCodex() || !r.adopts(*l) {
 		return nil, nil
@@ -503,6 +504,9 @@ func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
 	case err == nil:
 		return nil, nil
 	case failure.Class != fault.Gone:
+		return nil, err
+	}
+	if err := r.refuseLeftTree(ctx, *l); err != nil {
 		return nil, err
 	}
 	for _, guest := range r.readyGuests(l.spec.Repository) {
