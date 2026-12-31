@@ -57,8 +57,6 @@ var (
 	ErrRetiredDocumentKeepsText = errors.New("a retired document keeps the suggestion in its text")
 )
 
-type skippedAnchorRefreshKey struct{}
-
 func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
@@ -132,11 +130,15 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 	if !found {
 		return Anchored{}, ErrAnchorMissing
 	}
-	blockID, err := pmdoc.BlockIDForRange(tree, r)
+	blocks, ids, err := pmdoc.BlockIDsForRanges(tree, []pmdoc.Range{r})
 	if err != nil {
 		return Anchored{}, err
 	}
-	return Anchored{Quote: anchorQuote(quote), BlockID: blockID}, nil
+	anchored := Anchored{Quote: anchorQuote(quote)}
+	if block := anchorBlockAfter(markRecord{kind: markFound, at: blocks[0]}, false, nil, ids); block != nil {
+		anchored.BlockID = *block
+	}
+	return anchored, nil
 }
 
 func anchorQuote(covered string) string {
@@ -238,18 +240,6 @@ func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore b
 	return s.docTree(ctx, artifactID)
 }
 
-func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (string, error) {
-	tree, err := s.docTree(ctx, artifactID)
-	if err != nil {
-		return "", err
-	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
-	if err != nil {
-		return "", err
-	}
-	return pmdoc.BlockIDForRange(tree, r)
-}
-
 func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (string, error) {
 	tree, err := s.docTree(commentMarkOperation(ctx), artifactID)
 	if err != nil {
@@ -265,13 +255,13 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 // AcceptSuggestion applies the replacement for a suggestion mark. The replacement is the
 // suggestion's own, text the server already holds, so no count of deletes is judged for it
 // (withCallerContent).
-func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
+func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error {
+	_, err := s.applySuggestion(ctx, artifactID, commentID, markID, replaceWith, actor, true)
 	return err
 }
 
-func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+func (s *Service) RejectSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) error {
+	_, err := s.applySuggestion(ctx, artifactID, commentID, markID, "", actor, false)
 	return err
 }
 
@@ -283,7 +273,7 @@ func WithReplacementRejection(ctx context.Context) context.Context {
 
 var ErrSuggestionNoLongerReplacement = errors.New("the suggestion no longer marks a replacement")
 
-func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
+func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) (string, error) {
 	retired, err := retiredOutsideLiveWrite(ctx, artifactID)
 	if err != nil {
 		return "", err
@@ -291,12 +281,12 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 	if retired {
 		return "", ErrRetiredDocumentKeepsText
 	}
-	return s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	return s.applySuggestion(commentMarkOperation(ctx), artifactID, commentID, markID, "", actor, false)
 }
 
-func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
+func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
@@ -333,6 +323,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 
 		write := func(next *pmdoc.Node, refused func(error) error) error {
+			stampWrittenBlockIDs(tree, next)
 			valid, err := pmdoc.ValidateDocument(next, "Update")
 			if err != nil {
 				return err
@@ -367,7 +358,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
 			)}
 		})
-	})
+	}))
 	if err != nil {
 		return "", err
 	}
@@ -439,19 +430,29 @@ func toPlain(record MarkRecord) (any, error) {
 }
 
 type anchorTarget struct {
-	table      string
-	from       string
-	artifactID string
-	index      string
-	open       string
+	table        string
+	from         string
+	artifactID   string
+	clearedIndex string
+	blockIndex   string
+	open         string
 }
 
 var (
-	asksAnchorTarget     = anchorTarget{table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`, artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "row_open"}
-	commentsAnchorTarget = anchorTarget{table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
+	asksAnchorTarget = anchorTarget{
+		table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`,
+		artifactID:   store.CanonicalUUID(`anchor->>'artifact_id'`),
+		clearedIndex: "asks_anchor_cleared", blockIndex: "asks_anchor_block_id_idx", open: "row_open",
+	}
+	commentsAnchorTarget = anchorTarget{
+		table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`,
+		clearedIndex: "comments_anchor_cleared", blockIndex: "comments_anchor_block_id_idx", open: "not resolved",
+	}
 
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
 )
+
+const namingABlock = `anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null`
 
 func (t anchorTarget) anchoredOn() string {
 	return `anchor is not null and anchor->>'artifact_id' = $1 and ` + t.artifactID + ` = $1::uuid`

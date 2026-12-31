@@ -114,7 +114,7 @@ pattern=$(IFS='|'; echo "${tests[*]}")
 set +e
 EDIT_TIME_SHAPES=$(IFS=,; echo "${timed[*]}") EDIT_TIME_OPERATIONS=$operations EDIT_TIME_RUNS=$runs \
   EDIT_TIME_PROFILE=$profile EDIT_TIME_STATES=$states \
-  go test -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
+  go test $(scripts/nats-server-stamp.sh) -v -tags testhooks -count=1 -timeout 100m -run "^($pattern)\$" "./$edit_tests/" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 unjudged=$(sed -n 's/^ROWS-NOT-JUDGED //p' "$log")
