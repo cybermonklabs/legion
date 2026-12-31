@@ -15,7 +15,7 @@ dispatch_export_open() {
     }
   done
   umask 077
-  base="${DISPATCH_URL%/}/api/v1"
+  base="${DISPATCH_URL%/}/api/v2"
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
   trap 'rm -rf "$workdir"' EXIT
   printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$workdir/auth"
@@ -65,34 +65,57 @@ uri() { jq -rn --arg value "$1" '$value | @uri'; }
 
 readonly times='def t: if . == null then . else sub("Z$"; "") | split(".") | .[0] + "." + ((.[1] // "") + "000000")[0:6] + "Z" end;'
 
-list_issue_keys() {
-  local _keys_project="$1" _keys_file="$2" _keys_offset=0 _keys_page _keys_count _keys_total
-  : >"$_keys_file"
-  while :; do
-    _keys_page="$(get "/issues?project=$(uri "$_keys_project")&limit=250&offset=${_keys_offset}")"
-    jq -r '.issues[].key' <<<"$_keys_page" >>"$_keys_file"
-    _keys_count="$(jq '.issues | length' <<<"$_keys_page")"
-    _keys_total="$(jq '.total' <<<"$_keys_page")"
-    _keys_offset=$((_keys_offset + _keys_count))
-    if ((_keys_count == 0 || _keys_offset >= _keys_total)); then
-      break
+list_rows() {
+  local _rows_list="$1" _rows_id="$2" _rows_file="$3" _rows_join='?' _rows_total='' _rows_read=0
+  local _rows_counts _rows_now _rows_here _rows_distinct
+  [[ "$_rows_list" != *\?* ]] || _rows_join='&'
+  : >"$_rows_file"
+  while [[ -z "$_rows_total" ]] || ((_rows_read < _rows_total)); do
+    get "${_rows_list}${_rows_join}limit=200&offset=${_rows_read}" >"$workdir/page" || return
+    _rows_counts="$(jq -r '"\(.total | tonumber) \(.items | length)"' "$workdir/page")" || return
+    read -r _rows_now _rows_here <<<"$_rows_counts"
+    if [[ "${_rows_total:=$_rows_now}" != "$_rows_now" ]]; then
+      printf 'GET %s changed between its pages: its total was %s, then %s\n' "$_rows_list" "$_rows_total" "$_rows_now" >&2
+      return 1
     fi
+    if ((_rows_here == 0 && _rows_read < _rows_total)); then
+      printf 'GET %s ended after %s of its %s rows\n' "$_rows_list" "$_rows_read" "$_rows_total" >&2
+      return 1
+    fi
+    jq -c '.items[]' "$workdir/page" >>"$_rows_file" || return
+    _rows_read=$((_rows_read + _rows_here))
   done
-  if [[ ! -s "$_keys_file" ]]; then
-    printf 'project %s has no issues\n' "$_keys_project" >&2
+  _rows_distinct="$(jq -c --arg id "$_rows_id" '.[$id]' "$_rows_file" | sort -u | wc -l)" || return
+  if ((_rows_distinct != _rows_total)); then
+    printf 'GET %s changed between its pages: they hold %s different rows of its %s\n' "$_rows_list" "$_rows_distinct" "$_rows_total" >&2
+    return 1
+  fi
+}
+
+list_issue_keys() {
+  list_rows "/issues?project=$(uri "$1")" key "$workdir/listed" || return
+  jq -r .key "$workdir/listed" >"$2" || return
+  if [[ ! -s "$2" ]]; then
+    printf 'project %s has no issues\n' "$1" >&2
     exit 1
   fi
 }
 
+read_issue() {
+  local _issue_spec
+  get "/issues/$(uri "$1")" >"$workdir/issue" || return
+  _issue_spec="$(jq -r '.primary_artifact_id as $id | .artifacts[]?.id | select(. == $id)' "$workdir/issue")" || return
+  : >"$workdir/spec_versions"
+  if [[ -n "$_issue_spec" ]]; then
+    list_rows "/artifacts/$(uri "$_issue_spec")/versions" number "$workdir/spec_versions" || return
+  fi
+  jq --slurpfile versions "$workdir/spec_versions" "$2" "$workdir/issue" >"$workdir/issues/$1.json"
+}
+
 list_events() {
-  local _events_after=0 _events_page
-  : >"$2"
-  while :; do
-    _events_page="$(get "/issues/$(uri "$1")/events?after=${_events_after}&limit=200")"
-    jq -c '.[]' <<<"$_events_page" >>"$2"
-    (("$(jq length <<<"$_events_page")" == 200)) || break
-    _events_after="$(jq '.[-1].seq' <<<"$_events_page")"
-  done
+  local _events_end
+  _events_end="$(jq '.last_seq + 1' "$workdir/issues/$1.json")" || return
+  list_rows "/issues/$(uri "$1")/events?sort=seq&before=${_events_end}" seq "$2"
 }
 
 markdown() {

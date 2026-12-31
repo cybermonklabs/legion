@@ -1170,6 +1170,19 @@ filegroup(
 )
 
 tool_harness_test(
+    name = "dispatch_export_test",
+    size = "small",
+    src = "dispatch-export.test.sh",
+    data = [
+        "lib/dispatch-export.sh",
+        "near-copy-replay.sh",
+        "related-recall.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+tool_harness_test(
     name = "newest_public_release_test",
     size = "small",
     src = "newest-public-release.test.sh",

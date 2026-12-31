@@ -3250,13 +3250,20 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 
 The file is production data: it is written with mode 600 and never committed.
 
-Both exports, this one and `near-copy-replay.sh`, read each spec version through
+Both exports, this one and `near-copy-replay.sh`, read `/api/v2` through
 `lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
 attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
 stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
-version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
-fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run it as
-`dispatch_export_test`, and `cd packages/envoy && bash scripts/dispatch-export.test.sh` runs it locally.
+version whose markdown is `""` is exported as `""`.
+
+Its `list_rows` reads a list whole, 200 rows a page. The export stops, naming the list, and writes
+no file when the list ends before its `total`, when its `total` changes between two pages, or when
+its pages repeat a row. The issue list is sorted by status, so a new issue or a changed status can
+stop the export while it reads that list, which it does first: run it again. An issue's events are
+read up to the `last_seq` that the issue's own read gave, so a later event does not stop the export
+and is not in it. `dispatch-export.test.sh` (`//packages/envoy/scripts:dispatch_export_test`) runs
+both exports against a stand-in `curl` with lists of more than one page, lists that end short and
+lists that change; `bash packages/envoy/scripts/dispatch-export.test.sh` runs it without Bazel.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
