@@ -112,13 +112,16 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.d.stop()
 	rebindHeldPorts(t, &p.cfg)
 	// The boot's admission pass reads FP-11, which holds a slot in implementing, only if Dispatch lists it
-	// (reconcileTaskAdmission), so the board lists its issues for the rebooted daemon.
+	// (reconcileTaskAdmission), so the board lists its issues for the rebooted daemon until that pass is seen.
 	p.board.listing()
 	p.boot()
 	p.waitState("the rebooted daemon's admission to keep Dispatch's newer answer that FP-11 waits on nothing", func(api.State) bool {
 		kept := keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"]
 		return kept.Revision > linkedKept.Revision && len(kept.Keys) == 0
 	})
+	// A listing board answers every listing with all its issues, also a read of one issue's children, so the
+	// stop walk of FP-13's later backlog would take FP-12 and FP-14 for its children and end their runs.
+	p.board.stopListing()
 	keepsSlot("after the reboot's admission pass read that its link is gone")
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 	p.wantDelivered("reboot", initial...)
