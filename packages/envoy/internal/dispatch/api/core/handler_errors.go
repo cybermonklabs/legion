@@ -319,7 +319,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if docs.IsTransactionSchemaChanged(err) {
-		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrSchemaChangedDuringWrite.Error())
+		writeSchemaOvertook(w, r, docs.ErrSchemaChangedDuringWrite)
 		return
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
@@ -333,13 +333,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		message := docs.ErrServiceUnavailable.Error()
-		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
+		for _, changed := range []error{docs.ErrSchemaChangedDuringRead, docs.ErrSchemaChangedDuringWrite} {
 			if errors.Is(err, changed) {
-				message = changed.Error()
+				writeSchemaOvertook(w, r, changed)
+				return
 			}
 		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
@@ -574,6 +574,7 @@ func init() {
 		(*Server).WriteHandlerError,
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
+		writeSignInUnavailable,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,
@@ -586,6 +587,10 @@ func init() {
 		WriteError,
 		writeErrorAt,
 		WriteBody,
+		(*Server).GoingAgentFailed,
+		(*Server).GoingWorkerError,
+		(*Server).goingRowCheckRefusal,
+		GoingAgentRefusal,
 		writeNodeRefusal,
 	)
 }
@@ -603,6 +608,13 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 		return refusal.Error(), true
 	}
 	return sentinel.Error(), true
+}
+
+func writeSchemaOvertook(w http.ResponseWriter, r *http.Request, changed error) {
+	if r != nil {
+		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
+	}
+	WriteError(w, r, apicode.DocServiceUnavailable, changed.Error())
 }
 
 type ErrorAnswer struct {
