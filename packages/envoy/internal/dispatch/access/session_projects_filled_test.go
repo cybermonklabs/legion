@@ -20,6 +20,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	ctx := t.Context()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into projects (key, name, default_assignee) values ('OUTPUB', 'Unseen public project', 'alice');
 		insert into session_projects (session_id, project_key) values
 			('self', 'PRIV'), ('public', 'PUB'), ('private', 'PRIV'),
@@ -87,6 +88,7 @@ func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into session_projects (session_id, project_key) values ('ses_pub', 'PUB');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_unrecorded","projects":["PUB"]}]', now(), now() + interval '1 hour');
@@ -171,6 +173,7 @@ func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into session_projects (session_id, project_key) values ('ses_refilled', 'PRIV');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_listed","projects":["PRIV"]}]', now(), now() + interval '1 hour');

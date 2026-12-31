@@ -487,6 +487,17 @@ func (h *hub) endUnseen() {
 	h.mu.Unlock()
 }
 
+// breakOff ends every connection. The message has this fate when it comes over the next one.
+func (h *hub) breakOff(message, fate string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.fates[message] = fate
+	for c := range h.clients {
+		_ = c.conn.Close()
+		delete(h.clients, c)
+	}
+}
+
 // stop ends the launcher: its connections break, and what waits is lost.
 func (h *hub) stop() {
 	h.mu.Lock()

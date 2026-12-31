@@ -3,6 +3,7 @@ package beside
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -34,7 +35,8 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 	defer done()
 	var blocks []acp.ContentBlock
 	left := picturesMostBytes
-	for _, found := range pictureLink.FindAllStringSubmatch(body, picturesMost) {
+	links := pictureLink.FindAllStringSubmatch(body, picturesMost+1)
+	for _, found := range links[:min(len(links), picturesMost)] {
 		holder := "projects/"
 		switch {
 		case found[1] != "":
@@ -51,6 +53,9 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 		}
 		left -= len(raw)
 		blocks = append(blocks, acp.ImageBlock(base64.StdEncoding.EncodeToString(raw), kind))
+	}
+	if len(links) > picturesMost {
+		blocks = append(blocks, acp.TextBlock(fmt.Sprintf("(Only the first %d pictures were loaded. The links of the others are in the text.)", picturesMost)))
 	}
 	return blocks
 }

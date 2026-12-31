@@ -401,8 +401,9 @@ func TestTheSenderOfARefusedMessageHearsWhy(t *testing.T) {
 	}{
 		{"plan_mode", "it begins with /plan", false},
 		{"program_died", "the agent's program ended three times", true},
+		{"program_died", "the agent's program ended three times", false},
 	} {
-		t.Run(row.reason, func(t *testing.T) {
+		t.Run(fmt.Sprint(row.reason, " began=", row.began), func(t *testing.T) {
 			t.Parallel()
 			p := startPod(t, http.NotFoundHandler())
 			js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
@@ -558,6 +559,18 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
+	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\nthe rest")), Request: r}, nil
+	})}}
+	one := "![a](dispatch://INFRA-1/artifact/a@v1) "
+	require.Len(t, l.pictures(t.Context(), strings.Repeat(one, 8)), 8)
+	blocks := l.pictures(t.Context(), strings.Repeat(one, 9))
+	require.Len(t, blocks, 9)
+	require.NotNil(t, blocks[7].Image)
+	require.Equal(t, acp.TextBlock("(Only the first 8 pictures were loaded. The links of the others are in the text.)"), blocks[8])
+}
 
 func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
