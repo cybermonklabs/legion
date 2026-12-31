@@ -769,7 +769,8 @@ func TestAnAgentViewLeavesAtMostSixRequestsOpenAtASilentSession(t *testing.T) {
 	t.Parallel()
 	source := &heldReplaySource{Memory: agentstream.NewMemory(), held: apitest.PlannerSessionID, asked: make(chan *heldReplay, 4), release: make(chan struct{})}
 	fake := clocktest.New(time.Now())
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake})
+	registry := metrics.New()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake, Metrics: registry})
 	stream := testserver.NewGatedStream()
 	close(stream.Gate)
 	start := fake.Now()
@@ -810,7 +811,7 @@ func TestAnAgentViewLeavesAtMostSixRequestsOpenAtASilentSession(t *testing.T) {
 				t.Fatalf("at %s, a request with its bound at %s had ended with %v", due, older.end, err)
 			}
 		}
-		open = append(open, openRequest{request, due.Add(access.AgentStreamReplayBoundForTest)})
+		open = append(open, openRequest{request, due.Add(30 * time.Second)})
 		most = max(most, len(open))
 	}
 	if most != 6 {
@@ -821,6 +822,9 @@ func TestAnAgentViewLeavesAtMostSixRequestsOpenAtASilentSession(t *testing.T) {
 	}
 	if more := len(stream.Frames); more != 0 {
 		t.Fatalf("the view of a silent session sent %d frames after its responder, want none", more)
+	}
+	if samples := apitest.Scrape(t, registry); !strings.Contains(samples, "\nenvoy_dispatch_agent_replays_unanswered_total 8\n") {
+		t.Fatalf("the registry must count each of the eight requests that had no answer when the next one was due:\n%s", samples)
 	}
 }
 

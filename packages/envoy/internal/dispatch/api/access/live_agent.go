@@ -290,7 +290,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			case reply.state == replayUnanswered:
 				continue
 			case reply.state == replayNoResponder && state == replayUnanswered:
-				// Nobody is left to answer the older requests, and the page's next view replays what this one holds.
+				// The session has stopped listening. The page opens its next view at once, which asks it anew.
 				return liveEndedBehind
 			case reply.state == replayAnswered:
 				endAsks()
