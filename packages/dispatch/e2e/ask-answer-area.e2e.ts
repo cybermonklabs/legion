@@ -711,7 +711,7 @@ test("an ask reply in the Inbox copies its own dispatch:// reference @phone", as
 });
 
 const NESTED_DECISIONS =
-  'Intro.\n\n:::ask{#outer urgency="high" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#inner urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- North\n- South\n:::\n';
+  'Intro, with [a link](https://example.test/intro).\n\n:::ask{#outer urgency="high" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#inner urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- North\n- South\n:::\n';
 
 async function heldCard(page: Page): Promise<string | null> {
   return page.evaluate(
@@ -850,7 +850,7 @@ test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's do
       `${where}: 2 picks in the focused question`
     ).toBeChecked();
     await expect(outerOption, `${where}: the opened decision keeps its own pick`).toBeChecked();
-    await pressInDocument(page, outer.locator("[data-ask-documents]"), where, ["Define"]);
+    await pressInDocument(page, outer.locator("[data-ask-documents]"), where, ["a link"]);
     await page.waitForTimeout(1000);
     expect(await stateOf(ids.outer), `${where}: the opened decision is not sent`).toBe("open");
     expect(await ownText(outer), `${where}: the opened decision's own card is unchanged`).toBe(
@@ -929,7 +929,7 @@ test("Ctrl+Enter on a control of an approval request's document leaves the reque
     await card.getByRole("button", { exact: true, name: "Request changes" }).first().click();
     const reason = card.getByRole("textbox", { name: "Reason (required)" });
     await reason.fill("Name the rollback step.");
-    await pressInDocument(page, documents, where, ["Version 1", "a link", "Define"]);
+    await pressInDocument(page, documents, where, ["Version 1", "a link"]);
     await page.waitForTimeout(1000);
     expect(await stateOf(askId), `${where}: the request is not answered`).toBe("open");
     await expect(reason, `${where}: the reason stays unsent`).toHaveValue(
