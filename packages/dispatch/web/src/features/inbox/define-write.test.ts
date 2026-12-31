@@ -88,6 +88,37 @@ test("a silent draft stream cannot hide a definition another server finished", a
   });
 });
 
+test("a Define stream silent for 15 seconds is given up and asked for again a second later", async () => {
+  await onFakeClock(async () => {
+    const pending = { ...definitionOf(), definitions: [], state: "defining" as const };
+    const post = spyOn(api, "defineWords").mockResolvedValue(pending);
+    const stream = spyOn(api, "readStream").mockImplementation(
+      async () => new Response(new ReadableStream())
+    );
+    const get = spyOn(api, "getDefinition").mockResolvedValue(pending);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const result = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    try {
+      await settle();
+      await tick(14_500);
+      expect(get).toHaveBeenCalled();
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(false);
+      await tick(500);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true);
+      expect(stream).toHaveBeenCalledTimes(1);
+      await tick(1_000);
+      expect(stream).toHaveBeenCalledTimes(2);
+      expect(stream.mock.calls[1]?.[1].aborted).toBe(false);
+    } finally {
+      writesOf(client).signedOut("alice");
+      expect(await result).toBeInstanceOf(DefineFailedError);
+    }
+  });
+});
+
 test("a transient final read retries without losing a later stream draft", async () => {
   await onFakeClock(async () => {
     const done = { ...definitionOf(), state: "defined" as const };
