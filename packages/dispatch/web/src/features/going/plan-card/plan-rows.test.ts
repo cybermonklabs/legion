@@ -5,6 +5,7 @@ import {
   callRow,
   changePlan,
   commentCall,
+  documentEditCall,
   issueCall,
   planRow,
 } from "./plan-fixture";
@@ -424,9 +425,7 @@ function valueLine(value: ValueView): string {
 
 test("a comment call row reads as its route's words on the linked issue and shows its body as a comment row does", () => {
   const view = rowView(commentCall, changePlan([commentCall]), {});
-  expect(partsText(view.sentence)).toBe(
-    "Post a comment on an issue “Footnotes in documents” DEMO-1"
-  );
+  expect(partsText(view.sentence)).toBe("Comment on “Footnotes in documents” DEMO-1");
   expect(view.sentence.at(-1)).toEqual({
     key: "DEMO-1",
     kind: "issue",
@@ -434,8 +433,18 @@ test("a comment call row reads as its route's words on the linked issue and show
   });
   expect(
     view.values.map(({ label, prose, text, where }) => ({ label, prose, text, where }))
-  ).toEqual([{ label: "Body", prose: true, text: "The ferry is late.", where: "body" }]);
+  ).toEqual([{ label: "Comment", prose: true, text: "The ferry is late.", where: "body" }]);
   expect(view.kept).toBe(false);
+});
+
+test("a document edit row names the document as a person sees it and shows the change, with no id and no op", () => {
+  const view = rowView(documentEditCall, changePlan([documentEditCall]), {});
+  expect(partsText(view.sentence)).toBe("Edit the spec of DEMO-7");
+  expect(view.values.map(valueLine)).toEqual([
+    "Change: at the end: “Column order is saved for each person.”",
+  ]);
+  const words = `${partsText(view.sentence)} ${view.values.map(valueLine).join(" ")}`;
+  expect(words).not.toMatch(/a-spec|\bops?\b|[{}[\]]/u);
 });
 
 test("a broadcast-like call row lists its recipients as items and its words as a body, and cannot be undone", () => {

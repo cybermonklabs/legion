@@ -11,9 +11,9 @@ import {
   type ValueEdits,
   type ValueInput,
   valueInput,
-  valueLabel,
   valueName,
   valueProblem,
+  valueTitle,
 } from "./call-values";
 import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
 
@@ -366,10 +366,15 @@ class RowReader {
       choices,
       chosen: choices.find((choice) => choice.key === stable(now))?.key,
       input,
-      label: FIELD_LABELS[value.name] ?? valueLabel(value.name),
+      label: FIELD_LABELS[value.name] ?? valueTitle(value),
       name: value.name,
       now,
-      parts: pathIssue ? [this.issue(now)] : this.callParts(value.name, now),
+      parts:
+        value.shown !== undefined && edit === undefined
+          ? [text(value.shown)]
+          : pathIssue
+            ? [this.issue(now)]
+            : this.callParts(value.name, now),
       problem: valueProblem(row, value, edit),
       prose,
       text: inputText(value, edit),
@@ -483,7 +488,7 @@ function callHead(says: string | undefined, values: readonly PlanValue[]): strin
   const said = says?.trim() ?? "";
   const [first] = values;
   if (first === undefined) return said;
-  const lead = `${valueName(first.name)} `;
+  const lead = `${first.label ?? valueName(first.name)} `;
   const at = said.indexOf(": ");
   if (at > 0 && said.startsWith(lead, at + 2)) return said.slice(0, at);
   return said === "" || said.startsWith(lead) ? "" : undefined;
@@ -525,14 +530,32 @@ function classView(
     case "call": {
       const values = row.values ?? [];
       const head = callHead(row.says, values);
-      const named = head === undefined || row.issue === undefined ? [] : [reader.issue(row.issue)];
+      const target =
+        head === undefined || row.issue !== undefined
+          ? undefined
+          : values.find((value) => value.in === "path" && value.shown !== undefined);
+      const named =
+        head === undefined
+          ? []
+          : row.issue !== undefined
+            ? [reader.issue(row.issue)]
+            : target?.shown !== undefined
+              ? [text(target.shown)]
+              : [];
       const edited = valueEdits[row.row] ?? {};
       return {
         ...base,
         kept: row.undoable === false,
         sentence: [text(head === undefined ? (row.says ?? "") : head || "Change"), ...named],
         values: values
-          .filter((value) => named.length === 0 || value.in !== "path" || value.value !== row.issue)
+          .filter(
+            (value) =>
+              value !== target &&
+              (row.issue === undefined ||
+                named.length === 0 ||
+                value.in !== "path" ||
+                value.value !== row.issue)
+          )
           .map((value) => reader.valueView(row, value, edited[value.name], before)),
       };
     }
