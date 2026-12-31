@@ -297,7 +297,6 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		return
 	}
 	t.diagnostics.agentState(t.logger(), token, podUID, state)
-	wanted := agents.WantsTask(token)
 	events := agents.Took(token, state)
 	t.forget(token)
 	for _, ev := range events {
@@ -307,9 +306,6 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		agents.Forget(token)
 		t.keep(token, podUID, state)
 		return
-	}
-	if !wanted && agents.WantsTask(token) {
-		t.wakeTask(token)
 	}
 }
 
@@ -714,12 +710,12 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
-	agents, registry, _ := p.agentRuns.held()
+	_, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 	}
-	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send,
+	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, send,
 		w.dispatchProject, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Lock()

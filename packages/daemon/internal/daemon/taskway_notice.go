@@ -33,7 +33,6 @@ type taskNoticeWork struct {
 
 type taskwayNotices struct {
 	registry  *taskway.Registry
-	agents    *taskway.Agents
 	launches  taskwayLaunchReader
 	authority taskwayLaunchAuthority
 	hold      func(context.Context, string) (taskWorkHold, error)
@@ -48,11 +47,11 @@ type taskwayNotices struct {
 	ready    chan struct{}
 }
 
-func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
+func newTaskwayNotices(registry *taskway.Registry, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
 	hold func(context.Context, string) (taskWorkHold, error), send func(context.Context, notify.Message) error,
 	project string, log *slog.Logger,
 ) *taskwayNotices {
-	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send,
+	return &taskwayNotices{registry: registry, launches: launches, authority: authority, hold: hold, send: send,
 		project: project, log: log, refusals: &taskCustodyRefusals{}, ready: make(chan struct{}, 1), retrying: make(map[taskNoticeWork]bool)}
 }
 
@@ -109,8 +108,6 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 
 func (n *taskwayNotices) tellLaunch(ctx context.Context, token claim.Token, run taskway.Run, row store.SavedTaskLaunch) {
 	key := taskNoticeWork{token: token, run: run, launch: row.TaskLaunch, session: row.Session}
-	var message notify.Message
-	var again bool
 	n.attempt(ctx, key, func(ctx context.Context, retry bool) error {
 		if n.refusals.isOver(row.TaskLaunch) {
 			return nil
@@ -134,24 +131,14 @@ func (n *taskwayNotices) tellLaunch(ctx context.Context, token claim.Token, run 
 			return n.refusals.refused(ctx, token, row, err)
 		case err != nil:
 			return err
-		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
-			return nil
-		}
-		read, wants := word.TaskText.ReadAt != nil, n.agents.WantsTask(token)
-		if message.IdempotencyKey == "" {
-			again = read
-		}
-		if (again && !wants) || (!again && read) {
+		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil || word.TaskText.ReadAt != nil:
 			return nil
 		}
 		if n.send == nil {
 			n.log.Warn("taskway: no session sender for a task notice", "claim", token)
 			return nil
 		}
-		if message.IdempotencyKey == "" {
-			message = n.message(row, again)
-		}
-		return n.send(ctx, message)
+		return n.send(ctx, n.message(row))
 	})
 }
 
@@ -197,16 +184,12 @@ func (n *taskwayNotices) attempt(ctx context.Context, key taskNoticeWork, apply 
 	clear()
 }
 
-func (n *taskwayNotices) message(row store.SavedTaskLaunch, again bool) notify.Message {
+func (n *taskwayNotices) message(row store.SavedTaskLaunch) notify.Message {
 	payload, _ := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
 		Attempt: row.Attempt, Launch: row.Launch})
 	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
-	kind := "legion-task-waiting"
-	if again {
-		kind += "-again"
-	}
 	return notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), LiveOnly: true,
-		IdempotencyKey: fmt.Sprintf("%s/%s/%s/%d/%s", kind, row.Issue, row.Attempt, row.Launch, row.Session)}
+		IdempotencyKey: fmt.Sprintf("legion-task-waiting/%s/%s/%d/%s", row.Issue, row.Attempt, row.Launch, row.Session)}
 }

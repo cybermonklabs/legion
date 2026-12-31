@@ -23,6 +23,7 @@ import (
 type taskNoticeRig struct {
 	ctx       context.Context
 	notices   *taskwayNotices
+	agents    *taskway.Agents
 	token     claim.Token
 	sent      []notify.Message
 	authority *startTaskAuthority
@@ -38,11 +39,11 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 	token := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
 	registry := taskway.NewRegistry()
 	registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
-	rig := &taskNoticeRig{ctx: t.Context(), token: token, authority: &startTaskAuthority{eligible: true}, at: time.Now()}
+	rig := &taskNoticeRig{ctx: t.Context(), agents: taskway.NewAgents(), token: token, authority: &startTaskAuthority{eligible: true}, at: time.Now()}
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
-	rig.notices = newTaskwayNotices(registry, taskway.NewAgents(), startTaskLaunches{rows: rows}, rig.authority, hold,
+	rig.notices = newTaskwayNotices(registry, startTaskLaunches{rows: rows}, rig.authority, hold,
 		func(_ context.Context, msg notify.Message) error {
 			rig.sent = append(rig.sent, msg)
 			return nil
@@ -58,7 +59,7 @@ func newNoticeRigOf(t *testing.T) *taskNoticeRig {
 func (r *taskNoticeRig) pass() { r.notices.pass(r.ctx) }
 
 func (r *taskNoticeRig) wantsTask(wants bool) {
-	r.notices.agents.Took(r.token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: wants})
+	r.agents.Took(r.token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: wants})
 }
 
 func (r *taskNoticeRig) observeFor(d time.Duration) {
@@ -75,7 +76,7 @@ func (r *taskNoticeRig) run() context.CancelFunc {
 
 func (r *taskNoticeRig) taskRuns() *taskwayRuns {
 	runs := newTaskwayRuns()
-	runs.serve(r.notices.agents, r.notices.registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
+	runs.serve(r.agents, r.notices.registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
 	runs.notices = r.notices
 	return runs
 }
@@ -386,7 +387,7 @@ func TestAnEarlierTaskEndingWakesTheOtherEligibleTask(t *testing.T) {
 	})
 }
 
-func TestAReadTaskWaitingToStartUsesASeparateNoticeKey(t *testing.T) {
+func TestAnEndedTurnDoesNotSendAnotherNoticeForAReadTask(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newNoticeRigOf(t)
@@ -404,8 +405,9 @@ func TestAReadTaskWaitingToStartUsesASeparateNoticeKey(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		if len(rig.sent) != 2 || rig.sent[1].IdempotencyKey == rig.sent[0].IdempotencyKey {
-			t.Fatalf("the read task's wake needs one notice with a different key: %+v", rig.sent)
+		if len(rig.sent) != 1 {
+			t.Fatalf("after the turn ended: %d notices including the binding notice, want 1", len(rig.sent))
 		}
+		t.Log("the binding delivered once and the later turn end delivered no further notice")
 	})
 }

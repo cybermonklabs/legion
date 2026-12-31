@@ -101,7 +101,7 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	registry := taskway.NewRegistry()
 	registry.Ordered(worker, taskway.Run{Generation: machine.Claim().Generation})
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
-	runs.notices = newTaskwayNotices(registry, runs.agents, st, &startTaskAuthority{}, givesWork, nil, "LEGION", quietLogger())
+	runs.notices = newTaskwayNotices(registry, st, &startTaskAuthority{}, givesWork, nil, "LEGION", quietLogger())
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: board, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true },
 		life: ctx, log: slog.New(slog.NewJSONHandler(logged, nil)), issueReconcileWake: make(chan struct{}, 1)}

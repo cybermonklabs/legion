@@ -54,7 +54,7 @@ func (r *startAgainRig) daemonStarts() {
 	runs := newTaskwayRuns()
 	runs.serve(agents, registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
 	runs.decide(r.notices.launches, func(claim.Token) (supervise.Claim, bool) { return workingClaim(), true }, givesWork, r.authority)
-	r.notices = newTaskwayNotices(registry, agents, r.notices.launches, r.authority, givesWork, r.notices.send, "S1", quietLogger())
+	r.notices = newTaskwayNotices(registry, r.notices.launches, r.authority, givesWork, r.notices.send, "S1", quietLogger())
 	r.notices.refusals = runs.refusals
 	runs.notices = r.notices
 	r.connects(runs)
@@ -151,7 +151,7 @@ func (r *startAgainRig) waits() {
 
 func (r *startAgainRig) dispatchSays(err error) { r.authority.err = err }
 
-func TestAnAgentThatReadItsTaskAndCouldNotStartHearsWhenItCan(t *testing.T) {
+func TestAnAgentThatAlreadyReadItsTaskGetsNoNewNoticeAfterAWait(t *testing.T) {
 	t.Parallel()
 	forbidden := &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}
 	held := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
@@ -205,13 +205,12 @@ func TestAnAgentThatReadItsTaskAndCouldNotStartHearsWhenItCan(t *testing.T) {
 			}
 			order(r)
 			r.dispatchSays(nil)
-			told := len(r.sent)
 			r.pass()
-			if len(r.sent) == told {
-				t.Fatal("the agent may start its task, and nobody tells it")
+			if len(r.sent) != 0 {
+				t.Fatalf("the read task sent %d new notices after a wait, want none", len(r.sent))
 			}
 			r.starts()
-			told = len(r.sent)
+			told := len(r.sent)
 			r.pass()
 			if again := len(r.sent) - told; again != 0 {
 				t.Fatalf("the agent has its task, and it was told %d times more that a task waits", again)
