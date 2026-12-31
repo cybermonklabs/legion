@@ -1375,6 +1375,32 @@ jobs:
       version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.version }}
       notes: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.notes == 'true' }}
 
+  # The release-branch build: the same signer as envoy_publish, run from main, for the commit and
+  # the patch version that release_branch_check passed.
+  release_branch_publish:
+    needs: [release_branch_check, envoy_image_test, merge_window_docker, merge_proofs_docker, intake_receiver_docker, envoy_archive_build]
+    if: >-
+      always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.release_branch != '' && needs.release_branch_check.result == 'success' &&
+      needs.envoy_image_test.result == 'success' && needs.merge_window_docker.result == 'success' &&
+      needs.merge_proofs_docker.result == 'success' && needs.intake_receiver_docker.result == 'success' &&
+      needs.envoy_archive_build.result == 'success'
+    uses: ./.github/workflows/release-envoy-listener.yaml
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    with:
+      version: ${{ needs.release_branch_check.outputs.version }}
+      notes: false
+      release_branch: ${{ inputs.release_branch }}
+      source_commit: ${{ needs.release_branch_check.outputs.commit }}
+
 
   infra_publish:
     needs: [plan_and_reserve, infra_check, infra_build, nats_hub_build, postgres_fixture_build]
