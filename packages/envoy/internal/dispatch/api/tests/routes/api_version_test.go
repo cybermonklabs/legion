@@ -27,11 +27,11 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 	ignore := func(apirefusal.Violation) {}
 	outer := &apirefusal.RoutePolicy{
 		Route: "GET /api/v2/outer", HandlerCodes: apicode.NewSet(apicode.InternalError),
-		LayerCodes: apicode.NewSet(), CheckLayer: true, Report: ignore,
+		LayerCodes: apicode.NewSet(), CheckLayer: true, Hooks: apirefusal.PolicyHooks{Report: ignore},
 	}
 	inner := &apirefusal.RoutePolicy{
 		Route: "POST /api/v2/inner", HandlerCodes: apicode.NewSet(apicode.InternalError),
-		LayerCodes: apicode.NewSet(apicode.OriginRefused), CheckLayer: true, Report: ignore,
+		LayerCodes: apicode.NewSet(apicode.OriginRefused), CheckLayer: true, Hooks: apirefusal.PolicyHooks{Report: ignore},
 	}
 	for _, row := range []struct {
 		name   string
