@@ -39,6 +39,7 @@ export interface Heartbeat {
   readonly tries: number;
   readonly since: number | undefined;
   readonly silent: boolean;
+  readonly roleMailAt: number;
   readonly refused: boolean;
   readonly unfit: string | undefined;
 }
@@ -47,6 +48,7 @@ export interface HeartbeatStep {
   readonly heartbeat: Heartbeat;
   readonly send?: { readonly beat: number; readonly end: boolean };
   readonly regular: boolean;
+  readonly readsRoleMail: boolean;
   readonly tell: readonly SessionNotice[];
   readonly at?: number;
 }
@@ -65,6 +67,7 @@ export function newHeartbeat(): Heartbeat {
     tries: 0,
     since: undefined,
     silent: false,
+    roleMailAt: 0,
     refused: false,
     unfit: undefined,
   };
@@ -111,6 +114,10 @@ export function heartbeatStep(
     tell.push({ kind: "presence-silent", since: silentAt - SILENT_MS });
     state = { ...state, silent: true };
   }
+  const standsNone = state.silent || state.refused || state.unfit !== undefined;
+  const isUnpushed = standsNone && state.up && !isEnd;
+  const readsRoleMail = isUnpushed && now >= state.roleMailAt;
+  if (readsRoleMail) state = { ...state, roleMailAt: now + SESSION_HEARTBEAT_MS };
   const due = [
     ...(state.up && !isEnd ? [Math.max(state.nextAt, state.notBefore)] : []),
     ...(state.up && state.ending !== "done" && state.againAt !== undefined ? [state.againAt] : []),
@@ -118,12 +125,14 @@ export function heartbeatStep(
       ? [Math.max(state.mailAt, state.notBefore)]
       : []),
     ...(silentAt !== undefined && !state.silent ? [silentAt] : []),
+    ...(isUnpushed ? [state.roleMailAt] : []),
     ...(isEnd ? state.presences.map(({ at }) => at + ANSWER_MAX_MS) : []),
   ];
   return {
     heartbeat: state,
     ...(send === undefined ? {} : { send }),
     regular: send !== undefined && isRegular,
+    readsRoleMail,
     tell,
     ...(due.length === 0 ? {} : { at: Math.min(...due) }),
   };
@@ -165,13 +174,13 @@ function taken(
       if (answer.result === "unavailable") {
         if (now >= open.at + ANSWER_MAX_MS) return state;
         const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
-        const pause = Math.max(wait(state.tries, random), named);
+        const notBefore = Math.max(state.notBefore, now + named);
         return {
           ...state,
           open: undefined,
           presences,
-          againAt: now + pause,
-          notBefore: now + named,
+          againAt: Math.max(now + wait(state.tries, random), notBefore),
+          notBefore,
         };
       }
       const quiet = {

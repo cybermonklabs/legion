@@ -115,7 +115,8 @@ var entries = map[string]entry{
 
 // unsent holds the channels that a constant names and nothing in the server notifies, with the reason.
 var unsent = map[string]string{
-	"dispatch_test_block_index": "only a test build listens on it",
+	"dispatch_search_items_queue": "a process wakes its own loops on it (events.LogWaker), and no connection listens on it",
+	"dispatch_test_block_index":   "only a test build listens on it",
 }
 
 // wakesOfTheLane names its channels in an argument: cievents.SetServing's wakes and ServingChannel,
