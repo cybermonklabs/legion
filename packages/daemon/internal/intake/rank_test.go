@@ -226,18 +226,21 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 		}
 	}
 	const issueFilter = "notifications.dispatch.issue.>"
+	const privateIssues = "private.CAPTURE.notifications.dispatch.issue.>"
 	const ownFilter = "notifications.dispatch.project.CAPTURE.project.updated"
 	const ownAccess = "notifications.dispatch.project.CAPTURE.project.access_changed"
-	check(issueFilter, ownFilter, ownAccess)
+	const privateUpdated = "private.CAPTURE." + ownFilter
+	const privateAccess = "private.CAPTURE." + ownAccess
+	check(issueFilter, privateIssues, privateUpdated, privateAccess, ownFilter, ownAccess)
 	if err := consumers.SetRankProjects(ctx, []string{"OTHER", spec.Project, "ALPHA", "OTHER"}); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, "notifications.dispatch.project.ALPHA.project.updated", "notifications.dispatch.project.ALPHA.project.access_changed",
+	check(issueFilter, privateIssues, privateUpdated, privateAccess, "notifications.dispatch.project.ALPHA.project.updated", "notifications.dispatch.project.ALPHA.project.access_changed",
 		ownFilter, ownAccess, "notifications.dispatch.project.OTHER.project.updated", "notifications.dispatch.project.OTHER.project.access_changed")
 	if err := consumers.SetRankProjects(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	check(issueFilter, ownFilter, ownAccess)
+	check(issueFilter, privateIssues, privateUpdated, privateAccess, ownFilter, ownAccess)
 
 	stop := runConsumers(t, consumers)
 	defer stop()

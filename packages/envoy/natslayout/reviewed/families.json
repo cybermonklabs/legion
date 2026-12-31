@@ -283,7 +283,7 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
-    "pattern": "private.*.notifications.legion.*.wake",
+    "pattern": "private.*.notifications.legion.wake",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout"],
     "except": [],
     "class": "may-join",

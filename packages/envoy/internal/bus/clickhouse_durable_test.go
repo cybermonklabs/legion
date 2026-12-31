@@ -233,3 +233,35 @@ func toStrings(value any) []string {
 	}
 	return strings
 }
+
+func TestTheEventStoresIntakeTakesNoPrivateSubject(t *testing.T) {
+	t.Parallel()
+	for name, config := range map[string]nats.ConsumerConfig{
+		"the declared filters": {FilterSubjects: ClickHouseFilters()},
+		"the durable's config": ClickHouseDurableConfig(),
+	} {
+		if taken := DurablePrivateFilters(config); len(taken) != 0 {
+			t.Errorf("%s take private subjects through %q: the event store may read private events only after its views hide them", name, taken)
+		}
+	}
+	for _, planted := range []string{
+		contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"),
+		contracts.PrivateSubject("ACME", contracts.DispatchIssueTopicPrefix+"ACME.ACME-1.issue.updated"),
+		contracts.PrivateSubject("*", LegionWakeTopic),
+		"*.*.notifications.>",
+		"*.>",
+		">",
+	} {
+		config := ClickHouseDurableConfig()
+		config.FilterSubjects = append(config.FilterSubjects, planted)
+		if taken := DurablePrivateFilters(config); !slices.Equal(taken, []string{planted}) {
+			t.Errorf("a config with the added filter %q takes private subjects through %q, want that filter alone", planted, taken)
+		}
+		if taken := DurablePrivateFilters(nats.ConsumerConfig{FilterSubject: planted}); !slices.Equal(taken, []string{planted}) {
+			t.Errorf("a config with the one filter %q takes private subjects through %q, want that filter", planted, taken)
+		}
+	}
+	if taken := DurablePrivateFilters(nats.ConsumerConfig{}); !slices.Equal(taken, []string{">"}) {
+		t.Errorf("a config with no filter takes private subjects through %q, want everything", taken)
+	}
+}
