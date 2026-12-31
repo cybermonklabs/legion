@@ -222,7 +222,7 @@ func TestTheGoingCatalogueOffersTheSubscriptionRemovalsAPersonMakesInThePage(t *
 	if err != nil {
 		t.Fatalf("%s: %v", goingCatalogueFor, err)
 	}
-	for _, name := range []string{"DELETE /issues/{key}/subscribers/{session_id}", "DELETE /artifacts/{id}/subscribers/{session_id}"} {
+	for _, name := range []string{"DELETE /api/v2/issues/{key}/subscribers/{session_id}", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"} {
 		if _, offered := catalogue.Named(name); !offered {
 			left := slices.IndexFunc(catalogue.LeftOut(), func(out goingapi.LeftOut) bool { return out.Name == name })
 			reason := "no reason"
