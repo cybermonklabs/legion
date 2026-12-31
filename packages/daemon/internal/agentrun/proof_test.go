@@ -837,3 +837,172 @@ func (p namesWithTheResult) Extension(method string, params json.RawMessage) age
 	}
 	return signal
 }
+
+func again(t *testing.T, r *rig) *viewer {
+	t.Helper()
+	r.dies()
+	pass(time.Minute)
+	return r.viewAs(ana, "write")
+}
+
+func count(r *rig, text string) (times int) {
+	for _, prompt := range r.prompts() {
+		if strings.Contains(prompt, text) {
+			times++
+		}
+	}
+	return times
+}
+
+func TestTheGoodEndOfItsOwnTurnProvesAMessage(t *testing.T) {
+	for name, restart := range map[string]func(r *rig) error{
+		"the launcher dies": func(r *rig) error { r.dies(); return nil },
+		"a new pod":         func(r *rig) error { err := r.end(); r.launch(); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+				v := r.viewAs(ana, "write")
+				v.ended(v.prompt("m-81", "Use main."), `{"stopReason":"end_turn"}`)
+				v.wantStates("m-81", "saved")
+				for range 2 {
+					if err := restart(r); err != nil {
+						t.Fatal(err)
+					}
+					v = r.viewAs(ana, "write")
+					v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+					pass(time.Hour)
+					v.wantStates("m-81", "saved")
+				}
+				wantPrompts(t, r, "Use main.")
+			})
+		})
+	}
+}
+
+func TestAMessageThatATurnDidNotTakeGoesInOnlyAsAPrompt(t *testing.T) {
+	for name, dies := range map[string]bool{"the turn ended well": false, "the program died in it": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch turn.Text() {
+					case "Do it.":
+						turn.Show()
+						<-turn.Steers()
+						if dies {
+							return turn.Hold()
+						}
+					case "Use main.":
+					default:
+						turn.Show()
+						turn.Until(finish)
+					}
+					return agentruntest.Outcome{}
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				r.dies()
+				if !dies {
+					r.turn("m-2", "Go on.")
+				}
+				pass(time.Second)
+				v = r.viewAs(ana, "write")
+				v.steer("m-81", "Use main.", "promptRequired command")
+				close(finish)
+				pass(time.Minute)
+				v.steer("m-81", "Use main.", "promptRequired noRunningTurn")
+				v.ended(v.prompt("m-81", "Use main."), `{"stopReason":"end_turn"}`)
+				v = again(t, r)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.wantStates("m-81", "saved")
+				if times := count(r, "Use main."); times != 1 {
+					t.Errorf("the message was a prompt %d times, want once: %q", times, r.prompts())
+				}
+			})
+		})
+	}
+}
+
+func TestAMessageWhoseTurnsTheProgramDoesNotSurviveIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Use main." {
+				return turn.Hold()
+			}
+			turn.Show()
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		for range 3 {
+			v.steer("m-81", "Use main.", "promptRequired noRunningTurn")
+			v.prompt("m-81", "Use main.")
+			pass(time.Second)
+			v = again(t, r)
+		}
+		for range 2 {
+			v.wantReason(v.asks("m-81", "Use main."), "program_died")
+			v.wantReason(v.prompt("m-81", "Use main."), "program_died")
+			v.wantStates("m-81", "refused", "refused")
+			v = again(t, r)
+		}
+		if times := count(r, "Use main."); times != 3 {
+			t.Errorf("the message started %d turns, want 3: %q", times, r.prompts())
+		}
+		v.ended(v.prompt("m-82", "Go on."), `{"stopReason":"end_turn"}`)
+	})
+}
+
+func TestAStoppedMessageWithAChangedPictureIsSaved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Unshown = true
+		r.wrap = func(program agentrun.Program) agentrun.Program { return namesNoPrompt{program} }
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Prompt[1] = acp.ImageBlock("c21hbGxlcg==", "image/png")
+			turn.Show()
+			return turn.Hold()
+		}
+		v := r.viewAs(ana, "write")
+		params := written(v, "m-81", "Look.", nil)
+		params["prompt"] = []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("bGFyZ2U=", "image/png")}
+		v.asked++
+		v.send(map[string]any{"id": v.asked, "method": acp.AgentMethodSessionPrompt, "params": params})
+		pass(10 * time.Millisecond)
+		v.stop(r.daemon.last().Turn)
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+	})
+}
+
+func TestAnUnreadMessageGetsItsTurnAfterARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.ShowSteered(<-turn.Steers())
+				time.Sleep(time.Second)
+			}
+			return agentruntest.Outcome{}
+		}
+		s.unseen.Store(true)
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(1100 * time.Millisecond)
+		v.wantStates("m-81", "saved")
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "you have not read yet")
+	})
+}

@@ -32,10 +32,13 @@ type row struct {
 	} `json:"payload"`
 }
 
+const lostPicture = "images."
+
+var picture = part{Type: "input_image"}
+
 type part struct {
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Picture string `json:"image_url"`
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 // Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
@@ -108,8 +111,19 @@ func (c *Codex) files(id string) ([]string, error) {
 }
 
 func (r row) isMessage() bool {
-	return r.Type == "response_item" && r.Payload.Role == "user" && len(r.Payload.Passed.Kinds) > 0 &&
-		strings.HasPrefix(r.Payload.Passed.Kinds[0], "user.")
+	kinds := r.Payload.Passed.Kinds
+	return r.Type == "response_item" && r.Payload.Role == "user" && len(kinds) > 0 &&
+		(strings.HasPrefix(kinds[0], "user.") || strings.HasPrefix(kinds[0], lostPicture))
+}
+
+func (r row) content() []part {
+	content := slices.Clone(r.Payload.Content)
+	for i, kind := range r.Payload.Passed.Kinds {
+		if i < len(content) && strings.HasPrefix(kind, lostPicture) {
+			content[i] = picture
+		}
+	}
+	return content
 }
 
 func (r row) is(sought agentrun.Sought) bool {
@@ -121,7 +135,7 @@ func (r row) is(sought agentrun.Sought) bool {
 	case !sought.At(r.Timestamp):
 		return false
 	}
-	want, held := written(sought.Blocks), r.Payload.Content
+	want, held := written(sought.Blocks), r.content()
 	return begins(held, want, sought.More) || r.noted() && begins(held[1:], want, sought.More)
 }
 
@@ -133,7 +147,7 @@ func (r row) place(sought agentrun.Sought) agentrun.Place {
 	place, want := agentrun.Place{Row: r.Payload.ID}, written(sought.Blocks)
 	if len(want) > 0 && len(r.Payload.Content) > len(want) {
 		place.Blocks = len(want)
-		if r.noted() && !begins(r.Payload.Content, want, true) {
+		if r.noted() && !begins(r.content(), want, true) {
 			place.Block = 1
 		}
 	}
@@ -321,22 +335,17 @@ func written(blocks []acp.ContentBlock) []part {
 		case block.ResourceLink != nil:
 			content = append(content, part{Type: "input_text", Text: link(block.ResourceLink.Name, block.ResourceLink.Uri)})
 		case block.Image != nil:
-			content = append(content, picture(block.Image.MimeType, block.Image.Data))
+			content = append(content, picture)
 		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
 			file := block.Resource.Resource.TextResourceContents
 			content = append(content, part{Type: "input_text", Text: link("", file.Uri) + "\n<context ref=\"" + file.Uri + "\">\n" + file.Text + "\n</context>"})
 		case block.Resource != nil && block.Resource.Resource.BlobResourceContents != nil && block.Resource.Resource.BlobResourceContents.MimeType != nil:
-			file := block.Resource.Resource.BlobResourceContents
-			content = append(content, picture(*file.MimeType, file.Blob))
+			content = append(content, picture)
 		default:
 			return nil
 		}
 	}
 	return content
-}
-
-func picture(kind, data string) part {
-	return part{Type: "input_image", Picture: "data:" + kind + ";base64," + data}
 }
 
 func link(name, uri string) string {

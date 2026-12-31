@@ -51,6 +51,9 @@ type entry struct {
 	Stopped   bool               `json:"stopped,omitempty"`
 	Dropped   bool               `json:"dropped,omitempty"`
 	Own       bool               `json:"own,omitempty"`
+	Inside    bool               `json:"inside,omitempty"`
+	Alone     bool               `json:"alone,omitempty"`
+	Lost      int                `json:"lost,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
 	Went      time.Time          `json:"went,omitzero"`
 	Window    Window             `json:"window,omitzero"`
@@ -68,7 +71,25 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+	}
+}
+
+func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
+	well, died := reason == launcherwire.EndReasonCompleted, reason == launcherwire.EndReasonInterrupted
+	for id, m := range s.Messages {
+		if m.Turn != open.ID || m.Proof != "" {
+			continue
+		}
+		switch own := id == open.Message; {
+		case own && well:
+			m.Proof, m.ProofTurn, m.At = launcherwire.ProofTurn, open.ID, now
+		case own && died:
+			m.Lost++
+		case well || died:
+			m.Alone = true
+		}
+		s.Messages[id] = m
 	}
 }
 

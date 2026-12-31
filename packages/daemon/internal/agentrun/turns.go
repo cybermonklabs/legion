@@ -247,7 +247,7 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 
 func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) bool {
 	window := message.Window
-	if window.Conversation == "" {
+	if message.State == journal.MessageStarted || window.Conversation == "" {
 		return message.State != journal.MessageStarted
 	}
 	r.mu.Lock()
@@ -382,7 +382,7 @@ func (r *runner) hadPrompt(t *turn, late bool) bool {
 	case r.commands[name]:
 		return true
 	default:
-		return late && (name != "" && len(t.took) > 0 || t.answered() && (name != "" || r.messages[t.message] != nil))
+		return late && (name != "" && len(t.took) > 0 || t.answered())
 	}
 }
 
