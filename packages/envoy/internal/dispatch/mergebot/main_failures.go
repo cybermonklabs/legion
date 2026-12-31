@@ -88,8 +88,6 @@ func mainFailureEvidence(events []BuildEvent, fromMain bool) (map[string]string,
 	return links, nil
 }
 
-// acceptedFailureLink gives the link to the failed-targets object that a part's evidence row
-// recorded. Each evidence row records it where the part stored that object.
 func acceptedFailureLink(event BuildEvent) (string, error) {
 	if event.FailedTargetsURL == "" {
 		return "", fmt.Errorf("the accepted failed-target object location is unknown for Job %s", event.Job)

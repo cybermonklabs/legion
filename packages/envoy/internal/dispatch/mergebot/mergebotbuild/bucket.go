@@ -10,15 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// bucketReadLimit bounds one object read. The largest object a run may store by default, 256 MiB,
-// needs less than 1 MB/s to arrive within it.
 const bucketReadLimit = 5 * time.Minute
 
 // Bucket reads a run's objects from one Cloud Storage bucket.
 type Bucket struct {
 	Handle *storage.BucketHandle
-	// Limit bounds each read, from its request to its last byte; zero is bucketReadLimit.
-	Limit time.Duration
+	Limit  time.Duration
 }
 
 // Read reads object at generation, or its newest generation where generation is 0. A generation

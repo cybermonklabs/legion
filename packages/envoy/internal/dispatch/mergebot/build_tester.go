@@ -223,11 +223,18 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	resultsBy := t.resultReadLimit(jobs, seen)
 	readResult := func(j *buildJobState, need []string) (buildJobResult, string, error) {
 		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
-		if err != nil && ctx.Err() == nil && !now.Before(resultsBy) {
-			return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the limit for the ended run: %v",
-				resultsBy.UTC().Format(time.RFC3339), err), nil
+		if err == nil || ctx.Err() != nil || now.Before(resultsBy) {
+			return result, why, err
 		}
-		return result, why, err
+		events, journalErr := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+		if journalErr != nil {
+			return result, why, errors.Join(err, journalErr)
+		}
+		if _, decided := replayResult(events); decided || len(foldBuildEvents(events).parts()) != len(parts) {
+			return result, why, err
+		}
+		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the limit for the ended run: %v",
+			resultsBy.UTC().Format(time.RFC3339), err), nil
 	}
 	planEvidence, why, err := readResult(plan, []string{BuildPlanObject, BuildInventoryObject})
 	if err != nil {
@@ -383,9 +390,6 @@ func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob) 
 	return at
 }
 
-// resultReadLimit is how long a bucket that refuses to read an ended run's results leaves the run
-// to be read again: until the grace after the last Job's completion. A Job that the manager gives
-// no completion time completes, for this limit, at its deadline. An ended Job is admitted.
 func (t *BuildTester) resultReadLimit(jobs []*buildJobState, seen map[string]BuildJob) time.Time {
 	var at time.Time
 	for _, j := range jobs {
