@@ -11559,11 +11559,14 @@ describe("envoy OMP extension", () => {
       });
     });
 
-    test("the feed reaches a controller at least once across takeover", async () => {
+    test("a takeover after the leader read and before acceptance gives the predecessor's turn and one successor turn", async () => {
       const observation = await observeTakeover(true);
-      expect([0, 1]).toContain(observation.predecessorTurns);
-      expect(observation.predecessorAcknowledged).toBe(false);
-      expect(observation.successorTurns).toBe(1);
+      expect(observation).toEqual({
+        turnsForFeed: 2,
+        predecessorTurns: 1,
+        predecessorAcknowledged: false,
+        successorTurns: 1,
+      });
     });
   });
 
