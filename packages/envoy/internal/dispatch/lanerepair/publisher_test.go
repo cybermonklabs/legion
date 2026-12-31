@@ -46,6 +46,23 @@ type repairRig struct {
 	duringRead func()
 }
 
+func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
+	stream, err := p.Bus.CIStreamInfo(ctx, p.CopyStream())
+	if err != nil {
+		return Read{}, err
+	}
+	r, _, err := p.ReadInEpoch(ctx, o, callerKind, stream.Epoch, func(uint64) (bool, error) { return true, nil })
+	return r, err
+}
+
+func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]envoybustest.StoredAck, error) {
+	r, err := p.Read(ctx, o, callerKind)
+	if err != nil {
+		return nil, err
+	}
+	return p.PublishRead(ctx, r, f)
+}
+
 func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.HandlerFunc) *repairRig {
 	t.Helper()
 	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1))
@@ -103,7 +120,8 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.Ha
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
-	rig.publisher = &Publisher{GitHub: gh, Bus: client, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun}}
+	rig.publisher = &Publisher{GitHub: gh, Bus: client, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun},
+		RawStream: testnatsstream.NotificationsStream}
 	return rig
 }
 
@@ -278,7 +296,7 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
-			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(checkRunAnswer(id))})
+			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(checkRunAnswer(id))})
 		}
 		return answers, nil
 	}
@@ -291,10 +309,9 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	}
 }
 
-// A token mint GitHub refuses with a 429 whose body it cut off publishes no repair answer: the
-// repair gets GitHub's rate limit, marked incomplete, and the stream is as it was, also when the
-// JSON ends early at a clean end of the transfer. The control: the whole 429 publishes one answer
-// of the token phase with GitHub's status.
+// A token mint GitHub refuses with a 429 publishes no repair answer: the repair gets GitHub's rate
+// limit, and the stream is as it was. The limit is marked incomplete where GitHub cut the body off,
+// also when the JSON ends early at a clean end of the transfer, and not where the 429 is whole.
 func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -322,22 +339,43 @@ func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 			before, _ := rig.state(t)
 			object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
 			acks, err := rig.publisher.Repair(testwait.Context(t), object, Fields{Reason: contracts.RepairOverdue, Need: "1"}, "ci_repair")
-			if row.cutOff {
-				if after, _ := rig.state(t); after != before || len(acks) != 0 {
-					t.Errorf("cut-off token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
-				}
-				if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || !limited.Incomplete || limited.Status != http.StatusTooManyRequests {
-					t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete", err)
-				}
-				return
+			if after, _ := rig.state(t); after != before || len(acks) != 0 {
+				t.Errorf("the token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
 			}
-			if err != nil || len(acks) != 1 {
-				t.Fatalf("whole token refusal = %v, %v, want one acknowledgement", acks, err)
+			if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || limited.Incomplete != row.cutOff || limited.Status != http.StatusTooManyRequests {
+				t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete: %t", err, row.cutOff)
 			}
-			messages := rig.messages(t, before+1)
-			if len(messages) != 1 || member[int](t, messages[0], "status") != http.StatusTooManyRequests ||
-				member[string](t, messages[0], "phase") != contracts.RepairPhaseToken {
-				t.Fatalf("whole token refusal published %v, want one token-phase 429", messages)
+		})
+	}
+}
+
+func TestReadInEpochRefusesAnotherEpochBeforeItsClaimAndItsRead(t *testing.T) {
+	rig := newRepairRig(t, nil)
+	rig.runs[7001] = checkRunAnswer(7001)
+	rig.seed(t, 1)
+	_, current := rig.state(t)
+	object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
+	for _, row := range []struct {
+		name  string
+		epoch int64
+		reads int
+	}{
+		{"no epoch", 0, 0},
+		{"an earlier epoch", current - 1, 0},
+		{"the stream's epoch", current, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			claims := 0
+			_, sent, err := rig.publisher.ReadInEpoch(testwait.Context(t), object, "ci_repair", row.epoch, func(uint64) (bool, error) {
+				claims++
+				return true, nil
+			})
+			rig.mu.Lock()
+			reads := len(rig.reads)
+			rig.mu.Unlock()
+			if (err == nil) != (row.reads == 1) || sent != (row.reads == 1) || claims != row.reads || reads != row.reads {
+				t.Errorf("ReadInEpoch with epoch %d of a stream of epoch %d: error %v, sent %t, %d claims and %d reads of GitHub, want %d of each",
+					row.epoch, current, err, sent, claims, reads, row.reads)
 			}
 		})
 	}
@@ -352,7 +390,7 @@ func TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast(t *testing
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
-			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(checkRunAnswer(id))})
+			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(checkRunAnswer(id))})
 		}
 		return answers, nil
 	}
@@ -396,7 +434,7 @@ func listing(n int) Read {
 	read := Read{Object: Object{Kind: SuiteRuns, Repo: repairRepo, HeadSHA: repairSHA, ID: 900, Attempt: 1}, Boundary: 1, BoundaryEpoch: 1_796_083_200_000_000,
 		ReadAt: time.Date(2026, 12, 19, 3, 41, 7, 500_000_000, time.UTC)}
 	for id := int64(1); id <= int64(n); id++ {
-		read.Answers = append(read.Answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(`{"id":` + strconv.FormatInt(id, 10) + `}`)})
+		read.Answers = append(read.Answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(`{"id":` + strconv.FormatInt(id, 10) + `}`)})
 	}
 	return read
 }
