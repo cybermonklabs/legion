@@ -1485,7 +1485,8 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 			strings.EqualFold(live.Repository, repository)
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
-		want.Workspace == "issue" && want.PlaceKey == snapshot.Issue &&
+		want.Workspace == "issue" && (want.PlaceKey == snapshot.Issue || want.PlaceKey == claim.IssueBranch(snapshot.Issue) ||
+		attempt.TaskKey != "" && want.PlaceKey == attempt.TaskKey) &&
 		(c.WorkingRepository != nil || repository == "")
 }
 
