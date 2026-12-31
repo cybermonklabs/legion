@@ -3,6 +3,8 @@
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+TEST_LOADGEN=$(realpath -- "${LISTS_TEST_LOADGEN:?set LISTS_TEST_LOADGEN to the loadgen whose roster-front the job starts}")
+export TEST_LOADGEN
 work=$(mktemp -d)
 cleanup() {
   local file pid
@@ -31,14 +33,8 @@ root=$LOADTEST_ROOT
 case $1 in
   setup)
     mkdir -p -- "$root/bin" "$root/home" "$root/logs" "$root/pg/log" "$root/runs" "$root/tmp"
-    cat >"$root/bin/loadgen" <<'FRONT'
-#!/usr/bin/env bash
-set -euo pipefail
-printf 'listening on fixture\n'
-exec sleep 600
-FRONT
-    chmod +x -- "$root/bin/loadgen"
-    printf '%s\n' '{"postgres_version":"postgres (PostgreSQL) 18.1","ports":{"listener":19020,"postgres":15432},"listener_token":"synthetic-listener"}' >"$root/stack.json"
+    ln -s -- "$TEST_LOADGEN" "$root/bin/loadgen"
+    printf '{"postgres_version":"postgres (PostgreSQL) 18.1","ports":{"listener":19020,"postgres":%s},"listener_token":"synthetic-listener"}\n' "$((18000 + RANDOM % 10000))" >"$root/stack.json"
     printf '%s\n' "${LOADTEST_MAX_BUSY_BEFORE:-0.10}" >"$LISTS_WORK/quiet-gate"
     printf 'PostgreSQL log marker\n' >"$root/pg/log/postgres.log"
     ;;

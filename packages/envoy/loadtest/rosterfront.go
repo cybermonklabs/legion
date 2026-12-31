@@ -186,25 +186,14 @@ func (f *rosterFront) addToList(query url.Values, resp *http.Response) error {
 }
 
 func (f *rosterFront) added(query url.Values, listed []byte) ([]byte, error) {
+	held := rosterFrontListed(listed)
 	dir, title := query.Get("dir"), query.Get("title")
 	if !query.Has("ids") && dir == "" && title == "" {
-		n := f.beside(listed)
-		if n == 0 {
-			return nil, nil
-		}
-		encoded, ends, err := f.rows()
-		if err != nil {
-			return nil, err
-		}
-		return encoded[:ends[n-1]-1], nil
-	}
-	asked, err := f.asked(query, listed)
-	if err != nil {
-		return nil, err
+		return f.wholeRows(f.beside(held))
 	}
 	now := f.now()
 	var rows [][]byte
-	for _, k := range asked {
+	for _, k := range f.asked(query, held) {
 		s := f.session(k, now)
 		if !strings.Contains(s.Dir, dir) || !strings.Contains(s.Title, title) {
 			continue
@@ -218,40 +207,65 @@ func (f *rosterFront) added(query url.Values, listed []byte) ([]byte, error) {
 	return bytes.Join(rows, []byte(",")), nil
 }
 
-func (f *rosterFront) beside(listed []byte) int {
-	if f.total == rosterFrontAll {
-		return len(f.ids)
+func rosterFrontListed(listed []byte) map[string]bool {
+	held := map[string]bool{}
+	for {
+		_, row, found := bytes.Cut(listed, []byte(`"session_id":"`))
+		if !found {
+			return held
+		}
+		id, rest, _ := bytes.Cut(row, []byte(`"`))
+		held[string(id)], listed = true, rest
 	}
-	return min(len(f.ids), max(0, f.total-bytes.Count(listed, []byte(`"session_id":`))))
 }
 
-func (f *rosterFront) asked(query url.Values, listed []byte) ([]int, error) {
-	if !query.Has("ids") {
-		all := make([]int, f.beside(listed))
-		for k := range all {
-			all[k] = k
+func (f *rosterFront) wholeRows(added []int) ([]byte, error) {
+	if len(added) == 0 {
+		return nil, nil
+	}
+	encoded, ends, err := f.rows()
+	if err != nil {
+		return nil, err
+	}
+	if last := len(added) - 1; added[last] == last {
+		return encoded[:ends[last]-1], nil
+	}
+	whole := make([]byte, 0, len(encoded))
+	for _, k := range added {
+		start := 0
+		if k > 0 {
+			start = ends[k-1]
 		}
-		return all, nil
+		whole = append(whole, encoded[start:ends[k]]...)
 	}
-	var rows []struct {
-		ID string `json:"session_id"`
+	return whole[:len(whole)-1], nil
+}
+
+func (f *rosterFront) beside(held map[string]bool) []int {
+	var added []int
+	for k, id := range f.ids {
+		if f.total != rosterFrontAll && len(held)+len(added) >= f.total {
+			break
+		}
+		if !held[id] {
+			added = append(added, k)
+		}
 	}
-	if err := json.Unmarshal(listed, &rows); err != nil {
-		return nil, fmt.Errorf("read the sessions it lists: %w", err)
+	return added
+}
+
+func (f *rosterFront) asked(query url.Values, held map[string]bool) []int {
+	if !query.Has("ids") {
+		return f.beside(held)
 	}
 	var asked []int
 	for field := range strings.SplitSeq(query.Get("ids"), ",") {
 		k, added := f.index[strings.TrimSpace(field)]
-		if !added || slices.Contains(asked, k) || slices.ContainsFunc(rows, func(row struct {
-			ID string `json:"session_id"`
-		}) bool {
-			return row.ID == f.ids[k]
-		}) {
-			continue
+		if added && !held[f.ids[k]] && !slices.Contains(asked, k) {
+			asked = append(asked, k)
 		}
-		asked = append(asked, k)
 	}
-	return asked, nil
+	return asked
 }
 
 func (f *rosterFront) rows() ([]byte, []int, error) {
@@ -286,7 +300,8 @@ func rosterFrontArgs(args []string) (rosterFrontOptions, error) {
 	fs := newCommandFlagSet("roster-front", "-listen <addr> -upstream <url> [-sessions <file> | -pad <n>]",
 		"Passes every request on to the Envoy listener at -upstream, unchanged, its Authorization header too, and adds live sessions\n"+
 			"to two of its answers: GET /v1/sessions, whole or with ids=, and GET /v1/registry/<id> of an added session.\n"+
-			"An added session has the fields of one the driver registers and a last_seen within a heartbeat of now.\n"+
+			"An added session has the fields of one the driver registers and a last_seen within a heartbeat of now,\n"+
+			"and an id that the listener lists is not added.\n"+
 			"An answer of the listener's that is a refusal passes as it is. No added session is on the bus or in the listener.")
 	listen := fs.String("listen", "", "address to serve http on (required)")
 	upstream := fs.String("upstream", "", "the listener's base URL, such as http://listener:9020 (required)")
@@ -303,7 +318,7 @@ func rosterFrontArgs(args []string) (rosterFrontOptions, error) {
 	case *listen == "" || *upstream == "":
 		return rosterFrontOptions{}, errors.New("-listen and -upstream are required")
 	case *sessions != "" && padded:
-		return rosterFrontOptions{}, errors.New("give -sessions or -pad, not both: -sessions adds each id of its file, whatever the listener lists")
+		return rosterFrontOptions{}, errors.New("give -sessions or -pad, not both: -sessions adds each id of its file, however many the listener lists")
 	case *pad < 0:
 		return rosterFrontOptions{}, fmt.Errorf("-pad must be 0 or more, not %d", *pad)
 	}
@@ -338,7 +353,7 @@ func runRosterFront(args []string) error {
 	defer stop()
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(ln) }()
-	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("the listener at %s, its session list with %s", redactURL(opts.upstream.String()), opts.adds))
+	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("listening on %s in front of the listener at %s, its session list with %s", ln.Addr(), redactURL(opts.upstream.String()), opts.adds))
 	select {
 	case err := <-served:
 		return err

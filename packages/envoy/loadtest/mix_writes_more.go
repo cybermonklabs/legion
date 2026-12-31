@@ -59,7 +59,7 @@ var (
 	mixRankSpec = mixTargetSpec{hole: "key", project: true, what: "a project with an open issue labelled legion that is not parked and the shared token reads", decode: decodeLine,
 		held: `select i.project_key, '', '', jsonb_agg(i.key order by i.rank, i.key)::text from public.issues i
 			where i.closed_at is null and 'legion' = any(i.labels) and i.status not in ('backlog', 'icebox') and ` + mixSharedTokenIssue + ` group by i.project_key`}
-	mixEditAskSpec = mixTargetSpec{hole: "id", what: "an open question of a session, in no document's block, that the shared token reads", sole: true, anyWriter: true, decode: decodeLast,
+	mixEditAskSpec = mixTargetSpec{hole: "id", what: "an open question of a session, in no document's block, that the shared token reads", sole: true, anyWriter: true, authored: true, decode: decodeLast,
 		held: `select k.id::text, '', k.author->>'id', ` + mixAnswerTakesIt + ` from public.asks k where ` + mixOpenQuestion + `
 			and ` + mixSessionQuestion + ` and ` + mixSharedTokenAsk,
 		refused: `select k.id::text, '', k.author->>'id', '' from public.asks k where k.state <> 'open' and ` + mixSessionQuestion + ` and ` + mixSharedTokenAsk}
