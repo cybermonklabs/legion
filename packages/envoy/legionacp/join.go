@@ -150,7 +150,7 @@ const ReasonWatchOnly = "watch_only"
 // their own, so a client knows this error by its reason, not by the code alone.
 const (
 	CodeAdmissionClosed   = -32003
-	ReasonAdmissionClosed = "admission_closed"
+	ReasonAdmissionClosed = "session_busy"
 )
 
 // AttachParams is MethodAttach's request. Without a SessionID it is the session that the agent has
