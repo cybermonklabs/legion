@@ -18,7 +18,8 @@ type heardErrors struct {
 }
 
 type handledErrors struct {
-	refusal    error
+	refusals   []orderedRefusal
+	begun      bool
 	reconnects uint64
 	events     uint64
 }
@@ -38,6 +39,8 @@ type errorWatch struct {
 	keeps      bool
 	heard      []heardError
 	more       chan struct{}
+	seen       uint64
+	hearer     *refusalHearer
 }
 
 func (h *heardErrors) nextLocked() time.Time {
@@ -60,12 +63,18 @@ func (h *heardErrors) handledLocked(conn *nats.Conn, change func(*handledErrors)
 }
 
 func (h *heardErrors) hear(conn *nats.Conn, err error) (at time.Time) {
+	refusal, reconnects := errors.Is(err, nats.ErrPermissionViolation), reconnectsOf(conn)
+	newest := refusal && SameError(err, conn.LastError())
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if newest {
+		h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects = max(handled.reconnects, reconnects) })
+		h.catchUpLocked(conn)
+	}
 	at = h.nextLocked()
 	h.handledLocked(conn, func(handled *handledErrors) {
-		if errors.Is(err, nats.ErrPermissionViolation) {
-			handled.refusal = err
+		if refusal {
+			handled.refusals = keepRefusal(handled.refusals, err, at)
 		}
 	})
 	for watch := range h.watches {
@@ -78,14 +87,30 @@ func (h *heardErrors) hear(conn *nats.Conn, err error) (at time.Time) {
 			close(watch.more)
 			watch.more = make(chan struct{})
 		}
+		watch.decideLocked()
 	}
 	return at
 }
 
-func (h *heardErrors) reconnected(conn *nats.Conn) {
+func (h *heardErrors) attempted(conn *nats.Conn, err error) {
+	dialled, reconnects := !errors.As(err, new(dialError)), uint64(0)
+	if dialled {
+		reconnects = reconnectsOf(conn)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects++ })
+	h.handledLocked(conn, func(handled *handledErrors) {
+		if dialled && handled.begun {
+			handled.reconnects = min(handled.reconnects+1, reconnects)
+		}
+		handled.begun = true
+	})
+	if err == nil {
+		h.catchUpLocked(conn)
+	}
+}
+
+func (h *heardErrors) catchUpLocked(conn *nats.Conn) {
 	reconnects := h.handled[conn].reconnects
 	for watch := range h.watches {
 		if watch.conn == conn && watch.behind && watch.before == nil && reconnects >= watch.reconnects {
@@ -110,26 +135,32 @@ func (h *heardErrors) place(conn *nats.Conn) *errorWatch {
 
 func (h *heardErrors) begin(conn *nats.Conn, keeps bool) *errorWatch {
 	for {
-		h.mu.Lock()
-		seen := h.handled[conn].events
-		h.mu.Unlock()
-		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), keeps: keeps, more: make(chan struct{})}
-		reconnects := reconnectsOf(conn)
-		if conn != nil && !conn.IsConnected() {
-			reconnects++
-		}
-		watch.reconnects = max(reconnects, reconnectsOf(conn))
-		if h.open(watch, seen) {
+		watch := h.read(conn)
+		watch.keeps = keeps
+		if h.open(watch) {
 			return watch
 		}
 	}
 }
 
-func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
+func (h *heardErrors) read(conn *nats.Conn) *errorWatch {
+	h.mu.Lock()
+	seen := h.handled[conn].events
+	h.mu.Unlock()
+	watch := &errorWatch{errors: h, conn: conn, seen: seen, before: conn.LastError(), more: make(chan struct{})}
+	reconnects := reconnectsOf(conn)
+	if conn != nil && !conn.IsConnected() {
+		reconnects++
+	}
+	watch.reconnects = max(reconnects, reconnectsOf(conn))
+	return watch
+}
+
+func (h *heardErrors) open(watch *errorWatch) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	handled := h.handled[watch.conn]
-	if handled.events != seen {
+	if handled.events != watch.seen {
 		return false
 	}
 	watch.from = h.nextLocked()
@@ -137,7 +168,7 @@ func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
 	case watch.before == nil:
 		watch.behind = handled.reconnects < watch.reconnects
 	case errors.Is(watch.before, nats.ErrPermissionViolation):
-		watch.behind = !SameError(handled.refusal, watch.before)
+		watch.behind = len(handled.refusals) == 0 || !SameError(handled.refusals[len(handled.refusals)-1].err, watch.before)
 	}
 	if h.watches == nil {
 		h.watches = make(map[*errorWatch]struct{})
@@ -150,7 +181,14 @@ func (w *errorWatch) caughtUpLocked() {
 	w.behind, w.from = false, w.errors.nextLocked()
 }
 
+func (w *errorWatch) knownLocked() bool {
+	return !w.behind && (w.before == nil || errors.Is(w.before, nats.ErrPermissionViolation))
+}
+
 func (w *errorWatch) stop() {
+	if w == nil {
+		return
+	}
 	w.errors.mu.Lock()
 	defer w.errors.mu.Unlock()
 	delete(w.errors.watches, w)
@@ -159,7 +197,7 @@ func (w *errorWatch) stop() {
 func (w *errorWatch) refusalsFrom() (from time.Time, known bool) {
 	w.errors.mu.Lock()
 	defer w.errors.mu.Unlock()
-	return w.from, !w.behind && (w.before == nil || errors.Is(w.before, nats.ErrPermissionViolation))
+	return w.from, w.knownLocked()
 }
 
 func (w *errorWatch) find(conn *nats.Conn, matches func(error) bool) (found error, more <-chan struct{}) {

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -610,9 +610,6 @@
+@@ -616,9 +616,6 @@
  	if opts.notConnected != nil {
  		return nil, errKeeperNeedsDial
  	}

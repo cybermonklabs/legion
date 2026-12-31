@@ -33,7 +33,5 @@ func (r Route) Handled() bool { return r.Route.Handler != nil }
 func (r Route) HandlerKey() HandlerKey { return r.Route.HandlerKey }
 
 func (route ApiRoute) Policy() Policy {
-	policy := route.RouteRow.policy()
-	policy.ResultsScope = route.ResultsScope
-	return policy
+	return route.RouteRow.policy()
 }
