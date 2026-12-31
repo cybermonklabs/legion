@@ -10,14 +10,16 @@ def go_test_by_hand(name, of, tests, visibility = None):
     It is for tests that read what no input of a test target declares: a database or a server that
     the shell's environment names, such as a seeded measurement database, or a machine of a kind
     that no test runner is, such as a container with a memory limit or a real sudo rule. No test
-    target can hold such a test. The target is no test, so no test run selects it, and `bazel run`
-    gives it the shell's environment. `<name>_binary` compiles the sources, dependencies, data,
-    x_defs, gc_goopts and gotags of of's Go build: `<of>_inner` where of is a wrapper (an sh_test,
-    service_test or timed_service_test) whose inner is tagged ci-inner, else of, the rule defs.bzl's
-    _of picks. It repeats that rule rather than sharing it, because _of is private and editing
-    bazel/go/defs.bzl makes CI select nearly all Go targets. `name` runs the binary through
-    by-hand.sh, from its package's directory as `bazel test` would, with -test.v, so each test's
-    log reaches the terminal.
+    target can give such a test what it reads, so of leaves it out with its -test.skip, or keeps it
+    in its ordinary selection, where the test skips without the settings it reads. The target is no
+    test, so no test run selects it, and `bazel run` gives it the shell's environment, which runs
+    the same test functions with those settings. `<name>_binary` compiles the sources, dependencies,
+    data, x_defs, gc_goopts and gotags of of's Go build: `<of>_inner` where of is a wrapper (an
+    sh_test, service_test or timed_service_test) whose inner is tagged ci-inner, else of, the rule
+    defs.bzl's _of picks. It repeats that rule rather than sharing it, because _of is private and
+    editing bazel/go/defs.bzl makes CI select nearly all Go targets. `name` runs the binary through
+    by-hand.sh, from its package's directory as `bazel test` would, with -test.v, so each test's log
+    reaches the terminal.
 
     Args:
       name: the target a person runs.
