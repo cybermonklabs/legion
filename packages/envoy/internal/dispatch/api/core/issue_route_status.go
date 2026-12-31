@@ -38,9 +38,9 @@ type RouteRoster struct {
 // newest heartbeat first, in a slice of the caller's own: every read until the next fetch shares the roster.
 func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
 	if order.Field == "session_id" {
-		return slices.Clone(r.byID)
+		return r.byID
 	}
-	return slices.Clone(r.newest)
+	return r.newest
 }
 
 // SessionsOf answers the sessions of ids, each of which the roster lists, in the order of ids.

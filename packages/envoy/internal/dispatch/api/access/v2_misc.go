@@ -2,6 +2,7 @@ package access
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -20,8 +21,9 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page := core.SessionPage(sessionIDs, query.SessionListQuery, func(sessionID string) string { return sessionID })
-	rows, err := s.agentRows(r.Context(), roster, page.Items)
+	page := core.SessionPage(roster.SessionIDsIn(query.Sort), query.SessionListQuery, func(sessionID string) string { return sessionID })
+	rows, err := s.agentRows(r.Context(), roster, sessionIDs)
+	rows = slices.DeleteFunc(rows, func(row core.AgentResponse) bool { return !slices.Contains(page.Items, row.SessionID) })
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

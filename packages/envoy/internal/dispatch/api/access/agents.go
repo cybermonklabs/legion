@@ -30,7 +30,7 @@ var agentOpenAsksQuery = `
 		from ` + askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen) + ` a
 		where a.row_open
 			and a.author->>'kind' = 'session'
-			and a.author->>'id' = any($1::text[])
+			and a.author->>'id' || '' = any($1::text[])
 			and a.issue_open
 		group by a.author->>'id'
 	`
