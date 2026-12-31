@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -351,6 +352,7 @@ func TestRowSecurityStaysOnWhileAPersonIsLimited(t *testing.T) {
 			database := openTestStore(t)
 			plant(t, database, "projects", map[string]any{"key": "ALPHA", "visibility": "private"})
 			turnRowSecurityOnForTest(t, database)
+			setSessionHistory(t, database, "2026-01-02T00:00:00Z")
 			changeRow(t, database, limit)
 			before := switchTimes(t, database)
 			if limited, err := database.TurnRowSecurityOff(t.Context()); err != nil || !slices.Equal(limited, []string{"the person dave@example.com is limited"}) {
@@ -359,13 +361,114 @@ func TestRowSecurityStaysOnWhileAPersonIsLimited(t *testing.T) {
 			if after := switchTimes(t, database); after != before {
 				t.Errorf("the refusal left the switch %q, want %q as before", after, before)
 			}
+			contentWant(t, database, `select count(*)::text from session_history_complete where complete_from = '2026-01-02T00:00:00Z'`, "1")
 			changeRow(t, database, `update people set member_kind = 'full'`)
 			if limited, err := database.TurnRowSecurityOff(t.Context()); err != nil || len(limited) > 0 {
 				t.Errorf("turning it off once nobody is limited names %q (%v), want nobody", limited, err)
 			}
 			requireSwitch(t, database, "after it was turned off", "off")
+			contentWant(t, database, `select count(*)::text from session_history_complete`, "0")
 		})
 	}
+}
+
+// TestTurningRowSecurityOffEndsTheRecordOfWhoUsedEachSession: bob uses carol's session while row security is off, and that
+// use fails, so the session's row names carol alone. The control turns it off and keeps the time, and carol then counts as
+// the only person who used the session.
+func TestTurningRowSecurityOffEndsTheRecordOfWhoUsedEachSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, counts string
+		turnOff      func(*testing.T, *Store)
+	}{
+		{"by the command", "nobody", func(t *testing.T, database *Store) {
+			if limited, err := database.TurnRowSecurityOff(t.Context()); err != nil || len(limited) > 0 {
+				t.Fatalf("turn it off = %q, %v", limited, err)
+			}
+		}},
+		{"control: by the switch's row alone", "carol", func(t *testing.T, database *Store) {
+			changeRow(t, database, `update row_security_switch set turned_on_at = null, seen_at = null`)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			use := func(session, person string) error {
+				return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), `set local lock_timeout = '50ms'`); err != nil {
+						return err
+					}
+					_, err := RecordSessionUse(t.Context(), tx, SessionUse{Session: session, Person: person})
+					return err
+				})
+			}
+			requireOnlyUser := func(when, session, want string) {
+				t.Helper()
+				var only string
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(public.dispatch_session_reader_person(person, first_at, seen_before), 'nobody')
+					from agent_sessions where id = $1`, session).Scan(&only); err != nil || only != want {
+					t.Errorf("%s the only person who used %s is %s (%v), want %s", when, session, only, err, want)
+				}
+			}
+			turnRowSecurityOnForTest(t, database)
+			setSessionHistory(t, database, "-infinity")
+			if err := use("shared", "carol"); err != nil {
+				t.Fatalf("record carol's use: %v", err)
+			}
+			requireOnlyUser("while row security is on", "shared", "carol")
+
+			row.turnOff(t, database)
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), `select from agent_sessions where id = 'shared' for update`); err != nil {
+					return err
+				}
+				if err := use("shared", "bob"); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					t.Errorf("bob's use beside a held row is answered %v, want it to give up on the lock", err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			turnRowSecurityOnForTest(t, database)
+			requireOnlyUser("once it is on again", "shared", row.counts)
+
+			setSessionHistory(t, database, time.Now().UTC().Format(time.RFC3339Nano))
+			if err := use("later", "carol"); err != nil {
+				t.Fatalf("record carol's use of a later session: %v", err)
+			}
+			requireOnlyUser("after a new time was set", "shared", "nobody")
+			requireOnlyUser("after a new time was set", "later", "carol")
+		})
+	}
+}
+
+// TestRowSecurityStaysOffWhileThePoliciesDoNotKnowTheReadersOfADirectPost: the states that hold nothing back are the
+// controls of those that do.
+func TestRowSecurityStaysOffWhileThePoliciesDoNotKnowTheReadersOfADirectPost(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const reason = "a comment is a post of a direct conversation, whose readers no policy knows before the step direct_posts has ended"
+	require := func(when string, refused bool) {
+		t.Helper()
+		_, missing, err := database.TurnRowSecurityOn(t.Context())
+		if err != nil || slices.Contains(missing, reason) != refused {
+			t.Errorf("%s turning row security on lacks %q (%v), want the direct posts among it: %t", when, missing, err, refused)
+		}
+		_, gaps, err := database.RowSecurityGaps(t.Context())
+		if err != nil || slices.Contains(gaps, reason) != refused {
+			t.Errorf("%s the state names %q (%v), want the direct posts among it: %t", when, gaps, err, refused)
+		}
+	}
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA", "number": 1})
+	changeRow(t, database, `insert into comments (issue_key, author, body) values ('ALPHA-1', '{"kind":"user","id":"alice"}', 'A comment.')`)
+	require("beside a comment of an issue alone", false)
+	changeRow(t, database, `insert into comments (direct_session_id, author, body) values ('ses_direct', '{"kind":"user","id":"alice"}', 'A post.')`)
+	require("beside a direct post and no row of the step", true)
+	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('direct_posts', now())`)
+	require("beside a direct post and a step that has begun", true)
+	changeRow(t, database, `update key_fills set done_at = now() where table_name = 'direct_posts'`)
+	require("beside a direct post and a step that has ended", false)
 }
 
 // TestRowSecurityGoesOnAndOffBesideAPrivateProject: the control is the same database with a limited person.

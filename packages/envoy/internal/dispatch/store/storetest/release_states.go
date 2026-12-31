@@ -65,6 +65,17 @@ func changeState(t testing.TB, database *store.Store, statements ...string) {
 // release before wrote it. No trigger runs, and nothing else changes.
 func TakeKeysAway(t testing.TB, database *store.Store) {
 	t.Helper()
+	takeKeysAway(t, database, 1)
+}
+
+// TakeHalfTheKeysAway is TakeKeysAway for every second row of each project in each table, its first row among them.
+func TakeHalfTheKeysAway(t testing.TB, database *store.Store) {
+	t.Helper()
+	takeKeysAway(t, database, 2)
+}
+
+func takeKeysAway(t testing.TB, database *store.Store, every int) {
+	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		tables, err := emptiedKeys(ctx, tx)
@@ -80,8 +91,11 @@ func TakeKeysAway(t testing.TB, database *store.Store) {
 			for index, column := range table.columns {
 				columns[index] = pgx.Identifier{column}.Sanitize()
 			}
-			batch.Queue("update " + pgx.Identifier{"public", table.name}.Sanitize() + " set " + strings.Join(columns, " = null, ") +
-				" = null where num_nonnulls(" + strings.Join(columns, ", ") + ") > 0")
+			relation, held := pgx.Identifier{"public", table.name}.Sanitize(), "num_nonnulls("+strings.Join(columns, ", ")+") > 0"
+			batch.Queue("update "+relation+" set "+strings.Join(columns, " = null, ")+" = null where (tableoid, ctid) in ("+
+				"select part, place from (select tableoid as part, ctid as place, row_number() over (partition by to_jsonb(stored) ->> $1 order by ctid) as number from "+
+				relation+" stored where "+held+") numbered where (number - 1) % $2 = 0)",
+				store.RowSecurityClasses[table.name].KeyColumn(), every)
 		}
 		return tx.SendBatch(ctx, batch).Close()
 	}); err != nil {

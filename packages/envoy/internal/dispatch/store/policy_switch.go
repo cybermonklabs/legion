@@ -16,7 +16,17 @@ var ErrRowSecurityNotReady = errors.New("nobody can be limited yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
-var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
+var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), directPostsLeft, keyChecksMissing}
+
+func directPostsLeft(ctx context.Context, q Queryer) (left []string, err error) {
+	if err := q.QueryRow(ctx, `select array(
+		select 'a comment is a post of a direct conversation, whose readers no policy knows before the step direct_posts has ended'::text
+		where exists (select from public.comments where direct_session_id is not null)
+			and not exists (select from public.key_fills where table_name = 'direct_posts' and done_at is not null))`).Scan(&left); err != nil {
+		return nil, fmt.Errorf("read whether the policies know the readers of each direct post: %w", err)
+	}
+	return left, nil
+}
 
 func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
@@ -29,7 +39,7 @@ func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 //
 // tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks who is
 // limited, so it waits for each write that shares it, and sees whom that one limited. The row needs no place in the order
-// of the locks: such writes share it, and turning row security on or off takes no other lock.
+// of the locks: such writes share it, and turning row security on or off takes no other lock that they wait for.
 func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 	var isolation string
 	if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
@@ -205,6 +215,9 @@ func (s *Store) noteRowSecuritySeen(ctx context.Context, since time.Time) error 
 
 // TurnRowSecurityOff lets the requests of each later transaction run without the row policies. Where a person is limited,
 // it changes nothing and answers who. A private project does not hold it back: the server's own checks hide that one.
+//
+// It also takes away the time from which every use of a session is known (session_history_complete). While row security is
+// off a use can go unrecorded, and with the old time a session would later name one person where two have used it.
 func (s *Store) TurnRowSecurityOff(ctx context.Context) (limited []string, err error) {
 	return s.changeRowSecurity(ctx, func(tx pgx.Tx) (limited []string, err error) {
 		written, err := ExecLockWaitTag(ctx, tx, `update public.row_security_switch set turned_on_at = null, seen_at = null`)
@@ -219,7 +232,13 @@ func (s *Store) TurnRowSecurityOff(ctx context.Context) (limited []string, err e
 		).Scan(&limited); err != nil {
 			return nil, fmt.Errorf("read who is limited: %w", err)
 		}
-		return limited, nil
+		if len(limited) > 0 {
+			return limited, nil
+		}
+		if err := ExecLockWait(ctx, tx, `delete from public.session_history_complete`); err != nil {
+			return nil, fmt.Errorf("end the record of who used each session: %w", err)
+		}
+		return nil, nil
 	})
 }
 

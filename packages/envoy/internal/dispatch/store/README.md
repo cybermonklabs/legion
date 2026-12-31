@@ -917,6 +917,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
      Three kinds do not count: a table of class `RowSecurityNone`, a view that reads with its reader's rights, and a table of the server's own work that requests use (`Requests` without `ClosedLater`), whose rows hold no words of an item.
 
+   - A comment is a post of a direct conversation (`direct_session_id`), and `key_fills` has no finished row `direct_posts`.
+     The policy of `comments` finds a post's readers through its issue or its document alone, so a limited person would lose their own direct posts without an error.
+
    - The database has no validated checks of the stored keys.
 
    No migration makes those checks yet, so it refuses always.
@@ -941,6 +944,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    Inserted too early, it makes the one person that Dispatch knows of a reader of a session that somebody else used as well.
    So insert it only when all of this holds:
 
+   - Row security is on.
+     While it is off, a use of a session can go unrecorded, and nothing refuses the row.
+
    - Every server records each use of a session.
      The database refuses the row while a session that it covers names one person although it was used before its row was made, and names that session (`session_history_complete_check`).
      Choose a later time then.
@@ -956,8 +962,10 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 7. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a person is limited, and names each.
-   While row security is off, a use of a session can go unrecorded, so the time of step 6 holds no longer: run `delete from session_history_complete` afterwards, and do step 6 again after the next `on`.
-   A session's stored readers (`agent_sessions.parties`, and the rows that take them from there) then have to be worked out again too, before anybody is limited: a new time changes no row, and no command does this yet.
+   It also deletes the row of step 6, because a use of a session can go unrecorded from then on.
+   Each session then counts as used by an unknown person, so the words of an agent are closed to the limited person who used it.
+   The session's own row in `agent_sessions`, and each row that takes its readers from there, as in `session_owners`, keep that person as a reader until the session's row is next written.
+   Do step 6 again after the next `on`: the new time holds for the sessions that begin after it.
 
 Once a project is private, a person is limited or row security is on, no rollback goes back past the last release that protects rows.
 An older server can name a hidden project in an event and keeps copies in the command bar without their sources, and under the policies it answers 500 for the lists of agents.
@@ -1341,7 +1349,7 @@ While row security is off and nobody is limited, a request whose session's use i
 What that request writes can keep the session alone as its owner, so each case is a warning, `dispatch: a session's use was not recorded, so the request goes on without the record`, with its `reason` (`lock`, `time` or `error`) and the `count` of such cases with that reason since the server started.
 Once row security is on or a person is limited, such a request is refused instead.
 It is refused too while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project.
-Where the token is held to that one project, the record also has to place the session in a project (`agent_sessions.project_key`), because a list of projects alone hides no agent in `envoy-dispatch issue-records`.
+Where the token is held to that one project, the record also has to place the session in a project (`agent_sessions.project_key`), because a row that names the session takes its project from there, and never from the list.
 Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.

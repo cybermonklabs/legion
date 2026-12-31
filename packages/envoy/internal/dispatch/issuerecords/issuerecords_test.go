@@ -101,7 +101,10 @@ func newPrivateFixture(t *testing.T) *store.Store {
 	database := newFixture(t)
 	seed(t, database,
 		`insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`,
-		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`)
+		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`,
+		`insert into agent_sessions (id, project_key, target_project_keys) values
+			('listed-session', null, '{OPEN,SHUT}'), ('both-session', 'MORE', '{MORE,SHUT}'),
+			('open-listed-session', null, '{MORE,OPEN}'), ('open-both-session', 'MORE', '{MORE,OPEN}')`)
 	return database
 }
 
@@ -452,6 +455,26 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			name: "an issue that a session of no project moved", eventType: "issue.updated",
 			stored: `{"key":"OPEN-2","status":"todo"}`,
 			actor:  `{"kind":"session","id":"unplaced-session"}`,
+		},
+		{
+			name: "an issue that a session of no project moved, whose list holds a hidden project", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session of a visible project moved, whose list holds a hidden one", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"both-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session of no project moved, whose list holds visible projects alone", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"open-listed-session"}`,
+		},
+		{
+			name: "an issue that a session of a visible project moved, whose list holds visible projects alone", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"open-both-session"}`,
 		},
 		{
 			name: "an issue that a person moved through a session of a hidden project", eventType: "issue.updated",

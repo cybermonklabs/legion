@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch issue-records` also hides an agent whose token listed a private project that the records may not name.
+  Until now it went by the one project that the agent's session was placed in, so it named such an agent where the session
+  was placed in another project or in none.
+time: 2026-12-31T05:01:00Z
+custom:
+  Issue: issue-records-listed-agents

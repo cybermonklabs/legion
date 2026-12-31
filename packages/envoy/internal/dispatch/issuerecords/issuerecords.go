@@ -279,7 +279,7 @@ func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (v
 	if visible.every() {
 		return visible, nil
 	}
-	rows, err = q.Query(ctx, `select id from agent_sessions where project_key <> all($1)`, visible.keys)
+	rows, err = q.Query(ctx, `select id from agent_sessions where project_key <> all($1) or not target_project_keys <@ $1`, visible.keys)
 	if err != nil {
 		return visible, fmt.Errorf("read which sessions the records may not name: %w", err)
 	}

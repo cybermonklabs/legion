@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `envoy-dispatch row-security off` also deletes the row of `session_history_complete`, the time from which Dispatch knows
+  every use of an agent session, because a use can go unrecorded while row security is off. Set a new time after the next
+  `on`: until then a session counts as used by an unknown person. `envoy-dispatch row-security on` also refuses while a
+  comment is a post of a direct conversation and the step `direct_posts` has not ended.
+time: 2026-12-31T05:00:00Z
+custom:
+  Issue: row-security-direct-posts-and-session-history
