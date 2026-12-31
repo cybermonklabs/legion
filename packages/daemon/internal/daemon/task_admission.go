@@ -310,7 +310,8 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 }
 
 func takesAncestorReopen(recorded record.Issue, fact intake.DispatchIssue, project string) bool {
-	return false
+	return recorded.Project == project && recorded.Parent == nil && recorded.Readmittable() && recorded.StoppedBy == "" &&
+		fact.Parent == "" && fact.HandedOver && dispatch.ActiveStatus(fact.Status) && recorded.Behind(fact.Seq)
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no
