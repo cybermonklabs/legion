@@ -664,6 +664,7 @@ func accountStreams(t *testing.T, data []byte) int {
 
 func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	t.Parallel()
+	const moveRecord = "$KV." + native.TransfersBucket + ".k1"
 	in := productionInputs(t, nil)
 	grant := natsgrant.CatchupStore()
 	var storeStreams []string
@@ -689,14 +690,14 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			if step == natslayout.StepContainment {
 				stores = natslayout.StoreAccount
 			}
-			for _, stream := range []string{"KV_" + native.TransfersBucket, "KV_" + topology.SessionRecordsBucket} {
+			for _, stream := range []string{"KV_" + topology.SessionRecordsBucket} {
 				require.Equal(t, stores, holderOf(t, l, stream), "the holder of %s", stream)
 			}
 			sides, added := storeSides(t, l, append(slices.Clone(storeStreams), kvStream(native.PresenceBucket))...)
 			catchup := &rigStatic{name: "fixture-catchup-store", account: natslayout.CatchupStoreAccount, grant: grant}
 			serving := &rigStatic{name: "fixture-catchup-serving", account: natslayout.ServingAccount, grant: grant}
-			accountProbe := &rigStatic{name: "fixture-catchup-account-info", account: natslayout.CatchupStoreAccount, grant: natsgrant.Permissions{
-				Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"},
+			accountProbe := &rigStatic{name: "fixture-catchup-account", account: natslayout.CatchupStoreAccount, grant: natsgrant.Permissions{
+				Publish: []string{"$JS.API.INFO", moveRecord}, Subscribe: []string{"_INBOX.>"},
 			}}
 			clients := everythingIn(natslayout.ClientsAccount)
 			r := startStepRig(t, step, &in, "", append(added, catchup, serving, accountProbe, clients)...)
@@ -739,6 +740,9 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			c := connectStatic(t, r.s.url, catchup)
 			sv := connectStatic(t, r.s.url, serving)
 			before := held()
+			probe := connectStatic(t, r.s.url, accountProbe)
+			requireNoRespondersTo(t, probe.Conn, moveRecord, []byte("catch-up"))
+			require.Equal(t, before, held(), "catch-up's put of a record of a move was stored")
 			for subject := range catchupPublishes {
 				requireNoRespondersTo(t, sv.Conn, subject, []byte("serving"))
 			}
@@ -768,7 +772,6 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			const own = "$KV.envoy_presence._read_service"
 			require.Equal(t, "stored "+own, answerOf(t, c.Conn, "$JS.API.DIRECT.GET.KV_envoy_presence."+own, nil))
 			ownInfo := accountStreams(t, []byte(answerOf(t, side(bus.Stream), "$JS.API.INFO", nil)))
-			probe := connectStatic(t, r.s.url, accountProbe)
 			require.Equal(t, ownInfo, accountStreams(t, []byte(answerOf(t, probe.Conn, "$JS.API.INFO", nil))), "CATCHUP_STORE's account info is not JETSTREAM's")
 			requireRefusedPublish(t, c, "$KV.envoy_presence.hold.barrier", "", []byte("refused"))
 			requireRefusedPublish(t, c, "$KV.envoy_session_records.hold.barrier", "", []byte("refused"))

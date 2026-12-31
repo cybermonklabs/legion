@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -74,7 +73,6 @@ type Writer struct {
 	missingLine pace.Repeat
 	state       outcome
 	unowned     map[string]bool
-	refused     []string
 	locked      bool
 	lockWait    time.Duration
 }
@@ -154,29 +152,13 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		}
 		return projects, nil
 	})
-	w.logKeys(result)
-	return result, err
-}
-
-func (w *Writer) logKeys(result envoybus.PrivateProjectsSync) {
 	for _, key := range result.Put {
 		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
 	}
 	for _, key := range result.Deleted {
 		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
 	}
-	for _, key := range result.Rewritten {
-		w.logger().Info("dispatch: wrote a project's entry in the private-projects bucket again as it stood, since the leader of the bucket's stream did not give it or Dispatch had not written its deletion", "project", key)
-	}
-	if !result.Compared {
-		return
-	}
-	for _, key := range result.Refused {
-		if !slices.Contains(w.refused, key) {
-			w.logger().Warn("dispatch: the leader of the private-projects bucket's stream refused a write over an entry, since it finds no number for it; the entry stays as it is, and each pass tries again", "key", key)
-		}
-	}
-	w.refused = result.Refused
+	return result, err
 }
 
 func (w *Writer) repair(ctx context.Context, unexplained []envoybus.UnexplainedProject) (bool, error) {

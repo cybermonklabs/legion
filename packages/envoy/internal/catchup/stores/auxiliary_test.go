@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -107,12 +108,14 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 
 func TestTransfersKeepTheirStoreAndSessionIdentity(t *testing.T) {
 	const info = `{"config":{"name":"KV_envoy_transfers","metadata":{"envoy_stream_id":"transfers-a"}},"state":{"first_seq":1,"last_seq":3},"cluster":{"leader":"n1"}}`
+	opened := time.Date(2026, 12, 29, 10, 2, 11, 0, time.UTC)
 	for _, session := range []string{"ses_a", "ses_b"} {
 		t.Run(session, func(t *testing.T) {
 			body, err := native.EncodeTransfer(native.Transfer{
-				State: native.TransferPrepared, TransferID: strings.Repeat("1", 32),
-				SessionID: session, SourceStream: strings.Repeat("a", 64),
-				Profile: native.TransferProfile{Name: native.TransferProfileNative, Version: strings.Repeat("b", 64)},
+				State: native.TransferOpen, SessionID: session, TransferID: strings.Repeat("1", 32), To: native.SideNative,
+				OpenedAt: opened, Run: strings.Repeat("2", 32), Log: "n7Kd2pQwZr9xLmTa",
+				Step: native.TransferStepAsk, StepSince: opened, PathLink: strings.Repeat("a", 64),
+				Request: &native.TransferRequest{To: native.SideNative, After: strings.Repeat("a", 64)},
 			})
 			require.NoError(t, err)
 			answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": "$KV.envoy_transfers.ses_a", "seq": 3, "data": body}})

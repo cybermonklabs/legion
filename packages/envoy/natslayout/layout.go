@@ -22,6 +22,7 @@ const (
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
+	MoveToolAccount       = "MOVETOOL"
 	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
@@ -207,7 +208,9 @@ type ContextService struct {
 }
 
 // CatchupStorageCall names the store for one request or stored publish. Target is its stream name,
-// including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts.
+// including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts. On the
+// records of session moves (native.TransfersBucket) Call is a read, since the move tool's account
+// alone writes them.
 type CatchupStorageCall struct {
 	Call, Target string
 	Response     topology.ResponseType

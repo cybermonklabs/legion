@@ -91,7 +91,12 @@ func catchupTargets() map[string]string {
 }
 
 func catchupStores() []string {
-	return []string{kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket}
+	return []string{kvStream + topology.SessionRecordsBucket}
+}
+
+func readsTransfers(call string) bool {
+	get := jsAPI + "DIRECT.GET." + kvStream + native.TransfersBucket
+	return slices.ContainsFunc(append(natsgrant.TransferReads(), get, get+".>"), func(read string) bool { return bus.SubjectContains(read, call) })
 }
 
 func declaredCaptures(in Inputs) map[string][]string {
@@ -157,6 +162,9 @@ func checkCatchupStorage(in Inputs) error {
 		}
 		if get := jsAPI + "DIRECT.GET." + topology.ControlStream; natsgrant.SubjectsOverlap(c.Call, get) || natsgrant.SubjectsOverlap(c.Call, get+".>") {
 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s is a direct get of %s", c.Call, c.Target, topology.ControlStream)
+		}
+		if target == kvStream+native.TransfersBucket && !readsTransfers(c.Call) {
+			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records the move tool alone writes", c.Call, c.Target)
 		}
 		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
 			if stream, _ := jsNames(c.Call); stream != target {
