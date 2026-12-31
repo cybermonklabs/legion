@@ -242,8 +242,10 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 			l.wanting = time.Now()
 		}
 		request := listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true}
-		if own.Session != l.session {
-			request.PreviousSessionID = own.Session
+		if holder.ClientInstanceID == own.Instance {
+			// An earlier conversation of this agent has it. The disk can miss that: the program may have ended
+			// between the listener's answer and its own note.
+			request.PreviousSessionID = holder.Holder
 		}
 		_, err = l.claim(ctx, request)
 	}
