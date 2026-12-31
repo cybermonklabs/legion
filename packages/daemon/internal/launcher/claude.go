@@ -224,6 +224,22 @@ type keptSpan struct {
 	start, end, stored int64
 }
 
+func (k *claudeKeeper) newWorkspace(parent context.Context, env []string, log io.Writer) (time.Time, error) {
+	if k == nil || !k.ordered || k.conn == nil {
+		return time.Time{}, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
+	defer cancel()
+	written, found, err := ompsessions.Written(ctx, k.conn, k.transcript.path)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("resume session %s: %w: %v", k.transcript.path, shimwire.SessionStoreUnreachable, err)
+	}
+	if !found {
+		return time.Time{}, nil
+	}
+	return workspaceMadeAfter(written, env, k.transcript.path, log), nil
+}
+
 func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string, log io.Writer) (*claudeKeeper, error) {
 	order := command.Agent
 	if order == nil {
