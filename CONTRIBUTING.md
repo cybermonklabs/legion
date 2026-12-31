@@ -171,6 +171,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
   `go test -json` names for such a record whichever test wrote output last, so for each package the check compares the records of all its tests and of its package output as one collection, in any order.
+  A record in an output event that names no package would join no package, so the check refuses it as UNKNOWN.
   A record's key is everything after its timestamp, which must be a valid time, with the run's own database names replaced.
   A key that is on one schema more often than on the other refuses, and the refusal prints each such record in full.
   The tree lock writes `tree lock: retrying transaction` with the fields `operation` and `reason` once for each retry of a transaction (`internal/treelock/stats.go:90` in the previous releases), so the number of these records depends on timing.

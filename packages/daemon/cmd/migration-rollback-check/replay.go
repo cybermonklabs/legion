@@ -905,7 +905,24 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 	for _, pkg := range suite.packages {
 		pkg.finish()
 	}
+	for _, key := range slices.Sorted(maps.Keys(suite.cases)) {
+		problems = append(problems, suite.cases[key].unpackaged()...)
+	}
+	if pkg := suite.packages[""]; pkg != nil {
+		problems = append(problems, pkg.unpackaged()...)
+	}
 	return suite, errors.Join(append(problems, scan.Err())...)
+}
+
+func (test *replayCase) unpackaged() []error {
+	if test.pkg != "" {
+		return nil
+	}
+	var problems []error
+	for _, record := range test.records {
+		problems = append(problems, fmt.Errorf("UNKNOWN: an output event with a store logger record has no Package: %q", record))
+	}
+	return problems
 }
 
 func (suite replaySuite) diagnostic(name string) (string, []replayPiece) {
