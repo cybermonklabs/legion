@@ -590,13 +590,59 @@ test("a new issue's spec is under its title and project, closed, and a reader wh
     expect(part.tagName).toBe("DETAILS");
     expect(part.hasAttribute("open")).toBe(false);
     expect(part.querySelector("summary")?.textContent).toBe("Spec");
-    expect(part.querySelector("p")?.textContent).toBe(spec);
+    expect(part.querySelector("textarea")?.value).toBe(spec);
     const fields = planRowElement(0).querySelector("[data-plan-fields]");
     expect(
       fields === null ? 0 : fields.compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING
     ).not.toBe(0);
     expect(planRowElement(1).querySelector("[data-plan-spec]")).toBeNull();
-    expect(planRowElement(2).querySelector("[data-plan-spec] p")?.textContent).toBe(hidden);
+    expect(
+      planRowElement(2).querySelector<HTMLTextAreaElement>("[data-plan-spec] textarea")?.value
+    ).toBe(hidden);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's edited spec goes with the approval, and a spec no review may change is read alone", async () => {
+  const bar = openBar();
+  const rows = [
+    newIssueCall(0, { spec: "The parser reads CSV rows.", title: "Parser" }),
+    newIssueCall(
+      1,
+      { spec: "The writer writes PDF pages.", title: "Writer" },
+      { editable: ["title"] }
+    ),
+  ];
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(rows, { state: "approved" })
+  );
+  try {
+    await planSeen(bar, changePlan(rows));
+    expect(planRowElement(1).querySelector("[data-plan-spec] textarea")).toBeNull();
+    expect(planRowElement(1).querySelector("[data-plan-spec] p")?.textContent).toBe(
+      "The writer writes PDF pages."
+    );
+    const part = planRowElement(0).querySelector<HTMLDetailsElement>("[data-plan-spec]");
+    if (part === null) throw new Error("the new issue's row shows no spec");
+    await bar.user.click(within(part).getByText("Spec"));
+    const box = within(part).getByRole("textbox", { name: "Spec of the new issue in row 1" });
+    await bar.user.clear(box);
+    await bar.user.type(box, "The parser reads CSV rows and skips blank ones.");
+    await bar.user.click(screen.getByRole("button", { name: "Approve 2 changes" }));
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([
+      expect.objectContaining({
+        rows: [
+          {
+            row: 0,
+            tick: true,
+            values: { spec: "The parser reads CSV rows and skips blank ones." },
+          },
+          { row: 1, tick: true },
+        ],
+      }),
+    ]);
   } finally {
     bar.restore();
   }

@@ -694,7 +694,8 @@ function classView(
       const parent = typeof after.parent === "string" ? [reader.issue(after.parent)] : [];
       const under = parent.length === 0 ? [] : [text(`in ${row.item}, under`), ...parent];
       const where = under.length === 0 ? [text(`in ${row.item}`)] : under;
-      const made = { ...base, chips, spec: textOf(after.spec) };
+      const typed = edits[row.row]?.spec;
+      const made = { ...base, chips, spec: typeof typed === "string" ? typed : textOf(after.spec) };
       if (row.created === undefined && row.state === "waiting") {
         return {
           ...made,
