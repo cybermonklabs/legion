@@ -694,7 +694,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 }
 
 func (m *Machine) auditRelease(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, podToken string, legacyUntil time.Time) error {
-	checkRecipient := func() error {
+	verify := func(ctx context.Context) error {
 		if checked.enr.managedRecipient || (podToken != "" && !legacyUntil.IsZero()) {
 			if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken); err != nil {
 				return err
@@ -705,34 +705,10 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 		}
 		return nil
 	}
-	if err := checkRecipient(); err != nil {
-		return err
-	}
-	for {
-		if err := m.awaitGrantWriters(ctx, grantID, checked.enrollmentID); err != nil {
-			return err
-		}
-		if err := checkRecipient(); err != nil {
-			return err
-		}
-		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil); {
-		case errors.Is(err, errGrantRowBusy):
-		case errors.Is(err, errPolicyHeadBusy):
-			if err := m.awaitPolicyHead(ctx); err != nil {
-				return err
-			}
-		case errors.Is(err, errGoogleTokenBusy):
-			if err := m.awaitGoogleTokens(ctx, read); err != nil {
-				return err
-			}
-		case lockTimedOut(err):
-			if err := m.awaitAuditLocks(ctx, read); err != nil {
-				return err
-			}
-		default:
-			return err
-		}
-	}
+	grants := map[string]string{grantID: checked.enrollmentID}
+	return m.checkThenFence(ctx, grants, read, verify, func(ctx context.Context, held releaseVersions, deadline time.Time) error {
+		return m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil, held, deadline)
+	})
 }
 
 // grantLocations is the target granted names recorded, as the request signed it

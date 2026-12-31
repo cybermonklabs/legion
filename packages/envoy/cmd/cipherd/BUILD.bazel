@@ -354,6 +354,8 @@ _MANAGED_PERSON_POD_TESTS = [
     "TestManagedPersonPodStopsBeforeProviderMint",
     "TestManagedPersonPodOrdinaryNamespaceEnrollment",
     "TestManagedPersonPodAdoptsOnlyTheWatchRecordedSession",
+    "TestManagedPersonPodReleaseRefusesASignInRevokedAfterItsLastCheck",
+    "TestManagedPersonPodReleaseWaitsForASignInRevokeInFlight",
 ]
 
 go_test(

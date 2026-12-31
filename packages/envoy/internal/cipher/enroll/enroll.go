@@ -1882,6 +1882,9 @@ func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor stri
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockPerson(ctx, tx, person); err != nil {
+		return 0, err
+	}
 	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
 	if err != nil {
 		return 0, err

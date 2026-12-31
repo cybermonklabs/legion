@@ -17,9 +17,26 @@ type IssuerSubject struct {
 
 func (a IssuerSubject) Recorded() bool { return a.Subject != "" }
 
+const personSubjectLockKey = `hashtextextended('person-subject:' || $1, 0)`
+
 func LockPerson(ctx context.Context, tx pgx.Tx, person string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('person-subject:' || $1, 0))`, person)
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+personSubjectLockKey+`)`, person)
 	return err
+}
+
+// LockPersonShared takes person's sign-in key for share in tx: it waits for every writer that
+// holds the key (LockPerson) and keeps any from taking it until tx ends.
+func LockPersonShared(ctx context.Context, tx pgx.Tx, person string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(`+personSubjectLockKey+`)`, person)
+	return err
+}
+
+// TryLockPersonShared is LockPersonShared without the wait: it answers false, holding nothing,
+// where a writer holds person's sign-in key.
+func TryLockPersonShared(ctx context.Context, tx pgx.Tx, person string) (bool, error) {
+	var locked bool
+	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+personSubjectLockKey+`)`, person).Scan(&locked)
+	return locked, err
 }
 
 var ErrSubjectReplaced = errors.New("store: another account holds this person's address now")

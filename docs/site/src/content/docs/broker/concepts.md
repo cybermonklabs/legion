@@ -3575,13 +3575,37 @@ The database holds the table to appends (migration `0054_audit_append_only`): it
 included, from every role that neither owns the table nor is a superuser. The owner is the broker's
 own login, since it runs the migrations, and its statements are refused the same way while the
 trigger stands, but the owner can disable or drop the trigger, and so can a superuser; no code of
-the broker does so. A release writes its `grant.used` row in the same transaction that, holding
-the grant's row, finds the grant still live and still that session's, and the session still live.
-A revoke, an end of the session, a lapsed lease, an adoption or the grant's own expiry that lands
-while the release reads or mints its values releases nothing and writes no `grant.used` row: the
-session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted for it is
-given back, as for any release that fails. An end of the session that comes during that last
-check waits for it.
+the broker does so. A release writes its `grant.used` row only after a last check of its recipient,
+and only while what that check rested on still stands. Holding nothing, it first notes the version
+of the grant's row, the session's row without its lease's end, which each renewal moves, and the
+person a managed Pod's recipient names. It then checks the recipient, and then, in one short
+transaction that waits for no row's lock, takes the policy head, that person's sign-in key, the
+session's row and the grant's row for share, reads the person's verified sign-ins again, and
+compares each row with the version it noted. It writes the row only where the grant is still live
+and still that session's, the session is still live and nothing it compared moved. A revoke, an end
+of the session, a lapsed lease, an adoption or the grant's own expiry that lands while the release
+reads or mints its values, or during that last check, releases nothing and writes no `grant.used`
+row: the session, or the airlock's proxy, is answered `GRANT_NOT_LIVE`, and a GitHub token minted
+for it is given back, as for any release that fails. The release trusts what the check read for 10
+seconds from the check's start. A check or a transaction that ends later, a row that moved, and a
+row or a key another writer holds send the release back to wait for that writer, holding nothing,
+and to check again; after its third check it is answered `503 CLUSTER_UNAVAILABLE` with
+`Retry-After: 5` (the airlock's proxy answers `503 GRANT_UNREADABLE`), and it gives back what it
+minted.
+
+The `COMMIT` of that transaction is the moment the release is authorised: a revoke or an end that
+commits before it refuses the release, and one that commits after it does not take back what the
+release hands over. Once the `COMMIT` has answered, the broker reads only its clock before it
+answers, so what lies between that reading and the answer is the broker's own local work. A
+`COMMIT` that answers after the 10 seconds, or after the grant's expiry, the lease's end or a
+legacy Pod owner's hard deadline, hands nothing over: the row stands, the release is refused as
+above, and the broker logs `broker: a release committed its grant.used row after the moment its
+checks held to and hands nothing over` with the row's id ([Health and
+logs](/legion/broker/operate/#health-and-logs)). Some facts a release rests on are no row the
+transaction can hold: a managed Pod's Pod, its bindings and the directory, and an airlock
+connection's reads of its placeholder, its request, its withheld secrets and its placement. The
+release reads those in its last check alone, and the 10 seconds bound how old they can be when the
+row is written.
 
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not
