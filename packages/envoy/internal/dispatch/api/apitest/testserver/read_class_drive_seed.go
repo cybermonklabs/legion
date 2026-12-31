@@ -466,7 +466,9 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 
 	remark := apitest.CreateThreadComment(t, w.Rig.Handler, issue.Key, map[string]any{"body": "A remark on the drive."}, alice)
 	w.Values["comment"] = remark.ID
-	apitest.CreateThreadComment(t, w.Rig.Handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "in_reply_to": remark.ID}, ada)
+	apitest.CreateThreadComment(t, w.Rig.Handler, issue.Key, map[string]any{"body": "P's reply to the remark.", "reply_to": remark.ID}, ada)
+	w.As(t, ada, http.MethodPost, "/api/v1/me/inbox/dismiss",
+		DismissBody(t, w.Raw, ada, []string{api.InboxDismissReplyPrefixForTest + remark.ID}), http.StatusOK)
 	apitest.CreateThreadComment(t, w.Rig.Handler, issue.Key, map[string]any{
 		"body": "A comment on the cut.", "anchor": map[string]any{"artifact": "spec", "quote": "before the cut"},
 	}, alice)

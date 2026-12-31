@@ -21,6 +21,11 @@ type inboxDismissRequest struct {
 	inboxThreadFilters
 }
 
+type inboxMuteRequest struct {
+	Threads     []string                   `json:"threads" required:"true"`
+	SeenReplies map[string]json.RawMessage `json:"seen_replies" required:"true"`
+}
+
 type inboxTypedDismissRequest struct {
 	DismissThrough *string `json:"dismiss_through"`
 	Restore        bool    `json:"restore"`
@@ -81,7 +86,7 @@ const (
 		" the page drew in it is the newest session reply it showed and the ids it drew as unread"
 )
 
-func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage) error {
+func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage, press string) error {
 	drawn, err := inboxDismissSeenByRow(rows, seen)
 	if err != nil {
 		return err
@@ -90,7 +95,7 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 	for _, thread := range rows.threads {
 		row := inboxDismissReplyPrefix + thread
 		entry := inboxDismissSeenReply{}
-		if err := readInboxDismissSeenEntry(drawn, row, inboxDismissSeenTakesReply, &entry); err != nil {
+		if err := readInboxDismissSeenEntry(drawn, row, press, inboxDismissSeenTakesReply, &entry); err != nil {
 			return err
 		}
 		if entry.Version == nil || *entry.Version < 0 {
@@ -99,10 +104,11 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 		rows.seenVersions[thread] = *entry.Version
 	}
 	rows.seenNewest = make(map[string]string, len(rows.roots))
+	rows.seenUnread = make(map[string][]string, len(rows.roots))
 	for _, root := range rows.roots {
 		row := inboxDismissAgentPrefix + root
 		entry := inboxDismissSeenAgent{}
-		if err := readInboxDismissSeenEntry(drawn, row, inboxDismissSeenTakesAgent, &entry); err != nil {
+		if err := readInboxDismissSeenEntry(drawn, row, press, inboxDismissSeenTakesAgent, &entry); err != nil {
 			return err
 		}
 		if entry.NewestReply == nil || entry.UnreadReplies == nil {
@@ -113,16 +119,16 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 			return inboxDismissSeenNoReply(row, "newest_reply")
 		}
 		rows.seenNewest[root] = newest.String()
+		replies := make([]string, 0, len(*entry.UnreadReplies))
 		for _, unread := range *entry.UnreadReplies {
 			parsed, err := uuid.Parse(unread)
 			if err != nil {
 				return inboxDismissSeenNoReply(row, "unread_replies")
 			}
-			rows.seenUnread = append(rows.seenUnread, parsed.String())
+			replies = append(replies, parsed.String())
 		}
+		rows.seenUnread[root] = replies
 	}
-	slices.Sort(rows.seenUnread)
-	rows.seenUnread = slices.Compact(rows.seenUnread)
 	return nil
 }
 
@@ -151,13 +157,12 @@ func inboxDismissSeenByRow(
 }
 
 func readInboxDismissSeenEntry(
-	drawn map[string]json.RawMessage, row, takes string, entry any,
+	drawn map[string]json.RawMessage, row, press, takes string, entry any,
 ) error {
 	value, carried := drawn[row]
 	if !carried {
 		return core.Errorf(apicode.InvalidQuery,
-			"seen_replies leaves %s out: a dismissal carries what the page drew in every row"+
-				" threads names", row)
+			"seen_replies leaves %s out: %s carries what the page drew in every row threads names", row, press)
 	}
 	if err := json.Unmarshal(value, entry); err != nil {
 		return inboxDismissSeenRefused(row, takes)
@@ -208,13 +213,12 @@ func (s *Server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if named && !input.Restore {
-		if err := readInboxDismissSeen(&rows, input.SeenReplies); err != nil {
+		if err := readInboxDismissSeen(&rows, input.SeenReplies, "a dismissal"); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	// a row the caller does not hold, by the rule withinSeenTarget states.
-	scope := inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
+	scope := namedRowsScope
 	if named {
 		if r, err = (&apiaccess.Server{Server: s.Server}).MarkHiddenThreads(r, slices.Concat(rows.threads, rows.roots)); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -231,6 +235,52 @@ func (s *Server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(input), rows, scope)
+}
+
+func (s *Server) refuseNewInboxMute() *apicode.Refused {
+	if s.Deps.InboxMuteEnabled {
+		return nil
+	}
+	return core.Errorf(apicode.InboxMuteHeld, "new Inbox mutes are disabled on this server")
+}
+
+func (s *Server) muteInbox(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	if refusal := s.refuseNewInboxMute(); refusal != nil {
+		s.WriteHandlerError(w, r, refusal)
+		return
+	}
+	input := core.V2Body[inboxMuteRequest](r)
+	decoded, _ := core.DecodedV2(r)
+	for name := range decoded.Members {
+		switch strings.ToLower(name) {
+		case "restore", "dismiss_through", "filter", "set", "items", "kind", "priority", "project", "urgency", "issue", "artifact", "type":
+			core.WriteError(w, r, apicode.InvalidQuery, "mute takes named threads with seen_replies and has no restore or filters")
+			return
+		}
+	}
+	rows, err := parseInboxDismissRows(input.Threads)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !rows.named() {
+		core.WriteError(w, r, apicode.InvalidQuery, "threads must name at least one Reply or Agent thread")
+		return
+	}
+	if err := readInboxDismissSeen(&rows, input.SeenReplies, "a mute"); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	r, err = (&apiaccess.Server{Server: s.Server}).MarkHiddenThreads(r, slices.Concat(rows.threads, rows.roots))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.dismissInboxUnder(w, r, actor, inboxMutePlan(), rows, namedRowsScope)
 }
 
 func (s *Server) dismissInboxByType(w http.ResponseWriter, r *http.Request) {

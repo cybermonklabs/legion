@@ -556,7 +556,7 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 	}
 	for _, session := range []string{"s1", "s2"} {
 		counted := states[session].UnreadReplies
-		shown := unreadRepliesShownInWindow(t, handler, session, states[session])
+		shown := testserver.UnreadRepliesShownInWindow(t, handler, session, states[session])
 		if counted != shown {
 			t.Fatalf("session %s: unread_replies=%d, window shows %d unread replies; the count and the window disagree", session, counted, shown)
 		}
@@ -568,32 +568,6 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 		t.Fatalf("the fixture's root has no target")
 	}
 	assertRootCarriesDelivery(t, database, root.ID, "s1")
-}
-
-func unreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID string, state core.UserAgentStateForTest) int {
-	t.Helper()
-	watermark := time.Time{}
-	for _, at := range []*string{state.ReadThrough, state.ClearedBefore} {
-		if at == nil {
-			continue
-		}
-		if parsed := apitest.ParseTimestamp(t, *at); parsed.After(watermark) {
-			watermark = parsed
-		}
-	}
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, "ALICE"))
-	shown := 0
-	for _, read := range window {
-		if !read.Unread {
-			continue
-		}
-		for _, reply := range read.Replies {
-			if reply.Author.Kind == "session" && reply.Author.ID == sessionID && reply.CreatedAt.After(watermark) {
-				shown++
-			}
-		}
-	}
-	return shown
 }
 
 // The window's top term is the 50 conversations that moved last, where moving is the newest
@@ -717,7 +691,7 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	if !listed {
 		t.Fatalf("window of %d conversations does not list the delivered-only conversation %s", len(window), rootID)
 	}
-	if shown := unreadRepliesShownInWindow(t, handler, "s1", states["s1"]); shown != states["s1"].UnreadReplies {
+	if shown := testserver.UnreadRepliesShownInWindow(t, handler, "s1", states["s1"]); shown != states["s1"].UnreadReplies {
 		t.Fatalf("session s1: unread_replies=%d, window shows %d", states["s1"].UnreadReplies, shown)
 	}
 }
@@ -801,7 +775,7 @@ func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testi
 	if !flags[followed.ID] {
 		t.Fatalf("the followed conversation %s is not flagged unread, though its follow-up is after the mark", followed.ID)
 	}
-	if shown := unreadRepliesShownInWindow(t, handler, "s1", state); shown != 1 {
+	if shown := testserver.UnreadRepliesShownInWindow(t, handler, "s1", state); shown != 1 {
 		t.Fatalf("the window shows %d unread replies, want 1: the follow-up, not the first answer the viewer already read", shown)
 	}
 }

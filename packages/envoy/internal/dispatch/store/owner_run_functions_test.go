@@ -35,6 +35,8 @@ var ownerRunFunctions = []string{
 	"file_text_search_items_queue",
 	"issue_sessions_session_projects_inserted",
 	"priority_members_recompute",
+	"user_agent_thread_dismissed_clear",
+	"user_threads_message",
 }
 
 var (

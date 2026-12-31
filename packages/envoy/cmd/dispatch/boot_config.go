@@ -124,6 +124,7 @@ type bootConfig struct {
 	telemetryBootConfig
 	agentsBootConfig
 	InvocationsDeclared bool
+	InboxMuteEnabled    bool
 	ConversationTreeOff bool
 	OutboxLaneWindow    int
 	SessionCopyForm     subjectnames.SessionCopyForm

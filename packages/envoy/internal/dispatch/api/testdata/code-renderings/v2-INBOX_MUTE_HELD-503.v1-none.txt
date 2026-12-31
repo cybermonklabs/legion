@@ -1,0 +1,2 @@
+v2 problem v2 INBOX_MUTE_HELD 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#inbox_mute_held","title":"Service Unavailable","status":503,"detail":"m","code":"INBOX_MUTE_HELD","error":"m"}
+v2 v2 INBOX_MUTE_HELD 503, v1 none	503	application/json	{}	{"code":"INBOX_MUTE_HELD","error":"m"}

@@ -389,11 +389,11 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 }
 
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
+	if route.authorizeStoredSuccess != nil && held.Kept && held.Succeeded() &&
+		!route.authorizeStoredSuccess(w, r, held.Response) {
+		return
+	}
 	if held.Kept && !ended {
-		if route.authorizeStoredSuccess != nil && held.Succeeded() &&
-			!route.authorizeStoredSuccess(w, r, held.Response) {
-			return
-		}
 		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response, held.keptForm())
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

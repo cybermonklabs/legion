@@ -853,6 +853,8 @@ inbox.inboxDismissRequest restore none
 inbox.inboxDismissRequest seen_replies{} none
 inbox.inboxDismissRequest threads[] none
 inbox.inboxDismissRequest urgency[] none
+inbox.inboxMuteRequest seen_replies{} none
+inbox.inboxMuteRequest threads[] none
 inbox.inboxReadRequest artifact none
 inbox.inboxReadRequest issue issue
 inbox.inboxReadRequest kind[] none

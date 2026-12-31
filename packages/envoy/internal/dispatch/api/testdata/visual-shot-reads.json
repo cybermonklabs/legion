@@ -56,6 +56,7 @@
     "/api/v1/whoami",
     "/api/v2/me",
     "/api/v2/me/inbox",
+    "/api/v2/me/inbox/dismissed",
     "/api/v2/me/push",
     "/api/v2/projects",
     "/api/v2/projects/{key}/artifacts",

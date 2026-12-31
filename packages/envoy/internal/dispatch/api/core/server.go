@@ -136,6 +136,8 @@ type Deps struct {
 	Envoy                    envoy.Directory
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	// InboxMuteEnabled allows new Inbox mutes. Existing mutes can always be restored.
+	InboxMuteEnabled bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).

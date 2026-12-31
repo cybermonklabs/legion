@@ -70,6 +70,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
 	problems.invalid("DISPATCH_INVOCATIONS", err)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
+	boot.InboxMuteEnabled, err = strictOnOffSetting(env, inboxMuteEnabledSetting)
+	problems.invalid(inboxMuteEnabledSetting, err)
 	boot = collectBootDeploysFeatures(env, boot, problems)
 	boot = collectBootIdentityProofOrigins(env, boot, problems)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).

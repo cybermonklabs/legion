@@ -1,11 +1,11 @@
 package core
 
 import (
-	"context"
 	"encoding/json"
 
 	"fmt"
 	"maps"
+	"net/http"
 
 	"slices"
 
@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
@@ -40,6 +41,7 @@ type MarkV2 struct {
 	ReadAt        *string   `json:"read_at,omitempty"`
 	Dismissed     *bool     `json:"dismissed,omitempty"`
 	DismissedAt   *string   `json:"dismissed_at,omitempty"`
+	Muted         bool      `json:"muted,omitempty"`
 	Version       *int64    `json:"version,omitempty"`
 	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
 }
@@ -90,14 +92,8 @@ var storedMarksOf = map[string]storedMarks{
 		seen:  `exists (select 1 from artifacts marked where marked.id = r.artifact_id and ` + access.DocumentClause("marked", "$3") + ` offset 0)`,
 		order: ` order by r.artifact_id`,
 	},
-	"thread": {
-		rows: `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2)`,
-		seen:  access.ProjectClause("project_key", "$3"),
-		order: ` order by thread_id`,
-	},
 	"message": {
-		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
+		rows: `select r.message_id::text, r.dismissed_at, r.muted from user_agent_thread_dismissed r
 		where r.login = $1 and ($2::text is null or r.message_id::text = $2)`,
 		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.MessageClause("marked", "$3") + ` offset 0)`,
 		order: ` order by r.message_id`,
@@ -110,7 +106,35 @@ var storedMarksOf = map[string]storedMarks{
 	},
 }
 
-func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
+var VisibleThreadTarget = `
+	with reader as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select $1::uuid as id, reader.arg from reader
+	where exists (select 1 from ` + askrows.Seen("reader.arg", askrows.ID) + ` a where a.id = $1)
+	   or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
+	        and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "reader.arg") + `)
+	   or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
+	        and ` + access.MessageClause("m", "reader.arg") + `)`
+
+func MissingThreadMark(id string) error {
+	return Errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id)
+}
+
+var threadMarksQuery = `
+	with reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select t.thread_id::text, t.read_through, t.dismissed_at, t.version, t.muted
+	from user_threads t
+	where t.login = $1
+	  and ` + inboxsql.ThreadVisible("t.project_key", "(select arg from reply_visibility)") + `
+	order by t.thread_id`
+
+var singleThreadMarkQuery = `
+	select target.id::text, t.read_through, t.dismissed_at, t.version, coalesce(t.muted, false)
+	from (` + VisibleThreadTarget + `) target
+	left join user_threads t on t.login = $3 and t.thread_id = target.id
+	where t.thread_id is null or ` + inboxsql.ThreadVisible("t.project_key", "target.arg")
+
+func (s *Server) MarksOf(r *http.Request, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
+	ctx := r.Context()
 	if kind == "agent" {
 		states, err := s.LoadUserAgentStates(ctx, actor.ID, only)
 		if err != nil {
@@ -122,16 +146,30 @@ func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, on
 		}
 		return marks, nil
 	}
-	stored, ok := storedMarksOf[kind]
-	if !ok {
-		return nil, fmt.Errorf("no mark has the kind %q", kind)
-	}
 	login := model.CanonicalLogin(actor.ID)
-	if kind == "issue" {
-		login = actor.ID
+	var rows pgx.Rows
+	var err error
+	if kind == "thread" {
+		credential, credentialErr := s.RequestCredentialArgument(r)
+		if credentialErr != nil {
+			return nil, credentialErr
+		}
+		if only == nil {
+			rows, err = s.Deps.Store.Pool.Query(ctx, threadMarksQuery, login, credential)
+		} else {
+			rows, err = s.Deps.Store.Pool.Query(ctx, singleThreadMarkQuery, *only, credential, login)
+		}
+	} else {
+		stored, ok := storedMarksOf[kind]
+		if !ok {
+			return nil, fmt.Errorf("no mark has the kind %q", kind)
+		}
+		if kind == "issue" {
+			login = actor.ID
+		}
+		statement, args := HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order, login, only)
+		rows, err = s.Deps.Store.Pool.Query(ctx, statement, args...)
 	}
-	statement, args := HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order, login, only)
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
 	}
@@ -163,17 +201,14 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		}
 		mark.ReadVersion, mark.ReadAt = &version, new(apiform.Timestamp(at))
 	case "thread":
-		var readThrough time.Time
-		var dismissedAt *time.Time
-		var version int64
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
+		var readThrough, dismissedAt *time.Time
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &mark.Version, &mark.Muted); err != nil {
 			return MarkV2{}, err
 		}
-		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(apiform.Timestamp(readThrough)), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
-		mark.Version = &version
+		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = apiform.TimestampPtr(readThrough), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
 	case "message":
 		var dismissedAt time.Time
-		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {
+		if err := row.Scan(&mark.ID, &dismissedAt, &mark.Muted); err != nil {
 			return MarkV2{}, err
 		}
 		mark.Dismissed, mark.DismissedAt = new(true), new(apiform.Timestamp(dismissedAt))
@@ -187,11 +222,13 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 	return mark, nil
 }
 
-func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string) (MarkV2, error) {
-	marks, err := s.MarksOf(ctx, actor, kind, &id)
+func (s *Server) MarkOf(r *http.Request, actor model.Actor, kind, id string) (MarkV2, error) {
+	marks, err := s.MarksOf(r, actor, kind, &id)
 	switch {
 	case err != nil:
 		return MarkV2{}, err
+	case len(marks) == 0 && kind == "thread":
+		return MarkV2{}, MissingThreadMark(id)
 	case len(marks) == 0:
 		return defaultMark(kind, id), nil
 	}

@@ -709,7 +709,7 @@ test("while Done's second page of dismissed threads is out, the Project list say
   try {
     const page = await context.newPage();
     const release = Promise.withResolvers<void>();
-    await page.route("**/api/v1/me/replies**", async (route) => {
+    await page.route("**/api/v2/me/inbox/dismissed**", async (route) => {
       if (new URL(route.request().url()).searchParams.has("cursor")) await release.promise;
       await route.fallback();
     });
@@ -718,7 +718,7 @@ test("while Done's second page of dismissed threads is out, the Project list say
     await expect(more).toHaveText("Show more");
     const held = page.waitForRequest(
       (request) =>
-        request.url().includes("/api/v1/me/replies") &&
+        request.url().includes("/api/v2/me/inbox/dismissed") &&
         new URL(request.url()).searchParams.has("cursor")
     );
     await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
