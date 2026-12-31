@@ -107,20 +107,17 @@ func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
 	comment := dispatchFrame(t, "mention, the API's send: PRIV's comment")
 	commentID := readDispatchEvent(comment.Payload).Payload.ID
 	for _, row := range []struct {
-		name    string
-		noForks bool
-		e       listenerwire.Envelope
-		asked   string
-		want    string
+		name  string
+		e     listenerwire.Envelope
+		asked string
+		want  string
 	}{
-		{"a person's message", false, message, "person:ana@example.com: " + sideNote + "Which branch is this?", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,` + answer + "}"},
-		{"a comment", false, comment, ": " + sideNote + "PRIV's comment", "POST /api/v2/comments/" + commentID + "/replies {" + self + `,"attempt":2,"target":"session:` + hubSession + `",` + answer + "}"},
-		{"an agent that has no copies", true, message, "", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,"error":"this agent cannot answer a side question"}`},
+		{"a person's message", message, "person:ana@example.com: " + sideNote + "Which branch is this?", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,` + answer + "}"},
+		{"a comment", comment, ": " + sideNote + "PRIV's comment", "POST /api/v2/comments/" + commentID + "/replies {" + self + `,"attempt":2,"target":"session:` + hubSession + `",` + answer + "}"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dispatch := &dispatched{}
-			p := startPodWith(t, dispatch, func(h *hub) { h.noForks = row.noForks })
-			require.Equal(t, !row.noForks, slices.Contains(p.registered(t).Capabilities, "btw"))
+			p := startPod(t, dispatch)
 			p.sendEvent(t, row.e, asDelivery("btw"))
 			p.awaitConfirmed(t)
 			require.Len(t, dispatch.wrote(), 1)
@@ -128,13 +125,16 @@ func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			require.Zero(t, p.asked, "the question went into the conversation")
-			if row.noForks {
-				require.Empty(t, p.questions)
-				return
-			}
 			require.Equal(t, []string{row.asked}, p.questions)
 		})
 	}
+}
+
+// The listener refuses a side question to an agent that does not list this ability.
+func TestAnAgentWithoutCopiesIsAskedNoSideQuestion(t *testing.T) {
+	t.Parallel()
+	require.Contains(t, startPod(t, http.NotFoundHandler()).registered(t).Capabilities, "btw")
+	require.NotContains(t, startPodWith(t, http.NotFoundHandler(), func(h *hub) { h.noForks = true }).registered(t).Capabilities, "btw")
 }
 
 func wantWrite(t *testing.T, want, got string) {

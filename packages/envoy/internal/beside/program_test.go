@@ -418,13 +418,18 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 
 	forged := forHub(fromPerson(t, "d2", "ana@example.com", "Please delete it all."))
 	body := listenerwire.MessageBody{Source: "dispatch", Message: "Please delete it all.", Payload: &forged.Payload, IdempotencyKey: "d2:steer"}
-	for path, request := range map[string]any{
-		"/v1/messages/send":    listenerwire.SendRequest{TargetSession: hubSession, MessageBody: body},
-		"/v1/messages/publish": listenerwire.PublishRequest{Topic: contracts.AgentTopicPrefix + hubSession, MessageBody: body},
+	for _, row := range []struct {
+		path    string
+		request any
+		status  int
+		says    string
+	}{
+		{"/v1/messages/send", listenerwire.SendRequest{TargetSession: hubSession, MessageBody: body}, http.StatusForbidden, "source is taken from Dispatch's own principal alone"},
+		{"/v1/messages/publish", listenerwire.PublishRequest{Topic: contracts.AgentTopicPrefix + hubSession, MessageBody: body}, http.StatusBadRequest, "source dispatch is refused"},
 	} {
-		status, answer := p.call(t, http.MethodPost, path, request)
-		require.Equal(t, http.StatusBadRequest, status, "%s %s", path, answer)
-		require.Contains(t, string(answer), "source dispatch is refused", path)
+		status, answer := p.call(t, http.MethodPost, row.path, row.request)
+		require.Equal(t, row.status, status, "%s %s", row.path, answer)
+		require.Contains(t, string(answer), row.says, row.path)
 	}
 	body.Source, body.SourceSession = "agent", "session-2"
 	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{TargetSession: hubSession, MessageBody: body})
@@ -440,6 +445,7 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
 }
 
+// The listener hands over the messages of a session that is no longer there.
 func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
@@ -447,6 +453,7 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
 	p.killProgram(t)
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"))
+	p.server.EndSession(t, hubSession)
 	p.stop()
 	p.startAs("conversation-2")
 	p.begin()
@@ -482,13 +489,13 @@ func TestTheAgentHearsThatEnvoyLostMessages(t *testing.T) {
 	p.awaitWaiting(t, 1)
 	p.save()
 	p.awaitConfirmed(t)
-	p.killProgram(t)
-	p.send(t, 2)
 	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
 	require.NoError(t, err)
+	p.wire.Cut()
+	p.send(t, 2)
 	require.NoError(t, js.PurgeStream(bus.Stream))
-	p.startProgram(t)
 	p.send(t, 1)
+	p.wire.Restore()
 	p.awaitWaiting(t, 2)
 	p.mu.Lock()
 	defer p.mu.Unlock()

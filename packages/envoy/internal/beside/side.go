@@ -211,8 +211,6 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	switch {
 	case ctx.Err() != nil:
 		return "", tooLate
-	case errors.Is(err, acpclient.ErrNotOffered):
-		return "", errors.New("this agent cannot answer a side question")
 	case errors.Is(err, acpclient.ErrLost):
 		return "", errors.Join(errAgain, err)
 	case err != nil:
