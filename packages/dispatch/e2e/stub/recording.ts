@@ -117,8 +117,10 @@ function harContent(body: Buffer, mimeType: string) {
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
  * takes to a raw file before `normalise` reads it.
  */
-export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
-  const har: Har = { log: { entries: [], version: "1.2" } };
+export async function captureReads(
+  page: Pick<Page, "route">,
+  har: Har = { log: { entries: [], version: "1.2" } }
+): Promise<Har> {
   await page.route(REPLAYED_ROUTES, async (route) => {
     const request = route.request();
     if (!capturable(request.method(), request.url())) {

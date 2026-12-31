@@ -1,4 +1,4 @@
-import type { ArchitectureSource, CreatedProject } from "@legion/contracts";
+import type { ArchitectureSource, ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -31,7 +31,7 @@ function architectureSyncLines(project: string, source: ArchitectureSource): str
 
 export async function projectCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, linkBase } = context;
-  let project: CreatedProject;
+  let project: ProjectV2;
   try {
     project = await client.createProject({
       key: stringArg(args, "key"),
@@ -85,12 +85,8 @@ export async function architectureSyncCommand(
 ): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = stringArg(args, "project");
-  const repo = optionalString(args, "repo");
-  const answer =
-    repo === undefined
-      ? await client.syncArchitectureSources(project)
-      : await client.syncArchitectureSource(project, repo);
-  const sources = Array.isArray(answer) ? answer : "value" in answer ? answer.value : [answer];
+  const answer = await client.syncArchitectureSources(project, optionalString(args, "repo"));
+  const sources = answer.items ?? [];
   return withWriteRecipients(
     {
       text: sources.map((source) => architectureSyncLines(project, source)).join("\n"),
@@ -103,6 +99,7 @@ export async function architectureSyncCommand(
           error: source.last_error,
         })),
       },
+      refused: sources.some((source) => source.last_error !== null),
     },
     answer
   );

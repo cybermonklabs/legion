@@ -3,9 +3,9 @@
 # must fail: TestEachLossIsSentUntilItsYes
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -106,9 +106,7 @@
- 	if s.broker == nil {
- 		return false, nil
+@@ -103,9 +103,7 @@
+ 	if err != nil || len(losses) == 0 {
+ 		return false, err
  	}
 -	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: losses}); err != nil {
 -		return false, err

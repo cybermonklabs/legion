@@ -3,6 +3,8 @@ package api_test
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"net/http"
@@ -40,7 +42,7 @@ type lossTokens struct {
 func newLossTokens(t *testing.T, adjust func(*api.Deps)) *lossTokens {
 	t.Helper()
 	ts := newTestServerWith(t, adjust)
-	pinned, err := ts.sessions.PinIssuer(testwait.Context(t))
+	pinned, err := ts.sessions.PinIssuer(accesscount.Track(testwait.Context(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +173,7 @@ func TestANoteEndsWhatItNamesOnce(t *testing.T) {
 			l.grant(t, "ada's result in ACME", personIn(signInAda, "ACME"))
 			l.grant(t, "bob's result in OTHER", personIn(lossBob, "OTHER"))
 			credential, _ := l.mintLauncherCredential(t, signInAda, "example-host")
-			approval, err := l.sessions.CreateApproveGrant(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Scopes: []string{},
+			approval, err := l.sessions.CreateApproveGrant(l.pinned, oauthstore.MintedGrant{ID: uuid.NewString(), Scopes: []string{},
 				Claims:      oauthwire.Claims{Session: "s", Person: signInAda, ProjectScope: oauthwire.ProjectScopePerson},
 				EntryDigest: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour)}, credential, "example placeholder")
 			if err != nil {
@@ -225,6 +227,16 @@ func TestALossFindsTheAddressInAnySpelling(t *testing.T) {
 	}
 }
 
+// longName is random, since PostgreSQL compresses a text before it measures the entry of an index.
+func longName(t *testing.T) string {
+	t.Helper()
+	name := make([]byte, 4096)
+	if _, err := rand.Read(name); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(name)
+}
+
 func TestAnOddNoteHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	l := newLossTokens(t, func(*api.Deps) {})
@@ -235,8 +247,11 @@ func TestAnOddNoteHoldsUpNoOther(t *testing.T) {
 	l.token(t, "a service without a project", oauthwire.Scope, serviceIn())
 	limited, noID, both := newLoss("", "ACME"), newLoss("", "ACME"), newLoss(lossBob, "ACME")
 	limited.Limited, noID.ID, both.Limited = true, "the third", true
+	longLimited := newLoss(longName(t), "")
+	longLimited.Limited = true
 	l.told(t, newLoss("", "UNKNOWN"), newLoss("carol example.com, twice", ""), newLoss("  ", "ACME"), newLoss("\t", ""), newLoss("", ""),
-		newLoss(lossBob+"\x00", ""), newLoss("", "ACME\x00"), limited, noID, both, newLoss(signInAda, "ACME"))
+		newLoss(lossBob+"\x00", ""), newLoss("", "ACME\x00"), limited, noID, both,
+		newLoss(longName(t), ""), longLimited, newLoss("", longName(t)), newLoss(signInAda, "ACME"))
 	wantNames(t, "live after odd losses and one of ada in ACME", l.live(t),
 		[]string{"ada in OTHER", "bob in ACME", "a service in ACME", "a service without a project"})
 

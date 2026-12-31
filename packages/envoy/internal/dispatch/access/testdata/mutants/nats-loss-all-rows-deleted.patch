@@ -3,7 +3,7 @@
 # must fail: TestEachLossIsSentUntilItsYes
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -115,7 +115,7 @@
+@@ -112,7 +112,7 @@
  	}
  	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
  	defer end()
