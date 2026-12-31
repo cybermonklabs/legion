@@ -1,12 +1,8 @@
 name: Check earlier attempts of this run for failed tests
 description: >-
-  All attempts of a run test one tree, so a test that failed in an earlier attempt and passes now is
-  flaky, and a re-run must not turn ci green. Each attempt of each testing job prints its failed tests
-  into its own log, which a re-run keeps ("Re-run all jobs" deletes the earlier artifacts). On attempt 2
-  or later the ci job reads those logs and fails on every test they name, and on any log it cannot read.
-  The ci job calls this action from its checkout of the comparison base, so the base's action and script
-  judge, and a change cannot edit what judges it. A new run on the same head, after a close and reopen,
-  can test another base, so this action does not compare runs.
+  Read earlier test failures from job logs and block a re-run when a failed test used the same
+  inputs as it did in an earlier attempt. Report an unknown result when the logs or inputs
+  cannot be checked.
 runs:
   using: composite
   steps:
@@ -17,12 +13,28 @@ runs:
         python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-rerun-failures.py" mark
         --record-id "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}"
         --records "$RUNNER_TEMP/bazel-bep"
-    - name: Check earlier attempts of this run for failed tests
+        --tested-sha "$TESTED_SHA" --base-sha "$LEGION_BASE_SHA"
+    - name: Read earlier job logs
+      id: read-earlier
       if: always() && github.job == 'ci' && github.event_name == 'pull_request' && github.run_attempt != '1'
       shell: bash
       env:
         GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        report=$(mktemp "$RUNNER_TEMP/earlier-attempts.XXXXXXXX")
+        python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-rerun-failures.py" read \
+          --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+          --api-url "$GITHUB_API_URL" --report "$report"
+        printf 'report=%s\n' "$report" >> "$GITHUB_OUTPUT"
+    - name: Check earlier attempts of this run for failed tests
+      if: always() && steps.read-earlier.outcome == 'success'
+      shell: bash
+      env:
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        REPORT: ${{ steps.read-earlier.outputs.report }}
       run: >-
         python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-rerun-failures.py" judge
         --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
-        --api-url "$GITHUB_API_URL" --current "$RUNNER_TEMP/bazel-bep" --current "$RUNNER_TEMP/package-results"
+        --report "$REPORT" --current "$RUNNER_TEMP/bazel-bep" --current "$RUNNER_TEMP/package-results"
+        --tested-sha "$TESTED_SHA" --pr-head "$PR_HEAD" --tested-worktree "$GITHUB_WORKSPACE/.worktrees/source"

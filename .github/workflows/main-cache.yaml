@@ -1,6 +1,6 @@
 # Test each push to main in parts because one runner cannot hold the whole graph.
 # The select job finds the base and targets. Any failed or missing part fails the run.
-# //:check_ci_workflow_steps checks that the parts cover every ci.yaml step.
+# //:check_ci_workflow_steps compares shared steps with ci.yaml.
 name: Main cache
 
 on:
@@ -714,7 +714,7 @@ jobs:
           expected=skipped
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
           if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
-            echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
+            echo '::error::The plan or a required job failed. Fix test failures or start a new run after a runner error.'
             exit 1
           fi
 
@@ -906,7 +906,7 @@ jobs:
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
               cp "$selected" "$BEP_DIR/required-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
-                echo '::error::The package selection or a required test part did not succeed. To retry, re-run all jobs.'
+                echo '::error::The selection or a required part failed. Fix test failures or start a new run after a runner error.'
                 exit 1
               fi
               if ! python3 -I "$router" check > "$RUNNER_TEMP/checked-parts"; then

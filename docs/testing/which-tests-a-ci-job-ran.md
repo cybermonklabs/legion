@@ -69,7 +69,7 @@ On a split pull request, each `package-part` job publishes `bazel-bep-part-<atte
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
-To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
+When retrying a split run, choose **Re-run all jobs** so that every part reports for the same attempt.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
 The failed inventory check keeps the run red, so the next run still compares against the last successful run.
@@ -140,6 +140,12 @@ When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `
 Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.
 The fixed system path and `LEGION_PLATFORM` identify permitted host programs for cacheable host tests.
 Declared tools enter the key through their runfiles.
+
+On a re-run, `ci` reads the test records from earlier job logs, including jobs GitHub kept from an earlier attempt.
+A failed test from an earlier attempt of the same run still fails `ci` when its inputs have stayed the same.
+When a full re-run uses a newer merge, `ci` compares the failed test's inputs across the two merges.
+An unreadable result or input comparison fails as `UNKNOWN`.
+To replace an unreadable earlier result, start a new run by pushing a commit or by closing and reopening the pull request.
 
 To rerun particular targets from the checked-out commit without using cached test results:
 

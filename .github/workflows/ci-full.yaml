@@ -38,8 +38,8 @@ jobs:
     name: Larger package tests
     needs: earlier-run
     if: ${{ !cancelled() && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' }}
-    # The called ci job reads this run's artifacts to check earlier attempts and signs in to the build
-    # service, and a called job gets no permission that its caller lacks.
+    # The called ci job reads earlier job logs and signs in to the build service.
+    # It needs all three permissions from its caller.
     permissions:
       contents: read
       id-token: write
