@@ -138,15 +138,15 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	var target, blocked string
 	write("the issue", func() {
-		target = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at"}, "alice").Key
+		target = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at"}, "alice").Key
 	})
 	reference := "dispatch://" + target
 	var child string
 	write("its child", func() {
-		child = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
+		child = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Child work", "parent": target}, "alice").Key
 	})
 	write("the issue it blocks", func() {
-		blocked = apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
+		blocked = apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Work that waits on the issue", "blocked_by": []string{target}}, "alice").Key
 	})
 	var design model.Artifact
 	write("the design notes", func() {

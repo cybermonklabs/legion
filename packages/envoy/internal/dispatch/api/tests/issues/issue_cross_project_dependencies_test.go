@@ -592,7 +592,7 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	beta := apitest.CreateListedIssues(t, handler, "BETA", 1)[0]
 	parentOf := func(key string) string {
 		t.Helper()
-		return valueOrNone(apitest.ReadTestIssue(t, handler, key).Parent)
+		return valueOrNone(apitest.ReadIssue(t, handler, key, "alice").Parent)
 	}
 	clearParent := func(key string) {
 		t.Helper()
@@ -918,7 +918,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 		{alphaChild, "ALPHA", "a child of its own project's issue", "acme/alpha", alphaRoot, true, "inherited"},
 		{alphaGrandchild, "ALPHA", "a grandchild of its own project's issue", "acme/alpha", alphaRoot, true, "inherited"},
 	} {
-		issue := apitest.ReadTestIssue(t, handler, want.key)
+		issue := apitest.ReadIssue(t, handler, want.key, "alice")
 		if repo := valueOrNone(issue.ResolvedRepo); repo != want.repo {
 			t.Errorf("%s, %s: resolved_repo = %s, want %s", want.key, want.is, repo, want.repo)
 		}
@@ -949,7 +949,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+betaChild, withRepo("acme/beta1"), "alice"); response.Code != http.StatusOK {
 		t.Fatalf("give %s values of its own: status=%d body=%s", betaChild, response.Code, response.Body.String())
 	}
-	grandchild := apitest.ReadTestIssue(t, handler, betaGrandchild)
+	grandchild := apitest.ReadIssue(t, handler, betaGrandchild, "alice")
 	if repo := valueOrNone(grandchild.ResolvedRepo); repo != "acme/beta1" {
 		t.Errorf("%s under %s: resolved_repo = %s, want acme/beta1", betaGrandchild, betaChild, repo)
 	}

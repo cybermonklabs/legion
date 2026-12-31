@@ -119,9 +119,9 @@ func (s ResolvedSeed) Want(t *testing.T, key string) apitest.ResolvedWant {
 
 func (n IssueNames) RequireReadsResolved(t *testing.T, handler http.Handler, project string, want apitest.ResolvedWant) {
 	t.Helper()
-	read := apitest.ReadResolved(t, handler, want.Key)
+	read := apitest.ReadIssue(t, handler, want.Key, "alice")
 	n.RequireResolvedAs(t, "GET /api/v1/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
-	for _, row := range apitest.ListResolved(t, handler, "project="+project) {
+	for _, row := range apitest.ListIssues(t, handler, "project="+project, "alice") {
 		if row.Key == want.Key {
 			n.RequireResolvedAs(t, "GET /api/v1/issues?project="+project, want, row.Priority, row.ResolvedPriority, row.PriorityFrom)
 			return
@@ -182,7 +182,7 @@ func (r *BrokerTokenRig) ReadResolvedStates(t *testing.T, keys ...string) map[st
 		).Scan(&state.parent, &state.status, &state.own, &state.lastSeq); err != nil {
 			t.Fatalf("read issue %s: %v", key, err)
 		}
-		read := apitest.ReadResolved(t, r.Handler, key)
+		read := apitest.ReadIssue(t, r.Handler, key, "alice")
 		state.resolved, state.from = read.ResolvedPriority, read.PriorityFrom
 		states[key] = state
 	}
@@ -213,7 +213,7 @@ func (n IssueNames) RequireFiledAs(t *testing.T, handler http.Handler, what stri
 	t.Helper()
 	want.Key = apitest.CreatedIssue(t, what, response).Key
 	n[want.Key] = what
-	read := apitest.ReadResolved(t, handler, want.Key)
+	read := apitest.ReadIssue(t, handler, want.Key, "alice")
 	n.RequireResolvedAs(t, "GET /api/v1/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 }
 

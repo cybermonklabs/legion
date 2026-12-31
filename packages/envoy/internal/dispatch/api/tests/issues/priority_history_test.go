@@ -51,12 +51,12 @@ func TestPriorityHistory(t *testing.T) {
 	}, "alice")
 
 	advancedAt := next()
-	issue := apitest.CreateAdvancingIssue(t, handler, map[string]any{
+	issue := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Daemon work", "advances": []string{made.ID},
 	}, "alice")
 	retractedAt := next()
 	retracted := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
-		"advances": []string{}, "advances_revision": apitest.ReadTestIssue(t, handler, issue.Key).AdvancesRevision,
+		"advances": []string{}, "advances_revision": apitest.ReadIssue(t, handler, issue.Key, "alice").AdvancesRevision,
 	}, "bob")
 	if retracted.Code != http.StatusOK {
 		t.Fatalf("retract %s's relation to %s: status=%d body=%s",

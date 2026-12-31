@@ -97,6 +97,7 @@ go_test(
         "display_link_bound_test.go",
         "document_delete_asks_hooks_test.go",
         "document_delete_asks_test.go",
+        "document_ids_test.go",
         "document_mark_writers_test.go",
         "document_precondition_test.go",
         "document_read_one_version_test.go",
