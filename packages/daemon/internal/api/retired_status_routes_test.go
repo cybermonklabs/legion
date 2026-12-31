@@ -51,7 +51,7 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 		// Each body is one the route took before its retirement: a live grant of the role the route
 		// asked for, on an issue of this project, so a route still served would write.
 		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, "dispatch issue-update"},
-		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, "dispatch issue-update --issue <child> --status todo"},
+		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, "dispatch issue-update --issue <child> --labels-add legion --status todo"},
 		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, "escalate"},
 	} {
 		t.Run(retired.path, func(t *testing.T) {

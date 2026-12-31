@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The daemon's notices to an architect that waits on its children, and its refusal of the removed
+  `release_children` route, tell the architect to add a child's own `legion` label when it sets the
+  child to `todo`. Admission needs the child's own label, so a child started as these texts said
+  before, with `todo` alone, never took a slot.
+time: 2026-12-31T21:48:15Z
+custom:
+    Issue: INFRA-10405

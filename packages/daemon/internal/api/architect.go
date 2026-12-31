@@ -961,8 +961,8 @@ func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
 func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
 		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
-		"standing at backlog or triage and never run, start it yourself with "+
-		"`dispatch issue-update --issue <child> --status todo`. "+
+		"standing at backlog or triage and never run, start it yourself: give it its own `legion` label and set it to todo with "+
+		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
 		"A child that has already started, or that anyone stopped or paused, is not yours to move: "+
 		"ask the project controller with escalate, or a person.")
 }
