@@ -131,8 +131,10 @@ func (input IssueWaitsInput) code() apicode.Code {
 	return apicode.BlockedByInput
 }
 
+const waitedIssueNotFoundText = "%s issue %s not found"
+
 func (input IssueWaitsInput) notFound(target string) error {
-	return Errorf(input.code(), "%s issue %s not found", input.field, target)
+	return Errorf(input.code(), waitedIssueNotFoundText, input.field, target)
 }
 
 func (input IssueWaitsInput) selfRefused(issue string) error {

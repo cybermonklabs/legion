@@ -73,6 +73,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			runReportForbiddenRefusal, runReportConflictRefusal, graphMovedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
+			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -414,7 +414,7 @@ func (r *viewedRows) Err() error {
 func (p *Pool) queryRowViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) pgx.Row {
 	rows, err := p.queryViewed(ctx, settings, sql, args)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return batchRow{rows: rows}
 }
@@ -437,7 +437,7 @@ func (p *Pool) sendBatchViewed(ctx context.Context, settings *viewerSettings, ba
 	}
 	results, err := p.sendViewed(ctx, settings, batch.QueuedQueries)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return results
 }

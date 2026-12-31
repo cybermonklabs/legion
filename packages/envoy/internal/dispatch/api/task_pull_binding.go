@@ -195,14 +195,23 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if reads.bound[report.ResultPullRequest{Repository: repository, Number: task.PullRequest}] {
 		return core.ErrReportStale
 	}
-	if observed != nil {
-		if err := delivery.RecordObservedTaskPullHead(ctx, tx, *observed); err != nil {
-			return err
-		}
-	}
 	current, err := workflowstore.ReadTaskPullHead(ctx, tx, repository, task.PullRequest)
 	if err != nil {
 		return err
+	}
+	if current.Issue != "" && current.Issue != issue {
+		return anotherIssuesTaskPull(repository, task.PullRequest)
+	}
+	if observed != nil {
+		if err := delivery.RecordObservedTaskPullHead(ctx, tx, broker, *observed); err != nil {
+			return err
+		}
+		if current, err = workflowstore.ReadTaskPullHead(ctx, tx, repository, task.PullRequest); err != nil {
+			return err
+		}
+		if current.Issue != "" && current.Issue != issue {
+			return anotherIssuesTaskPull(repository, task.PullRequest)
+		}
 	}
 	if !commitid.Valid(current.Head) || current.Branch == "" || current.InRepository == nil {
 		return unknownTaskPull(task, repository)
@@ -219,9 +228,6 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		return err
 	} else if !held {
 		return unverifiedTaskPull(task, repository, reason)
-	}
-	if current.Issue != "" && current.Issue != issue {
-		return anotherIssuesTaskPull(repository, task.PullRequest)
 	}
 	if observed != nil {
 		// PostgreSQL stores EventAt with microsecond precision.

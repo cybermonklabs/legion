@@ -692,6 +692,34 @@ func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, i
 	return result, nil
 }
 
+// ClassicBranchProtection reports whether classic branch protection applies to branch: the
+// protection.enabled of GET /repos/{owner}/{repo}/branches/{branch}, which contents read answers.
+// The rules of a branch (BranchRuleChecks) hold rulesets alone, and reading what a classic rule
+// requires of reviews needs administration read, so a caller that needs those settings must take
+// true as unknown.
+func (c *Client) ClassicBranchProtection(ctx context.Context, token, owner, repo, branch string) (bool, error) {
+	if c == nil {
+		return false, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/branches/"+url.PathEscape(branch), owner+"/"+repo)
+	if err != nil {
+		return false, err
+	}
+	var answer struct {
+		Name       string `json:"name"`
+		Protection *struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"protection"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return false, fmt.Errorf("branch %s: %w", branch, ShownErr(err))
+	}
+	if answer.Name != branch || answer.Protection == nil || answer.Protection.Enabled == nil {
+		return false, fmt.Errorf("branch %s did not answer whether classic branch protection applies", branch)
+	}
+	return *answer.Protection.Enabled, nil
+}
+
 // BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
 // is pinned to, and whether a merge_queue rule applies, and reads the pull_request rules
 // (ReviewRule). If a conditional first page returns 304 with a Link, discard its validator and

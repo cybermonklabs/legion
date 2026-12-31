@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -145,7 +144,7 @@ func TestAnObservedHeadRestartsWithNewOwnersAndStopsAtItsBound(t *testing.T) {
 				t.Errorf("the observed write ran %d times and met %d new owners, want %d and %d", growth.observed, growth.added, tc.attempts, tc.grows)
 			}
 			if tc.refused {
-				if !errors.Is(err, ErrHeadNotStored) || !strings.Contains(err.Error(), "3 attempts") {
+				if err == nil || !strings.Contains(err.Error(), "3 attempts") {
 					t.Fatalf("a changing owner set answered %v, want an unwritten head after three attempts", err)
 				}
 				if after := observedWriteState(t, m, number); after != before {

@@ -645,8 +645,8 @@ func TestAHeadWriteStoresNothingWhenItsIssueChangedWhileItWaited(t *testing.T) {
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release %s's owner lock: %v", to, err)
 	}
-	if err := testwait.Receive(t, "the head write to end", moved); !errors.Is(err, ErrHeadNotStored) {
-		t.Fatalf("the head write ended with %v, want %v", err, ErrHeadNotStored)
+	if err := testwait.Receive(t, "the head write to end", moved); err == nil || !strings.Contains(err.Error(), headIssueChanged(deliveryRepo, number).Error()) {
+		t.Fatalf("the head write ended with %v, want %v", err, headIssueChanged(deliveryRepo, number))
 	}
 	requireMoves := func(step, head, issue string, want int) {
 		t.Helper()
@@ -1059,7 +1059,7 @@ func TestAFinalHeadRestartsWithNewOwnersAndStopsAtItsBound(t *testing.T) {
 			traced := storetest.Traced(t, pool, growth, nil)
 			err := UpsertPullRequestHead(ctx, traced, events.NewBroker(), head)
 			if growing {
-				if !errors.Is(err, ErrHeadNotStored) || !strings.Contains(err.Error(), "3 attempts") {
+				if err == nil || !strings.Contains(err.Error(), "3 attempts") {
 					t.Fatalf("a changing owner set answered %v, want an unwritten head after three attempts", err)
 				}
 				if got := readHead(t, ctx, pool, head.Repo, head.Number); got.State != "open" {

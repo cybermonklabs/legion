@@ -91,11 +91,13 @@ func writeIssueAdvances(
 	return nil
 }
 
+const advancesIssueNotFoundText = "advances issue %s not found"
+
 func requireIssueForAdvances(ctx context.Context, q Queryer, issue string) error {
 	var exists bool
 	err := q.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Errorf(apicode.AdvancesInput, "advances issue %s not found", issue)
+		return Errorf(apicode.AdvancesInput, advancesIssueNotFoundText, issue)
 	}
 	return err
 }

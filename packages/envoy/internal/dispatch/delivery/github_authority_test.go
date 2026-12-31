@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -142,8 +141,8 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("install the commit's refusal: %v", err)
 	}
-	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); !errors.Is(err, errGitHubAuthorityNotApplied) {
-		t.Fatalf("a delivery whose commit is refused routed %v, want %v", err, errGitHubAuthorityNotApplied)
+	if _, failures := in.route(ctx, nil, authorityTestEnvelope(t, "refused", "privatized")); len(failures) != 1 || failures[0].part != partAuthority {
+		t.Fatalf("a delivery whose commit is refused routed the failures %v, want one of the authority", failures)
 	}
 	if counted := invalidatedCounted(t, registry); counted != 1 {
 		t.Fatalf("a delivery whose commit was refused left the broker counting %d committed %s, want the 1 committed before it", counted, wireevents.GitHubRepositoryInvalidatedEvent)
@@ -202,17 +201,21 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 		if record["delivery_guid"] != envelope.SourceEventID {
 			continue
 		}
-		switch record["msg"] {
-		case "dispatch delivery: a GitHub authority event was not applied; handing the envelope back":
-			if delivery, _ := record["delivery"].(float64); record["level"] != "WARN" || delivery != float64(warned+1) || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back through the cap = %v, want WARN at delivery %d with subject %s and the error", record, warned+1, envelope.Topic)
-			}
-			warned++
-		case "dispatch delivery: a GitHub authority event was not applied past the head-write delivery cap; handing the envelope back, still holding an in-flight slot":
-			if deliveries, _ := record["deliveries"].(float64); record["level"] != "ERROR" || deliveries <= 2 || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back past the cap = %v, want ERROR after delivery 2 with subject %s and the error", record, envelope.Topic)
-			}
+		if record["msg"] != eventHandedBackLine {
+			continue
+		}
+		level := "WARN"
+		if delivery, _ := record["delivery"].(float64); delivery > 2 {
+			level = "ERROR"
 			failed++
+		} else {
+			warned++
+			if delivery != float64(warned) {
+				t.Errorf("hand-back through the cap = %v, want delivery %d", record, warned)
+			}
+		}
+		if record["level"] != level || record["subject"] != envelope.Topic || record["error"] == nil {
+			t.Errorf("hand-back = %v, want %s with subject %s and the error", record, level, envelope.Topic)
 		}
 	}
 	if warned != 2 || failed == 0 {
