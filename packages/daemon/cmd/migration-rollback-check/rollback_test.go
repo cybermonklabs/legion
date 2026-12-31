@@ -2056,7 +2056,7 @@ const executablePrefix = "\x00executable\x00"
 
 func executable(content string) string { return executablePrefix + content }
 
-func gitRepository(t *testing.T, commits ...map[string]string) {
+func gitRepository(t *testing.T, commits ...map[string]string) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -2093,6 +2093,7 @@ func gitRepository(t *testing.T, commits ...map[string]string) {
 		run("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("commit %d", i))
 	}
 	t.Chdir(dir)
+	return dir
 }
 
 func commitAt(t *testing.T, ref string) string {
@@ -2478,13 +2479,14 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 		main()
 		return
 	}
-	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+	dir := gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, "-test.run=^TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate$")
-	cmd.Env = append(os.Environ(), child+"=--records --release HEAD~1 HEAD")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), child+"=--records --release HEAD~1 HEAD", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("migration-rollback-check --records --release HEAD~1 HEAD: %v\n%s", err, out)
