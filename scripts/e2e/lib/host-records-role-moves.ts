@@ -6,8 +6,9 @@ import type { Relay } from "./host-records-relay-wire";
 import { type Json, record, Refusal } from "./host-records-runtime";
 
 const CLAIMED_MS = 60_000;
-/** The listener lets a dead process's claim go only after it has not heard of it for a while, so a next start may ask for long. */
 const SETTLES_MS = 120_000;
+/** The listener refuses the next process of the same session until the dead one has renewed its claim for 5 minutes no more. */
+const TAKES_AGAIN_MS = 345_000;
 const LEAVES_MS = 20_000;
 const SHOWS_MS = 60_000;
 const ANSWERS_MS = 60_000;
@@ -47,11 +48,14 @@ interface ToolResult {
   readonly said: string;
 }
 
+/** Claude Code's search for a tool answers with the tool's name, before the agent calls it. */
+const isOfACall = ({ said }: ToolResult): boolean => !said.startsWith('[{"type":"tool_reference"');
+
 /** Each result of a tool in the requests, in their order. Claude Code and Codex name it differently. */
 function toolResults(value: unknown): ToolResult[] {
   if (value === null || typeof value !== "object") return [];
   const { type, content, output, tool_use_id, call_id } = value as Json;
-  if (type === "tool_result") return [{ id: String(tool_use_id), said: JSON.stringify(content) }];
+  if (type === "tool_result") return [{ id: String(tool_use_id), said: JSON.stringify(content) }].filter(isOfACall);
   if (type === "function_call_output" || type === "custom_tool_call_output")
     return [{ id: String(call_id), said: JSON.stringify(output) }];
   return Object.values(value).flatMap(toolResults);
@@ -88,11 +92,16 @@ class Roles<Host extends Omit<MovingSession, "asksFor">> {
   }
   /** Has the agent ask for the role, and returns the tool's answer to that call alone. A later request repeats each older answer. */
   async ask(role: string): Promise<string> {
-    const results = (): ToolResult[] => toolResults(this.host.requests().slice(-3));
-    const known = new Set(toolResults(this.host.requests()).map(({ id }) => id));
-    const isNew = ({ id }: ToolResult): boolean => !known.has(id);
+    // Two calls for one role can have one id, so the row counts the results that a request repeats.
+    const asked = this.host.requests();
+    const known = Math.max(0, ...asked.map((each) => toolResults(each).length));
     let answer: string | undefined;
-    const isAnswered = (): boolean => (answer ??= results().find(isNew)?.said) !== undefined;
+    const isAnswered = (): boolean =>
+      (answer ??= this.host
+        .requests()
+        .slice(asked.length)
+        .map((each) => toolResults(each)[known]?.said)
+        .find((said) => said !== undefined)) !== undefined;
     const watching = soon(isAnswered, ANSWERS_MS);
     await this.host.takes(role);
     if (!(await watching)) throw new Refusal(`The agent got no answer from the tool for ${role}`);
@@ -245,11 +254,13 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
   await Bun.sleep(1_000);
   const killedAt = Date.now();
   await host.comeBack();
+  // The listener names the session, and it refuses the claim of the session's next process for minutes. A post must come all the same.
+  const early = (await roles.has(newer)) ? await roles.post(newer, "while-the-claim-is-refused") : undefined;
   // The listener can still name the session as the holder from before the kill, so only an answer to its next process counts.
   const hasTheNewer = await soon(
     async () =>
       calls().some((call) => call.at >= killedAt && takesRole(call, newer) && isOk(call)) && (await roles.has(newer)),
-    SETTLES_MS
+    TAKES_AGAIN_MS
   );
   const leftTheOlder = await soon(async () => !(await roles.has(older)), LEAVES_MS);
   const words = hasTheNewer ? await roles.post(newer, "after-the-kill") : undefined;
@@ -263,6 +274,8 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
     leftTheOlder,
     isLeftFirst: wasLeftFirst(calls(), older, newer),
     rowsOfTheNewer: words === undefined ? null : await roles.rowsOf(words),
+    rowsWhileTheClaimWasRefused: early === undefined ? null : await roles.rowsOf(early),
+    refusals: calls().filter((call) => call.at >= killedAt && call.status === 409).length,
     callsAfterTheKill: calls()
       .filter((call) => call.at >= killedAt && call.status !== 409)
       .slice(0, 20)
@@ -281,6 +294,10 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
   );
   assert(leftTheOlder, `After a kill in the move, the session has the role that it left, too: ${JSON.stringify(seen)}`);
   assert.equal(seen.rowsOfTheNewer, 1, `A post to the role after the kill did not show once: ${JSON.stringify(seen)}`);
+  assert(
+    (seen.rowsWhileTheClaimWasRefused ?? 1) === 1,
+    `A post to the role before the listener gave it to the next process did not show once: ${JSON.stringify(seen)}`
+  );
   if (!isAtTheCut) throw new Refusal(`The process did not die at its moment of the move: ${JSON.stringify(seen)}`);
   if (atTheKill.hasTheNewer !== (cut !== "before-the-claim"))
     throw new Refusal(`The listener did not stand as the cut needs it: ${JSON.stringify(seen)}`);
@@ -330,7 +347,7 @@ export async function legionRoleStays(host: Omit<MovingSession, "asksFor">, give
   await host.comeBack();
   const hasLegions = await soon(
     async () => calls().some((call) => call.at >= leftAt && takesRole(call, given) && isOk(call)) && (await roles.has(given)),
-    SETTLES_MS
+    TAKES_AGAIN_MS
   );
   await Bun.sleep(QUIET_MS);
   const seen = {
