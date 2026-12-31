@@ -1,0 +1,14 @@
+# nats-loss-no-broker-deletes-all: without a broker each note is deleted at once, so a missing setting is not noticed
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestWithoutABrokerOnlyOldNotesGo
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -89,7 +89,7 @@
+ 	if s.broker == nil {
+ 		deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
+ 		defer end()
+-		if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
++		if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now()); err != nil {
+ 			return false, fmt.Errorf("delete the old notes of lost access: %w", err)
+ 		}
+ 	}
