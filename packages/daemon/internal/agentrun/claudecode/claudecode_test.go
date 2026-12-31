@@ -154,11 +154,11 @@ func TestOpenGivesTheModelRouteAsSettings(t *testing.T) {
 			t.Run(name+" with the conversation "+strconv.Quote(id), func(t *testing.T) {
 				t.Parallel()
 				_, settings := prepare(t)
-				settings.ModelRoute = tc.route
 				claude, err := claudecode.Prepare(settings)
 				if err != nil {
 					t.Fatal(err)
 				}
+				claude.UseModelRoute(tc.route, settings.Environment)
 				agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
 				if id != "" {
 					agent.Put(id, "an old message")

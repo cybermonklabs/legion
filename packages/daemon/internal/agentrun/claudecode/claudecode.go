@@ -32,9 +32,6 @@ const (
 // the environment of the role, to which the package adds its own variables. Directory is the
 // directory that the agent works in.
 //
-// ModelRoute is the part of the model route that Claude Code reads as settings. Environment holds the
-// rest of it: both come from claudelaunch.PrepareModelRouteOfRole.
-//
 // ConfigDir is Claude Code's own directory, which holds the conversation and the skills of the role.
 // Temporary is a private directory for sockets and temporary files. Its path is short, because
 // Claude Code puts sockets below it. Socket is the path of the agent's socket.
@@ -46,7 +43,6 @@ type Settings struct {
 	Adapter     []string
 	Claude      string
 	Environment []string
-	ModelRoute  claudelaunch.ModelRouteSettings
 	Directory   string
 	ConfigDir   string
 	Temporary   string
@@ -61,6 +57,7 @@ type Settings struct {
 type Claude struct {
 	settings Settings
 	roleText string
+	route    claudelaunch.ModelRouteSettings
 
 	mu       sync.Mutex
 	turn     turn
@@ -79,6 +76,13 @@ func Prepare(settings Settings) (*Claude, error) {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
 	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool)}, nil
+}
+
+// UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
+// the environment with the rest of it. Both come from claudelaunch.PrepareModelRouteOfRole, which runs a command
+// of the role. That command can change the files of the start, so the call comes after Prepare.
+func (c *Claude) UseModelRoute(route claudelaunch.ModelRouteSettings, env []string) {
+	c.route, c.settings.Environment = route, env
 }
 
 // Skills names Claude Code's own directory of skills.
@@ -170,11 +174,11 @@ func (c *Claude) meta() map[string]any {
 	if c.settings.Model != "" {
 		options["model"] = c.settings.Model
 	}
-	switch route := c.settings.ModelRoute; {
-	case route.File != "":
-		options["settings"] = route.File
-	case route.Inline != "":
-		options["settings"] = json.RawMessage(route.Inline)
+	switch {
+	case c.route.File != "":
+		options["settings"] = c.route.File
+	case c.route.Inline != "":
+		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
 		"systemPrompt": map[string]any{"append": c.roleText},

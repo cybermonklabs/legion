@@ -41,8 +41,8 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-				commandPrompts: commandComposer,
-				backendFor:     func(claim.Role) runtime.Backend { return tc.backend }}
+				commandPrompts: commandComposer, modelKeyCommand: "cat /etc/model-key",
+				backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
 			if tc.named {
 				s.agentRole = func(role claim.Role) bool { return role == tc.role }
 			}
@@ -56,6 +56,9 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 			}
 			if spec.AgentProgram != tc.want {
 				t.Errorf("the %s's spec names the agent program %q, want %q", tc.role, spec.AgentProgram, tc.want)
+			}
+			if _, given := spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; given != (tc.backend == runtime.BackendClaude || tc.want == shimwire.AgentProgramCodex) {
+				t.Errorf("the %s on %s is given the model key command: %t", tc.role, tc.backend, given)
 			}
 			text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
 			if err != nil {

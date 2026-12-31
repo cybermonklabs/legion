@@ -233,18 +233,14 @@ func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env 
 	}
 }
 
-// modelRoute gives Claude Code the model route of the role. The file of its settings lies in dir, the
-// private directory of the generation, which the next start clears.
-func (h *agentHost) modelRoute(ctx context.Context, claude *claudecode.Settings, dir string) error {
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
+// its settings lies in dir, the private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, h.runIn(claude.Directory))
-	if err != nil {
-		return err
-	}
 	if route.File != "" {
 		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
 	}
-	claude.ModelRoute, claude.Environment = route, env
-	return nil
+	return route, env, err
 }
 
 type lastLines struct {
@@ -619,22 +615,23 @@ func (m *manager) agentSettings(
 			Plugins:     order.PluginDirs,
 			ToolServers: servers,
 		}
-		if err := host.modelRoute(ctx, &claude, dir); err != nil {
+		prepared, err := claudecode.Prepare(claude)
+		if err != nil {
 			return agentrun.Settings{}, nil, err
 		}
-		program, err = claudecode.Prepare(claude)
+		route, env, err := host.modelRoute(ctx, claude, dir)
+		if err != nil {
+			return agentrun.Settings{}, nil, err
+		}
+		prepared.UseModelRoute(route, env)
+		program = prepared
 	case shimwire.AgentProgramCodex:
 		var gateway codex.Gateway
 		if order.ModelGateway != nil {
 			gateway = codex.Gateway(*order.ModelGateway)
 		}
 		env = shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable)
-		if gateway.CommandFile != "" {
-			if err := claudelaunch.CheckModelKeyCommandOfRole(ctx, gateway.CommandFile, env, host.runIn(order.Directory)); err != nil {
-				return agentrun.Settings{}, nil, err
-			}
-		}
-		program, err = codex.Prepare(codex.Settings{
+		prepared, err := codex.Prepare(codex.Settings{
 			Adapter:     command.Argv,
 			Codex:       order.Executable,
 			Environment: env,
@@ -650,6 +647,16 @@ func (m *manager) agentSettings(
 			Conversation:     order.Conversation,
 			ConversationFile: order.ConversationFile,
 		})
+		if err != nil {
+			return agentrun.Settings{}, nil, err
+		}
+		// The command runs as the role and can change the files of the start, so its check comes after Prepare.
+		if gateway.CommandFile != "" {
+			if err := claudelaunch.CheckModelKeyCommandOfRole(ctx, gateway.CommandFile, env, host.runIn(order.Directory)); err != nil {
+				return agentrun.Settings{}, nil, err
+			}
+		}
+		program = prepared
 	case shimwire.AgentProgramOhMyPi:
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,

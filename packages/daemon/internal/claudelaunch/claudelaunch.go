@@ -296,7 +296,9 @@ func firstSystemCAPath(directory bool, paths ...string) string {
 
 const modelKeyCheckTimeout = 30 * time.Second
 
-const roleModelKeyCheck = `key=$(/bin/sh "$1" 2>/dev/null) || { echo "model_key_command failed (exit status $?)"; exit 1; }
+// The first line keeps a shell that traces its commands from writing the key to standard error.
+const roleModelKeyCheck = `exec 2>/dev/null
+key=$(/bin/sh "$1") || { echo "model_key_command failed (exit status $?)"; exit 1; }
 case $key in *[![:space:]]*) ;; *) echo "model_key_command produced empty output"; exit 1 ;; esac`
 
 // CheckModelKeyCommandOfRole runs the command in the file at path through run, as a command of the role, and
