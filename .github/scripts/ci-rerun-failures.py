@@ -268,10 +268,6 @@ def testing_step(job):
     if job.get('conclusion') == 'skipped':
         return None
     steps = job.get('steps')
-    if job.get('conclusion') == 'cancelled' and steps == []:
-        runner_id = job.get('runner_id', -1)
-        if runner_id is None or (type(runner_id) is int and runner_id == 0):
-            return None
     if not isinstance(steps, list):
         steps = []
     matching = [step for step in steps if isinstance(step, dict) and step.get('name') == TESTS_STEP]
