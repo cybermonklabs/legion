@@ -280,11 +280,11 @@ If that wait fails, it requests deletion of the cleanup Job and creates no run J
 After a crash between those creates, it applies the same wait to the matching cleanup Job it finds.
 It fails, naming them, where parts named as the run's carry no run label, and ends early once the run has ended and cleared itself.
 It never deletes recall evidence, the campaign's records or a part of another run.
-The sweeper deletes a copy's and a run's instance `-copy-life` and `-run-life` after its create, 73 and 35 hours where they are not given, so each at its price is the most that a copy or a run costs.
+The sweeper deletes a copy's and a run's instance `-copy-life` and `-run-life` after its create, 84 and 35 hours where they are not given, so each at its price is the most that a copy or a run costs.
 A copy made from the prepared one is a clone, so it lives 35 hours at most.
 The campaign deletes a prepared copy itself, once every run of its dump has its verdict and no other can follow, and at the latest 26 hours after the copy was ready.
 A campaign that stops or waits for an input leaves the copy, and a `-resume` after those 26 hours deletes it.
-`-keep-copy d<dump>-c<copy>` names the one prepared copy that another issue clones, `d2-c1` for the second dump's: its instance lives 84 hours in place of `-copy-life`, and it stands until 38 hours after it was ready, or until one hour before its delete time where that comes first.
+`-keep-copy d<dump>-c<copy>` names the one prepared copy that another issue clones, `d2-c1` for the second dump's: its instance lives 84 hours whatever `-copy-life` is, and it stands until 38 hours after it was ready, or until one hour before its delete time where that comes first.
 A copy's create fixes that life, so the name comes at the start, or with a `-resume` before the copy is made; a second name is refused.
 The campaign says which of the two times it is when the copy is ready, and waits for that time at its end.
 A run reads its own clone, and so does the recall check that it hosts, so a copy needs to live only until its last run has cloned it.

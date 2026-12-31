@@ -51,8 +51,8 @@ func TestCampaignDeletesItsPreparedCopyOnceEachRunHasItsVerdict(t *testing.T) {
 			}
 			continue
 		}
-		if part != "prepared-"+cp.Job || life != 73*time.Hour {
-			t.Errorf("the prepared copy %s has the part %s and the life %s, want prepared-%s, by which the tool allows it 85 hours, and 73h", cp.Key, part, life, cp.Job)
+		if part != "prepared-"+cp.Job || life != 84*time.Hour {
+			t.Errorf("the prepared copy %s has the part %s and the life %s, want prepared-%s, by which the tool allows it 85 hours, and 84h", cp.Key, part, life, cp.Job)
 		}
 		if len(deletes) != 1 || deletes[0].createdAt.Before(last) || !slices.Contains(deletes[0].args, cp.Instance) {
 			t.Errorf("the prepared copy %s on %s has the deletes %+v, want one, after the last run's end %s", cp.Key, cp.Instance, deletes, last)
@@ -183,12 +183,12 @@ func TestCampaignKeepsOneCopyAlone(t *testing.T) {
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare })
 	}
-	if err := tc.run(append(slices.Clone(tc.start), "-keep-copy", "d2-c1")...); !errors.Is(err, errFakeCampaignCrash) {
+	if err := tc.run(append(slices.Clone(tc.start), "-keep-copy", "d2-c1", "-copy-life", "30h")...); !errors.Is(err, errFakeCampaignCrash) {
 		t.Fatalf("the campaign ended with %v, want the crash at its first copy's create; it printed:\n%s", err, &tc.out)
 	}
 	job := tc.cluster.jobs[tc.stateNow().Dumps[0].Copies[0].Job]
-	if life := testDeleteTime(t, job).Sub(job.createdAt).Round(time.Hour); life != 73*time.Hour {
-		t.Errorf("the first dump's copy lives %s beside the kept one of the second, want 73h", life)
+	if life := testDeleteTime(t, job).Sub(job.createdAt).Round(time.Hour); life != 30*time.Hour {
+		t.Errorf("the first dump's copy lives %s beside the kept one of the second, want its -copy-life, 30h", life)
 	}
 	if err := tc.run("-state", tc.state, "-resume", "-keep-copy", "d3-c1"); err == nil || !strings.Contains(err.Error(), "the campaign keeps the copy d2-c1") {
 		t.Errorf("a second kept copy ended with %v, want it refused naming the first", err)
