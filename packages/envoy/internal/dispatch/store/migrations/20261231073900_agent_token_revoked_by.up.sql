@@ -8,8 +8,15 @@
 -- own statement.
 --
 -- Nullable columns with no default and no constraint are a catalog change that rewrites no row,
--- under each table's ACCESS EXCLUSIVE lock for milliseconds. An image rollback leaves them in
--- place. dispatch_reader reads them, as it reads revoked_at: neither holds a credential.
+-- under each table's ACCESS EXCLUSIVE lock for milliseconds. Every lookup of a personal token reads
+-- both tables, and would queue behind this migration while it waited for either lock. So it never
+-- waits: it takes both at once or neither, and after a refusal the runner tries it again, for up to
+-- three minutes (pgmigrate.LockTimeoutRetryBudget).
+--
+-- An image rollback leaves the columns in place. dispatch_reader reads them, as it reads
+-- revoked_at: neither holds a credential.
+set local lock_timeout = '500ms';
+lock table agent_tokens, agent_read_tokens in access exclusive mode nowait;
 alter table agent_tokens
   add column revoked_by text;
 alter table agent_read_tokens
