@@ -72,7 +72,7 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 	pass := func(n int) {
 		t.Helper()
 		if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),
-			admission.ReconcileRetainedTrees(admission)); err != nil {
+			admission.ReconcileRetainedTrees); err != nil {
 			t.Fatalf("owed pass %d: the retained tree work ended with %v, want the refused listing to roll back alone", n, err)
 		}
 		_, _, last := admission.OwedPasses()

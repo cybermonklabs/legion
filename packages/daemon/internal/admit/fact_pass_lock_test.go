@@ -77,8 +77,7 @@ func TestAFactAndAPassOfAdmissionDoNotWaitForEachOther(t *testing.T) {
 				admission.retainedListings = map[string]heldSummary{child: {summary: moved, stamp: 1}}
 				ended := make(chan error, 1)
 				go func() {
-					ended <- store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(),
-						admission.ReconcileRetainedTrees(admission))
+					ended <- store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(), admission.ReconcileRetainedTrees)
 				}()
 				return ended
 			}, pass: admits},
