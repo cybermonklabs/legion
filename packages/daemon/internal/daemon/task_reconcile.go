@@ -1300,11 +1300,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		return false, err
 	}
 	resume := (change.Resumed || ownResume) && !parked
-	// The daemon's own todo names no person in its event. It resumes a stop only as the write a
-	// person asked for, which the apply transaction's own-write attribution settles.
 	asked := false
 	if snapshot.Open && !stop && !resume && change.OwnTodo && !parked {
-		if asked, err = q.personMayHaveAskedTodo(ctx, fact); err != nil {
+		if asked, err = q.mayResumeOnAskedTodo(ctx, fact); err != nil {
 			return false, err
 		}
 	}
@@ -1442,8 +1440,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor, hint.Revision)
 		} else if resumeStopped {
 			issue, _ := settled.(intake.DispatchIssue)
-			// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
-			if asked && (!issue.PersonAskedOwnStatus() || issue.Status != "todo") {
+			if asked && !issue.PersonAskedOwnStatus() && issue.Requester != claim.RoleController {
 				return nil
 			}
 			var current *record.Issue
@@ -1551,12 +1548,10 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	return resume || askedResumed, nil
 }
 
-// personMayHaveAskedTodo reads whether the daemon's own todo can be the write a person asked for on
-// an issue stopped here: the newest own-write asker below the event names a person for a todo. The
-// apply transaction decides from the settled fact; this read keeps the daemon's other own todos off
-// the resume path.
-func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
-	return store.ReadOnly(ctx, q.work.pool, "read whether a person asked for the daemon's todo", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+// mayResumeOnAskedTodo screens the daemon's writes before the apply transaction attributes the
+// Todo to its requester and checks whether that move can clear the current stop.
+func (q *taskIssueQueue) mayResumeOnAskedTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	return store.ReadOnly(ctx, q.work.pool, "read who asked for the daemon's todo", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		issue, err := q.work.records.Issue(ctx, tx, fact.Key)
 		if err != nil || issue == nil || issue.StoppedBy == "" {
 			return false, err
@@ -1566,7 +1561,8 @@ func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake
 			return false, err
 		}
 		newest := askers[len(askers)-1]
-		return newest.Person != "" && newest.Status == "todo", nil
+		controllerOfChild := newest.Requester == claim.RoleController && !claim.IsTreeRoot(issue.Key, issue.Tree)
+		return newest.Status == "todo" && (newest.Person != "" || controllerOfChild), nil
 	})
 }
 
