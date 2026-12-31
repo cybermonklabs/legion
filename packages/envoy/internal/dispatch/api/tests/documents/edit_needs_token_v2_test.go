@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -63,7 +64,7 @@ func TestAnEditThatRemovesTextItDoesNotQuoteNeedsAToken(t *testing.T) {
 	token := func(token string) map[string]any {
 		return map[string]any{"precondition": map[string]any{"document": token}}
 	}
-	blockTokens := []string{"precondition.blocks", "dispatch doc-read --blocks", "?include=blocks"}
+	blockTokens := []string{"precondition.blocks", "dispatch doc-read --blocks", "?include=text,blocks"}
 	oldCallout := map[string]any{"kind": "note", "title": "Old title"}
 	for _, row := range []struct {
 		name   string
@@ -428,6 +429,8 @@ In a typed block.
 [^1]: The note.
 `
 
+var readInARefusal = regexp.MustCompile(`GET (/api/v2/artifacts/\{id\}\?include=[a-z,]+)`)
+
 func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.PreconditionTestHandler(t)
@@ -487,13 +490,8 @@ func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 				withToken, withTokenCode = http.StatusBadRequest, apicode.InvalidOp.Name()
 			}
 			var listed []model.EditBlockPrecondition
-			var own []model.EditBlockPrecondition
 			for _, block := range listedBlocks(t, handler, document) {
-				guard := model.EditBlockPrecondition{ID: block.ID, Token: block.Token}
-				listed = append(listed, guard)
-				if block.ID == target {
-					own = append(own, guard)
-				}
+				listed = append(listed, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
 			}
 			byBlocks := strings.Contains(says, "precondition.blocks")
 			if tokenless := strings.Contains(says, "has no token of its own"); tokenless == byBlocks {
@@ -507,6 +505,21 @@ func TestARefusalForWantOfATokenNamesTheTokenThatWorks(t *testing.T) {
 				}
 			}
 			if byBlocks {
+				reads := readInARefusal.FindAllStringSubmatch(says, -1)
+				if len(reads) == 0 {
+					t.Fatalf("the refusal %q names no read", says)
+				}
+				read := apitest.DecodeBody[core.ArtifactV2](t, apitest.WantStatus(t, "the read that the refusal names for block tokens", apitest.DispatchRequest(
+					t, handler, http.MethodGet, strings.ReplaceAll(reads[len(reads)-1][1], "{id}", document), nil, "alice"), http.StatusOK))
+				if present := apitest.ReadDocumentPrecondition(t, handler, document).Markdown; read.Markdown == nil || *read.Markdown != present || read.Blocks == nil {
+					t.Fatalf("the read %q does not show the text that its tokens guard", reads[len(reads)-1][1])
+				}
+				var own []model.EditBlockPrecondition
+				for _, block := range *read.Blocks {
+					if block.ID == target {
+						own = append(own, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+					}
+				}
 				follow("the block's own token", map[string]any{"blocks": own}, withToken, withTokenCode)
 				return
 			}

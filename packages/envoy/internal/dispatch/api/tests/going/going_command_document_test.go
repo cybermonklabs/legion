@@ -106,6 +106,9 @@ func TestCommandDocumentExplicitDirectEditCreatesVersion(t *testing.T) {
 		t.Fatalf("decode the versioned edit response: %v", err)
 	}
 	requireCommandDocumentEditResult(t, result)
+	if result.Token != "" {
+		t.Errorf("the kept answer of an edit that carried block tokens alone holds the document's token: %s", landings[0].Answer.Body)
+	}
 }
 
 func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
