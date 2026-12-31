@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -163,7 +164,7 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 	}))
 	reads := writer.requests.reads
 	reads.watcher = kvwatch.New("ci read requests", writer.store.kv(), readCache{reads},
-		kvwatch.WithKeys(readRequestKeys), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithKeys(readRequestKeys), kvwatchtest.WithoutStreamProbe())
 	reads.watcher.Start()
 	list := func() []contracts.CIReadRequest {
 		t.Helper()
@@ -576,7 +577,7 @@ func TestAReadListingDoesNotUseAnotherStorageIncarnationsAppliedRevision(t *test
 			reads := writer.requests.reads
 			base := writer.store.kv()
 			reads.watcher = kvwatch.New("ci read requests", base, readCache{reads},
-				kvwatch.WithKeys(readRequestKeys), kvwatch.WithStreamProbeInterval(0))
+				kvwatch.WithKeys(readRequestKeys), kvwatchtest.WithoutStreamProbe())
 			reads.watcher.Start()
 			if listed, err := writer.ReadRequests(testwait.Context(t)); err != nil || !sameReads(listed, []contracts.CIReadRequest{old}) {
 				t.Fatalf("read the old stream before replacement: %+v (%v), want %+v", listed, err, old)
