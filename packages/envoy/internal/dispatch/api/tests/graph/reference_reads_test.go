@@ -375,6 +375,16 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	for _, row := range testserver.AsOfEqualityRows {
 		rows[row.Route] = row
 	}
+	atTheCut := func(target string) apitest.AsOfAnswer {
+		t.Helper()
+		single := rig.Read(t, token, target, false)
+		if single.Status != http.StatusOK || single.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+			t.Fatalf("%s alone answered the cut token %d %s with %s %q, want 200 naming the cut %s",
+				target, single.Status, apitest.AbbreviateAnswer(single.Body), contracts.DispatchAsOfHeader,
+				single.Header.Get(contracts.DispatchAsOfHeader), cut)
+		}
+		return single
+	}
 	var reads []string
 	changed := 0
 	for _, route := range []string{"GET /api/v1/comments/{id}", "GET /api/v1/asks/{id}", "GET /api/v1/issues/{key}/messages/{id}"} {
@@ -383,12 +393,7 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 			t.Fatalf("the as_of harness holds no read of %s", route)
 		}
 		for _, read := range row.Reads(world) {
-			single := rig.Read(t, token, read.Target, false)
-			if single.Status != http.StatusOK || single.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
-				t.Fatalf("%s alone answered the cut token %d %s with %s %q, want 200 naming the cut %s",
-					read.Target, single.Status, apitest.AbbreviateAnswer(single.Body), contracts.DispatchAsOfHeader,
-					single.Header.Get(contracts.DispatchAsOfHeader), cut)
-			}
+			single := atTheCut(read.Target)
 			if now := rig.Read(t, present, read.Target, false); compactJSON(t, now.Body) != compactJSON(t, single.Body) {
 				changed++
 			}
@@ -407,11 +412,7 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	reads = append(reads, summary)
 
 	v2Comment := strings.Replace(reads[0], "/api/v1/", "/api/v2/", 1)
-	if single := rig.Read(t, token, v2Comment, false); single.Status != http.StatusForbidden ||
-		!strings.Contains(string(single.Body), contracts.DispatchAsOfTokenNotServed) {
-		t.Fatalf("%s alone answered the cut token %d %s, want 403 %s", v2Comment, single.Status, apitest.AbbreviateAnswer(single.Body),
-			contracts.DispatchAsOfTokenNotServed)
-	}
+	atTheCut(v2Comment)
 
 	for version, reads := range map[string][]string{"v1": reads, "v2": append(slices.Clone(reads), v2Comment)} {
 		got := rig.Read(t, token, apitest.ReferenceReadsOf(version, reads...), false)
