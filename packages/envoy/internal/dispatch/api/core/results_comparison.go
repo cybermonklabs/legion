@@ -72,10 +72,19 @@ func WithGitHubFacts(ctx context.Context, facts *gitHubFacts) context.Context {
 	return context.WithValue(ctx, gitHubFactsKey{}, facts)
 }
 
-// ShareGitHubFacts gives every check read under ctx one set of GitHub answers, so that a write
-// repeated after a schema install asks GitHub nothing twice.
-func ShareGitHubFacts(ctx context.Context) context.Context {
-	return WithGitHubFacts(ctx, newGitHubFacts())
+// IssueGitHubFacts holds GitHub's answers to the check reads of each issue that one write closes. An
+// issue keeps its answers when a schema install repeats the write, so GitHub is asked nothing twice
+// for it, and takes none of another issue's: GitHub can answer otherwise by the time it is read.
+type IssueGitHubFacts map[string]*gitHubFacts
+
+// Under gives the check reads of issue under ctx that issue's answers.
+func (f IssueGitHubFacts) Under(ctx context.Context, issue string) context.Context {
+	facts, held := f[issue]
+	if !held {
+		facts = newGitHubFacts()
+		f[issue] = facts
+	}
+	return WithGitHubFacts(ctx, facts)
 }
 
 type ComparisonReader struct {
