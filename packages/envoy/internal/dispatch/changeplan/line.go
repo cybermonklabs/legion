@@ -12,12 +12,14 @@ import (
 type Survive func(doing, run string, then func())
 
 // ReadLine reads the words with the two typed decisions the first line needs, at the same time:
-// what the words would write, and whether they ask a question. The caller bounds the time, and
+// what the words would write, and whether they ask a question or for more than one new issue. The
+// caller bounds the time, and
 // question.FirstLine turns the reading into the line. A decision that fails, panics or runs out of
 // time is left unread, which FirstLine takes as not decided. The command bar's line route reads
 // the line of words as they are typed, and a run that starts with no line reads its own with it.
 func ReadLine(ctx context.Context, decide Decide, request Request, survive Survive) question.Reading {
-	writes, asks := make(chan *question.Writes, 1), make(chan *bool, 1)
+	type asked struct{ asks, alone *bool }
+	writes, asks := make(chan *question.Writes, 1), make(chan asked, 1)
 	go func() {
 		defer survive("read what a first line changes", "", func() { writes <- nil })
 		wants, err := ReadWants(ctx, decide, request)
@@ -28,15 +30,15 @@ func ReadLine(ctx context.Context, decide Decide, request Request, survive Survi
 		writes <- &question.Writes{Create: wants.Create, Change: wants.Change}
 	}()
 	go func() {
-		defer survive("read whether a first line asks", "", func() { asks <- nil })
+		defer survive("read whether a first line asks", "", func() { asks <- asked{} })
 		state, _ := json.Marshal(map[string]string{"request": request.Words})
 		found, err := decide(ctx, state, question.AsksQuestions())
 		if err != nil {
-			asks <- nil
+			asks <- asked{}
 			return
 		}
-		asked := question.Asks(found)
-		asks <- &asked
+		asks <- asked{asks: new(question.Asks(found)), alone: new(question.Alone(found))}
 	}()
-	return question.Reading{Writes: <-writes, Asks: <-asks}
+	read := <-asks
+	return question.Reading{Writes: <-writes, Asks: read.asks, Alone: read.alone}
 }
