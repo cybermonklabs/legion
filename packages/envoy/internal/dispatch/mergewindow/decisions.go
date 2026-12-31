@@ -150,6 +150,19 @@ func unreadStacksSince(s Snapshot, prior map[int]time.Time, now time.Time) map[i
 	return stacks
 }
 
+func runningStacks(unread, prior map[int]time.Time) map[int]time.Time {
+	var running map[int]time.Time
+	for n, since := range unread {
+		if _, known := prior[n]; known {
+			if running == nil {
+				running = map[int]time.Time{}
+			}
+			running[n] = since
+		}
+	}
+	return running
+}
+
 type unreadStacks struct {
 	Input string            `json:"input"`
 	Since map[int]time.Time `json:"since"`

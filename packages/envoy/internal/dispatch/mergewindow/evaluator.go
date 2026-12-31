@@ -330,6 +330,7 @@ type member struct {
 	judgement        int64
 	labelsSet        bool
 	unreadStacks     map[int]time.Time
+	runningStacks    map[int]time.Time
 }
 
 func (m *member) logPass() {
@@ -503,7 +504,9 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
 	}
-	m.unreadStacks = unreadStacksSince(s, stored.continuing(state), m.now)
+	prior := stored.continuing(state)
+	m.unreadStacks = unreadStacksSince(s, prior, m.now)
+	m.runningStacks = runningStacks(m.unreadStacks, prior)
 	var stacksEnd time.Time
 	s, stacksEnd = endUnreadStacks(s, m.unreadStacks, m.now, GitHubReadBound)
 	m.wake = sooner(m.wake, stacksEnd)
@@ -565,9 +568,13 @@ func (m *member) markGiveWayMint(state passState) {
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
+	since := m.unreadStacks
+	if m.mintErr != nil {
+		since = m.runningStacks
+	}
 	var stacks any
-	if len(m.unreadStacks) > 0 && m.mintErr == nil {
-		stacks = unreadStacks{Input: m.fingerprint, Since: m.unreadStacks}
+	if len(since) > 0 {
+		stacks = unreadStacks{Input: m.fingerprint, Since: since}
 	}
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at, unread_stacks) values ($1,$2,$3,$4)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null, unread_stacks = excluded.unread_stacks,

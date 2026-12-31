@@ -29,6 +29,7 @@ const (
 	replayCarry
 	replayStack
 	replayConflict
+	replayEntry
 )
 
 type replayKey struct {
@@ -343,8 +344,12 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		}
 		if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] || x.firstSeats[i] }) {
 			for i := range w.prs {
-				if !w.subject(i) && !w.recorded(w.prs[i].Number) && !(group && slices.Contains(x.unplaced, i)) {
-					addQueue(i)
+				if !slices.Contains(members, i) && !w.recorded(w.prs[i].Number) && !(group && slices.Contains(x.unplaced, i)) {
+					if p := &w.prs[i]; w.subject(i) && w.onItsWayIn(i) && !w.strictQueueUnread[i] && w.queueFact(i) {
+						add(replayKey{kind: replayEntry, name: queueFactName(p.Number)}, p.UnreadCauses[UnreadQueue], i)
+					} else {
+						addQueue(i)
+					}
 				}
 			}
 		}
@@ -379,6 +384,10 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		ids[key] = len(facts)
 		facts = append(facts, replayFact{key: key, cause: p.UnreadCauses[UnreadQueue], pull: p.Number, members: grouped})
 	}
+	facts = slices.DeleteFunc(facts, func(f replayFact) bool {
+		_, queued := ids[replayKey{kind: replayQueue, name: f.key.name}]
+		return f.key.kind == replayEntry && queued
+	})
 	for k := range facts {
 		f := &facts[k]
 		if (f.key.kind != replayReady && f.key.kind != replayState) || !x.underCap {
@@ -430,7 +439,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	var byHeadRef map[string]int
 	var entered []int
 	for k, fact := range facts {
-		if fact.key.kind != replayQueue {
+		if fact.key.kind != replayQueue && (fact.key.kind != replayEntry || values[k] == 0) {
 			continue
 		}
 		for _, i := range fact.members {
@@ -540,14 +549,19 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 }
 
 func (w *window) stackCompletions(facts []replayFact, relevant []bool) [][]StackPlace {
+	stacks := make([][]StackPlace, len(facts))
+	if !slices.ContainsFunc(facts, func(f replayFact) bool { return f.key.kind == replayStack }) {
+		return stacks
+	}
 	var read []StackPlace
+	seen := make(map[StackPlace]bool)
 	for i, needed := range relevant {
-		if stack, ok := w.nativeStack(i); needed && ok && stack.Trunk == w.s.DefaultBranch && !slices.Contains(read, stack) {
+		if stack, ok := w.nativeStack(i); needed && ok && stack.Trunk == w.s.DefaultBranch && !seen[stack] {
+			seen[stack] = true
 			read = append(read, stack)
 		}
 	}
 	count := 0
-	stacks := make([][]StackPlace, len(facts))
 	for k, f := range facts {
 		if f.key.kind != replayStack {
 			continue
@@ -585,14 +599,13 @@ func (w *window) stackCompletions(facts []replayFact, relevant []bool) [][]Stack
 	return stacks
 }
 
-func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, limit int, visit func(*window, Answers, [maxCompletionFacts]int)) bool {
+func (w *window) eachCompletion(facts []replayFact, stacks [][]StackPlace, relevant []bool, a Answers, limit int, visit func(*window, Answers, [maxCompletionFacts]int)) bool {
 	if len(facts) > maxCompletionFacts {
 		return false
 	}
 	var width [maxCompletionFacts]int
 	product := 1
 	rankCount := 0
-	stacks := w.stackCompletions(facts, relevant)
 	for i, f := range facts {
 		switch f.key.kind {
 		case replayRank:
@@ -721,12 +734,9 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		key[k] = f.key
 	}
 	local := w.s.QueueCap == 0
-	var stacks [][]StackPlace
+	stacks := w.stackCompletions(inputs, relevant)
 	if !local {
 		hasRank := slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.kind == replayRank })
-		if slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.kind == replayStack }) {
-			stacks = w.stackCompletions(inputs, relevant)
-		}
 		for _, entry := range cache[key] {
 			if (!hasRank || slices.Equal(relevant, entry.relevant)) && slices.EqualFunc(stacks, entry.stacks, slices.Equal[[]StackPlace]) &&
 				slices.EqualFunc(inputs, entry.inputs, func(a, b replayFact) bool {
@@ -741,11 +751,12 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		reuse = w.reusableHeads(x, raw, inputs)
 	}
 	var worlds []replayWorld
+	judged := 0
 	limit := maxCompletionWorlds
 	if w.replayed >= replayBudget {
 		limit = baseCompletionWorlds
 	}
-	w.eachCompletion(inputs, relevant, a, limit, func(v *window, answers Answers, values [maxCompletionFacts]int) {
+	w.eachCompletion(inputs, stacks, relevant, a, limit, func(v *window, answers Answers, values [maxCompletionFacts]int) {
 		conflicts := base
 		copied := false
 		for k, f := range inputs {
@@ -770,55 +781,40 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 			}
 			if len(members) > 0 {
 				heads = append(heads, v.judgeHead(head, members, answers, conflicts))
+				judged += len(members)
 			}
 		} else {
 			heads = v.judgeHeads(answers, conflicts, reuse)
+			judged += len(v.prs)
 		}
 		admissions := v.admit(heads)
 		worlds = append(worlds, replayWorld{values, heads, admissions})
 	})
-	w.replayed += len(worlds) * len(w.prs)
+	w.replayed += judged
 	if !local {
 		cache[key] = append(cache[key], replaySet{inputs, relevant, stacks, worlds})
 	}
 	return worlds
 }
 
-func (w *window) staleStackDefaults(inputs []replayFact) [maxCompletionFacts]int {
-	var defaults [maxCompletionFacts]int
-	for k := range defaults {
-		defaults[k] = -1
-	}
-	if len(inputs) > maxCompletionFacts {
-		return defaults
-	}
-	for k, f := range inputs {
-		if f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded {
-			defaults[k] = 0
-		}
-	}
-	return defaults
-}
-
-func (w *window) staleStackWorlds(i int, inputs []replayFact, stale [maxCompletionFacts]int, worlds []replayWorld,
-	verdictIn func(replayWorld) (judgement, bool)) []replayWorld {
-	if len(worlds) == 0 || len(inputs) > maxCompletionFacts {
+func (w *window) staleStackWorlds(i int, inputs []replayFact, worlds []replayWorld, verdictIn func(replayWorld) (judgement, bool)) []replayWorld {
+	if len(worlds) == 0 {
 		return worlds
 	}
-	var mask [maxCompletionFacts]bool
+	var stale [maxCompletionFacts]bool
 	masked := false
 	for k, f := range inputs {
-		if stale[k] >= 0 && !w.ownStackLayer(i, f.members[0]) {
-			mask[k], masked = true, true
+		if f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded && !w.ownStackLayer(i, f.members[0]) {
+			stale[k], masked = true, true
 		}
 	}
 	if !masked {
 		return worlds
 	}
 	atDefault := func(choices [maxCompletionFacts]int) [maxCompletionFacts]int {
-		for k, on := range mask {
+		for k, on := range stale {
 			if on {
-				choices[k] = stale[k]
+				choices[k] = 0
 			}
 		}
 		return choices
@@ -1061,7 +1057,6 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			continue
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
-		stale := w.staleStackDefaults(inputs)
 		for m, i := range h.members {
 			if h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue
@@ -1096,7 +1091,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				}
 				return verdict, true
 			}
-			worlds := w.staleStackWorlds(i, inputs, stale, worlds, verdictIn)
+			worlds := w.staleStackWorlds(i, inputs, worlds, verdictIn)
 			if own >= 0 {
 				worlds = slices.DeleteFunc(slices.Clone(worlds), func(world replayWorld) bool { return world.choices[own] != 0 })
 			}
