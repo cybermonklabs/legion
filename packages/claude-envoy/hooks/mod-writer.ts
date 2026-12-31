@@ -451,7 +451,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     delete row.quote
   }
 
-  const giveBack = (messages: readonly { message: ModUnreadMessage; id?: string }[]): void => {
+  const giveBack = (
+    messages: readonly { message: ModUnreadMessage; id?: string; name?: WriteName }[],
+  ): void => {
     if (messages.length === 0) return
     send({
       kind: "rows-given-back",
@@ -459,6 +461,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       messageIds: messages.flatMap(({ message }) =>
         message.kind === "person" ? message.messageId : [],
       ),
+      tokens: messages.flatMap(({ name }) => name?.token ?? []),
     })
   }
 

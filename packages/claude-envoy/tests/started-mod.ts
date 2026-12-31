@@ -106,11 +106,17 @@ export function heldClock() {
     time.mockRestore()
   })
   const clock: EngineInterface["clock"] = {
-    sleep(ms) {
+    sleep(ms, { signal } = {}) {
       const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = now + ms
-      if (ms >= HELD_WAIT_MS) waits = [...waits, { due, wake: resolve, stop: reject }]
-      else {
+      if (ms >= HELD_WAIT_MS) {
+        const wait = { due, wake: resolve, stop: reject }
+        waits = [...waits, wait]
+        signal?.addEventListener("abort", () => {
+          waits = waits.filter((each) => each !== wait)
+          reject(new Error("the wait was aborted"))
+        })
+      } else {
         setImmediate(() => {
           now = Math.max(now, due)
           resolve()
@@ -121,6 +127,7 @@ export function heldClock() {
   }
   return {
     clock,
+    waiting: (): number => waits.length,
     passes(ms: number): void {
       now += ms
       const over = waits.filter(({ due }) => due <= now)

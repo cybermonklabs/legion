@@ -2,9 +2,10 @@ kind: Fixed
 body: |-
   When the plugin's server was away for more than about half a minute, a session in a terminal did
   not use a server that was started again: a person's message waited until the session itself was
-  started again. The session now finds the new server, and the message shows once. Outside tmux, a
-  message that had waited over a minute for a running turn could come twice after such a restart,
-  as the person's words and as a card. It now comes once.
+  started again. The session now finds the new server and tells it what happened in the meantime,
+  and the message shows once. Outside tmux, a message that had waited over a minute for a running
+  turn could come twice after such a restart, as the person's words and as a card. It now comes
+  once.
 time: 2026-12-31T20:00:00Z
 custom:
   Issue: INFRA-8612

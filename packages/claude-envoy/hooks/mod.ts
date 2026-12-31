@@ -145,7 +145,7 @@ function postedEvent(event: ModEvent): string {
 
 interface ModHost extends WriterHost {
   readonly fetch: (url: string, init: HttpInit) => Promise<HttpResponse>
-  readonly sleep: (ms: number) => Promise<void>
+  readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>
   readonly sessionId: () => Promise<string>
   readonly version: () => Promise<SessionVersion>
   readonly model: () => Promise<string>
@@ -313,6 +313,7 @@ function createLink(): SessionLink {
   let socketPath: string | undefined
   let connected = false
   let isAway = false
+  const sessionOver = new AbortController()
   let finished = false
   let started = false
   let isInteractive = false
@@ -333,13 +334,14 @@ function createLink(): SessionLink {
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
 
-  const sleep = async (ms: number): Promise<boolean> => {
+  const sleep = async (ms: number, signal?: AbortSignal): Promise<boolean> => {
     let left = ms
     let at = Date.now()
     while (host !== undefined) {
       try {
-        await host.sleep(left)
+        await host.sleep(left, signal)
       } catch {}
+      if (signal?.aborted === true) return false
       const now = Date.now()
       const passed = Math.max(0, now - at)
       left -= passed
@@ -392,21 +394,22 @@ function createLink(): SessionLink {
 
   const connect = (): Promise<boolean> => {
     if (connecting !== undefined) return connecting
+    const { signal } = sessionOver
+    const isSearching = (): boolean => !finished && !signal.aborted
     const attempt = async (): Promise<boolean> => {
       for (const delay of CONNECT_DELAYS_MS) {
-        if (finished) return false
+        if (!isSearching()) return false
         if (await probe()) {
           connected = !finished
           return connected
         }
-        if (!finished) await sleep(delay)
+        if (isSearching()) await sleep(delay, signal)
       }
-      connected = !finished && (await probe())
-      if (connected || finished || !isInteractive) return connected
+      connected = isSearching() && (await probe())
+      if (connected || !isSearching() || !isInteractive) return connected
       isAway = true
-      queued.length = 0
       let isSeen = false
-      while (!connected && !finished && (await sleep(AWAY_PROBE_MS))) {
+      while (!connected && isSearching() && (await sleep(AWAY_PROBE_MS, signal))) {
         const isThere = await probe()
         connected = isSeen && isThere
         isSeen = isThere
@@ -462,7 +465,15 @@ function createLink(): SessionLink {
   }
 
   const send = (event: ModEvent): void => {
-    if (finished || isAway) return
+    if (finished) return
+    const last = queued.at(-1)
+    const isNewerSnapshot =
+      !connected &&
+      event.kind === "step" &&
+      last?.kind === "step" &&
+      last.turnId === event.turnId &&
+      last.index === event.index
+    if (isNewerSnapshot) queued.pop()
     queued.push(event)
     if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
     wakeEvents?.()
@@ -809,8 +820,9 @@ function createLink(): SessionLink {
     const ended = lastEnded
     if (ended === undefined) return
     const until = Date.now() + SESSION_ID_FOLLOW_MS
+    const isFollowed = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
     try {
-      while (host !== undefined && ended === lastEnded && Date.now() < until) {
+      while (host !== undefined && isFollowed() && Date.now() < until) {
         await sleep(SESSION_ID_WAIT_MS)
         const id = await host.sessionId()
         if (id === ended.sessionId || ended !== lastEnded) continue
@@ -1047,6 +1059,7 @@ function createLink(): SessionLink {
     followSessionId,
     sessionEnded(reason) {
       send({ kind: "session-end", reason })
+      if (reason !== "clear" && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()
       if (currentSessionId !== undefined) endedSessions.add(currentSessionId)
       lastEnded?.followed.resolve()
@@ -1115,7 +1128,7 @@ export function register(on: On): void {
     await link.begin(
       {
         fetch: (url, init) => $.http.fetch(url, init),
-        sleep: (ms) => $.clock.sleep(ms),
+        sleep: (ms, signal) => $.clock.sleep(ms, signal && { signal }),
         sessionId: () => $.session.id(),
         version: () => $.session.version(),
         model: () => $.session.model(),

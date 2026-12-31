@@ -1203,10 +1203,14 @@ An event over the limit alone goes without the bytes of its pictures and documen
 An event that is still over the limit keeps the first 65,536 and the last 1,024 characters of each long text, with the count of the characters left out between them.
 If even that is too large, the event carries one text that names its size.
 Both workers share one reconnect attempt.
-After about half a minute without a server the mod drops its queued events, and a person's words enter the conversation without waiting for a record.
+After about half a minute without a server a person's words enter the conversation without waiting for a record.
 In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since a person can start the plugin's server again at any time.
+Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
+While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
-A headless session stops looking, since a wait of the mod could hold its exit.
+A headless session stops looking and drops its queued events, since a wait of the mod could hold its exit.
+The end of a session stops the search and its wait at once; a `/clear` or a resume goes on with it.
+What the mod gives back names the token of each delivery (`tokens`), so a server that started since then does not take it for its own delivery of the same message.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits.
