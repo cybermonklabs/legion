@@ -103,8 +103,9 @@ func movingTheIssue(status string) func(*oneSourceWorld, *dispatchProcess) error
 
 func (w *oneSourceWorld) findBlockQuestion(t *testing.T) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	question := testwait.Until(t, "the spec's block to have its question", func() (string, bool) {
-		held, err := tryQueryRows(w.servers.ctx, w.servers.builds, "read the spec's question",
+		held, err := tryQueryRows(reading, w.servers.builds, "read the spec's question",
 			`select id::text from asks where block_artifact_id = $1::uuid`, w.spec)
 		if err != nil {
 			t.Fatal(err)
