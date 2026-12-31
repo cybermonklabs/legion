@@ -874,18 +874,22 @@ func TestANativeCloseCarriesTheCommitsItsWorkflowShowsDelivered(t *testing.T) {
 // merged on a protected base, the run ends there and the head is proved. Where the merge comes after
 // the done, the done is kept in verifying, and the read a pull_request.finalized asks for, which shows
 // the merge, judges that done again and ends the run. A merge of another head judges it again too and
-// keeps it in verifying, with the carried head unproved.
+// keeps it in verifying, with the carried head unproved. A member whose parent event Dispatch's done
+// row kept in its old tree, bound on a positional plan to a parent task of another tree, takes the
+// same close, and its run ends there too.
 func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHeadDelivered(t *testing.T) {
 	t.Parallel()
-	const key, parent = "LEGION-217", "LEGION-300"
+	const key, parent, oldRoot = "LEGION-217", "LEGION-300", "LEGION-310"
 	head, other := strings.Repeat("9", 40), strings.Repeat("1", 40)
 	mergedHead := func(commit string) []dispatch.WorkflowPull {
 		return []dispatch.WorkflowPull{{Repository: "acme/widgets", Number: 7, Head: commit, State: "merged", Protected: true}}
 	}
 	architect := dispatch.Actor{Kind: "session", ID: "ses-architect"}
+	person := dispatch.Actor{Kind: "user", ID: "reviewer"}
 	for _, tc := range []struct {
 		name   string
 		bound  bool
+		kept   bool
 		atDone []dispatch.WorkflowPull
 		after  []dispatch.WorkflowPull
 		ends   bool
@@ -895,6 +899,8 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 		{name: "a parentless root whose head merges after the done", after: mergedHead(head), ends: true},
 		{name: "a root still bound to a Dispatch parent task whose head merges after the done", bound: true, after: mergedHead(head), ends: true},
 		{name: "a parentless root of which another head merges after the done", after: mergedHead(other)},
+		{name: "a member a done row kept in its old tree, bound on a positional plan to a parent task of another tree, whose head is merged at the done",
+			bound: true, kept: true, atDone: mergedHead(head), ends: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -908,6 +914,16 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 				root.Parent, payload["parent"] = new(parent), parent
 				bound = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child"}
 			}
+			trees := []string{key}
+			if tc.kept {
+				root.Tree, root.Parent, root.Generation, root.LastDispatchSeq = oldRoot, new(oldRoot), 1, 1
+				trees = []string{oldRoot, parent}
+				for _, top := range trees {
+					putOutboxIssue(t, pool, records, record.Issue{Key: top, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+						Tree: top, Title: top, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M",
+						LastDispatchSeq: 1, HandedOver: true})
+				}
+			}
 			putOutboxIssue(t, pool, records, root)
 			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 				token, err := claim.ProjectToken("LEGION")
@@ -917,11 +933,14 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 				if err := testpg.TakeExclusive(ctx, tx); err != nil {
 					return err
 				}
-				if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
-					return err
+				for _, tree := range trees {
+					if _, err := records.OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow); err != nil {
+						return err
+					}
 				}
 				_, err = tx.Exec(ctx, `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
-					values ($1, 2, 'unmerged_head', $2, $3, $4, 2, $4)`, key, "task t passed at "+head, head, time.Date(2026, 12, 31, 5, 0, 0, 0, time.UTC))
+					values ($1, $5, 'unmerged_head', $2, $3, $4, $5, $4)`, key, "task t passed at "+head, head, time.Date(2026, 12, 31, 5, 0, 0, 0, time.UTC),
+					int64(root.Generation))
 				return err
 			})
 			finalized := issueEvent(key, 4, "pull_request.finalized", dispatch.Actor{Kind: "system", ID: "pull-request-finalized"},
@@ -931,12 +950,31 @@ func TestANativeAgentDoneOfAVerifyingRootEndsTheRunOnceDispatchShowsItsCarriedHe
 			admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 			queue.work.engine, queue.work.admission = engine, admission
+			if tc.kept {
+				board.events[1002] = nativeStatusMove(key, 2, person, "testing", map[string]any{"parent": parent, "changed": []string{"parent"}, "ancestors": []string{}})
+				board.rows = map[string]dispatch.Issue{
+					key:    {Key: key, Project: "LEGION", Title: key, Status: record.DoneStatus, Parent: new(parent), HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 3},
+					parent: {Key: parent, Project: "LEGION", Title: parent, Status: "in_progress", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1},
+				}
+				open := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "testing", Revision: 2, Parent: bound}
+				queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &open}}
+				if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: key, Kind: "issue.updated", Revision: 2, Event: 1002, ParentChanged: true}); err != nil {
+					t.Fatalf("reconcile the parent event of %s: %v", key, err)
+				}
+				if kept := readIssue(t, pool, key); kept.Tree != oldRoot || kept.Generation != 1 {
+					t.Fatalf("premise: %s after its parent event under %s, with Dispatch's row of it done since = tree %s, generation %d; want it kept in %s at generation 1",
+						key, parent, kept.Tree, kept.Generation, oldRoot)
+				}
+			}
 			read := func(hint intake.IssueHint, pulls []dispatch.WorkflowPull) *record.Issue {
 				t.Helper()
 				snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Status: record.DoneStatus, Labeled: true, Revision: hint.Revision,
 					Parent: bound, PullRequests: pulls, People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: record.DoneStatus,
 						IssueRevision: hint.Revision, Changed: &dispatch.WorkflowPeopleSource{EventID: 1003, Sequence: 3,
 							At: time.Date(2026, 10, 23, 17, 0, 3, 0, time.UTC), Actor: architect}}}}
+				if tc.kept {
+					snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "child"}}}
+				}
 				queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
 				if err := queue.reconcile(t.Context(), hint); err != nil {
 					t.Fatalf("reconcile the %s of %s at %d: %v", hint.Kind, key, hint.Revision, err)
