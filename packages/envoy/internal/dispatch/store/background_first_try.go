@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -104,26 +107,59 @@ func (s *Store) meaningVectorFirstTries(ctx context.Context, record bool) error 
 		and starts_with(d.table_name, 'meaning_vectors_')
 		and (`+firstTryBuiltSQL+` or not exists (select from pg_inherits h
 			join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
-			join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+			join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key) and not `+HiddenProjectSQL+`
 			where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = d.schema and c.relname = d.table_name))`); err != nil {
 		return fmt.Errorf("clear settled meaning-vector first tries: %w", err)
 	}
 	if !record {
 		return nil
 	}
-	_, err := s.Pool.Exec(ctx, `insert into public.index_build_declarations
-		(version, schema, table_name, index_name, unique_build, owed_since)
-		select 0, 'public', c.relname, c.relname || '_hnsw', false, now()
+	rows, err := s.Pool.Query(ctx, `select p.key
 		from pg_inherits h join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
-		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
+		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key) and not `+HiddenProjectSQL+`
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
 		and not exists (select from pg_index i join pg_class x on x.oid = i.indexrelid
 			where i.indrelid = c.oid and x.relname = c.relname || '_hnsw' and `+searchIndexReadable+`)
-		on conflict do nothing`)
+		and not exists (select from public.index_build_declarations d
+			where d.version = 0 and d.schema = 'public' and d.index_name = c.relname || '_hnsw')
+		order by p.key`)
 	if err != nil {
-		return fmt.Errorf("record meaning-vector first tries: %w", err)
+		return fmt.Errorf("list the meaning-vector indexes with no first try: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list the meaning-vector indexes with no first try: %w", err)
+	}
+	for _, key := range keys {
+		err := s.recordMeaningVectorFirstTry(ctx, key)
+		if errors.Is(err, errMeaningVectorPartitionsBusy) {
+			slog.Info("dispatch: the first try of a meaning vector index is not recorded yet; the next pass records it", "project", key, "error", err)
+			continue
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func (s *Store) recordMeaningVectorFirstTry(ctx context.Context, key string) error {
+	if err := s.meaningVectorStep(ctx, func(tx pgx.Tx) error { return recordMeaningVectorFirstTryStep(ctx, tx, key) }); err != nil {
+		return fmt.Errorf("record the first try of %s's meaning vector index: %w", key, err)
+	}
+	return nil
+}
+
+func recordMeaningVectorFirstTryStep(ctx context.Context, tx pgx.Tx, key string) error {
+	part, err := lockMeaningVectorPartition(ctx, tx, key, ProjectOwner(key))
+	if err != nil || part.hidden || !part.attached {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into public.index_build_declarations
+		(version, schema, table_name, index_name, unique_build, owed_since)
+		values (0, 'public', $1::text, $1::text || '_hnsw', false, now())
+		on conflict do nothing`, part.table)
+	return err
 }
 
 func deleteFirstTry(ctx context.Context, session interface {

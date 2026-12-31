@@ -30,6 +30,7 @@ func namesHoldingKey(t *testing.T, db *Store, key string) []string {
 			union all select 'policy ' || polname, coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), '') from pg_policy
 			union all select 'function', proname::text from pg_proc
 			union all select 'comment', description from pg_description
+			union all select 'first try of ' || index_name, table_name from public.index_build_declarations
 		)
 		select distinct at || ': ' || text from held where position(lower($1) in lower(text)) > 0 order by 1`, key)
 	if err != nil {
