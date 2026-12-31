@@ -68,7 +68,7 @@ func TestTheInstalledCommandTradesThePanesSessionAndPrintsNoSecret(t *testing.T)
 	})
 
 	t.Run("without a session", func(t *testing.T) {
-		run := runCommand(t, binary, env, o.server.URL+originPath)
+		run := runCommand(t, binary, env, "-session", pane.session, o.server.URL+originPath)
 		if run.code != 1 || run.stdout != "" || !strings.Contains(run.stderr, "invalid_grant") {
 			t.Fatalf("the command exited %d printing %q and %q, want 1, nothing on stdout and the broker's invalid_grant on stderr", run.code, run.stdout, run.stderr)
 		}
