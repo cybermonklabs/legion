@@ -71,6 +71,7 @@ type taskwayNotices struct {
 	told  map[claim.Token]map[claim.TaskLaunch]*taskNoticeState
 	rests map[claim.Token]restSince
 	waits map[claim.Token]waitLook
+	news  map[claim.Token]int
 	pace  time.Duration
 	taken chan struct{}
 }
@@ -81,7 +82,7 @@ func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launc
 ) *taskwayNotices {
 	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send, idle: idle,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
-		rests: map[claim.Token]restSince{}, waits: map[claim.Token]waitLook{}, refusals: &taskCustodyRefusals{},
+		rests: map[claim.Token]restSince{}, waits: map[claim.Token]waitLook{}, news: map[claim.Token]int{}, refusals: &taskCustodyRefusals{},
 		pace: taskNoticePace, taken: make(chan struct{}, 1)}
 }
 
@@ -105,6 +106,7 @@ func (n *taskwayNotices) run(ctx context.Context) {
 func (n *taskwayNotices) shorten(token claim.Token) {
 	now := n.now()
 	n.mu.Lock()
+	n.news[token]++
 	for _, held := range n.told[token] {
 		held.gap = taskNoticeFirstRepeat
 		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {

@@ -2,17 +2,22 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/launcherwire"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -296,6 +301,77 @@ func TestTheBootAsksAnIdleAgentForItsReportAndThenTellsItsArchitect(t *testing.T
 	}
 }
 
+type bootedRunner struct {
+	*roleDaemon
+	b     *bootedAgent
+	takes atomic.Bool
+}
+
+func (r *bootedRunner) DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (int, string, error) {
+	if !r.takes.Load() {
+		return 0, "", agentrun.ErrWaitNotTaken
+	}
+	file, err := json.Marshal(wait)
+	if err != nil {
+		return 0, "", err
+	}
+	return r.b.runs.SendReport(ctx, r.b.worker, file)
+}
+
+func (r *bootedRunner) TurnEnded(ctx context.Context, end journal.End) error {
+	return r.b.runs.TurnEnded(ctx, r.b.worker, "pod-1", shimwire.LauncherTurnEnded{ID: end.Turn, Generation: r.b.claim.Generation, Session: r.b.claim.Session,
+		End: shimwire.LauncherTurnEnd{Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At, Saved: end.Saved}})
+}
+
+func (r *bootedRunner) Changed(state agentrun.State) {
+	r.b.runs.AgentStateTold(r.b.worker, "pod-1", r.b.conn.Sequence(), shimwire.LauncherChild{Generation: r.b.claim.Generation, PID: 42,
+		Agent: &shimwire.LauncherAgent{Session: r.b.claim.Session, Conversation: r.b.claim.Session, Turn: state.Turn, Ended: state.Ended}})
+	r.roleDaemon.Changed(state)
+}
+
+func TestAWaitOnTheLaunchersDiskReachesDispatchAndEndsWithTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for name, late := range map[string]bool{
+		"the daemon takes it at once":                         false,
+		"the daemon takes it when the next turn already runs": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := bootWithAnAgent(t)
+			r := &bootedRunner{b: b, roleDaemon: &roleDaemon{runs: b.runs, role: b.worker, open: make(chan struct{})}}
+			r.takes.Store(!late)
+			run := runWorker(t, r)
+			run.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+				run.save(savedWaitFile(t, func(saved *launcherwire.SavedWait) { saved.Key, saved.Launch = savedReportKey, 1 }))
+				return turn.Reply("I wait for my build.")
+			})
+			if !late {
+				testwait.Eventually(t, "the claim says that the agent waits for its own job", b.runsOwnJob(true))
+				if ended := b.board.endedWaits(); len(ended) != 0 {
+					t.Fatalf("the agent waits, and the daemon ended the waits %q", ended)
+				}
+			}
+			run.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+				r.takes.Store(true)
+				testwait.Eventually(t, "the wait ends in the next turn", func() bool {
+					return slices.Equal(b.board.endedWaits(), []string{savedReportKey})
+				})
+				return turn.Reply("Done.")
+			})
+		})
+	}
+}
+
+func (b *bootedAgent) runsOwnJob(want bool) func() bool {
+	return func() bool {
+		work, told, err := b.st.ClaimActivity(b.t.Context(), b.worker, b.claim.Generation)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		return told && work.Background == want
+	}
+}
+
 func TestTheBootHoldsASavedWaitUntilTheNextTurn(t *testing.T) {
 	t.Parallel()
 	b := bootWithAnAgent(t)
@@ -303,22 +379,13 @@ func TestTheBootHoldsASavedWaitUntilTheNextTurn(t *testing.T) {
 	if status, body, err := b.runs.SendReport(t.Context(), b.worker, file); err != nil || status != http.StatusOK {
 		t.Fatalf("got the status %d, the body %q and the error %v, want that Dispatch took the wait", status, body, err)
 	}
-	runsOwnJob := func(want bool) func() bool {
-		return func() bool {
-			work, told, err := b.st.ClaimActivity(t.Context(), b.worker, b.claim.Generation)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return told && work.Background == want
-		}
-	}
 	b.turn("turn-1", savedWaitKey)
-	testwait.Eventually(t, "the claim says that the agent waits for its own job", runsOwnJob(true))
+	testwait.Eventually(t, "the claim says that the agent waits for its own job", b.runsOwnJob(true))
 	if ended := b.board.endedWaits(); len(ended) != 0 {
 		t.Fatalf("the agent waits, and the daemon ended the waits %q", ended)
 	}
 	b.turn("turn-2")
-	testwait.Eventually(t, "the claim says that nothing of the agent runs", runsOwnJob(false))
+	testwait.Eventually(t, "the claim says that nothing of the agent runs", b.runsOwnJob(false))
 	if ended := b.board.endedWaits(); !slices.Equal(ended, []string{savedWaitKey}) {
 		t.Errorf("after the next turn the daemon ended the waits %q, want %s", ended, savedWaitKey)
 	}
