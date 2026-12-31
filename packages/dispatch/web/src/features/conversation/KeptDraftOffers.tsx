@@ -1,15 +1,11 @@
+import { Button } from "@legion/design/ui";
 import type { MutationKey } from "@tanstack/react-query";
 import type { ReactNode, RefCallback } from "react";
 
 import type { Actor } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
@@ -84,21 +80,17 @@ export function DraftOffer({
       </div>
       <div className="flex flex-wrap gap-3">
         {take === undefined ? null : (
-          <button
-            className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-            onClick={take.press}
-            type="button"
-          >
-            {take.label}
-          </button>
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button onClick={take.press} variant="link" wrap>
+              {take.label}
+            </Button>
+          </div>
         )}
-        <button
-          className={`text-sm font-medium underline ${dangerText}`}
-          onClick={drop.press}
-          type="button"
-        >
-          {drop.label}
-        </button>
+        <div className="flex items-center any-pointer-coarse:min-h-11">
+          <Button onClick={drop.press} variant="link-danger" wrap>
+            {drop.label}
+          </Button>
+        </div>
       </div>
     </div>
   );

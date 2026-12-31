@@ -42,7 +42,6 @@ export type {
   AskRead,
   AskResolution,
   AskResolutionWithTrees,
-  AskRewriteAnswer,
   AskThread,
   AskTurn,
   AskUrgency,
@@ -280,11 +279,11 @@ export type {
   ArchitectureTreeRetired,
   ArchitectureTreeSource,
   ArtifactV2,
+  AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
-  DispatchUser,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -315,7 +314,10 @@ import type {
   CollaboratorV2,
   IssueCollaboratorLegion,
   IssueCollaboratorsV2,
+  SignedInUserV2,
 } from "@legion/contracts/dispatch-api-v2";
+
+export type DispatchUser = Pick<SignedInUserV2, "login">;
 
 export type CheckBlock = StandingCheckBlock | CheckV2;
 
