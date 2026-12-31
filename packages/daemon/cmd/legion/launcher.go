@@ -28,7 +28,7 @@ import (
 
 var actorTerms = catchActorTerms(os.Args[1:])
 
-func catchActorTerms(args []string) <-chan os.Signal {
+func catchActorTerms(args []string) chan os.Signal {
 	if !actorLauncher(args) {
 		return nil
 	}
@@ -37,10 +37,29 @@ func catchActorTerms(args []string) <-chan os.Signal {
 	return terms
 }
 
+// releaseActorTerms ends the early catch of SIGTERM into terms for a launcher that is no actor's:
+// the early read took --actor for the flag, but the launcher's flags took it as the value of
+// another flag, as in `--sandbox --actor`. SIGTERM then stops the launcher, as it stops every
+// pod's, and a SIGTERM that terms already holds stops it at once.
+func releaseActorTerms(ctx context.Context, terms chan os.Signal) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+	signal.Stop(terms)
+	ctx, cancel := context.WithCancel(ctx)
+	select {
+	case <-terms:
+		cancel()
+	default:
+	}
+	return ctx, func() {
+		cancel()
+		stop()
+	}
+}
+
 var beforeLauncherRun = func() {}
 
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
-	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
+	return newLauncherCommandRunning(stdout, stderr, actorTerms, func(ctx context.Context, cfg launcher.Config) error {
 		defer podLogs(stderr)()
 		beforeLauncherRun()
 		running, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGQUIT)
@@ -53,7 +72,9 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	})
 }
 
-func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
+// newLauncherCommandRunning reads the launcher's command line and hands it to run. terms is the
+// channel that caught SIGTERM from the process's start when the early read saw --actor, or nil.
+func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> (--sandbox <name> [--pod-uid <uid>] | --actor --actor-token-url <https://host[:port]> [--actor-metadata <dir>] [--actor-token-ca-file <path>]) [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>])); --actor takes --roles-dir and no --role, --workspace or --pool",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
@@ -118,13 +139,18 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 			}
 			cfg.Sandbox, cfg.PodUID = "", ""
 			cfg.Actor, cfg.ActorMetadata, cfg.ActorTokenURL, cfg.ActorTokenCAFile = true, *actorMetadata, *actorTokenURL, *actorTokenCAFile
-			cfg.Terms = actorTerms
+			cfg.Terms = terms
 		} else {
 			for _, name := range []string{launcher.ActorMetadataFlag, launcher.ActorTokenURLFlag, launcher.ActorTokenCAFileFlag} {
 				if flags.Changed(name) {
 					fmt.Fprintf(stderr, "launcher: --%s is an actor's: it needs --%s\n", name, launcher.ActorFlag)
 					return 2
 				}
+			}
+			if terms != nil {
+				var stop context.CancelFunc
+				ctx, stop = releaseActorTerms(ctx, terms)
+				defer stop()
 			}
 		}
 		if *rolesDir != "" {

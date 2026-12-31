@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -43,20 +46,30 @@ while :; do sleep 1; done
 `
 
 // A pod's end sends the launcher SIGTERM, a closed tmux pane sends it SIGHUP, and Ctrl-\ in that pane SIGQUIT.
+// Each is a stop: the launcher asks its role to stop, waits for it, and exits 0. A launcher whose
+// --sandbox is named "--actor" takes SIGTERM as a stop too: the early read takes that value for
+// the actor flag and catches SIGTERM from the process's start, and the command, whose flags read
+// no actor, ends that catch. The control is a build that keeps the catch: that launcher ignores
+// SIGTERM, and the "--actor" case fails.
 func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, network string
-		end           syscall.Signal
-	}{{"SIGTERM in a pod", "tcp", syscall.SIGTERM}, {"SIGHUP in a tmux pane", "unix", syscall.SIGHUP}, {"SIGQUIT in a tmux pane", "unix", syscall.SIGQUIT}} {
+		name, network, sandbox string
+		end                    syscall.Signal
+	}{
+		{"SIGTERM in a pod", "tcp", "s", syscall.SIGTERM},
+		{"SIGTERM in a pod whose sandbox is named --actor", "tcp", "--" + launcher.ActorFlag, syscall.SIGTERM},
+		{"SIGHUP in a tmux pane", "unix", "s", syscall.SIGHUP},
+		{"SIGQUIT in a tmux pane", "unix", "s", syscall.SIGQUIT},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testLauncherEnd(t, tc.network, tc.end)
+			testLauncherEnd(t, tc.network, tc.sandbox, tc.end)
 		})
 	}
 }
 
-func testLauncherEnd(t *testing.T, network string, end syscall.Signal) {
+func testLauncherEnd(t *testing.T, network, sandbox string, end syscall.Signal) {
 	dir, err := os.MkdirTemp("", "launcher-end-")
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +117,7 @@ func testLauncherEnd(t *testing.T, network string, end syscall.Signal) {
 		written, _ := os.ReadFile(logFile.Name())
 		return string(written)
 	}
-	cmd := exec.Command(legionCopy(t), append([]string{"launcher", "--connect", network + "://" + listener.Addr().String(), "--sandbox", "s", "--pod-uid", "p",
+	cmd := exec.Command(legionCopy(t), append([]string{"launcher", "--connect", network + "://" + listener.Addr().String(), "--sandbox", sandbox, "--pod-uid", "p",
 		"--token-file", token, "--role", "controller", "--stop-grace", "10s"}, place...)...)
 	cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+temporary)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
@@ -439,12 +452,16 @@ func TestTheActorLauncherReportsASIGTERMThatComesBeforeRun(t *testing.T) {
 
 // stopSignals and actorLauncher read --actor as the launcher's flags read it, with
 // strconv.ParseBool, and only for the launcher itself: not after `--`, and not for a subcommand,
-// which takes no --actor.
+// which takes no --actor. They cannot see --actor as the value of another flag, as in
+// `--sandbox --actor` (valueOf): they read the flag there, so main catches SIGTERM early. The
+// command, whose flags read no actor, then ends that catch: it hands the launcher no Terms, and a
+// SIGTERM the catch already holds cancels the context it runs the launcher with.
 func TestActorLauncherReadsTheActorFlagAsTheLauncherDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		args       []string
 		actor      bool
+		valueOf    bool
 		subcommand bool
 	}{
 		{args: []string{"launcher", "--actor"}, actor: true},
@@ -459,15 +476,17 @@ func TestActorLauncherReadsTheActorFlagAsTheLauncherDoes(t *testing.T) {
 		{args: []string{"launcher", "--actor=no"}},
 		{args: []string{"launcher", "--actors"}},
 		{args: []string{"launcher", "--roles-dir", "/roles", "--", "--actor"}},
+		{args: []string{"launcher", "--roles-dir", "/roles", "--sandbox", "--actor"}, valueOf: true},
 		{args: []string{"launcher"}},
 		{args: []string{"launcher", "role-init", "--actor"}, subcommand: true},
 		{args: []string{"workspace-init", "--actor"}, subcommand: true},
 	} {
-		if got := actorLauncher(tc.args); got != tc.actor {
-			t.Errorf("actorLauncher(%q) = %t, want %t", tc.args, got, tc.actor)
+		early := tc.actor || tc.valueOf
+		if got := actorLauncher(tc.args); got != early {
+			t.Errorf("actorLauncher(%q) = %t, want %t", tc.args, got, early)
 		}
 		want := []os.Signal{os.Interrupt, syscall.SIGTERM}
-		if tc.actor {
+		if early {
 			want = []os.Signal{os.Interrupt}
 		}
 		if got := stopSignals(tc.args); !slices.Equal(got, want) {
@@ -476,11 +495,30 @@ func TestActorLauncherReadsTheActorFlagAsTheLauncherDoes(t *testing.T) {
 		if tc.subcommand {
 			continue
 		}
-		flags := newLauncherCommandRunning(io.Discard, io.Discard, nil).Flags()
+		flags := newLauncherCommandRunning(io.Discard, io.Discard, nil, nil).Flags()
 		parsed := flags.Parse(tc.args[1:]) == nil
 		actor, _ := flags.GetBool(launcher.ActorFlag)
 		if pflagSays := parsed && actor; pflagSays != tc.actor {
 			t.Errorf("the launcher's own flags read %q as --actor %t (parsed %t), and the case says %t", tc.args, pflagSays, parsed, tc.actor)
+		}
+		if !tc.valueOf {
+			continue
+		}
+		terms := make(chan os.Signal, 1)
+		terms <- syscall.SIGTERM
+		var read *launcher.Config
+		var stopped bool
+		var stderr bytes.Buffer
+		cmd := newLauncherCommandRunning(io.Discard, &stderr, terms, func(ctx context.Context, cfg launcher.Config) error {
+			read, stopped = &cfg, ctx.Err() != nil
+			return nil
+		})
+		if code := clicmd.Execute(context.Background(), cmd, tc.args[1:]); code != 0 || read == nil {
+			t.Fatalf("legion %q: exit %d, %q; want it read and handed on", tc.args, code, stderr.String())
+		}
+		if read.Actor || read.Terms != nil || !stopped {
+			t.Errorf("legion %q, with a SIGTERM caught before its flags were read, runs the launcher with actor %t, Terms %v and a context stopped %t; want no actor, no Terms and a stopped context",
+				tc.args, read.Actor, read.Terms, stopped)
 		}
 	}
 }

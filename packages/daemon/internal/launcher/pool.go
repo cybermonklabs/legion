@@ -224,7 +224,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			return true, fmt.Errorf("read command: %w", err)
 		}
 		if list, ok := frame.(shimwire.LauncherSavedList); ok && p.actor {
-			result := savedListResult(list.ID, p.cfg.RolesDir)
+			result := savedListResult(list.ID, p.cfg.roleStateHomes())
 			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
 			if err := writer.WriteFrame(result); err != nil {
 				return true, fmt.Errorf("answer launcher_saved_list: %w", err)

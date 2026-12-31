@@ -618,17 +618,31 @@ func TestTheActorLauncherSaysHelloWithAFreshTokenAfterEachReconnect(t *testing.T
 
 // The actor link answers launcher_saved_list with the saved reports of the actor's roles that have
 // no final answer and the request files it cannot read; a report with an answer file is no hold.
+// The reports lie where the agent run saves them: in the Saved directory that agentSettings gives
+// the controller's agent run for a start whose XDG_STATE_HOME is RoleStateHome("controller"), the
+// value the sandbox runtime sets, here under a test volume in place of VolumeRoot's. The launcher
+// reads RoleStateHomeRoot under that same volume. The control is a launcher that reads
+// `<roles dir>/<slot>/state/agent/saved` (RoleStateDir, the role's LEGION_STATE_DIR) in place of
+// the state homes: it lists no hold, and this test fails.
 func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, nil)
+	volume := t.TempDir()
+	stateHome := filepath.Join(volume, RoleStateHome("controller"))
+	start := shimwire.LauncherStart{Generation: 1, Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "controller"}}
+	settings, _, err := agentManager(t).agentSettings(start, []string{"XDG_STATE_HOME=" + stateHome}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := filepath.Join(volume, RoleStateHomeRoot)
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) { cfg.stateHomeRoot = stateRoot })
 	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
 	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", answer)
 	}
 	savedAt := time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)
-	dir := savedDir(t, r.dir, "controller")
+	dir := settings.Saved
 	writeSaved(t, dir, "held.json", savedReport("held", savedAt))
 	writeSaved(t, dir, "answered.json", savedReport("answered", savedAt))
 	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}"})
@@ -646,10 +660,13 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	if err := result.Validate(); err != nil {
 		t.Fatalf("the result does not validate: %v", err)
 	}
-	wantUnread := "controller/" + RoleStateDir + "/" + agentSavedDir + "/garbled.json"
+	wantUnread, err := filepath.Rel(stateRoot, filepath.Join(dir, "garbled.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if result.ID != "list-1" || result.Error != "" || len(result.Holds) != 1 || result.Holds[0].Slot != "controller" ||
 		result.Holds[0].Key != "held" || !result.Holds[0].SavedAt.Equal(savedAt) || len(result.Unread) != 1 || result.Unread[0] != wantUnread {
-		t.Fatalf("the result is %+v, want list-1 holding controller's held of %s, and %s unread", result, savedAt, wantUnread)
+		t.Fatalf("the result is %+v, want list-1 holding controller's held of %s, and %s unread: the reports the agent run saved in %s", result, savedAt, wantUnread, dir)
 	}
 	cancel()
 	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {

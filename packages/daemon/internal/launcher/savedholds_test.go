@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-func savedDir(t *testing.T, rolesDir, slot string) string {
+func savedDir(t *testing.T, stateRoot, slot string) string {
 	t.Helper()
-	dir := filepath.Join(rolesDir, slot, RoleStateDir, agentSavedDir)
+	dir := filepath.Join(stateRoot, slot, agentSavedDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +44,9 @@ func savedReport(key string, savedAt time.Time) launcherwire.SavedReport {
 
 func TestSavedHoldsListsTheSavedReportsWithNoFinalAnswer(t *testing.T) {
 	t.Parallel()
-	roles := t.TempDir()
+	states := t.TempDir()
 	savedAt := time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)
-	controller := savedDir(t, roles, "controller")
+	controller := savedDir(t, states, "controller")
 	writeSaved(t, controller, "held.json", savedReport("held", savedAt))
 	writeSaved(t, controller, "answered.json", savedReport("answered", savedAt))
 	writeSaved(t, controller, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}"})
@@ -64,9 +64,9 @@ func TestSavedHoldsListsTheSavedReportsWithNoFinalAnswer(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "elsewhere.json"), filepath.Join(controller, "linked.json")); err != nil {
 		t.Fatal(err)
 	}
-	writeSaved(t, savedDir(t, roles, "architect"), "second.json", savedReport("second", savedAt.Add(time.Minute)))
-	writeSaved(t, savedDir(t, roles, ".pool"), "not-a-role.json", savedReport("not-a-role", savedAt))
-	if err := os.MkdirAll(filepath.Join(roles, "tester", RoleStateDir), 0o700); err != nil {
+	writeSaved(t, savedDir(t, states, "architect"), "second.json", savedReport("second", savedAt.Add(time.Minute)))
+	writeSaved(t, savedDir(t, states, ".pool"), "not-a-role.json", savedReport("not-a-role", savedAt))
+	if err := os.MkdirAll(filepath.Join(states, "tester"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +76,7 @@ func TestSavedHoldsListsTheSavedReportsWithNoFinalAnswer(t *testing.T) {
 	var err error
 	go func() {
 		defer close(ended)
-		holds, unread, err = SavedHolds(roles)
+		holds, unread, err = SavedHolds(states)
 	}()
 	select {
 	case <-ended:
@@ -95,7 +95,7 @@ func TestSavedHoldsListsTheSavedReportsWithNoFinalAnswer(t *testing.T) {
 	}) {
 		t.Errorf("holds = %+v, want %+v: the report with an answer file, the wait and the directory that is no role's hold nothing", holds, want)
 	}
-	unreadDir := "controller/" + RoleStateDir + "/" + agentSavedDir + "/"
+	unreadDir := "controller/" + agentSavedDir + "/"
 	if wantUnread := []string{unreadDir + "fifo.json", unreadDir + "garbled.json", unreadDir + "linked.json"}; !slices.Equal(unread, wantUnread) {
 		t.Errorf("unread = %q, want %q", unread, wantUnread)
 	}
@@ -103,13 +103,13 @@ func TestSavedHoldsListsTheSavedReportsWithNoFinalAnswer(t *testing.T) {
 
 func TestTheSavedListResultCutsEachListAndCountsTheRest(t *testing.T) {
 	t.Parallel()
-	roles := t.TempDir()
-	dir := savedDir(t, roles, "controller")
+	states := t.TempDir()
+	dir := savedDir(t, states, "controller")
 	savedAt := time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)
 	for i := range shimwire.MaxSavedListEntries + 3 {
 		writeSaved(t, dir, fmt.Sprintf("held-%04d.json", i), savedReport(fmt.Sprintf("held-%04d", i), savedAt))
 	}
-	result := savedListResult("list-1", roles)
+	result := savedListResult("list-1", states)
 	if err := result.Validate(); err != nil {
 		t.Fatalf("the result does not validate: %v", err)
 	}
@@ -117,8 +117,9 @@ func TestTheSavedListResultCutsEachListAndCountsTheRest(t *testing.T) {
 		t.Errorf("the result names %q, holds %d entries and says %q; want list-1, %d entries and an error counting 3 more holds",
 			result.ID, len(result.Holds), result.Error, shimwire.MaxSavedListEntries)
 	}
-	control := savedListResult("list-2", t.TempDir())
-	if control.Error != "" || len(control.Holds) != 0 || len(control.Unread) != 0 {
-		t.Errorf("control: the result for roles with no saved directory is %+v, want empty", control)
+	for name, root := range map[string]string{"a state root with no saved directory": t.TempDir(), "no state root": filepath.Join(t.TempDir(), "absent")} {
+		if control := savedListResult("list-2", root); control.Error != "" || len(control.Holds) != 0 || len(control.Unread) != 0 {
+			t.Errorf("control: the result for %s is %+v, want empty", name, control)
+		}
 	}
 }

@@ -18,28 +18,33 @@ import (
 
 const savedRequestBytes = 16 << 20
 
-// SavedHolds lists the saved reports with no final answer of every role under rolesDir: each
-// `<slot>/state/agent/saved/<key>.json` (RoleStateDir, the role's XDG_STATE_HOME) that decodes as a
-// launcherwire.SavedReport and has no `<key>.answer.json` beside it. A request file that cannot be
-// read or decoded, or that is no regular file, is named in unread, as a path under rolesDir, since
-// it may be a hold. A slot whose saved directory does not exist holds nothing; any other error
-// reading a directory is err. It reads through an os.Root of rolesDir, so a link a role plants in
-// its state directory leads nowhere outside rolesDir, and it opens no file that would block.
-func SavedHolds(rolesDir string) (holds []shimwire.LauncherSavedHold, unread []string, err error) {
-	root, err := os.OpenRoot(rolesDir)
+// SavedHolds lists the saved reports with no final answer of every role whose XDG_STATE_HOME is
+// under stateRoot (RoleStateHomeRoot in an actor): each `<slot>/agent/saved/<key>.json`, where the
+// agent run of that slot saves its requests, that decodes as a launcherwire.SavedReport and has no
+// `<key>.answer.json` beside it. A request file that cannot be read or decoded, or that is no
+// regular file, is named in unread, as a path under stateRoot, since it may be a hold. A stateRoot
+// or a slot's saved directory that does not exist holds nothing, since an agent run makes its
+// saved directory before it saves a request there; any other error opening or reading a directory
+// is err. It reads through an os.Root of stateRoot, so a link a role plants in its state home
+// leads nowhere outside stateRoot, and it opens no file that would block.
+func SavedHolds(stateRoot string) (holds []shimwire.LauncherSavedHold, unread []string, err error) {
+	root, err := os.OpenRoot(stateRoot)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("open the roles directory: %w", err)
+		return nil, nil, fmt.Errorf("open the roles' state homes: %w", err)
 	}
 	defer root.Close()
 	slots, err := readRootDir(root, ".")
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the roles directory: %w", err)
+		return nil, nil, fmt.Errorf("read the roles' state homes %s: %w", stateRoot, err)
 	}
 	for _, slot := range slots {
 		if !slot.IsDir() || strings.HasPrefix(slot.Name(), ".") {
 			continue
 		}
-		dir := path.Join(slot.Name(), RoleStateDir, agentSavedDir)
+		dir := path.Join(slot.Name(), agentSavedDir)
 		files, err := readRootDir(root, dir)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -119,8 +124,8 @@ func readSavedReport(root *os.Root, name string, kind fs.FileMode) (report *laun
 	}
 }
 
-func savedListResult(id, rolesDir string) shimwire.LauncherSavedListResult {
-	holds, unread, err := SavedHolds(rolesDir)
+func savedListResult(id, stateRoot string) shimwire.LauncherSavedListResult {
+	holds, unread, err := SavedHolds(stateRoot)
 	result := shimwire.LauncherSavedListResult{ID: id}
 	if err != nil {
 		result.Error = err.Error()

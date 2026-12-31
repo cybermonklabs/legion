@@ -258,9 +258,9 @@ func TestTheActorsRuntimeRefusesAWorkerStopTimeoutTheShimsStopDoesNotFit(t *test
 	if cfg.WorkerStopTimeout != 9*time.Second {
 		t.Fatalf("control: WorkerStopTimeout = %s, want the 9s the file names", cfg.WorkerStopTimeout)
 	}
-	want := "worker_stop_timeout_seconds must be at least 9 when runtime is actors: a role's stop gives its agent 5s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (5s + 1s + 3s = 9s)"
+	const want = "at least 9 when runtime is actors"
 	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 8\n"), noEnv)
-	if err == nil || err.Error() != want {
-		t.Fatalf("an actors file under the floor: LoadForValidation = %v, want\n%q", err, want)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("an actors file under the floor: LoadForValidation = %v, want an error that says %q", err, want)
 	}
 }

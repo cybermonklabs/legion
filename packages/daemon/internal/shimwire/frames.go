@@ -238,8 +238,8 @@ type LauncherHelloAck struct {
 }
 
 // LauncherSavedList asks an actor's launcher, on its actor link, for the saved reports of its roles
-// that have no final answer: in each role's directory of its roles directory, each
-// `state/agent/saved/<key>.json` (the role's XDG_STATE_HOME) that is a saved report and has no
+// that have no final answer: in each role's XDG_STATE_HOME, `/legion/scratch/state/<slot>` on the
+// actor's volume, each `agent/saved/<key>.json` that is a saved report and has no
 // `<key>.answer.json` beside it. The launcher answers launcher_saved_list_result of the same ID on
 // that connection, at any time after its hello, before an adoption too. A warm pod's launcher takes
 // no launcher_saved_list: it ends the connection.
@@ -261,10 +261,11 @@ type LauncherSavedHold struct {
 const MaxSavedListEntries = 512
 
 // LauncherSavedListResult answers LauncherSavedList of the same ID. Holds are the saved reports
-// with no final answer, by slot and key. Unread names, as a path under the roles directory, each
-// request file the launcher could not read or decode, or that is no regular file, which counts as a
-// hold, since it may be one. Error says why the list is incomplete: a directory the launcher could
-// not read, or the entries past MaxSavedListEntries, which it counts.
+// with no final answer, by slot and key. Unread names, as a path relative to
+// `/legion/scratch/state` (as `tester/agent/saved/x.json`), each request file the launcher could
+// not read or decode, or that is no regular file, which counts as a hold, since it may be one.
+// Error says why the list is incomplete: a directory the launcher could not read, or the entries
+// past MaxSavedListEntries, which it counts.
 type LauncherSavedListResult struct {
 	ID     string              `json:"id"`
 	Holds  []LauncherSavedHold `json:"holds,omitempty"`
