@@ -178,7 +178,7 @@ func computedFacts(t *testing.T, pool *store.Pool, project string, now time.Time
 func grownFacts(population *metrics.Population) map[string]metrics.IssueFacts {
 	grown := map[string]metrics.IssueFacts{}
 	for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-		grown[key] = closed.FactsAt(population.To)
+		grown[key] = closed.Grown(closed.Growth, population.To.Sub(closed.AsOf))
 	}
 	return grown
 }
@@ -593,7 +593,7 @@ func TestAStepOfAPlanRoleReadsAlikeOnBothSides(t *testing.T) {
 	}
 	computed := map[string]metrics.IssueFacts{}
 	for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-		computed[key] = closed.FactsAt(population.To)
+		computed[key] = closed.Grown(closed.Growth, population.To.Sub(closed.AsOf))
 	}
 	reading, err := independent.Read(ctx, database.Pool, independent.Scope{Project: "STEP"}, independent.Window{To: now})
 	if err != nil {
@@ -707,7 +707,7 @@ func TestAWaitInVerifyingReadsAlikeOnBothSides(t *testing.T) {
 	}
 	computed := map[string]metrics.IssueFacts{}
 	for key, closed := range metrics.ProjectFactsClosed(population, nil) {
-		computed[key] = closed.FactsAt(population.To)
+		computed[key] = closed.Grown(closed.Growth, population.To.Sub(closed.AsOf))
 	}
 	reading, err := independent.Read(ctx, database.Pool, independent.Scope{Project: "VER"}, independent.Window{To: now})
 	if err != nil {

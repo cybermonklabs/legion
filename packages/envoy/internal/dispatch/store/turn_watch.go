@@ -103,7 +103,7 @@ func (t *watchedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 
 func (t *watchedTx) watchRows(sql string) {
 	if t.opening && waitsForRows(sql) {
-		t.watch.fault(t, "waits in its opening for a row's lock: "+strings.Join(strings.Fields(sql), " "))
+		t.watch.fault(t, "waits in its opening for a row's lock, which store.LockRows only tries: "+strings.Join(strings.Fields(sql), " "))
 	}
 }
 
@@ -151,9 +151,36 @@ func watchLocks(q any, owners []Owner) {
 	}
 }
 
-func watchWait(q any, sql string) {
-	if watch := watchedTurns.Load(); watch != nil && openingTurn(q) != nil && strings.Contains(sql, "pg_advisory") {
-		watch.fault(q, "waits in its opening for "+sql)
+// WatchDocument reports a write in its turn that changes a document which its opening did not claim
+// (ClaimDocument).
+func WatchDocument(tx pgx.Tx, document string) {
+	watch := watchedTurns.Load()
+	turn := turnOf(tx)
+	if watch != nil && turn != nil && !turn.writer.queue.claimed(turn.writer.turn, document) {
+		watch.fault(tx, "changes a document, which its opening did not claim (store.ClaimDocument)")
+	}
+}
+
+func (q *turnQueue) claimed(t *turn, document string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for lock := range t.claims {
+		if lock.load == document {
+			return true
+		}
+	}
+	return false
+}
+
+func watchWaits(q any, queued []*pgx.QueuedQuery) {
+	watch := watchedTurns.Load()
+	if watch == nil || openingTurn(q) == nil {
+		return
+	}
+	for _, query := range queued {
+		if strings.Contains(query.SQL, "pg_advisory") {
+			watch.fault(q, "waits in its opening for "+query.SQL)
+		}
 	}
 }
 
@@ -191,7 +218,7 @@ func (q *turnQueue) holds(t *turn, lock turnLock) bool {
 }
 
 var (
-	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$)`)
+	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$|internal/dispatch/api/core\.fencedInTurn$)`)
 	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
 )
 

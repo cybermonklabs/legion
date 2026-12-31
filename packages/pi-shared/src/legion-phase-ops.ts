@@ -2,6 +2,8 @@ import {
   DISPATCH_HANDOFF_BODY_MAX,
   DISPATCH_KEY_PATTERN,
   type LegionStepRole,
+  roleToken,
+  roleTopic,
   type SchemaApi,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -40,9 +42,16 @@ import {
   taskReportStepCopy,
 } from "./handoff-record";
 import {
+  type EnvoyPublish,
+  OWED_READ_BOUND_MS,
+  type PhaseReminderDeps,
+  readOwedWithin,
+} from "./phase-reminder";
+import {
   TASK_REPORT_CONFIRMATION_REQUIRED,
   type TaskReportIdentity,
   TaskReportStore,
+  type TaskReportWaitPublisher,
 } from "./task-report-store";
 
 export interface ClaimCapability {
@@ -421,7 +430,8 @@ export function legionToolDescription(host: {
     "If the task has no identity line, omit `task_report`. The daemon then processes the handoff.\n\n" +
     "For a bound task, give `verdict: pass` or `verdict: fail` if the task requires a verdict. " +
     "Review and acceptance tasks require a verdict. " +
-    "For an ordinary bound test task, Dispatch uses the check evidence at the reported revision. " +
+    "For a bound test task, the recorded checks decide the result and Dispatch does not use a verdict. " +
+    "It reads the checks at the commit you report, or else at the head of the task's pull request when your report arrives. " +
     "For a failed task with multiple attested inputs, give each failed input's task slug in `failed_tasks`. " +
     "Do not use `return_to` in a task-form plan.\n\n" +
     "For a bound production task, send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail`. " +
@@ -432,7 +442,8 @@ export function legionToolDescription(host: {
     "`applied` means the report took effect. `returned` gives the reason the report did not apply. " +
     "A `historical` receipt records old work without advancing the current task. " +
     "A `pending` answer means that Dispatch cannot confirm the saved report yet. The plugin sends it again by itself: end your turn. " +
-    "If the response is lost, repeat the same call. For a correction, copy the identity from the return notice, including `after_receipt`.\n\n" +
+    "If the pending report names the wrong repository or pull request number, correct it and call again with the same `task_report`. " +
+    "If the response is lost, repeat the same call. For a returned report, copy the identity from the return notice, including `after_receipt`.\n\n" +
     "For a plan with ordered steps, Legion can record your first late completion without advancing the phase. " +
     "Architects use `sign_off` to accept these steps. A root architect can report the retro of a merging task without an implementation step.\n\n" +
     "On those steps, testers and roles defined by the plan give `verdict` as `pass` or `fail`. Other roles omit `verdict`. " +
@@ -512,7 +523,7 @@ export function legionToolDescription(host: {
     "A root architect's assigned unbound retro report takes priority with or without a rating. " +
     "If the root architect only has a `retro` phase, complete that phase instead.\n\n" +
     "If the daemon refuses a compatibility completion:\n" +
-    "- `DISPATCH_WRITE_FAILED`: resend the same completion. `HANDOFF_RETRY_CHANGED`: resend the original report.\n" +
+    "- `HANDOFF_RETRY_CHANGED`: resend the original report. Legion keeps an accepted report and answers a resend of the same completion as accepted.\n" +
     "- `HANDOFF_NOT_THE_STEPS_WORKER` or `HANDOFF_NOT_CURRENT_STEP`: end the turn without completing. Legion sends any next task.\n" +
     "- `HANDOFF_STALE_ENTRY`: your completion refers to a different step start than Legion's record. Follow the refusal and end the turn without completing. " +
     "Tell the architect if the refusal says your run is ahead of the record. If a new task arrives, do its work afresh and use its normal completion fields.\n" +
@@ -535,9 +546,8 @@ export function legionToolDescription(host: {
     "3. Answer with `ready_for_update`, then end your turn.\n\n" +
     "If a subagent or a background job finishes after you answer, save its output as in steps 1 and 2. " +
     "Answer again with `ready_for_update` and the same `round` before ending that turn. " +
-    "The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox through the round, " +
-    "but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon finds work that origin does not hold, " +
-    "it keeps the pod and says so. Save your work as in step 1. A round over a drift that breaks the pod replaces the pod anyway. " +
+    "The daemon replaces the pod and its disk when the round ends. What is not on origin then is lost with the disk, and nobody looks for it first. " +
+    "A kept volume stays with its Sandbox through the round, but a reset or a change of its disk shape still deletes it, so push first there too. " +
     "The round ends at the moment the message names. It can end earlier, once every role has answered, no role is in a turn and each role's " +
     "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session.\n\n" +
@@ -581,6 +591,27 @@ export interface PhaseOpRuntime {
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
   readonly tellAgent?: (message: string) => void | Promise<void>;
+  readonly publishWait?: TaskReportWaitPublisher | undefined;
+}
+
+export function taskReportWaitPublisher(
+  claim: (sessionID: string) => ClaimCapability | undefined,
+  project: string | undefined,
+  publisher: () => Promise<EnvoyPublish | undefined>,
+  readOwed: PhaseReminderDeps["readOwed"]
+): TaskReportWaitPublisher {
+  return async ({ message, idempotencyKey, sourceSessionID }) => {
+    const publish = await publisher();
+    const active = claim(sourceSessionID);
+    if (active?.sessionID !== sourceSessionID || publish === undefined) return undefined;
+    const { architect } = await readOwedWithin(readOwed, active, OWED_READ_BOUND_MS);
+    return publish({
+      topic: roleTopic(architect ?? roleToken(project ?? "", active.tree, "architect")),
+      message,
+      idempotencyKey,
+      sourceSessionID,
+    });
+  };
 }
 
 export async function mintClaimGrant(
@@ -839,6 +870,7 @@ export async function replayPendingTaskReports(options: {
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   readonly signal?: AbortSignal;
   readonly tellAgent?: PhaseOpRuntime["tellAgent"];
+  readonly publishWait?: TaskReportWaitPublisher | undefined;
   readonly sleep?: DaemonRestartRetry["sleep"];
   readonly warn: (message: string) => void;
 }): Promise<void> {
@@ -935,7 +967,7 @@ async function completeTaskReport(
     plan_rating: args.plan_rating,
     plan_reason: args.plan_reason,
   });
-  let pending = store.find(identity, callerInput);
+  let pending = store.find(identity, callerInput, pullRequest);
   const submission = {
     launch: task.launch,
     binding_id: task.binding_id,
@@ -989,23 +1021,27 @@ async function completeTaskReport(
     dispatch: runtime.dispatch,
     signal: runtime.restart?.signal,
     tellAgent: runtime.tellAgent,
+    publishWait: runtime.publishWait,
     now: runtime.restart?.now,
     sleep: runtime.restart?.sleep,
   });
   if ("unconfirmed" in sent) {
-    const { commit, reason } = sent.unconfirmed;
+    const { commit, reason, hasPullRequest } = sent.unconfirmed;
     return {
       status: "pending",
       ...(commit === undefined ? {} : { commit }),
       note:
         `Your report is saved, but Dispatch has not confirmed it yet. The reason: ${reason}\n` +
         "The plugin sends the same report again by itself until Dispatch answers, also after a restart. " +
-        "End your turn. Do not repeat this call unless a reminder asks for this report." +
+        (hasPullRequest
+          ? "If the repository or pull request number is wrong, correct it and call again with the same task_report. Otherwise, end your turn."
+          : "End your turn. Do not repeat this call unless a reminder asks for this report.") +
         (runtime.tellAgent === undefined
           ? ""
           : " If Dispatch refuses the report, you get a message."),
     };
   }
+  if ("replaced" in sent || "conflict" in sent) throw new Error(sent.error);
   if (sent.receipt === undefined) {
     throw new Error(
       "Dispatch is not configured for this session. The task report is saved for replay."

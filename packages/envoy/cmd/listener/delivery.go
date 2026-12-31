@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -68,6 +69,7 @@ type listenerDeliveryHandlerConfig struct {
 	mailList                   *mailList
 	edge                       *edgeGrant
 	private                    *privateProjects
+	besideDispatch             bool
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
@@ -108,6 +110,7 @@ type listenerDeliveryHandlerConfig struct {
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
+	privateProjects            func() (projects []string, readable bool)
 	handoff                    *legionHandoff
 	handoffGiveUpWindow        time.Duration
 	handoffGiveUpClock         clock.Timeouts
@@ -313,6 +316,12 @@ func (cfg listenerDeliveryHandlerConfig) retryFailed(message deliveryMessage, it
 
 type durableHandler func(ctx context.Context, msg *nats.Msg)
 
+func durableEndsUnread(client *bus.Client, subject string) bool {
+	return isLegionHandoffSubject(subject) || strings.HasPrefix(subject, contracts.PrivatePrefix) ||
+		bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) ||
+		client.SourceCheckEnabled() && senderUnjudged(subject)
+}
+
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler {
 	if cfg.undecided == nil {
 		panic("listener durable handler built without its undecided-message count (undecided)")
@@ -326,14 +335,14 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
+		if durableEndsUnread(cfg.client, msg.Subject) {
 			message.finalize(false)
 			return
 		}
 		if durableLaneRefused(cfg, message) {
 			return
 		}
-		if sourceDeliveryRefused(cfg, message, msg) {
+		if sourceDeliveryRefused(cfg, message) {
 			return
 		}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -368,7 +377,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
+		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject, msg: msg}) {
 			return
 		}
 		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -687,7 +696,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
+		if reason, keepable := roleKeptReason(role, resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
 			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -992,7 +1001,7 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 		verdict = followedTopicEcho
 	case modeErr != nil:
 		verdict, err = followedTopicModeUnreadable, modeErr
-	case target != nil && mode != "" && !hasCapability(target.Capabilities, mode):
+	case target != nil && mode != "" && !slices.Contains(target.Capabilities, mode):
 		verdict, err = followedTopicModeNotAdvertised, errors.New("the session does not advertise delivery mode "+mode)
 	}
 	if verdict != followedTopicDeduped && rules.attemptCache.Seen(key, sessionID) {
@@ -1071,7 +1080,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		message.answer(end, 0)
 		return
 	}
-	mode, modeErr := payloadDeliveryMode(item.Payload)
+	mode, modeErr := native.DeliveryMode(item.Payload)
 
 	var failed bool
 	var deadDeliveries int

@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -91,23 +93,16 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	})
 	settleCurrentGeneration(t, service, original)
 
-	var open []string
-	var shown map[string]string
-	pending := -1
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		open = openAsksUnder(t, service, "shared")
-		shown = map[string]string{}
+	testwait.Until(t, "one open ask under shared, on a copy that the other two name, and no settlement pending", func() (string, bool) {
+		open := openAsksUnder(t, service, "shared")
+		shown := map[string]string{}
 		for _, copy := range copies {
 			shown[copy] = asAgentReadsIt(t, service, copy)
 		}
-		pending = pendingSettlements(t, service)
-		if len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
+		pending := pendingSettlements(t, service)
+		return fmt.Sprintf("open asks under shared = %v, pending settlements = %d; copies:\n%v", open, pending, shown),
+			len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown)
+	})
 }
 
 func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string, shown map[string]string) bool {
@@ -141,22 +136,16 @@ func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 		mu.Lock()
 		arrived++
 		mu.Unlock()
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
-			if err != nil {
-				t.Errorf("count the settlements waiting on the copy lock: %v", err)
-				return
-			}
+		var unread error
+		if err := testwait.InHelper(t.Name(), "every settlement to reach the barrier or the copy lock", func() bool {
+			var waiting int
+			waiting, unread = storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
 			mu.Lock()
-			reached := arrived
-			mu.Unlock()
-			if reached+waiting >= n {
-				return
-			}
-			time.Sleep(2 * time.Millisecond)
+			defer mu.Unlock()
+			return unread != nil || arrived+waiting >= n
+		}); err != nil || unread != nil {
+			t.Errorf("settlements never all reached the barrier or the copy lock: %v", errors.Join(err, unread))
 		}
-		t.Errorf("settlements never all reached the barrier or the copy lock")
 	}
 }
 

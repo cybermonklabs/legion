@@ -14,6 +14,7 @@ import {
 } from "./delivery";
 import { subscriptionRemovedTopics } from "./dispatch-subscribe";
 import { messageFor } from "./errors";
+import type { FollowedTopics } from "./host/followed-topics";
 import { rememberedTopics } from "./stream-topics";
 
 export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
@@ -32,6 +33,7 @@ export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 
 export const LedgerStateSchema = z.object({
   topics: z.array(z.string()).default([]),
+  asked: z.array(z.string()).optional(),
   unfollowed: z.array(z.string()).optional(),
   unreleasedShortKeys: z.array(z.string()).optional(),
 });
@@ -95,13 +97,14 @@ export interface DeliveryLedgerHost {
   sessionID(): string | undefined;
   writeSessionID?(): string | undefined;
   followedSubjects(): readonly string[];
+  askedSubjects?(): readonly string[];
   showFailureNotice(
     sessionID: string,
     notice: FailureNotice
   ): Promise<FailureNoticeOutcome> | Promise<void>;
   failureNoticeFailed(notice: FailureNotice, error: unknown): void;
   log(message: string, error?: unknown): void;
-  write(change: LedgerChange): void | Promise<void>;
+  write(change: LedgerChange): void | Promise<void> | Promise<LedgerState | undefined>;
 }
 
 export interface DeliveryLedgerOptions {
@@ -109,8 +112,11 @@ export interface DeliveryLedgerOptions {
   readonly now?: () => number;
 }
 
+export const FOLLOW_NOT_SAVED =
+  "Not saved yet: this change counts now, and a restart before the session's records answer can undo it.";
+
 export interface DeliveryLedger {
-  followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<void>;
+  followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
   released(topics: readonly string[], shortKeys?: readonly string[]): Promise<void>;
   state(): LedgerState;
   delivered(frame: DedupeIdentity): boolean;
@@ -118,6 +124,7 @@ export interface DeliveryLedger {
   recordDeliveredFor(sessionID: string, frame: DedupeIdentity): Promise<boolean>;
   liveFailed(sessionID: string, envelope: FailureNoticeEnvelope, error: unknown): Promise<boolean>;
   restore(snapshot: LedgerSnapshot): void;
+  leave(): Promise<boolean>;
 }
 
 interface Ledger {
@@ -137,11 +144,14 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   const now = options.now ?? Date.now;
   const ledger = createLedger(now);
   let topics: string[] = [];
+  let asked: string[] = [];
   let unfollowed = new Set<string>();
   let unreleasedShortKeys = new Set<string>();
   let unwritten: LedgerEntry[] = [];
   let writtenState: string | undefined;
+  let openWrites = 0;
   let writes: Promise<void> = Promise.resolve();
+  let left: Promise<boolean> | undefined;
   let epoch = 0;
 
   const safely = (what: string, call: () => void) => {
@@ -178,46 +188,56 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const currentState = (): LedgerState => ({
     topics: [...topics].sort(),
+    ...(asked.length === 0 ? {} : { asked: [...asked].sort() }),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed].sort() }),
     ...(unreleasedShortKeys.size === 0
       ? {}
       : { unreleasedShortKeys: [...unreleasedShortKeys].sort() }),
   });
   const stateJSON = (): string => JSON.stringify(currentState());
+  const emptyJSON = stateJSON();
 
   const record = (identity: LedgerIdentity) => {
     const entry = ledger.record(identity);
     if (entry !== undefined) unwritten.push(entry);
   };
 
+  const save = async (): Promise<boolean> => {
+    const json = stateJSON();
+    const delivered = unwritten;
+    const isWritten = json === writtenState && openWrites === 0;
+    if (isWritten && delivered.length === 0) return true;
+    unwritten = [];
+    const state = isWritten ? undefined : (JSON.parse(json) as LedgerState);
+    openWrites += 1;
+    try {
+      const saved = await host.write({
+        delivered,
+        state,
+        snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
+      });
+      if (saved !== undefined) writtenState = JSON.stringify(saved);
+      else if (state !== undefined) writtenState = json;
+      return true;
+    } catch (error) {
+      unwritten = [...delivered, ...unwritten];
+      log("delivery ledger: could not persist the state; the next write carries it", error);
+      return false;
+    } finally {
+      openWrites -= 1;
+    }
+  };
+
   const flush = (alive: () => boolean): Promise<boolean> => {
-    const written = writes.then(async (): Promise<boolean> => {
-      if (!alive()) return false;
-      const json = stateJSON();
-      const delivered = unwritten;
-      if (json === writtenState && delivered.length === 0) return true;
-      unwritten = [];
-      const state = json === writtenState ? undefined : (JSON.parse(json) as LedgerState);
-      try {
-        await host.write({
-          delivered,
-          state,
-          snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
-        });
-        if (state !== undefined) writtenState = json;
-        return true;
-      } catch (error) {
-        unwritten = [...delivered, ...unwritten];
-        log("delivery ledger: could not persist the state; the next write carries it", error);
-        return false;
-      }
-    });
+    left = undefined;
+    const written = writes.then(() => (alive() ? save() : (left ?? false)));
     writes = written.then(() => undefined);
     return written;
   };
 
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
+    asked = (host.askedSubjects?.() ?? []).filter((topic) => topics.includes(topic));
     for (const topic of rememberedTopics(unfollowedNow))
       unfollowed.add(normalizeSubscriptionTopic(topic));
     for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
@@ -254,13 +274,14 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   return {
     async followedChanged(unfollowedNow = [], shortKeys = []) {
       const alive = bind()?.alive;
-      if (alive === undefined) return;
+      if (alive === undefined) return false;
       try {
         syncFollowed(unfollowedNow);
         for (const key of shortKeys) unreleasedShortKeys.add(key);
-        await flush(alive);
+        return await flush(alive);
       } catch (error) {
         log("delivery ledger: could not take the followed subjects", error);
+        return false;
       }
     },
     async released(topics, shortKeys = []) {
@@ -307,10 +328,21 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       epoch += 1;
       ledger.restore(snapshot.ledger);
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
+      asked = [...new Set(snapshot.state?.asked)];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
       unwritten = [];
+    },
+    async leave() {
+      const isUntouched =
+        writtenState === undefined &&
+        openWrites === 0 &&
+        unwritten.length === 0 &&
+        stateJSON() === emptyJSON;
+      if (isUntouched || writeSession() === undefined) return true;
+      left = save();
+      return await left;
     },
   };
 }
@@ -344,9 +376,10 @@ export function envoyNoticeText(fields: Readonly<Record<string, string>>): strin
 export interface ReplayedRemovalHost {
   readonly sessionID: string;
   readonly relay: RelayFollowClock | undefined;
+  readonly followed: Pick<FollowedTopics, "endedBy">;
   close(topic: string): boolean;
   unregister(topics: readonly string[]): Promise<void> | void;
-  followedChanged(closed: readonly string[]): Promise<void>;
+  followedChanged(closed: readonly string[]): Promise<unknown>;
 }
 
 export interface RelayFollowClock {
@@ -357,9 +390,10 @@ export async function closeReplayedRemoval(
   frame: { readonly data: string; readonly storedAtMs: number },
   host: ReplayedRemovalHost
 ): Promise<readonly string[]> {
-  const closed = (subscriptionRemovedTopics(frame.data, host.sessionID) ?? []).filter(
-    (topic) => host.relay?.followedBefore(topic, frame.storedAtMs) !== false && host.close(topic)
+  const named = (subscriptionRemovedTopics(frame.data, host.sessionID) ?? []).filter(
+    (topic) => host.relay?.followedBefore(topic, frame.storedAtMs) !== false
   );
+  const closed = host.followed.endedBy(named).filter((topic) => host.close(topic));
   if (closed.length === 0) return closed;
   const unregistering = host.unregister(closed);
   await host.followedChanged(closed);

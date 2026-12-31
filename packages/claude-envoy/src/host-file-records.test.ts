@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { appendFile, readFile, rm, unlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type { HostRecord } from "@legion/envoy-client/host/records"
+import type { HostRecord, RecordView } from "@legion/envoy-client/host/records"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
@@ -24,11 +24,11 @@ const record = (id: string): HostRecord => ({
   kind: "relay-position",
   payload: { consumer: id, sequence: 1 },
 })
-function store(file: string, steps?: HostFileSteps) {
+function store(file: string, steps?: HostFileSteps, of = binding) {
   return createHostFileRecords({
     file,
-    binding,
-    journal: async () => ({ kind: "found", value: journal }),
+    binding: of,
+    journal: async () => ({ kind: "found", value: { ...journal, journalId: of.journalId } }),
     findRow: async () => ({ kind: "absent" }),
     confirmRows: async () => ({ kind: "absent" }),
     steps,
@@ -45,6 +45,26 @@ test("new absence differs from initialized missing corrupt and unreadable record
   await writeFile(file, "not JSON\n")
   expect((await store(file).read(binding)).kind).toBe("unavailable")
   expect((await store(join(file, "not-a-file")).read(binding)).kind).toBe("unavailable")
+})
+
+test("of two processes that each save a record only where nobody has, one saves it", async () => {
+  const file = join(temp(), "records.jsonl")
+  const processes = [store(file), store(file)]
+  for (const each of processes) {
+    expect((await each.append(binding, [record("before")])).kind).toBe("committed")
+  }
+  const starts = ({ records }: RecordView) =>
+    records.flatMap(({ record: saved }) => (saved?.id.startsWith("start") ? [saved.id] : []))
+  const answers = await Promise.all(
+    processes.map((each, at) =>
+      each.appendIf(binding, [record(`start-${at}`)], (view) => starts(view).length === 0),
+    ),
+  )
+  expect(answers.map(({ kind }) => kind).toSorted()).toEqual(["committed", "refused"])
+  const saved = await store(file).read(binding)
+  expect(saved.kind === "found" && starts(saved.value)).toEqual([
+    `start-${answers.findIndex(({ kind }) => kind === "committed")}`,
+  ])
 })
 
 test("a store that has read its record starts no second one where both files are gone, and makes no directory again", async () => {
@@ -115,10 +135,44 @@ test("a record file that holds a whole line is damaged and not lost, and no reco
     await writeFile(file, bytes)
     const read = await store(file).read(binding)
     expect(read.kind).toBe("unavailable")
+    expect(read).toHaveProperty("damaged", true)
     expect(read).not.toHaveProperty("lost")
     expect((await store(file).recoverLegacyRecords([initialization])).kind).toBe("unavailable")
     expect(await readFile(file, "utf8")).toBe(bytes)
   }
+})
+
+test("a record that only a newer release can read does not make its file a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  expect((await store(file).append(binding, [record("one")])).kind).toBe("committed")
+  await appendFile(file, `${JSON.stringify({ ...record("two"), format: 2 })}\n`)
+  expect(await store(file).read(binding)).toEqual({
+    kind: "unavailable",
+    reason: "Unsupported required host record semantics",
+  })
+})
+
+test("a whole record file of another session does not count as a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  const other = { sessionId: "another-session", journalId: "another-session" }
+  const saved = await store(file, undefined, other).append(other, [{ ...record("one"), ...other }])
+  expect(saved.kind).toBe("committed")
+  expect(await store(file).read(binding)).toEqual({
+    kind: "unavailable",
+    reason: "Host record belongs to another binding",
+  })
+})
+
+test("a record that cannot be saved does not make the file a damaged one", async () => {
+  const file = join(temp(), "records.jsonl")
+  const running = store(file)
+  expect((await running.append(binding, [record("one")])).kind).toBe("committed")
+  const payload = { consumer: "two", sequence: -1 }
+  expect(await running.append(binding, [{ ...record("two"), payload } as HostRecord])).toEqual({
+    kind: "unavailable",
+    reason: "Invalid relay-position host record",
+  })
+  expect((await running.append(binding, [record("two")])).kind).toBe("committed")
 })
 
 test("metadata is durable before cards and remains identical across instances", async () => {

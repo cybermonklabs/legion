@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `result.recorded`'s payload takes optional `request_id`, `attempt_id` and `ran`, and
+  `dispatch result` takes `request_id` and `ran`.
+time: 2026-12-24T18:00:00Z
+custom:
+  Issue: INFRA-979

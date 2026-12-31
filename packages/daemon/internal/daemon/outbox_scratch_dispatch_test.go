@@ -635,7 +635,7 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 		}
 	}
 	noticeRoute := http.MethodPost + " /api/v2/issues/" + issue + "/notice-comments"
-	comments := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
+	comments := http.MethodPost + " /api/v2/issues/" + issue + "/comments"
 	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, comments}) {
 		t.Errorf("the daemon's client posted %q, want queued notice routes and the ordinary fixed intake fence", posts)
 	}
@@ -1616,7 +1616,7 @@ func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) 
 		}
 		return response
 	}
-	project := request("/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"})
+	project := request("/api/v2/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"})
 	if project.StatusCode != http.StatusCreated {
 		project.Body.Close()
 		t.Fatalf("create scratch project = %s", project.Status)

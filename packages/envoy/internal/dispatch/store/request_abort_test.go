@@ -24,11 +24,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-//nolint:paralleltest // rows (d) and (e) and the TLS held row hold wall-clock bounds (a refused cancel closes within 1 s of the abort; a held one within AbortedStatementBound and 1 s; no second cancel comes for 1 s after), and row (c) needs the held cancels' statements answered inside AbortedStatementBound: the parallel tests' load could break either.
+//nolint:paralleltest // rows (d) and (e) and the TLS held row hold wall-clock bounds (a refused cancel closes within 1 s of the abort; a held one within AbortedStatementBound and 1 s), and row (c) needs the held cancels' statements answered inside AbortedStatementBound: the parallel tests' load could break either. It reads every goroutine of the process.
 func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 	t.Logf("the server's abort bound is %s", AbortedStatementBound)
 	database := openTestStore(t)
@@ -289,9 +290,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			settled := waiting + len(answered)
 			return settled, settled == 4
 		})
-		testwait.Span(t, 200*time.Millisecond, "nothing shows a signal that never comes, so each next statement waits for row 2 past the time a late one would take")
 		if err := nextHold.Rollback(ctx); err != nil {
-			t.Fatalf("let row 2 go: %v", err)
+			t.Fatalf("let row 2 go, now that PostgreSQL has closed each forwarded cancel, which it does only after it signals the cancel's backend: %v", err)
 		}
 		for range 4 {
 			got := testwait.Receive(t, "a next statement", answered)
@@ -326,6 +326,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if held.PID != backend {
 			t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
 		}
+		requireTheAbortsCancelRuns(t)
 		if _, err := watch.Exec(ctx, `select pg_cancel_backend($1)`, backend); err != nil {
 			t.Fatalf("cancel backend %d from another session: %v", backend, err)
 		}
@@ -340,7 +341,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
 			t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the one whose cancel was never delivered", after-before)
 		}
-		requireNoSecondCancel(t, proxy)
+		requireNoSecondCancel(t, pool.pool, proxy)
 		requireDropped(t, pool, "requests", droppedCancelUndelivered)
 	})
 
@@ -390,9 +391,11 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		warmConnections(t, pool.pool, 1)
 		before, accepted := pool.pool.Stat().NewConnsCount(), proxy.AcceptedCount()
 		const marker = "abort row d"
+		var handler uint64
 		var closed bool
 		var closedAt time.Time
 		request := aborttest.Serve(t, func(ctx context.Context) error {
+			handler = goroutinetest.ID()
 			conn, err := pool.pool.Acquire(ctx)
 			if err != nil {
 				return err
@@ -406,7 +409,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		proxy.Refuse(t)
 		request.End()
 		err := request.Answer(t, "the sleep whose cancel was refused")
-		requirePlacesHeld(t, pool.pool, 1, "while the refused cancel's sleep still runs on its backend")
+		requirePlaceHeld(t, pool.pool, handler, readsTheConnection, "while the refused cancel's sleep still runs on its backend")
 		if _, cancelErr := watch.Exec(ctx, `select pg_cancel_backend($1)`, backend); cancelErr != nil {
 			t.Fatalf("end the refused cancel's sleep on its backend: %v", cancelErr)
 		}
@@ -456,9 +459,11 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		warmConnections(t, pool.pool, 1)
 		before := pool.pool.Stat().NewConnsCount()
 		const marker = "abort row e"
+		var handler uint64
 		var closed bool
 		var closedAt time.Time
 		request := aborttest.Serve(t, func(ctx context.Context) error {
+			handler = goroutinetest.ID()
 			conn, err := pool.pool.Acquire(ctx)
 			if err != nil {
 				return err
@@ -471,6 +476,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
 		request.End()
 		cancel := testwait.Receive(t, "the sleep's cancel at the proxy", proxy.Held)
+		requireTheAbortsCancelRuns(t)
 		err := request.Answer(t, "the sleep whose cancel is held")
 		if cancel.PID != backend {
 			t.Fatalf("the proxy holds a cancel for backend %d, want %d", cancel.PID, backend)
@@ -478,7 +484,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if again := testwait.Receive(t, "pgx's own cancel of the sleep at the proxy", proxy.Held); again.PID != backend {
 			t.Fatalf("the proxy holds a second cancel for backend %d, want %d", again.PID, backend)
 		} else {
-			requirePlacesHeld(t, pool.pool, 1, "while the sleep still runs on its backend")
+			requirePlaceHeld(t, pool.pool, handler, cancelsAgain, "while the sleep still runs on its backend")
 			proxy.Forward(t, again)
 		}
 		if err == nil || !closed {
@@ -492,7 +498,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
 			t.Errorf("the pool dialed %d connections after the closed one, want 1", after-before)
 		}
-		requireNoSecondCancel(t, proxy)
+		requireNoSecondCancel(t, pool.pool, proxy)
 		requireDropped(t, pool, "requests", droppedPastBound)
 	})
 
@@ -559,9 +565,11 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			warmConnections(t, pool.pool, 1)
 			before := pool.pool.Stat().NewConnsCount()
 			marker := "abort over TLS held past the bound, " + mode.name
+			var handler uint64
 			var closed bool
 			var closedAt time.Time
 			request := aborttest.Serve(t, func(ctx context.Context) error {
+				handler = goroutinetest.ID()
 				conn, err := pool.pool.Acquire(ctx)
 				if err != nil {
 					return err
@@ -574,6 +582,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			backend := awaitRunning(t, watch, marker, false, 1, request)[0]
 			request.End()
 			held := testwait.Receive(t, "the sleep's cancel at the proxy", proxy.Held)
+			requireTheAbortsCancelRuns(t)
 			err := request.Answer(t, "the sleep whose cancel is held")
 			if held.PID != backend {
 				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, backend)
@@ -581,7 +590,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if again := testwait.Receive(t, "pgx's own cancel of the sleep at the proxy", proxy.Held); again.PID != backend {
 				t.Fatalf("the proxy holds a second cancel for backend %d, want %d", again.PID, backend)
 			} else {
-				requirePlacesHeld(t, pool.pool, 1, "while the sleep still runs on its backend")
+				requirePlaceHeld(t, pool.pool, handler, cancelsAgain, "while the sleep still runs on its backend")
 				proxy.Forward(t, again)
 			}
 			if err == nil || !closed {
@@ -595,7 +604,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
 				t.Errorf("the pool dialed %d connections after the closed one, want 1", after-before)
 			}
-			requireNoSecondCancel(t, proxy)
+			requireNoSecondCancel(t, pool.pool, proxy)
 			requireDropped(t, pool, "requests", droppedPastBound)
 		})
 
@@ -952,7 +961,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 // a cancel that it raises as it logs the statement's duration (log_min_duration_statement), a failure
 // of its own, the end of the session or of the connection. The request's client leaves at that moment.
 // Commit answers nil, and the pool keeps the connection wherever it stands. After the tag ROLLBACK the
-// same error stays, since nothing is stored.
+// same error stays, since nothing is stored. The transaction rolls back to a savepoint first, as a
+// lock wait on a connection that has not prepared it does.
 //
 // Control: noteCommitStored that notes nothing, and each stored row answers its error.
 func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
@@ -996,6 +1006,12 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 					return err
 				}
 				defer func() { _ = tx.Rollback(context.Background()) }()
+				fault.Arm(commitfaulttest.ErrorAfter, "insert into answered_commit_probe")
+				for _, statement := range []string{`savepoint probe`, `rollback to savepoint probe`} {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						return err
+					}
+				}
 				if err := tx.QueryRow(ctx, `insert into answered_commit_probe values ($1) returning pg_backend_pid()`, row.name).Scan(&backend); err != nil {
 					return err
 				}
@@ -1004,7 +1020,6 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 						return errors.New("a division by zero left the transaction usable")
 					}
 				}
-				fault.Arm(commitfaulttest.ErrorAfter, "")
 				return tx.Commit(ctx)
 			})
 			testwait.Receive(t, "PostgreSQL to answer the COMMIT", answered)
@@ -1032,6 +1047,32 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAConnectionTheAbortKeepsLosesTheAbortsDeadline(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	pool := abortPool(t, database, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	warmConnections(t, pool.pool, 1)
+	const marker = "abort before a statement longer than its bound"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := pool.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+		return err
+	})
+	backend := awaitRunning(t, database.Pool, marker, false, 1, request)[0]
+	request.End()
+	if err := request.Answer(t, "the aborted sleep"); !cancelRequested(err) {
+		t.Fatalf("the aborted sleep answered %v, want the 57014 of a cancel request", err)
+	}
+	var next uint32
+	longer := AbortedStatementBound + 500*time.Millisecond
+	if err := pool.pool.QueryRow(context.Background(), `select pg_backend_pid() from pg_sleep($1)`, longer.Seconds()).Scan(&next); err != nil {
+		t.Fatalf("the next statement on the kept connection, %s long, answered %v, want its result", longer, err)
+	}
+	if next != backend {
+		t.Fatalf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
+	}
+	requireDropped(t, pool, "requests", droppedKept)
 }
 
 func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config, route func(*aborttest.CancelProxy) func(*pgxpool.Config), marker string) {
@@ -1087,7 +1128,7 @@ func keepsItsOnlyConnection(t *testing.T, database *Store, serverTLS *tls.Config
 // later, before which pgxpool pings a connection it parked, and not a rollback, on a context that
 // never ends, of a transaction pgx opened or of one Pool.Begin opened.
 //
-//nolint:paralleltest // a refused cancel closes within 1 s of the abort, a held one within AbortedStatementBound and 1 s, and no second cancel comes for 1 s after: the parallel tests' load could break either.
+//nolint:paralleltest // a refused cancel closes within 1 s of the abort, and a held one within AbortedStatementBound and 1 s: the parallel tests' load could break either. It reads every goroutine of the process.
 func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 	database := openTestStore(t)
 	watch := database.Pool
@@ -1180,6 +1221,7 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		} else {
 			held = testwait.Receive(t, "the statement's cancel at the proxy", proxy.Held)
 		}
+		requireTheAbortsCancelRuns(t)
 		if err := hold.Rollback(context.Background()); err != nil {
 			t.Fatalf("let row 1 go: %v", err)
 		}
@@ -1219,7 +1261,7 @@ func TestAConnectionTheAbortDoesNotKeepIsClosedWithOneCancel(t *testing.T) {
 		if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
 			t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the closed one", after-before)
 		}
-		requireNoSecondCancel(t, proxy)
+		requireNoSecondCancel(t, pool.pool, proxy)
 		if fate == refused {
 			requireDropped(t, pool, "requests", droppedCancelRefused)
 		} else {
@@ -1340,9 +1382,11 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 			t.Fatal("a sleep whose cancel goes unanswered answered no error")
 		}
 	}
-	next := make([]*aborttest.Request, places)
+	next, handlers := make([]*aborttest.Request, places), make([]chan uint64, places)
 	for i := range next {
+		handlers[i] = make(chan uint64, 1)
 		next[i] = aborttest.Serve(t, func(ctx context.Context) error {
+			handlers[i] <- goroutinetest.ID()
 			_, err := pool.Exec(ctx, "select 1")
 			return err
 		})
@@ -1351,18 +1395,19 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 		n := sessions()
 		return n, n > places || len(proxy.Held) == places
 	})
-	watched := time.Now().Add(time.Second)
-	most = max(most, testwait.Until(t, "a session past the pool, or a second to pass", func() (int, bool) {
-		n := sessions()
-		return n, n > places || time.Now().After(watched)
-	}))
+	for i, request := range next {
+		handler := testwait.Receive(t, fmt.Sprintf("request %d after the abort to start", i+1), handlers[i])
+		most = max(most, testwait.Until(t, "the requests after the abort, which alone could open a session past the pool, to wait for a place of it, or such a session", func() (int, bool) {
+			if early, err := request.AnsweredEarly(); early {
+				t.Fatalf("request %d after the abort answered %v while both places are still taken, want it to wait", i+1, err)
+			}
+			_, waits := goroutinetest.WaitsIn(handler, "select", "semaphore.(*Weighted).Acquire")
+			n := sessions()
+			return n, n > places || waits
+		}))
+	}
 	if most > places {
 		t.Fatalf("a pool of %d holds %d sessions at the database while its given-up statements still run, want at most %d", places, most, places)
-	}
-	for i, request := range next {
-		if early, err := request.AnsweredEarly(); early {
-			t.Fatalf("request %d after the abort answered %v while both places are still taken, want it to wait", i+1, err)
-		}
 	}
 	for range left {
 		again := testwait.Receive(t, "pgx's own cancel of a sleep at the proxy", proxy.Held)
@@ -1414,7 +1459,9 @@ func TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone(t *testing.T) {
 	})
 	warmConnections(t, pool.pool, 1)
 	const marker = "abort, a late error of the server's cancel"
+	var handler uint64
 	request := aborttest.Serve(t, func(ctx context.Context) error {
+		handler = goroutinetest.ID()
 		var batch pgx.Batch
 		batch.Queue("select 1")
 		batch.Queue("select pg_sleep($1::float8) /* "+marker+" */", 30)
@@ -1426,7 +1473,7 @@ func TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone(t *testing.T) {
 	if err := request.Answer(t, "the batch whose cancel fails late"); err == nil {
 		t.Fatal("the batch whose cancel fails late answered no error")
 	}
-	requirePlacesHeld(t, pool.pool, 1, "while the batch's sleep still runs on its backend")
+	requirePlaceHeld(t, pool.pool, handler, readsTheConnection, "while the batch's sleep still runs on its backend")
 	if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
 		t.Fatalf("end the batch's sleep on its backend: %v", err)
 	}
@@ -1541,7 +1588,7 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	system := servingPool(t, database)
-	requests, err := OpenRequestPool(context.Background(), system)
+	requests, err := openRequestPoolAtItsShare(context.Background(), system)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -2046,16 +2093,20 @@ func requireNotParked(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func requirePlacesHeld(t *testing.T, pool *pgxpool.Pool, places int32, while string) {
+const (
+	cancelsAgain       = "pgconn.(*PgConn).CancelRequest("
+	readsTheConnection = "io.Copy("
+)
+
+func requirePlaceHeld(t *testing.T, pool *pgxpool.Pool, handler uint64, in, while string) {
 	t.Helper()
-	watched := time.Now().Add(time.Second)
-	taken := testwait.Until(t, "the pool to free a place, or a second to pass", func() (int32, bool) {
-		taken := pool.Stat().TotalConns()
-		return taken, taken != places || time.Now().After(watched)
+	began := fmt.Sprintf("pgconn.(*PgConn).asyncClose in goroutine %d\n", handler)
+	testwait.Until(t, "pgx's close of the connection, at whose end the pool frees the place, to wait on the server "+while, func() (string, bool) {
+		if taken := pool.Stat().TotalConns(); taken != 1 {
+			t.Fatalf("the pool counts %d connections %s, want 1", taken, while)
+		}
+		return goroutinetest.AnyWaitsAt(began, "IO wait", in)
 	})
-	if taken != places {
-		t.Errorf("the pool counts %d connections %s, want %d", taken, while, places)
-	}
 }
 
 func awaitPlacesFree(t *testing.T, pool *pgxpool.Pool) {
@@ -2066,8 +2117,33 @@ func awaitPlacesFree(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-func requireNoSecondCancel(t *testing.T, proxy *aborttest.CancelProxy) {
+const abortsWork = "store.(*requestAbort)."
+
+func requireTheAbortsCancelRuns(t *testing.T) {
 	t.Helper()
-	testwait.Quiet(t, "a second cancel at the proxy", proxy.Held, time.Second,
-		"pgconn sends the cancel of a connection whose write fails (asyncClose) on a goroutine of its own")
+	if len(goroutinetest.Running(abortsWork)) == 0 {
+		t.Fatalf("no goroutine shows %s while the server's cancel is on its way, so requireNoSecondCancel would read nothing", abortsWork)
+	}
+}
+
+func requireNoSecondCancel(t *testing.T, pool *pgxpool.Pool, proxy *aborttest.CancelProxy) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		pool.Close()
+	}()
+	held := testwait.Until(t, "the pool's close, which outlasts pgconn's asyncClose and its cancel, and the abort's cancels to end, or a second cancel at the proxy", func() (int, bool) {
+		ended := false
+		select {
+		case <-closed:
+			ended = len(goroutinetest.Running(abortsWork)) == 0
+		default:
+		}
+		held := len(proxy.Held)
+		return held, ended || held > 0
+	})
+	if held > 0 {
+		t.Fatalf("the proxy holds a second cancel, for backend %d, want none", (<-proxy.Held).PID)
+	}
 }

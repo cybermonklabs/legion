@@ -392,7 +392,7 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 			r.legion, "worker-shim",
 			"--connect", r.stream,
 			"--boot-token-file", bootToken.Path,
-			"--", r.omp, "--mode", "rpc", "--append-system-prompt", promptFile,
+			"--", r.omp, "--model", spec.OhMyPiModel(), "--mode", "rpc", "--append-system-prompt", promptFile,
 		}
 		if spec.TaskScope {
 			argv = slices.Insert(argv, 6, "--"+shimwire.TaskScopeFlag)

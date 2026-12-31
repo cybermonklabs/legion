@@ -42,7 +42,7 @@ func TestTheReaderWordsArePaged(t *testing.T) {
 	recordWords(t, database, "alice", time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC), "store", "node", "lane")
 	list := func(query string) core.PageForTest[store.ReaderWord] {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/words?reader=alice&"+query, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/words?reader=alice&"+query, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("alice's words ?%s: %d %s", query, response.Code, response.Body.String())
 		}
@@ -58,7 +58,7 @@ func TestTheReaderWordsArePaged(t *testing.T) {
 		t.Errorf("a page past the last = %+v, want no word, total 3, limit %d and offset 3", past, core.DefaultListLimitForTest)
 	}
 	for query, code := range map[string]string{"limit=0": "INVALID_LIMIT", "limit=201": "INVALID_LIMIT", "offset=-1": "INVALID_OFFSET"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/words?reader=alice&"+query, nil, "alice"); response.Code != http.StatusBadRequest ||
+		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/words?reader=alice&"+query, nil, "alice"); response.Code != http.StatusBadRequest ||
 			!strings.Contains(response.Body.String(), code) {
 			t.Errorf("?%s: %d %s, want 400 %s", query, response.Code, response.Body.String(), code)
 		}
@@ -69,23 +69,21 @@ func TestAPersonReadsTheirOwnWordsAloneAndAnAgentReadsAnyones(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	recordWords(t, database, "alice", time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC), "store")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		target := version + "/words?reader=alice"
-		if response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK ||
-			!slices.Equal(wordsOf(apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)), []string{"store"}) {
-			t.Errorf("alice's read of her words at %s: %d %s, want store", version, response.Code, response.Body.String())
-		}
-		if response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob"); response.Code != http.StatusForbidden ||
-			!strings.Contains(response.Body.String(), "READER_WORDS_FORBIDDEN") {
-			t.Errorf("bob's read of alice's words at %s: %d %s, want 403 READER_WORDS_FORBIDDEN", version, response.Code, response.Body.String())
-		}
-		if response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, "agent-token"); response.Code != http.StatusOK ||
-			!slices.Equal(wordsOf(apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)), []string{"store"}) {
-			t.Errorf("an agent's read of alice's words at %s: %d %s, want store", version, response.Code, response.Body.String())
-		}
-		if response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/words", nil, "alice"); response.Code != http.StatusBadRequest ||
-			!strings.Contains(response.Body.String(), "INVALID_QUERY") {
-			t.Errorf("a read of no reader's words at %s: %d %s, want 400 INVALID_QUERY", version, response.Code, response.Body.String())
-		}
+	const target = "/api/v2/words?reader=alice"
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"); response.Code != http.StatusOK ||
+		!slices.Equal(wordsOf(apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)), []string{"store"}) {
+		t.Errorf("alice's read of her words: %d %s, want store", response.Code, response.Body.String())
+	}
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob"); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "READER_WORDS_FORBIDDEN") {
+		t.Errorf("bob's read of alice's words: %d %s, want 403 READER_WORDS_FORBIDDEN", response.Code, response.Body.String())
+	}
+	if response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, "agent-token"); response.Code != http.StatusOK ||
+		!slices.Equal(wordsOf(apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)), []string{"store"}) {
+		t.Errorf("an agent's read of alice's words: %d %s, want store", response.Code, response.Body.String())
+	}
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/words", nil, "alice"); response.Code != http.StatusBadRequest ||
+		!strings.Contains(response.Body.String(), "INVALID_QUERY") {
+		t.Errorf("a read of no reader's words: %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
 	}
 }

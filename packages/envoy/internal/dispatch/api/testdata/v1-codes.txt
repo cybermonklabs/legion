@@ -97,8 +97,6 @@ DATABASE_UNAVAILABLE 503
 DECISION_BLOCK_IN_BODY 400
 DECISION_CHANGED 409
 DELIVERY_NOT_CONFIGURED 404
-DELIVERY_SETTINGS_ACCESS 409
-DELIVERY_SETTINGS_INPUT 400
 DEPENDENCY_CYCLE 409
 DOCUMENT_LIVE 409
 DOCUMENT_LOADS 409
@@ -346,7 +344,6 @@ MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # INFRA-7414, a removal from an access list
 MEMBER_INPUT 400 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_NOT_FOUND 404 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_OWNS 409 # INFRA-7414, a restricted member owns no project and no group
-NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
@@ -365,7 +362,7 @@ POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mor
 POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/pointers
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
-PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a project private
+PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, a project turns private only where the deployment names it
 PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
 PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project
 PROJECT_OWNER_REQUIRED 403 # INFRA-7414, owners and admins manage who sees a project
@@ -417,6 +414,8 @@ WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results an
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 
 # Answered at c8a44f97 and no longer, since a merge on main dropped the refusal.
+# DELIVERY_SETTINGS_ACCESS 409 # INFRA-10470, the delivery settings are written under /api/v2 alone
+# DELIVERY_SETTINGS_INPUT 400 # INFRA-10470, the delivery settings are written under /api/v2 alone
 # INVALID_REPO_PROJECT 400 # #4457, Dispatch writes no repository mapping, and the App's installation read answers INVALID_REPOSITORY
 # PROJECT_UNMAPPED 400 # #4457, every issue create names its project, an import from a repository included
 # REPO_NOT_MAPPED 400 # #3730, an issue's own repository needs no mapping of its project
@@ -430,9 +429,9 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT
-# DEFINE_NO_MODEL 503 # #18060, the four definition routes are under /api/v2 alone
-# DEFINITION_INPUT 400 # #18060, the four definition routes are under /api/v2 alone
-# DEFINITION_NOT_FOUND 404 # #18060, the four definition routes are under /api/v2 alone
+# DEFINE_NO_MODEL 503 # #18284, the four definition routes are under /api/v2 alone
+# DEFINITION_INPUT 400 # #18284, the four definition routes are under /api/v2 alone
+# DEFINITION_NOT_FOUND 404 # #18284, the four definition routes are under /api/v2 alone
 # PUSH_ENDPOINT_REFUSED 400 # INFRA-10470, a browser turns push on and off under /api/v2 alone
 # PUSH_OFF 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone
 # PUSH_SUBSCRIPTION_NOT_FOUND 404 # INFRA-10470, a browser turns push on and off under /api/v2 alone

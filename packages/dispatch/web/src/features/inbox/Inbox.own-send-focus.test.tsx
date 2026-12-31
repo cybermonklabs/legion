@@ -18,6 +18,7 @@ import {
 } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { watchMoves } from "../../__tests__/laid-out-rows";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   type AskSnoozeMark,
@@ -62,6 +63,8 @@ import {
   soon,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -561,6 +564,8 @@ test.each([
   }
 );
 
+const THREAD_NOT_REFRESHED = "Could not refresh this thread. Showing what was last loaded.";
+
 function heldThreadSend() {
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
   const root: Comment = {
@@ -730,13 +735,12 @@ test("a thread's own Send from the reading column keeps the thread and the focus
     expect(send).toHaveFocus();
 
     await act(async () => reread.reject(new ApiError(503, { error: "down" })));
-    await waitFor(() =>
-      expect(queryClient.getQueryState(["comment", "comment-1"])?.status).toBe("error")
-    );
-    await afterFrameAndTasks();
     const pane = screen.getByRole("region", { name: "Question body" });
+    await waitFor(() => expect(pane).toHaveTextContent(THREAD_NOT_REFRESHED));
+    await afterFrameAndTasks();
     expect(pane).not.toHaveTextContent("Could not load this thread.");
     expect(pane).toHaveTextContent("The retry budget is too small.");
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBeVisible();
     expect(send).toHaveFocus();
 
     getComment.mockResolvedValue({
@@ -753,6 +757,7 @@ test("a thread's own Send from the reading column keeps the thread and the focus
     });
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
     await waitFor(() => expect(pane).toHaveTextContent("Agreed, raising it."));
+    expect(pane).not.toHaveTextContent(THREAD_NOT_REFRESHED);
     await afterFrameAndTasks();
     expect(send).toHaveFocus();
   } finally {
@@ -1373,8 +1378,10 @@ async function livePressThenTakenElsewhere(
           await jump(0);
           expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
           await jump(SEND_DEADLINE_MS);
-          expect(getInbox.mock.calls.length, "the held Inbox read starts when the send deadline passes")
-            .toBeGreaterThan(beforeHeldRead);
+          expect(
+            getInbox.mock.calls.length,
+            "the held Inbox read starts when the send deadline passes"
+          ).toBeGreaterThan(beforeHeldRead);
         }
         await read;
         if (waitsForSnoozeHold) {

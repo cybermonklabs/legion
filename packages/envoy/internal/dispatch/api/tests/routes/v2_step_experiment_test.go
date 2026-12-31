@@ -21,7 +21,7 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of an experiment")
-	other := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "A run of another issue", "force": true}, "alice").Key
+	other := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "A run of another issue", "force": true}, "alice").Key
 	daemon := apitest.DaemonSessionOf("LEG")
 	run, elsewhere := uuid.NewString(), uuid.NewString()
 	experimentOf := func(key, id string) string { return "/api/v2/issues/" + key + "/steps/" + id + "/experiment" }

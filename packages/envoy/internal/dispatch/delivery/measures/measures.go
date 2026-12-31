@@ -3,7 +3,6 @@ package measures
 import (
 	"maps"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -23,18 +22,6 @@ type PR struct {
 	DeployedAt    *time.Time
 	LeadTimed     bool
 	Rework        bool
-}
-
-func PROf(pr delivery.DeliveryPullRequest) PR {
-	measured := PR{
-		ID: pr.Repo + "#" + strconv.Itoa(pr.Number), CreatedAt: *pr.CreatedAt, MergedAt: *pr.MergedAt,
-		FirstCommitAt: pr.FirstCommitAt, Rework: pr.Rework,
-	}
-	if pr.Deploy != nil {
-		deployedAt := pr.Deploy.DeployedAt
-		measured.DeployRunID, measured.DeployedAt, measured.LeadTimed = pr.Deploy.RunID, &deployedAt, pr.Deploy.LeadTimed
-	}
-	return measured
 }
 
 type Run struct {
@@ -149,10 +136,6 @@ type Status struct {
 	OpenedToMerge               *bool `json:"opened_to_merge"`
 	DeployRunSuccess            *bool `json:"deploy_run_success"`
 	UnownedP0                   bool  `json:"unowned_p0"`
-}
-
-func Quantile(sorted []float64, p float64) float64 {
-	return SortedSamples{merged: sorted, n: len(sorted)}.Quantile(p)
 }
 
 func minutesBetween(a, b time.Time) float64 {

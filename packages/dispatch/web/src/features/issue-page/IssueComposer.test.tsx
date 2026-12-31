@@ -558,6 +558,7 @@ for (const target of GONE_TARGETS) {
       const gone = { gone: goneDrafts(), kept: keptLines() };
       await user.click(within(composerBox()).getByRole("button", { name: press }));
       await waitFor(() => expect(goneDrafts()).toEqual([]));
+      expect(writeField()).toHaveFocus();
       const stored = unsentDraftsOf(page.client).readAway(
         composerNameOf(["issue-composer", KEY]),
         reply,

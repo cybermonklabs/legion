@@ -3,7 +3,7 @@ body: |-
   Dispatch: a project's owner names who sees it. `GET /api/v2/projects/{key}/access` reads its
   owner, visibility and list; `PUT` changes its owner, or switches a private project public, and
   `PUT` and `DELETE .../access/persons/{email}` add and remove a person. A switch to private is
-  refused `409 PRIVATE_SWITCH_UNAVAILABLE` in this release; a later release lifts it. Only the
+  refused `409 PRIVATE_SWITCH_UNAVAILABLE` unless `DISPATCH_PRIVATE_SWITCH` names the project. Only the
   owner or an administrator (`DISPATCH_ADMINS`), each a full member, changes the record. An
   administrator signed in as themselves reaches every project's access record, a private one's
   included, and none of its content unless its list names them. Through an agent credential of

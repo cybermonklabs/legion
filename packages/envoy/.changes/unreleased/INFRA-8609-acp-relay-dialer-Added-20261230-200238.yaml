@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `acprelay.Dialer` holds up to 2,000 viewers of agents in one process. It opens a NATS connection for each hundred of them, at most 20, and the next viewer gets `ErrTooManyViewers` at once. No server uses it yet.
+time: 2026-12-30T20:02:38Z
+custom:
+  Issue: INFRA-8609

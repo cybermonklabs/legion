@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
@@ -93,7 +94,9 @@ export function documentSurfaceHandlers({
   return [
     artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
-    http.get("/api/v1/dashboard/builds", () => Response.json({ live: [], serving: "" })),
+    http.get("/api/v2/dashboard-builds", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
+    ),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
     ...decisionsAndReadMarkHandlers(),
   ];
@@ -168,6 +171,7 @@ export function renderProofDocument({
   highlightTerm,
   isClosed = false,
   onAskAnswered,
+  onBusy,
   onUnavailable,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
@@ -182,6 +186,7 @@ export function renderProofDocument({
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
+  onBusy?(): void;
   onUnavailable?(reason: string): void;
   owner?: MarginOwner;
   queryClient?: QueryClient;
@@ -225,6 +230,7 @@ export function renderProofDocument({
                 highlightTerm={next.highlightTerm ?? highlightTerm}
                 isClosed={next.isClosed ?? isClosed}
                 onAskAnswered={onAskAnswered}
+                onBusy={onBusy}
                 onToolbarChange={onToolbarChange}
                 onUnavailable={onUnavailable}
                 owner={owner}

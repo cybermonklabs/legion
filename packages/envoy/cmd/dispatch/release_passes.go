@@ -28,9 +28,9 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 }
 
 type releasePassEnv struct {
-	Database             *store.Store
-	Build                string
-	HoldDecisionsStep    bool
+	Database *store.Store
+	Build    string
+	readiness.DecisionsStepHold
 	DecisionStep         *docs.DecisionStep
 	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
@@ -107,7 +107,7 @@ var releasePasses = [...]releasePass{
 	decisionsReleasePass: {
 		Name: readiness.PassDecisionsPhase1,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
+			if env.DecisionsStepHeld() {
 				return nil
 			}
 			if err := env.DecisionStep.Boot(ctx); err != nil {

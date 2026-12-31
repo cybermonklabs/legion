@@ -37,6 +37,7 @@ import {
 } from "../../api/queries";
 import { owesRefresh } from "../../api/query-refresh";
 import type {
+  Actor,
   ArchitectureComponentRead,
   Artifact,
   ArtifactText,
@@ -57,7 +58,12 @@ import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import {
+  type MarkdownHeadline,
+  plainHeadlineText,
+  type ReferenceNaming,
+  useMarkdownHeadline,
+} from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
@@ -80,7 +86,14 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { WHOLE_TEXT } from "./task-comments";
-import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
+import {
+  excerptSource,
+  isSessionMessage,
+  prefixReference,
+  routeWithWholeIds,
+  type TextSource,
+  textSourceOf,
+} from "./text-references";
 import { useTreeRowWords } from "./tree-row-words";
 
 const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
@@ -104,13 +117,14 @@ export function standsFailed(state: {
 
 export interface ReferenceTarget {
   readonly title: string | undefined;
+  readonly headline: MarkdownHeadline | undefined;
   readonly status: string | undefined;
   readonly cited: Pick<CitedPost, "author"> | undefined;
   readonly description: string | undefined;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly descriptionTree: DisplayTree | undefined;
-  readonly questionDocument: string | null | undefined;
+  readonly source: TextSource | undefined;
   readonly picture: string | undefined;
   readonly answered: boolean;
   readonly missing: boolean;
@@ -126,9 +140,10 @@ type ShownTarget = Omit<
   | "edited"
   | "missing"
   | "known"
-  | "questionDocument"
+  | "headline"
   | "refused"
   | "status"
+  | "source"
 >;
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
@@ -984,9 +999,31 @@ export function blockTextTree(node: GraphReferences["node"]): DisplayTree | unde
 export function useReferenceHeadline(
   route: DispatchReferenceRoute | undefined,
   tree: DisplayTree | undefined,
-  markdown: string | undefined
+  markdown: string | undefined,
+  source?: TextSource
 ) {
-  return useMarkdownHeadline(tree, linkTitleMax(route), WHOLE_TEXT, markdown, TITLE_NAMING);
+  return useMarkdownHeadline(
+    tree,
+    linkTitleMax(route),
+    WHOLE_TEXT,
+    markdown,
+    TITLE_NAMING,
+    false,
+    isSessionMessage(source)
+  );
+}
+
+function targetTextSource(
+  route: DispatchReferenceRoute | undefined,
+  questionDocument: string | null | undefined,
+  authorKind: Actor["kind"] | undefined
+): TextSource | undefined {
+  if (route?.kind === "ask" || route?.kind === "comment" || route?.kind === "message") {
+    return textSourceOf(route.kind, route.id, route.key, questionDocument, authorKind);
+  }
+  return route?.kind === "document" && route.item !== undefined
+    ? textSourceOf(route.item.kind, route.item.id, undefined, questionDocument)
+    : undefined;
 }
 
 export function useReferenceTarget(
@@ -1039,8 +1076,6 @@ export function useReferenceTarget(
       authoredTree = message?.message.body_tree;
       break;
   }
-  const headline = useReferenceHeadline(route, authoredTree, authored);
-  const wordsPending = headline === undefined && (authoredTree !== undefined || !!authored);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =
@@ -1056,11 +1091,24 @@ export function useReferenceTarget(
       : kind === "block"
         ? block?.node.parent?.question_document
         : post?.question_document;
+  const blockSource = block === undefined ? undefined : excerptSource(block.node);
+  const source = targetTextSource(
+    route,
+    questionDocument,
+    kind === "block" ? blockSource?.authorKind : author?.kind
+  );
+  const headline = useReferenceHeadline(
+    route,
+    authoredTree,
+    authored,
+    options.text ? source : undefined
+  );
+  const wordsPending = headline === undefined && (authoredTree !== undefined || !!authored);
 
   let shown: ShownTarget;
   if (kind === "message") {
     shown = {
-      title: headline?.text,
+      title: plainHeadlineText(headline),
       description: message?.message.body,
       descriptionTree: message?.message.body_tree,
       picture: undefined,
@@ -1083,7 +1131,7 @@ export function useReferenceTarget(
     };
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
     shown = {
-      title: headline?.text,
+      title: plainHeadlineText(headline),
       description: headline?.cut === true ? authored : undefined,
       descriptionTree: headline?.cut === true ? authoredTree : undefined,
       picture: undefined,
@@ -1125,8 +1173,9 @@ export function useReferenceTarget(
     cited,
     deleted,
     edited,
+    headline,
     missing,
-    questionDocument,
+    source,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
     status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,
