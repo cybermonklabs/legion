@@ -672,6 +672,41 @@ def test_what_a_library_keeps_counts_though_another_read_it_first(
     assert stage(ask_for_all)["earlier"] == ["table.txt"]
 
 
+ELSEWHERE = {
+    # The place of the module's file, where a link there leads, and whether it is a library's
+    "for one user": ("home/lib/python3.13/site-packages", None, True),
+    "for the system": ("opt/python3/dist-packages", None, True),
+    "by a link to its directory": ("libraries", "home/lib/python3.13/site-packages", True),
+    "below the root": ("project/vendor/site-packages", None, False),
+    "somebody works on it": ("home/lib/python3.13/site-packages", "work/one", False),
+    "other code of the user": ("work/one", None, False),
+}
+
+
+@pytest.mark.parametrize(("place", "leads_to", "is_library"), ELSEWHERE.values(), ids=ELSEWHERE)
+def test_a_library_can_be_installed_in_any_place(
+    place: str,
+    leads_to: str | None,
+    is_library: bool,
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What it counts for itself is no way from one stage to the next, as with one below the
+    interpreter's own directory, and what the user's code counts is one."""
+    entry = root.parent / place
+    (made := entry if leads_to is None else root.parent / leads_to).mkdir(parents=True)
+    (made / "one.py").touch()
+    if leads_to is not None:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.symlink_to(made)
+    monkeypatch.syspath_prepend(entry)
+    one = load("number = 0\ndef counts(): global number; number += 1", "one", f"{entry}/one.py")
+    stage(lambda: (open("table.txt").read(), one.counts()))
+    assert stage(one.counts)["earlier"] == ([] if is_library else ["table.txt"])
+
+
 @pytest.mark.parametrize("is_pillow", [True, False])
 def test_the_formats_that_pillow_registers_as_it_opens_the_first_image_are_none_of_its_content(
     is_pillow: bool, stage: Finish, load: Callable[..., types.ModuleType]

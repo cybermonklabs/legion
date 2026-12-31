@@ -36,7 +36,9 @@ import incremental_watch._texts as _texts
 from incremental_watch._places import (
     PACKAGES,
     STANDARD_LIBRARY,
+    Places,
     folder_of,
+    is_of_library,
     is_told,
     link_of,
     normal,
@@ -215,6 +217,7 @@ listener: Listener | None = None
 # thread is the host's.
 of_others: tuple[Listener, int] | None = None
 own: tuple[str, ...] = ()
+places: Places | None = None  # of the project whose stages run here
 _libraries: tuple[str, ...] = ()
 # The names that `os.environ` gave to somebody who went through all of them.
 _passed: dict[int, str | bytes] = {}
@@ -411,7 +414,13 @@ def _is_ctypes_own() -> bool:
 
 def is_of_project(file: str) -> bool:
     """Whether the code there is neither Python's, nor a library's, nor the host's."""
-    return not file.startswith((*STANDARD_LIBRARY, *_libraries))
+    if file.startswith((*STANDARD_LIBRARY, *_libraries)):
+        return False
+    # Of what does not count as installed, each stage has to say that it used the file.
+    if places is None or not places.is_installed(file):
+        return True
+    with quiet():
+        return not is_of_library(file)
 
 
 def _asks_all(look: str) -> bool:

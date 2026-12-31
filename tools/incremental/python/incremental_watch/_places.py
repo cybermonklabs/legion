@@ -28,6 +28,8 @@ _SYSTEM = (
     "/var/cache",
 )
 STANDARD_LIBRARY = ("<frozen ", os.path.dirname(os.__file__) + "/")
+# The directories into which libraries are installed, wherever these lie
+_OF_LIBRARIES = tuple(os.path.join(os.sep, name, "") for name in ("site-packages", "dist-packages"))
 COMPILED = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 # In the order in which Python tries them.
 _OF_MODULES = (*COMPILED, *importlib.machinery.SOURCE_SUFFIXES, ".pyc")
@@ -126,6 +128,14 @@ class Places:
         if path.startswith(self.root):
             return path[len(self.root) :]
         return "." if path + "/" == self.root else path
+
+
+def is_of_library(file: str) -> bool:
+    """Whether the file lies where libraries are installed, whatever place that is: `pip install
+    --user` has one of its own, and `PYTHONPATH` or a `.pth` file can name others. A link in there
+    that leads out of it, as to a library that somebody works on, is none."""
+    leads_to = _real(file)
+    return any(name in leads_to for name in _OF_LIBRARIES)
 
 
 def answer_of_names(names: Mapping[str, str]) -> str:

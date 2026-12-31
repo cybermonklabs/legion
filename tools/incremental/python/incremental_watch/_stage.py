@@ -1120,7 +1120,8 @@ def _find_askers(path: str) -> None:
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
     global _places, _running, _scratch, _threads_of_host
     _threads_of_host = _threads() - _threads_left
-    _places, _scratch = places(root, [*aside, scratch]), scratch
+    _hooks.places = _places = places(root, [*aside, scratch])
+    _scratch = scratch
     _running = seen = Seen()
     _hear_left(seen)
     if _started and _has_children():

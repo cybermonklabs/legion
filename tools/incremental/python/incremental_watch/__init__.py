@@ -53,7 +53,8 @@ Nothing names these:
 - the same where one line assigns it to more than ten things, for those after the tenth:
   `for row in tables.rows: row.level = level`;
 - a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
-  is that too, also where it lies in the project;
+  is that too, also where it lies in the project. And so is the code of an installed library, edited
+  in place or in another version: whether that starts a stage is up to the host;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
 - a Unix socket that is not there, or that another program makes while the stage runs:
   `connection.connect("service.sock")`;
