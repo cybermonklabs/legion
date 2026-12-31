@@ -1381,6 +1381,7 @@ go_test(
         "role_pass_dispatch_test.go",
         "role_pass_mail_test.go",
         "role_pass_rig_test.go",
+        "role_pass_send_index_test.go",
         "role_pass_start_test.go",
         "role_pass_test.go",
         "role_publish_no_session_test.go",
