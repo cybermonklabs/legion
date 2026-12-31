@@ -658,6 +658,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A plan edit that changes the wait graph takes the deployment's dependency lock and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  The launch right after a checkout mismatch can take a new place, except on an imported worktree.
+  A merger's launch right after an ended one takes a new place when the merger has an assigned pull request, and Dispatch checks that pull request's identity and head as at a first launch.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
@@ -1957,6 +1959,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   None of them reads a file that needs a build tag, such as `testhooks`: such a file may import test support.
   revive also reads no file that carries Go's generated-code line, so a generator writes no import of test support: golangci-lint 2.15.0 sets this in its own code, and the configuration cannot change it.
 
+- Two checks refuse new dead code in Dispatch's server: `bazel test //packages/envoy/checks/dead-code:deadcode_test //packages/envoy/checks/dead-code:unused_test`.
+  Both checks read the Linux build with no tag and without the test files, so code that only a test or a file under `testhooks` uses counts as dead.
+  `deadcode` reads each package of the server that a program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) imports, and names each function there that none of those programs can reach.
+  It does not find a package that none of them imports.
+  It also does not find an exported method of a type whose values go into an interface, since reflection could call that method.
+  It does not read the module `packages/envoy/infra`, so it also names a function that only that module calls.
+  A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
+  golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
+  Both leave out generated files.
+  `_PENDING` in `checks/dead-code/BUILD.bazel` lists the packages whose dead code is still on `main`: a line goes with the last finding of its package, and none is added.
+  `bazel build //packages/envoy/checks/dead-code:deadcode //packages/envoy/checks/dead-code:unused` writes every finding, those of the pending packages too, to one file for each tool.
+
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
@@ -2105,6 +2119,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
+
+- A page that holds a history that Dispatch replaced is closed at its first message, before its text arrives, and its browser then opens the new history.
+  The server decides it by two readings of the page's state vector: a client that the replacement recorded in `doc_retired_clients` and that the room does not hold, and a page that shares no client with the room.
+  The second reading is needed because, once updates are folded, one stored update can hold every old client, and where that update does not decode the replacement can record none of them.
+  Neither reading uses the history generation of `doc_room_state`, because a page sends the clients that it holds and not the generation that it loaded.
 
 ## Session access
 

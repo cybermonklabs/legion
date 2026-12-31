@@ -342,6 +342,19 @@ func (r *pageUpdateRefusal) Error() string {
 	return out.String()
 }
 
+func unknownElementIn(err error) error {
+	var refusal *pageUpdateRefusal
+	if !errors.As(err, &refusal) {
+		return nil
+	}
+	for _, failure := range refusal.failures {
+		if errors.Is(failure.rule, pmdoc.ErrUnknownElement) {
+			return failure.rule
+		}
+	}
+	return nil
+}
+
 func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
@@ -481,8 +494,8 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (strin
 	default:
 		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
 	}
-	if !pmdoc.AdmitsChild(parent, child) {
-		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
+	if err := pmdoc.ChildError(parent, child); err != nil {
+		return fmt.Sprintf("child %q", child), err
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
 		return fmt.Sprintf("child %q", child), err
