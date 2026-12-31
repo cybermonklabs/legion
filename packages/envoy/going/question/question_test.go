@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -1070,6 +1071,55 @@ func TestAGeneralQuestionDropsTheReadsThatRanBesideTheLook(t *testing.T) {
 	}
 	if strings.Contains(run.inputs[0], "FERRY-7") {
 		t.Errorf("the writer was given what a dropped read held:\n%s", run.inputs[0])
+	}
+}
+
+func TestARunJudgesItsLineBesideTheFirstReads(t *testing.T) {
+	run := ferryRun("FERRY-7 is late.")
+	read := make(chan struct{})
+	run.yes, run.readFirst = map[string]bool{aspectRecords: true}, read
+	besideRead := false
+	settle := func(context.Context) (Settled, error) {
+		select {
+		case <-read:
+			besideRead = true
+		case <-time.After(time.Second):
+		}
+		return Settled{Answers: true}, nil
+	}
+	if _, err := Answer(t.Context(), run, Request{Words: "why is FERRY-7 late", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle}); err != nil {
+		t.Fatal(err)
+	}
+	if !besideRead {
+		t.Fatal("no first read started while the run judged its line")
+	}
+	if run.steps[1] != "/api/v2/issues/FERRY-7" || run.dropped != 0 {
+		t.Errorf("a run that answers kept %v and dropped %d reads, want the page's issue kept first and none dropped", run.steps, run.dropped)
+	}
+}
+
+func TestWordsThatAskOnlyForAChangeShowAndWriteNothing(t *testing.T) {
+	run := ferryRun("FERRY-7 is late.")
+	run.yes = map[string]bool{aspectRecords: true}
+	settle := func(context.Context) (Settled, error) { return Settled{ThenPlan: true}, nil }
+	_, err := Answer(t.Context(), run, Request{Words: "close FERRY-7", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle})
+	if !errors.Is(err, ErrUnasked) {
+		t.Fatalf("an answer to words that ask only for a change ended with %v, want ErrUnasked", err)
+	}
+	if run.dropped == 0 || run.step != 0 || len(run.frames) != 0 || len(run.inputs) != 0 {
+		t.Errorf("it dropped %d reads and left %d steps, frames %v and %d drafts, want the first reads dropped and nothing shown or written", run.dropped, run.step, run.frames, len(run.inputs))
+	}
+}
+
+func TestAnAnswerThatAPlanFollowsSaysSo(t *testing.T) {
+	run := ferryRun("FERRY-7 is late.")
+	run.yes = map[string]bool{aspectRecords: true}
+	settle := func(context.Context) (Settled, error) { return Settled{Answers: true, ThenPlan: true}, nil }
+	if _, err := Answer(t.Context(), run, Request{Words: "why is FERRY-7 late, and close it", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(run.frames, func(f shownFrame) bool { return f.name == FrameReply && strings.Contains(f.data, `"then":"plan"`) }) {
+		t.Errorf("the answer's frames %v hold no reply that a plan follows", run.frames)
 	}
 }
 

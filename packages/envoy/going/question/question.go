@@ -56,7 +56,8 @@ type Read struct {
 // words ask for comes after the answer. Shown says this run has already shown words or blocks for
 // the same question, as a run that starts again has, so the answer takes them back first.
 // Reads chooses the reads of the Dispatch API the answer makes beside its own, nil for none, and
-// Level is the run's level, which bounds how many of them it makes.
+// Level is the run's level, which bounds how many of them it makes. Settle, when it is set, judges
+// what the words ask for while the first reads run, before anything is shown.
 type Request struct {
 	Words    string
 	Issue    string
@@ -68,7 +69,20 @@ type Request struct {
 	Shown    bool
 	Reads    Reads
 	Level    string
+	Settle   func(ctx context.Context) (Settled, error)
 }
+
+// Settled is what a run that settles its own line found the words ask for. Answers says that the
+// words ask something that the run answers, and ThenPlan that a plan of the changes they ask for
+// follows the answer.
+type Settled struct {
+	Answers  bool
+	ThenPlan bool
+}
+
+// ErrUnasked is the end of an answer whose Settle found that the words ask for a change and nothing
+// to answer. The answer showed and saved nothing.
+var ErrUnasked = errors.New("question: the words ask for a change and no answer")
 
 // Turn is an earlier question of the conversation and the answer it got. Withheld says the answer
 // used a read the person may no longer make, so it is not given.

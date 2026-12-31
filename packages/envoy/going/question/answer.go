@@ -216,14 +216,26 @@ func (a *answer) gather(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	settled := a.settle(ctx)
 	a.run.Hold()
 	read := a.readFirst(ctx)
+	found, settleErr := settled()
 	if err := looked(); err != nil {
 		return err
+	}
+	if settleErr != nil {
+		return settleErr
 	}
 	if read != nil {
 		return read
 	}
+	if !found.Answers {
+		if err := a.run.Release(ctx, false); err != nil {
+			return err
+		}
+		return ErrUnasked
+	}
+	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
 	if a.look.generalOnly() {
 		look := a.look
 		*a = *newAnswer(a.run, a.request)
@@ -273,6 +285,27 @@ func (a *answer) gather(ctx context.Context) error {
 	}
 	a.citeSessions()
 	return a.readOutside(ctx)
+}
+
+// settle starts the request's Settle beside the first reads, and the function it returns waits for
+// it. A request with no Settle answers.
+func (a *answer) settle(ctx context.Context) func() (Settled, error) {
+	if a.request.Settle == nil {
+		return func() (Settled, error) { return Settled{Answers: true}, nil }
+	}
+	type result struct {
+		found Settled
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		found, err := a.request.Settle(ctx)
+		done <- result{found, err}
+	}()
+	return func() (Settled, error) {
+		got := <-done
+		return got.found, got.err
+	}
 }
 
 // readFirst reads what every question about Dispatch needs first: the issue of the page it was

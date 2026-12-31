@@ -63,7 +63,7 @@ export interface NewRun {
   readonly continues?: string;
   readonly key: string;
   readonly level: RunLevel;
-  readonly line: "ask" | "do";
+  readonly line: "ask" | "do" | undefined;
   readonly mode?: ApprovalMode;
   readonly words: string;
 }
@@ -109,8 +109,8 @@ export function startChangeRun(
       {
         context,
         level,
-        line,
         words,
+        ...(line === undefined ? {} : { line }),
         ...(continues === undefined ? {} : { continues }),
         ...(mode === undefined ? {} : { mode }),
       }

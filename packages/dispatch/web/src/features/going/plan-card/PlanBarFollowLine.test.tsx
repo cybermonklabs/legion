@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 
 import { realClock } from "../../../__tests__/fake-clock";
-import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type Bar,
@@ -60,68 +59,25 @@ function linesAskedFor(bar: Bar, words: string): readonly unknown[] {
   return bar.linesAsked.filter((asked) => asked.words === words).map((asked) => asked.context);
 }
 
-test("a follow-up that the server's first line names Ask runs as Ask, not through the change planner", async () => {
-  const bar = openBar();
-  try {
-    await answered(bar);
-    lineIs(bar, "ask");
-    await follow(bar, FOLLOW);
-    expect(linesAskedFor(bar, FOLLOW), "the line asked for the follow-up's words").toEqual([
-      expect.objectContaining({ path: PAGE }),
-    ]);
-    expect(lastStarted(bar)).toEqual(
-      expect.objectContaining({ continues: "run-1", line: "ask", words: FOLLOW })
-    );
-  } finally {
-    bar.restore();
-  }
-});
+function lineNeverComes(bar: Bar): void {
+  bar.lineAnswer.current = () => new Promise(() => undefined);
+}
 
-test("a follow-up that only names a thing runs as Ask, since no Search line follows a conversation", async () => {
-  const bar = openBar();
-  try {
-    await answered(bar);
-    lineIs(bar, "search");
-    await follow(bar, "DEMO-7");
-    expect(lastStarted(bar)).toEqual(
-      expect.objectContaining({ continues: "run-1", line: "ask", words: "DEMO-7" })
-    );
-  } finally {
-    bar.restore();
-  }
-});
-
-test("a follow-up that the server's first line names Do or File runs as Do", async () => {
-  for (const line of ["do", "file"]) {
+test("a follow-up starts its run on Enter, with no line and no request before it, so that the run settles Ask or Do", async () => {
+  for (const words of [FOLLOW, "DEMO-7", "set it to P1"]) {
     const bar = openBar();
     try {
       await answered(bar);
-      lineIs(bar, line);
-      await follow(bar, "set it to P1");
-      expect(lastStarted(bar), `the server's line ${line}`).toEqual(
-        expect.objectContaining({ continues: "run-1", line: "do", words: "set it to P1" })
-      );
-    } finally {
-      bar.restore();
-      resetKeptRun();
-    }
-  }
-});
-
-test("a follow-up whose line the server cannot read runs as Do, as before", async () => {
-  const cases: [string, Bar["lineAnswer"]["current"]][] = [
-    ["not decided in time", () => Promise.resolve({ decided: false, line: "ask" })],
-    ["refused", () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "busy" }))],
-  ];
-  for (const [name, answer] of cases) {
-    const bar = openBar();
-    try {
-      await answered(bar);
-      bar.lineAnswer.current = answer;
-      await follow(bar, FOLLOW);
-      expect(lastStarted(bar), name).toEqual(
-        expect.objectContaining({ continues: "run-1", line: "do", words: FOLLOW })
-      );
+      lineNeverComes(bar);
+      const before = bar.sent.length;
+      await bar.user.paste(words);
+      await bar.user.keyboard("{Enter}");
+      const sent = bar.sent.slice(before).map((one) => `${one.method} ${one.path}`);
+      expect(sent, `what went out on Enter for ${words}`).toEqual(["POST /api/v2/going-runs"]);
+      expect(linesAskedFor(bar, words), `the line asked for ${words}`).toEqual([]);
+      const started = lastStarted(bar);
+      expect(started).toEqual(expect.objectContaining({ continues: "run-1", words }));
+      expect(started, `the run of ${words} names a line`).not.toHaveProperty("line");
     } finally {
       bar.restore();
       resetKeptRun();
@@ -177,7 +133,7 @@ test("words that correct a change still at work stay Do without asking the line"
   }
 });
 
-test("a follow-up while an answer is still at work takes the server's line", async () => {
+test("a follow-up while an answer is still at work starts with no line", async () => {
   const bar = openBar();
   const starts = bar.answers.get("POST /api/v2/going-runs");
   if (starts === undefined) throw new Error("nothing starts a run in the fixture");
@@ -189,11 +145,12 @@ test("a follow-up while an answer is still at work takes the server's line", asy
   try {
     await startRun(bar);
     await give(bar, "run-1", "text", { text: "CRDT stands for" });
-    lineIs(bar, "ask");
+    lineIs(bar, "do");
     await follow(bar, FOLLOW);
-    expect(lastStarted(bar)).toEqual(
-      expect.objectContaining({ continues: "run-1", line: "ask", words: FOLLOW })
-    );
+    expect(linesAskedFor(bar, FOLLOW)).toEqual([]);
+    const started = lastStarted(bar);
+    expect(started).toEqual(expect.objectContaining({ continues: "run-1", words: FOLLOW }));
+    expect(started).not.toHaveProperty("line");
   } finally {
     bar.restore();
   }
