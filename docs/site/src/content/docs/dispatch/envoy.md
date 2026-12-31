@@ -694,7 +694,10 @@ messages on `notifications.envoy.github_rate.<account>._`,
 a reader takes each as that daemon's. They take the source `program` from no caller either: a
 program of the deployment publishes under it straight to NATS, on the topics under
 `notifications.team.program.`. The publish route refuses a body whose `source` is
-`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. Of the refusals
+`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. With
+`ENVOY_LISTENER_SOURCE_CHECK` on, that `400` names `source_session` instead where the `source_session` is
+a publisher's name, except on a topic under `notifications.team.program.`, `notifications.envoy.exceptions.`
+or `notifications.legion.` (but for `notifications.legion.<project>.controller`). Of the refusals
 of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`,
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
