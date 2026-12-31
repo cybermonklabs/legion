@@ -318,7 +318,7 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventR
 			return nil, err
 		}
 	}
-	if route, mounted := mountedRoute(ctx); mounted && route.Version == ApiV1 {
+	if route, mounted := MountedRoute(ctx); mounted && route.Version == ApiV1 {
 		if err := dropIssueEligibility(events); err != nil {
 			return nil, err
 		}

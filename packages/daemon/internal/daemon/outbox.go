@@ -76,6 +76,7 @@ type outbox struct {
 	readRunReport         func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
+	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles

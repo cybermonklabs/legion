@@ -162,7 +162,9 @@ func (f *TestHookFanout) heard(payload string) {
 	ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
 	var call TestHookCall
 	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
-		ack.Status, ack.Body = testHookFailure(apicode.TestHookFailed, "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
+		f.Server.Log().Warn("dispatch: a test-hook call could not be read",
+			append([]any{"code", apicode.TestHookFailed.Name(), "operation", "LISTEN " + TestHooksChannel, "process", int(key)}, apirefusal.LogFields(err)...)...)
+		ack.Status, ack.Body = testHookFailure(apicode.TestHookFailed, "process "+strconv.Itoa(int(key))+" could not read the call")
 	} else {
 		ctx, cancel := context.WithTimeout(f.Lifetime, testHookTimeout)
 		ack.Status, ack.Body = f.Server.runTestHook(ctx, call)
@@ -206,7 +208,9 @@ func (f *TestHookFanout) acknowledged(payload string) {
 func (f *TestHookFanout) call(ctx context.Context, call TestHookCall) (int, []byte) {
 	encoded, err := json.Marshal(call)
 	if err != nil {
-		return testHookFailure(apicode.TestHookFailed, "encode the call: "+err.Error())
+		f.Server.Log().Warn("dispatch: a test-hook call could not be encoded",
+			append([]any{"code", apicode.TestHookFailed.Name(), "operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+		return testHookFailure(apicode.TestHookFailed, "the call could not be encoded")
 	}
 	id := rand.Text()
 	parts := splitTestHookCall(id, string(encoded))
@@ -338,7 +342,9 @@ func (f *TestHookFanout) unanswered(ctx context.Context, err error, what string)
 		return testHookFailure(apicode.TestHookTimeout,
 			fmt.Sprintf("%s within %v (lock key %d)", what, testHookTimeout, own))
 	}
-	return testHookFailure(apicode.TestHookUnavailable, what+": "+err.Error())
+	f.Server.Log().Warn("dispatch: a test-hook call was not answered",
+		append([]any{"code", apicode.TestHookUnavailable.ServerName(), "operation", RouteName(ctx), "what", what}, apirefusal.LogFields(err)...)...)
+	return testHookFailure(apicode.TestHookUnavailable, what)
 }
 
 type TestHookOK struct {

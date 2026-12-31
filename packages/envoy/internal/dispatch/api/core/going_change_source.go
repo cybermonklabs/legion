@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -49,7 +50,7 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone:
 		return false, nil
 	case answer.Status != http.StatusOK || answer.Cut:
-		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+		return false, GoingAgentRefusal(apicode.AgentCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
@@ -112,7 +113,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		}
 		listed, err := w.read(ctx, path, asked, &got)
 		if err == nil && !listed {
-			err = goingAgentRefusal(agentwire.CodeCallFailed, "read %s: no such list", path)
+			err = GoingAgentRefusal(apicode.AgentCallFailed, "read %s: no such list", path)
 		}
 		return got, err
 	}
@@ -128,7 +129,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					w.a.S.Log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-					err = goingAgentRefusal(agentwire.CodeCallPanicked, "%v", recovered)
+					err = GoingAgentRefusal(apicode.AgentCallPanicked, "a read of the project's issues panicked")
 				}
 			}()
 			pages[at], err = pageAt(reading, at*changePageLimit)
