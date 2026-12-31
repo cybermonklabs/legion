@@ -140,10 +140,12 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		}
 	}
 	// A previous release's function can write a new column's name without a table name, after any
-	// migration, each of which PostgreSQL commits on its own.
+	// migration, each of which PostgreSQL commits on its own. An error reading the previous release's
+	// functions joins the candidate's other problems.
+	scan := len(targets) > 0
 	named, err := functionNameChanges(previous, filenames, sqls)
 	if err != nil {
-		return err
+		problems = append(problems, err)
 	}
 	for i, changes := range named {
 		loaded[i].changes = append(loaded[i].changes, changes...)
@@ -152,7 +154,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(out, previous, loaded, targets))
+		problems = append(problems, checkReferences(out, previous, loaded, targets, scan))
 	}
 	if replay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
@@ -199,16 +201,24 @@ type migration struct {
 	checked map[column]string
 }
 
-func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
-	sources, err := daemonSources(previous)
-	if err != nil {
-		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
-	}
-	reads, err := previousReads(sources, targets)
-	if err != nil {
-		return err
-	}
+// checkReferences refuses each change of the candidate's migrations whose risk is stated, or whose
+// column the previous daemon's Go source reads. scan says that a change needs that read: a function's
+// refusal states its risk, so it needs none, and an error reading the source refuses beside the
+// refusals that state their risk.
+func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange, scan bool) error {
 	var problems []error
+	var reads map[column]string
+	if scan {
+		sources, err := daemonSources(previous)
+		if err != nil {
+			err = fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+		} else {
+			reads, err = previousReads(sources, targets)
+		}
+		if err != nil {
+			problems = append(problems, err)
+		}
+	}
 	for _, m := range loaded {
 		for _, change := range m.changes {
 			problem := change.description()
