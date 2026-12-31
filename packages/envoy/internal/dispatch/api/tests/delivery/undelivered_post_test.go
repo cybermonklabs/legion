@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -241,6 +242,20 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			`, post.ID, written, firstTried)
 		}
 	}
+	lostAfterAFailedTry := func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+		rig.Exec(t, `
+			update delivery_intents set attempt_count = 1, last_error = 'envoy listener: no answer', first_tried_at = now() where post_id = $1
+		`, post.ID)
+		rig.Exec(t, `
+			create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
+			create trigger refuse_the_record before update of state on delivery_intents for each row execute function refuse_the_record()
+		`)
+		if err := testserver.RelayOnce(t, rig.server, rig.database, post.ID); err == nil || !strings.Contains(err.Error(), "the process is gone") {
+			t.Fatalf("the relay that cannot record its send answered %v, want the record's failure", err)
+		}
+		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
+		neverAnswered("25 hours", "24 hours")(t, rig, post)
+	}
 	const (
 		sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
 		lookFirst = rolesend.MayHaveArrivedAdvice
@@ -260,6 +275,9 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			"Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 				"it could not be sent within 72 hours of its write. " + sendAgain},
 		{"first tried in its first day, and never answered", neverAnswered("25 hours", "24 hours"),
+			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 24 hours of its write. " + lookFirst},
+		{"a failed try, then one whose record was lost", lostAfterAFailedTry,
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no try was answered within 24 hours of its write. " + lookFirst},
 		{"first tried after its first day, and never answered", neverAnswered("73 hours", "40 hours"),
@@ -305,6 +323,28 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestATryThatStoppedBeforeItsRecordIsJudgedByWhatItFound(t *testing.T) {
+	t.Parallel()
+	const nobody = "no holder for role " + servedRole
+	for _, row := range []struct{ name, session, failure, want string }{
+		{name: "nobody", failure: nobody, want: nobody},
+		{name: "a session that has gone since", session: "s-gone", want: rolesend.UnconfirmedCause},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPostRig(t)
+			post := rig.Seed(t, listenerwire.DispatchPostComment)
+			rig.Exec(t, `update comment_deliveries set session_id = nullif($2, ''), resolve_error = nullif($3, '') where comment_id = $1`,
+				post.ID, row.session, row.failure)
+			rig.Exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID)
+			requireRelayed(t, rig.server, post.ID)
+			if got := cmp.Or(core.DerefForTest(testserver.IntentOfPost(t, rig.database, post.ID).LastError), attemptOfPost(t, rig.database, post, 1).failure); got != row.want {
+				t.Errorf("the mention reads %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 

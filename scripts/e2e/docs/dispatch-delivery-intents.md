@@ -7,8 +7,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
-Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
-So the run builds nothing and unpacks no dependency install, and the Dispatch server writes its log as `dispatch.log` in the test's undeclared outputs while the run goes, so a target killed at its deadline keeps the lines written until then.
+Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the seven programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
+So the run builds nothing and unpacks no dependency install, and each program writes its log in the test's undeclared outputs while the run goes, so a target killed at its deadline keeps the lines written until then.
 The `loopback_libpq` tool supplies the absolute path of the declared PostgreSQL client library in `LOOPBACK_LIBPQ`.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
@@ -23,7 +23,7 @@ Each item below names an input and its default, then what it means.
 - `LEGION_TEST_PG_DSN` — required
 
   a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](lib/loopback-dsn.md) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run creates a database of its own there, which every process it starts is given, and attempts to drop it on exit.
+  The run creates two databases of its own there, Dispatch's and the broker's, and attempts to drop both on exit.
   Shell create/drop reads this variable by name through [`lib/delivery-intents-db.py`](lib/delivery-intents-db.md).
   The driver uses the same helper to read `DATABASE_URL` from the private `dispatch-env.json`.
   The helper validates the loopback address with the existing libpq parser and gives the unchanged connection string directly to libpq, so passwords and TLS key passphrases retain their quoting and never reach a process's arguments.
@@ -37,13 +37,13 @@ Each item below names an input and its default, then what it means.
 
 - `DELIVERY_INTENTS_E2E_BINARIES` — unset, which builds every program from this checkout
 
-  a directory holding `listener`, `natsd`, `fixturebuckets`, `dispatch` and `dev-oidc-issuer`, the names `//packages/envoy:delivery_intents_binaries` gives them:
+  a directory holding `listener`, `natsd`, `fixturebuckets`, `dispatch`, `dev-oidc-issuer`, `broker` and `role-service`, the names `//packages/envoy:delivery_intents_binaries` gives them:
   the run takes those and builds nothing, and refuses `--build-from` beside it.
   A relative path is read under `TEST_SRCDIR`, as a Bazel target's `$(rlocationpath)` names it
 
 - `DELIVERY_INTENTS_E2E_EVIDENCE_DIR` — `TEST_UNDECLARED_OUTPUTS_DIR` under `bazel test`, else unset
 
-  when set, the Dispatch server writes its log as `dispatch.log` in this directory while the run goes, so a run stopped before its cleanup keeps the lines written until then; the run fails before its cases if it cannot write there
+  when set, each program writes its log in this directory while the run goes, the Dispatch server's as `dispatch.log`, so a run stopped before its cleanup keeps the lines written until then; the run fails before its cases if it cannot write there
 
 - `DELIVERY_INTENTS_E2E_CASE` — unset, which runs every case
 
@@ -70,9 +70,14 @@ Neither port is an input.
 The listener serves on a port the kernel chose, held from that choice until it serves on it (`lib/rig.sh`'s `start_held`), and the server's port is one keeper's for the whole run (`keep_port`):
 each of the nine or so starts the driver makes serves on a copy of that one listening socket (`held-port.py exec --from`, `DISPATCH_LISTEN_FD`), so no other process can take the port between two servers.
 
-The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
+The script drops every inherited `BROKER_*`, `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks and a loopback address natsd claims, both read back from its log), provisions it with the buckets a listener copies (`internal/testnats/cmd/fixturebuckets`; no listener creates one, and a listener that finds one missing answers `/healthz` 503 `waiting` until it appears), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
+That NATS stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers: a listener takes a send that the role service passes on only there.
+The issuer writes a token of an account of its own for each of the listener, Dispatch and the role service, and the broker gives each the rights that a deployment has.
+`fixturebuckets` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).
+`fixturebuckets` also makes the role service's stores (`-role-stores`), with a record that leaves every role to the listeners, so the role service passes each send on to the listener.
+The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
 
@@ -149,17 +154,38 @@ Each item below names a case and how it is driven, then what each session's cons
   a kill between a write's delivery intents and its commit leaves nothing at all.
   The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
+Every case above runs with `DISPATCH_ROLE_DELIVERY=listener`, the default.
+The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service.
+Dispatch's NATS user may itself publish to a session and to a role, so no copy says who sent it.
+So each of the five also reads the role service's own count, `envoy_role_service_sends_total` for `caller_kind="dispatch"`: it must equal the number of Dispatch's messages to a role that the stream stored since the case began, and a send that went around the service makes the two differ.
+
+- `mention-role-service` and `mention-role-moved-service` — as `mention-role` and `mention-role-moved`
+
+  the same copies
+
+- `role-held` — `dintents-a` holds the role and the role service is stopped; the person comments mentioning the role, sends a message to it, and comments on an issue that is routed to it; after 10 seconds the driver starts the role service
+
+  no copy in those 10 seconds, for either session or in the stream, though the waiting event's `attempt_count` shows that the outbox tried it; then one copy of each for `dintents-a`, as Dispatch's, one of each in the stream, and Dispatch takes the reply of `dintents-a` to the comment
+
+- `role-unheld` — the person comments mentioning `role:dintents-unheld`, which nobody holds, and comments twice on an issue that is routed to it; then `dintents-a` claims it
+
+  the stream keeps each on the role's lane, `notifications.envoy.kept.role.dintents-unheld`; after the claim, one copy of each for `dintents-a`, the two events in their order
+
+- `controller-feed` — the driver writes an event of the controller feed of the project into the database, since nothing writes one yet, while nobody holds `legion-din-controller`; it moves the event's next try an hour away, and `dintents-a` claims the role
+
+  nothing in the stream before the claim; after it, one copy for `dintents-a` within 30 seconds
+
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
 
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, fixturebuckets, the issuer and the listener, and, with no evidence directory, `logs/dispatch.log`, the log of every server the driver started.
+The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, the issuer, the broker, the listener, the role service and every server the driver started.
 It is removed when the run passes and named when it fails.
-Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json` and the run-created listener identity token.
+Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json`, the keys of the callout and the identity tokens that the run made.
 Shell tracing stops before the listener token, agent token and signing key are generated.
-Cleanup stops every process the run started, including the server the driver owns, and attempts to drop the run's database.
-If the database cannot be dropped, cleanup warns; that warning alone does not change the run's exit status.
+Cleanup stops every process the run started, including the server and the role service that the driver owns, and attempts to drop the run's databases.
+If a database cannot be dropped, cleanup warns; that warning alone does not change the run's exit status.
 
 **The timing run.**
 `--timing` runs no case.
