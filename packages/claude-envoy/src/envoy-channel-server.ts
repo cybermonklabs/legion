@@ -4227,7 +4227,7 @@ function installRoleRecord(
       const owed: LeftRole[] = []
       for (const each of left) {
         const stays = vars.shuttingDown || wanted.some((role) => sameRole(each.role, role))
-        const mayLand = each.until !== undefined
+        const mayLand = each.until !== undefined && Date.now() < each.until
         const isGiven = !stays && (await giveBack(each).catch(leftNotGiven))
         if (!isGiven || mayLand) owed.push(each)
       }
@@ -4265,7 +4265,6 @@ function installRoleRecord(
     const unanswered: LeftRole = {
       role,
       session_id: sessionID,
-      left_by: options.clientInstanceID,
       until: Date.now() + LATE_ROLE_CLAIM_MS,
     }
     await writeLeft([...others, unanswered])

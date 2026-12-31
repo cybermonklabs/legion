@@ -8997,9 +8997,9 @@ function installReconcile(
       const key = listenerRoleKey(item.role);
       if (wanted !== undefined && listenerRoleKey(wanted) === key) continue;
       const { until } = item;
-      const mayLand = until !== undefined;
+      const mayLand = until !== undefined && Date.now() < until;
       const claimedBy =
-        item.left_by === own || until !== undefined
+        item.left_by === own
           ? item.left_by
           : claims.findLast(
               ({ data }) =>
