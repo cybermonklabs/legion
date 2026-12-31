@@ -9,13 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func composedWritesAtV1(t *testing.T) (map[string]string, []core.Route) {
+func composedWritesAtV1(t *testing.T, options ...apptest.Option) (map[string]string, []core.Route) {
 	t.Helper()
-	server := apptest.New(t, apptest.WithoutTestHooks())
+	server := apptest.New(t, append(options, apptest.WithoutTestHooks())...)
 	routes := make([]core.Route, len(server.Composed))
 	writes := map[string]string{}
 	for index, route := range server.Composed {
@@ -27,6 +28,15 @@ func composedWritesAtV1(t *testing.T) (map[string]string, []core.Route) {
 	return writes, routes
 }
 
+func composedRows(t *testing.T, options ...apptest.Option) []core.ApiRouteForTest {
+	t.Helper()
+	var routes []core.Route
+	for _, route := range apptest.New(t, options...).Composed {
+		routes = append(routes, route.Route)
+	}
+	return api.ComposedRoutesForTest(routes, nil)
+}
+
 // TestEveryGoingWriteIsBoundOrExcluded holds the going catalogue's /api/v1 table to the writes of
 // the composed server, every module's: each write is bound by a tool row or states on its
 // declaration why the catalogue leaves it out (GoingExempt), and never both; no tool row names a
@@ -34,7 +44,11 @@ func composedWritesAtV1(t *testing.T) (map[string]string, []core.Route) {
 // whose exclusion stands.
 func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 	t.Parallel()
-	writes, routes := composedWritesAtV1(t)
+	everyGoingWriteIsBoundOrExcluded(t)
+}
+
+func everyGoingWriteIsBoundOrExcluded(t *testing.T, options ...apptest.Option) {
+	writes, routes := composedWritesAtV1(t, options...)
 	bound, unresolved := GoingBoundWrites(routes)
 	for _, tool := range unresolved {
 		t.Errorf("%s binds a row to a route the composed server does not serve at /api/v1", tool)
