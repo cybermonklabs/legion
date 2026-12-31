@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const sessionA, sessionB, sessionS = "ses_a", "ses_b", "ses_suspended"
+const sessionA, sessionB = "ses_a", "ses_b"
 
 var start = time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 
@@ -26,11 +27,10 @@ var (
 	sender   = agent("ses_sender")
 	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
 	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
-	standing = rolelease.Mark{Stands: rolelease.Yes, ID: "mark-1"}
 )
 
 func agent(session string) rolelease.Caller {
-	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Owner: "owner-1", Projects: []string{"ACME"}}
+	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person-1", Session: session, Projects: []string{"ACME"}}
 }
 
 type sent struct {
@@ -56,7 +56,6 @@ type scene struct {
 	holders  []holder
 	copies   []native.RoleMailCopy
 	receipts map[string]bool
-	marked   string
 }
 
 func newScene(t *testing.T, what string) *scene {
@@ -95,9 +94,7 @@ func (s *scene) holds(by rolelease.Caller) {
 }
 
 func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleClaimAnswer {
-	if by.Session != s.marked {
-		s.world.Seen(by.Session, "p")
-	}
+	s.world.Seen(by.Session, "p")
 	by.Context = strings.Repeat("c", 64)
 	answer := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{
 		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: mode, PreviousSessionID: previous,
@@ -123,22 +120,7 @@ func (s *scene) epochOf(by rolelease.Caller) native.HeldRole {
 }
 
 func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
-	answer := s.engine.Release(s.Context(), by, native.RoleReleaseRequest{HeldRole: s.epochOf(by), Mode: mode})
-	if by.Session == s.marked && answer.Result != native.RoleEndResultUnavailable && !s.dead() {
-		s.marked = ""
-	}
-	return answer
-}
-
-func (s *scene) suspend(by rolelease.Caller) {
-	suspend(s.T, s.world, by, "reviewer", s.epochOf(by).HolderEpoch)
-	s.mark(by)
-}
-
-func (s *scene) mark(by rolelease.Caller) {
-	s.world.Mark(by.Session, standing)
-	s.world.Gone(by.Session, "p")
-	s.marked = by.Session
+	return s.engine.Release(s.Context(), by, native.RoleReleaseRequest{HeldRole: s.epochOf(by), Mode: mode})
 }
 
 func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) roleservice.SendAnswer {
@@ -243,40 +225,13 @@ func eventOn(issue, kind, payload string) string {
 	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
 }
 
-const suspendedKey = "suspended.ACME.reviewer"
-
-func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, role string, epoch uint64) {
-	t.Helper()
-	world.Mark(holder.Session, standing)
-	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
-		Role: acme(role), Session: holder.Session, Process: "p", Principal: holder.Principal,
-		Owner: holder.Owner, Sees: rolelease.Visibility{Known: true, Projects: holder.Projects}, Epoch: epoch, Mark: standing.ID,
-	})
-	if err != nil {
-		t.Fatal(err)
+func refuses(what string) storetest.Hook {
+	return func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == what {
+			return rolemailbox.ErrTryAgain
+		}
+		return do()
 	}
-	put(t, &world.Links, rolelease.SuspendedKey(acme(role)), string(key))
-}
-
-func keyStands(t *testing.T, world *storetest.World) bool {
-	t.Helper()
-	return record(t, &world.Links, suspendedKey).Found
-}
-
-func holderOf(t *testing.T, world *storetest.World) rolelease.Holder {
-	t.Helper()
-	got := record(t, &world.Leases, "ACME.reviewer")
-	if !got.Found {
-		return rolelease.Holder{}
-	}
-	lease, err := rolelease.DecodeLease(acme("reviewer"), got.Value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lease.Holder == nil {
-		return rolelease.Holder{}
-	}
-	return *lease.Holder
 }
 
 type unreadable struct{ roleservice.Bucket }

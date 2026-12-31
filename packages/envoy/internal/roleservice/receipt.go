@@ -53,7 +53,7 @@ func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.Ro
 		return false, err
 	}
 	defer done()
-	f, err := e.read(ctx, group, role, false)
+	f, _, err := e.read(ctx, group, role)
 	if err != nil {
 		return false, err
 	}

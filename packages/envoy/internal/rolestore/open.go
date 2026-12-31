@@ -110,18 +110,7 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 		MaxAnswer: int(conn.MaxPayload()),
 		Groups:    groups{buckets[bus.RoleGroupsBucket]},
 		Presence:  presences{buckets[native.PresenceBucket], js},
-		Marks:     noMarks{},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js},
 	}, held.end, nil
-}
-
-type noMarks struct{}
-
-func (noMarks) Read(context.Context, string) (rolelease.Mark, error) {
-	return rolelease.Mark{Stands: rolelease.No}, nil
-}
-
-func (noMarks) Standing(context.Context) (map[string]rolelease.Mark, error) {
-	return map[string]rolelease.Mark{}, nil
 }

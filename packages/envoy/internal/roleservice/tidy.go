@@ -46,22 +46,22 @@ func (e *Engine) tidy(ctx context.Context, held []rolelease.Lease) error {
 }
 
 func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role) error {
-	f, err := e.read(ctx, group, role, false)
+	f, revision, err := e.read(ctx, group, role)
 	if err != nil {
 		return err
 	}
-	next, do := rolelease.TidyLease(f.Facts, false)
+	next, do := rolelease.TidyLease(f, false)
 	if do == rolelease.Delete {
 		box, failed := e.mailboxOf(ctx, role)
-		next, do = rolelease.TidyLease(f.Facts, failed != nil || len(box.Copies)+box.Unreadable > 0)
+		next, do = rolelease.TidyLease(f, failed != nil || len(box.Copies)+box.Unreadable > 0)
 		err = failed
 	}
 	switch do {
 	case rolelease.Write:
-		_, err = e.writeLease(ctx, next, f.lease)
+		_, err = e.writeLease(ctx, next, revision)
 	case rolelease.Delete:
 		var landed bool
-		if landed, err = e.stores.Leases.Delete(ctx, role.Key(), f.lease); landed && f.Lease.Holder != nil {
+		if landed, err = e.stores.Leases.Delete(ctx, role.Key(), revision); landed && f.Lease.Holder != nil {
 			e.changed(ctx, f.Lease, rolelease.Lease{Role: role})
 		}
 	}
