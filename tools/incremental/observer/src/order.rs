@@ -258,6 +258,13 @@ pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
     })
 }
 
+/// In this time most calls are where another one waits for them, and a sleep takes longer.
+const SOON: Duration = Duration::from_micros(200);
+
+/// What the recorder itself still reads of a call needs no other thread to serve, unless the one that reads it waits too. To wake one for
+/// each such wait would spread the work over ever more threads.
+const READ: Duration = Duration::from_millis(5);
+
 impl Heard {
     fn is_over(&self) -> bool {
         self.is_over.load(SeqCst)
@@ -276,20 +283,20 @@ impl Heard {
     /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
     pub fn span(&self) -> Option<Option<usize>> {
         let is_known = || self.span.get().is_some() || self.places.get().is_some();
-        self.until(is_known).then(|| self.span.get().copied())
+        self.until(READ, is_known).then(|| self.span.get().copied())
     }
 
     /// The one path that it goes by, where it is not read yet. Nothing in it where it is read, so that its places say more. `None` where that
     /// takes too long.
     pub fn path(&self) -> Option<Option<&[u8]>> {
         let is_read = || self.places.get().is_some();
-        self.until(|| is_read() || self.path.get().is_some())
+        self.until(READ, || is_read() || self.path.get().is_some())
             .then(|| self.path.get().filter(|_| !is_read()).map(|path| &path[..]))
     }
 
     /// The places to which it comes, once it is read. `None` where that takes too long.
     pub fn places(&self) -> Option<&[Arc<Place>]> {
-        self.until(|| self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
+        self.until(READ, || self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
     }
 
     /// Whether the kernel can still be at it.
@@ -303,13 +310,12 @@ impl Heard {
 
     /// Waits until the kernel is through with it, and says whether it is.
     pub fn ends(&self) -> bool {
-        self.until(|| !self.is_on_its_way())
+        self.until(SOON, || !self.is_on_its_way())
     }
 
     /// Waits until something is so of it, or it is over. Says whether that came in time. Most often it comes at once, and a sleep takes
-    /// longer than that. Where it does not, another thread serves meanwhile.
-    fn until(&self, is_so: impl Fn() -> bool) -> bool {
-        const SOON: Duration = Duration::from_micros(200);
+    /// longer than that. Where it takes longer than `alone`, another thread serves meanwhile.
+    fn until(&self, alone: Duration, is_so: impl Fn() -> bool) -> bool {
         let (began, mut aside) = (Instant::now(), None);
         while !self.is_over() && !is_so() {
             let waited = began.elapsed();
@@ -319,7 +325,9 @@ impl Heard {
             if waited < SOON {
                 std::thread::yield_now();
             } else {
-                aside.get_or_insert_with(notify::stands_aside);
+                if waited >= alone {
+                    aside.get_or_insert_with(notify::stands_aside);
+                }
                 std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
             }
         }
