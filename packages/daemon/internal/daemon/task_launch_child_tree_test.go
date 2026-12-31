@@ -89,34 +89,45 @@ func (podWithoutTheWorkersLauncher) FindTaskProcess(_ context.Context, worker cl
 
 func TestAWorkerWaitsUnchargedWhileItsIssuesPreviousTreeHoldsTheSandbox(t *testing.T) {
 	t.Parallel()
-	p := newProducingLaunchRig(t)
-	p.sup.deps.Runtime = podWithoutTheWorkersLauncher{p.rt}
-	held := fake.SpawnResult{Err: fmt.Errorf("launch the worker: %w", runtime.ErrPreviousTreeInUse)}
-	const waits = 4
-	p.rt.ScriptSpawn(held, held, held, held)
-	stored := func() supervise.Claim {
-		t.Helper()
-		c, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim)
-		if err != nil || !found {
-			t.Fatalf("read the worker's claim: found %t, %v", found, err)
-		}
-		return c
-	}
-	p.deliverSettled()
-	for tries := 1; tries <= waits; tries++ {
-		c, warnings := stored(), loggedLines(t, p.logs.String(), "task launch: another tree holds its issue's Sandbox")
-		if c.State != supervise.StateQueued || c.Locator != nil || c.Budgets.LaunchFailures != 0 ||
-			len(p.rt.CallsOf("Spawn")) != tries || len(warnings) != tries {
-			t.Fatalf("after %d tries the worker's claim = %+v with %d spawns and %d warnings, want it queued with none charged and a warning each",
-				tries, c, len(p.rt.CallsOf("Spawn")), len(warnings))
-		}
-		p.nextPacedRead(p.dispatch.asked())
-	}
-	c, launch := stored(), p.launch()
-	if c.Locator == nil || c.Budgets.LaunchFailures != 0 || launch.EndedAt != nil || launch.ProcessGeneration != c.Generation ||
-		len(p.rt.CallsOf("Spawn")) != waits+1 || p.w.taskIssues.owesRetry() {
-		t.Fatalf("once the previous tree let the Sandbox go, the claim = %+v and its launch = %+v after %d spawns, want the worker started once",
-			c, launch, len(p.rt.CallsOf("Spawn")))
+	for name, row := range map[string]struct {
+		refusal error
+		line    string
+	}{
+		"another tree holds the issue's Sandbox":     {runtime.ErrPreviousTreeInUse, "task launch: another tree holds its issue's Sandbox"},
+		"the launch names a tree its issue has left": {runtime.ErrLaunchOfLeftTree, "task launch: its issue left the tree the launch names"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newProducingLaunchRig(t)
+			p.sup.deps.Runtime = podWithoutTheWorkersLauncher{p.rt}
+			held := fake.SpawnResult{Err: fmt.Errorf("launch the worker: %w", row.refusal)}
+			const waits = 4
+			p.rt.ScriptSpawn(held, held, held, held)
+			stored := func() supervise.Claim {
+				t.Helper()
+				c, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim)
+				if err != nil || !found {
+					t.Fatalf("read the worker's claim: found %t, %v", found, err)
+				}
+				return c
+			}
+			p.deliverSettled()
+			for tries := 1; tries <= waits; tries++ {
+				c, warnings := stored(), loggedLines(t, p.logs.String(), row.line)
+				if c.State != supervise.StateQueued || c.Locator != nil || c.Budgets.LaunchFailures != 0 ||
+					len(p.rt.CallsOf("Spawn")) != tries || len(warnings) != tries {
+					t.Fatalf("after %d tries the worker's claim = %+v with %d spawns and %d warnings, want it queued with none charged and a warning each",
+						tries, c, len(p.rt.CallsOf("Spawn")), len(warnings))
+				}
+				p.nextPacedRead(p.dispatch.asked())
+			}
+			c, launch := stored(), p.launch()
+			if c.Locator == nil || c.Budgets.LaunchFailures != 0 || launch.EndedAt != nil || launch.ProcessGeneration != c.Generation ||
+				len(p.rt.CallsOf("Spawn")) != waits+1 || p.w.taskIssues.owesRetry() {
+				t.Fatalf("once the launch could go, the claim = %+v and its launch = %+v after %d spawns, want the worker started once",
+					c, launch, len(p.rt.CallsOf("Spawn")))
+			}
+		})
 	}
 }
 

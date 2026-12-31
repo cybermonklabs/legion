@@ -82,6 +82,8 @@ var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse i
 
 var ErrPreviousTreeInUse = errors.New("another tree holds the issue's Sandbox")
 
+var ErrLaunchOfLeftTree = errors.New("the launch names a tree its issue has left")
+
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
 type AwaitingPodRound struct {

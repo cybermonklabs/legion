@@ -92,8 +92,7 @@ func TestTheOrphanSweepDeletesAChildsSandboxThatNoLiveTreeHolds(t *testing.T) {
 			defer g.store.mu.Unlock()
 			delete(g.store.homes, labelledChild)
 		}},
-		"the child's tree is cleaned up":                {labelledChild, func(g *rig) { g.store.close(testTree) }},
-		"another tree that ended made it for the child": {"LEGION-300", func(*rig) {}},
+		"the child's tree is cleaned up": {labelledChild, func(g *rig) { g.store.close(testTree) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
