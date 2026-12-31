@@ -57,8 +57,28 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 
 type factReadsKey struct{}
 
+// factReads is what one fact read. lists counts its reads of the live issues. unjudged says that its
+// line dropped the child wait of a parent with open children while the fact held no current Dispatch
+// reading of that parent. Only that reading says whether the parent's plan keeps the wait, so such a
+// pass leaves the debt it saw to the owed pass, which reads every live issue first.
+type factReads struct {
+	lists    int
+	unjudged bool
+}
+
+func withFactReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, factReadsKey{}, new(factReads))
+}
+
+func leaveChildWaitUnjudged(ctx context.Context) {
+	if reads, ok := ctx.Value(factReadsKey{}).(*factReads); ok {
+		reads.unjudged = true
+	}
+}
+
 type passRun struct {
 	report    PassReport
+	kept      uint64
 	paysWrite bool
 	repairs   bool
 	reads     int
@@ -68,8 +88,8 @@ type passRun struct {
 }
 
 func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
-	if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
-		*reads++
+	if reads, ok := ctx.Value(factReadsKey{}).(*factReads); ok {
+		reads.lists++
 	}
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
@@ -79,13 +99,13 @@ func (a *operation) beginPass() *passRun {
 		return a.fact.pass
 	}
 	a.mu.Lock()
-	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
+	seen, kept, paysWrite, paysRepair := a.owed, a.paid, a.owedByWrite > a.paid, a.owedByRepair > a.paid
 	if len(a.retainedListings) != 0 {
 		seen = a.paid
 	}
 	a.mu.Unlock()
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
-		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair}
+		kept: kept, paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair}
 	return a.fact.pass
 }
 
@@ -153,8 +173,13 @@ func (a *operation) endFact(ctx context.Context) {
 		a.oweOnce(ctx, a.fact.wrote, a.fact.repairs)
 	}
 	if run := a.fact.pass; run != nil {
-		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
-			run.reads = *reads
+		if reads, ok := ctx.Value(factReadsKey{}).(*factReads); ok {
+			run.reads = reads.lists
+			// The owed pass pays even so: it read every live issue it could, and one more owed
+			// pass would read the same, so keeping its debt would only repeat it.
+			if reads.unjudged && !a.fact.owedPass {
+				run.report.Paid = run.kept
+			}
 		}
 		afterCommitBeforeNextFact(ctx, func() { a.passed(run) })
 		afterCommit(ctx, func() { a.logPass(run) })

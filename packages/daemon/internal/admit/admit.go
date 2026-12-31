@@ -310,7 +310,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
-	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
+	ctx = withFactReads(ctx)
 	switch read := fact.(type) {
 	case intake.RankOrder:
 		if read.Project != a.project {
@@ -917,7 +917,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		name = "admit.Reconcile"
 	}
 	op.fact = factRun{name: name, repairs: true, began: a.now()}
-	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
+	ctx = withFactReads(ctx)
 	var rankInputs []rankInput
 	if boot {
 		rankInputs = []rankInput{bootRankInput}
@@ -3010,9 +3010,15 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 		return facts, nil
 	}
 	for _, issue := range issues {
-		if !a.usesLegacyChildWaits(ctx, issue) {
-			facts.SuppressImplicitChildWaits(issue)
+		if a.usesLegacyChildWaits(ctx, issue) {
+			continue
 		}
+		_, first := record.ChildWaitsOf(facts)[issue.Key]
+		_, started := facts.StartedParentWaits[issue.Key]
+		if _, known := knownTaskAdmission(ctx, issue); !known && (first || started) && !issue.WaitsOnChildren() {
+			leaveChildWaitUnjudged(ctx)
+		}
+		facts.SuppressImplicitChildWaits(issue)
 	}
 	return facts, nil
 }
