@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   api,
@@ -88,6 +88,7 @@ const REVIEW_WORDS = Object.freeze({
   late: stillSendingText("review", "made"),
   made: "made",
   moved: "Nothing was recorded",
+  reading: "Reading the document…",
   request_changes_anew: "Request changes sends a new review.",
   what: "your review",
 } as const);
@@ -257,6 +258,7 @@ function RequestChangesDialog({
   onStop,
   onSubmit,
   project,
+  reading,
   saving,
 }: {
   error: Error | null;
@@ -267,6 +269,7 @@ function RequestChangesDialog({
   onStop?: () => void;
   onSubmit: (reason: string) => void;
   project: string;
+  reading: boolean;
   saving: boolean;
 }): ReactNode {
   const [reason, setReason] = useState(initialReason);
@@ -310,7 +313,7 @@ function RequestChangesDialog({
             onKeyDown={(event) =>
               submitOnModifiedEnter(event, {
                 onFormlessSubmit: () => {
-                  if (refusal === null && !saving) {
+                  if (refusal === null && !saving && !reading) {
                     onSubmit(trimmed);
                   }
                 },
@@ -357,7 +360,7 @@ function RequestChangesDialog({
               {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
             </button>
             <RefusableButton
-              busy={saving ? "Submitting…" : undefined}
+              busy={saving ? "Submitting…" : reading ? REVIEW_WORDS.reading : undefined}
               onPress={() => onSubmit(trimmed)}
               refusal={refusal}
               refusalShownBy={refusalId}
@@ -440,11 +443,18 @@ export function ApprovalChip({
   const tooltips = useTooltips();
   const page = usePageWords();
 
+  const [rereading, setRereading] = useState<{ readonly artifactId: string } | null>(null);
+  const reading = rereading?.artifactId === artifact.id;
   const rereadMoved = (reviewed: DocumentReview["artifact"]) => {
     changesFor.current = undefined;
-    for (const queryKey of reviewReadKeys(reviewed)) {
-      void queryClient.invalidateQueries({ queryKey });
-    }
+    const reread = { artifactId: reviewed.id };
+    setRereading(reread);
+    const reads = reviewReadKeys(reviewed).map((queryKey) =>
+      queryClient.invalidateQueries({ queryKey })
+    );
+    void readWithinBound(Promise.all(reads)).then(() =>
+      notifyManager.schedule(() => setRereading((last) => (last === reread ? null : last)))
+    );
   };
   const review = useKeyedWrite({
     drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
@@ -605,7 +615,7 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending, () => {
+  const requestChangesPress = heldPress(pending || reading, () => {
     settledAction.current = null;
     sentWatch.take();
     if (page === null) clearChangeRequestRefusal();
@@ -706,7 +716,7 @@ export function ApprovalChip({
                   ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
                   : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
               }
-              {...heldPress(pending, () =>
+              {...heldPress(pending || reading, () =>
                 submitGuard.guard(() => {
                   settledAction.current = null;
                   setKeptRefusal(null);
@@ -803,6 +813,7 @@ export function ApprovalChip({
             })
           }
           project={artifact.project}
+          reading={reading}
           saving={pending}
         />
       ) : null}

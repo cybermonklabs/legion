@@ -3,6 +3,7 @@ import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerRoute, answerVersionReviews } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds } from "../../api/client";
@@ -45,6 +46,7 @@ function dispatch(documents?: Documents) {
   const served = {
     answers: "none" as "none" | "stopped" | "all",
     latest: 3,
+    read: undefined as Promise<void> | undefined,
     recorded,
     sent,
     document: (): Artifact => ({
@@ -93,7 +95,10 @@ type Dispatch = ReturnType<typeof dispatch>;
 
 function Page({ served }: { readonly served: Dispatch }): ReactNode {
   const { data } = useQuery({
-    queryFn: async () => served.document(),
+    queryFn: async () => {
+      await served.read;
+      return served.document();
+    },
     queryKey: ["artifact", "artifact-1"],
   });
   return (
@@ -214,6 +219,55 @@ test("Approve on a page that has not drawn a newer version yet approves nothing,
   await title().findByRole("button", { name: "Approved v4" });
   expect(served.sent.map(({ version }) => version)).toEqual([3, 4]);
 });
+
+test.each(["Approve", "Request changes"] as const)(
+  "after a newer version refused it, %s waits until that version is on the page",
+  async (action) => {
+    const user = userEvent.setup();
+    const served = dispatch();
+    served.answers = "all";
+    open(served);
+    await title().findByRole("button", { name: "Approve" });
+    const press = async () => {
+      if (action === "Approve") await user.click(title().getByRole("button", { name: action }));
+      else await submitChanges(user);
+    };
+    if (action === "Request changes") await requestChanges(user, REASON);
+    served.latest = 4;
+    const read = Promise.withResolvers<void>();
+    served.read = read.promise;
+    await press();
+
+    const place = action === "Approve" ? title : dialog;
+    expect((await place().findByRole("alert")).textContent).toBe(NOTHING_RECORDED);
+    const busy = action === "Approve" ? "Approve" : "Reading the document…";
+    const waits = () => {
+      expect(place().getByRole("button", { name: busy })).toHaveAttribute("aria-disabled", "true");
+    };
+    waits();
+    if (action === "Request changes") {
+      expect(dialog().getByLabelText("Reason")).not.toHaveAttribute("readonly");
+    }
+    await user.click(place().getByRole("button", { name: busy }));
+    expect(served.sent.map(({ version }) => version)).toEqual([3]);
+
+    let notifications: HeldNotifications | undefined;
+    try {
+      notifications = holdNotifications();
+      await act(async () => read.resolve());
+      expect(notifications.held()).toBeGreaterThan(0);
+      waits();
+    } finally {
+      notifications?.tell();
+    }
+    await press();
+    await waitFor(() =>
+      expect(served.recorded.map(({ state, version }) => ({ state, version }))).toEqual([
+        { state: action === "Approve" ? "approved" : "changes_requested", version: 4 },
+      ])
+    );
+  }
+);
 
 test("a request for changes names the version its dialog was opened on, and once a newer one is saved it keeps the reason for the next press", async () => {
   const user = userEvent.setup();
