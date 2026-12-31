@@ -529,16 +529,26 @@ func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDeliver
 	}
 }
 
+// mentionFrameEvent puts the present words of a comment into the event that created it. For an edited
+// comment the caller has set created.Actor to who wrote them.
 func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, error) {
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
 		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
+		if stored.EditedAt != nil {
+			payload.Author = created.Actor
+		}
 		created.Payload = payload
 	default:
 		members := model.StoredPayloadMembers(payload)
 		if err := errors.Join(model.SetStoredMember(members, "body", body), model.SetStoredMember(members, "edited_at", stored.EditedAt)); err != nil {
 			return model.Event{}, fmt.Errorf("put the text of comment %s in its mention: %w", stored.ID, err)
+		}
+		if stored.EditedAt != nil {
+			if err := model.SetStoredMember(members, "author", created.Actor); err != nil {
+				return model.Event{}, err
+			}
 		}
 		delete(members, "body_truncated")
 		if truncated {
@@ -547,6 +557,33 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 		created.Payload = members
 	}
 	return created, nil
+}
+
+// editor is who wrote the words that a post got at editedAt, or author where no event says so. Only its
+// author edits a post, but a program can do that with the person's login, and the agent that reads the
+// words has to hear of it.
+func editor(
+	ctx context.Context, q core.Queryer, author model.Actor, edited, ownerColumn, ownerID, postID string, editedAt any,
+) (model.Actor, error) {
+	var stored []byte
+	err := q.QueryRow(ctx, `
+		select actor from events
+		where `+ownerColumn+` = $1 and type = $2 and payload ->> 'id' = $3
+		  and (payload ->> 'edited_at')::timestamptz = $4::timestamptz
+		order by seq desc
+		limit 1
+	`, ownerID, edited, postID, editedAt).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return author, nil
+	}
+	if err != nil {
+		return model.Actor{}, fmt.Errorf("read who edited post %s: %w", postID, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(stored, &actor); err != nil {
+		return model.Actor{}, fmt.Errorf("decode who edited post %s: %w", postID, err)
+	}
+	return actor, nil
 }
 
 func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, comment model.Comment) (model.Event, error) {

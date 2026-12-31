@@ -64,6 +64,9 @@ type Options struct {
 	// one gets a method-not-found answer for the agent's call, because Handler has no method for
 	// it.
 	Capabilities acp.ClientCapabilities
+	// Cursors asks the agent for cursor_update (session.cursors), which acp-go-sdk v0.20.0 has no
+	// capability for.
+	Cursors bool
 	// Handler gets what the agent sends. Connect refuses a nil Handler.
 	Handler Handler
 	// Log takes the connection's own diagnostics. A nil Log keeps them.
@@ -122,7 +125,7 @@ type Update struct {
 // Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
 // time, in the order in which the agent sent them.
 //
-// A handler never calls Prompt, Load or Session.Close. Each of them waits until the
+// A handler never calls Prompt, Steer, Resume, Load or Session.Close. Each of them waits until the
 // handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
 	// Update gets each session/update.
@@ -190,7 +193,7 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 	// The agent's lines reach the SDK through this pipe, without the notifications that split
 	// takes.
 	toSDK, fromSplit := io.Pipe()
-	c.csc = acp.NewClientSideConnection(c, agentInput{c}, toSDK)
+	c.csc = acp.NewClientSideConnection(c, agentInput{c, o.Cursors}, toSDK)
 	c.csc.SetLogger(log)
 
 	go c.split(rw, fromSplit)
@@ -226,6 +229,9 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
+
+// Steers reports whether the agent offers steering, without which Steer fails with ErrNoSteering.
+func (c *Conn) Steers() bool { return c.steering }
 
 // Done closes when the connection ends. What the agent wrote before still comes, until its output ends
 // or the caller calls Close.
@@ -586,18 +592,50 @@ var errClosedByCaller = errors.New("acpclient: the caller closed the connection"
 // the SDK sends no method that it does not list and that does not begin with "_".
 const attachCall = "_" + legionacp.MethodAttach
 
-// agentInput is what the SDK writes to, one whole message in each call. A failed write ends the
-// connection with its own cause.
-type agentInput struct{ c *Conn }
+// agentInput is what the SDK writes to, one message at a time. A failed write ends the connection with its
+// own cause.
+type agentInput struct {
+	c       *Conn
+	cursors bool
+}
 
 func (w agentInput) Write(p []byte) (int, error) {
-	sent := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
-	n, err := w.c.rw.Write(sent)
-	if err != nil {
+	line := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
+	if w.cursors {
+		line = askForCursors(line)
+	}
+	if _, err := w.c.rw.Write(line); err != nil {
 		w.c.end(fmt.Errorf("acpclient: writing to the agent: %w", err))
-		return n, err
+		return 0, err
 	}
 	return len(p), nil
+}
+
+func askForCursors(line []byte) []byte {
+	if !bytes.Contains(line, []byte(`"method":"`+acp.AgentMethodInitialize+`"`)) {
+		return line
+	}
+	var message map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.UseNumber()
+	if decoder.Decode(&message) != nil || message["method"] != acp.AgentMethodInitialize {
+		return line
+	}
+	params, _ := message["params"].(map[string]any)
+	capabilities, _ := params["clientCapabilities"].(map[string]any)
+	session, _ := capabilities["session"].(map[string]any)
+	if capabilities == nil {
+		return line
+	}
+	if session == nil {
+		session = make(map[string]any)
+	}
+	session["cursors"], capabilities["session"] = struct{}{}, session
+	asking, err := json.Marshal(message)
+	if err != nil {
+		return line
+	}
+	return append(asking, '\n')
 }
 
 // readCause is why the agent's output ended, and nil for an ordinary end of input, which Close and
