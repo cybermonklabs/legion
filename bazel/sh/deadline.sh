@@ -15,7 +15,10 @@ fi
 lead=5
 now=$(date +%s)
 budget=$((seconds > lead ? seconds - lead : 1))
-end=$((now + budget))
+read -r stat </proc/self/stat
+read -ra fields <<<"${stat##*) }"
+while read -r key value _; do [ "$key" = btime ] && break; done </proc/stat
+end=$((value + fields[19] / $(getconf CLK_TCK) + budget))
 stamp=${LEGION_ACTION_DEADLINE_MS:-}
 if [ -n "$stamp" ]; then
   if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
