@@ -961,7 +961,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 // a cancel that it raises as it logs the statement's duration (log_min_duration_statement), a failure
 // of its own, the end of the session or of the connection. The request's client leaves at that moment.
 // Commit answers nil, and the pool keeps the connection wherever it stands. After the tag ROLLBACK the
-// same error stays, since nothing is stored.
+// same error stays, since nothing is stored. The transaction rolls back to a savepoint first, as a
+// lock wait on a connection that has not prepared it does.
 //
 // Control: noteCommitStored that notes nothing, and each stored row answers its error.
 func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
@@ -1005,6 +1006,12 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 					return err
 				}
 				defer func() { _ = tx.Rollback(context.Background()) }()
+				fault.Arm(commitfaulttest.ErrorAfter, "insert into answered_commit_probe")
+				for _, statement := range []string{`savepoint probe`, `rollback to savepoint probe`} {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						return err
+					}
+				}
 				if err := tx.QueryRow(ctx, `insert into answered_commit_probe values ($1) returning pg_backend_pid()`, row.name).Scan(&backend); err != nil {
 					return err
 				}
@@ -1013,7 +1020,6 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 						return errors.New("a division by zero left the transaction usable")
 					}
 				}
-				fault.Arm(commitfaulttest.ErrorAfter, "")
 				return tx.Commit(ctx)
 			})
 			testwait.Receive(t, "PostgreSQL to answer the COMMIT", answered)
