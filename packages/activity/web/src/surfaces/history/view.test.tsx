@@ -792,6 +792,17 @@ describe("HistoryView: red team fixes", () => {
         ],
       })
     ).toBe("see Not shown");
+    // A link that names no pull request GitHub can be asked for was not read: it is named, with why.
+    expect(
+      unreadPullWords({
+        unknowns: [
+          {
+            what: "Pull request a/b c#8",
+            reason: "Not read: the link does not name a pull request GitHub can be asked for.",
+          },
+        ],
+      })
+    ).toBe("a/b c#8 was not read: the link does not name a pull request GitHub can be asked for");
   });
 
   test("the causes link names its record, and a done milestone names the kind of record that marks it done", () => {
@@ -919,9 +930,9 @@ describe("HistoryView: red team fixes", () => {
     );
   });
 
-  test("a time with no work recorded says no write was recorded, not that nobody wrote", () => {
+  test("a time with no work recorded says no write that the page reads was recorded, not that nobody wrote", () => {
     expect(stateMeaning("idle", 2)).toBe(
-      "No write was recorded on the issue or its pull requests for 2 hours or more."
+      "No write that this page reads was recorded on the issue or its pull requests for 2 hours or more."
     );
   });
 });

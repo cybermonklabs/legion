@@ -57,7 +57,7 @@ export function stateMeaning(state: HistoryState, workHours: number): string {
     case "work":
       return `An agent or a person wrote to the issue or its pull requests in the ${workHours} hours before.`;
     case "idle":
-      return `No write was recorded on the issue or its pull requests for ${workHours} hours or more.`;
+      return `No write that this page reads was recorded on the issue or its pull requests for ${workHours} hours or more.`;
   }
 }
 
@@ -110,16 +110,23 @@ export function doneByWords(href: string): string {
 }
 
 /**
- * Each linked pull request GitHub did not return, with GitHub's words, from the unknowns: for
- * the lines that count them, so the reason stands beside the count. At most `limit` are named.
+ * Each linked pull request that could not be read, with the reason (GitHub's words, or that the
+ * link names no pull request GitHub can be asked for), from the unknowns: for the lines that count
+ * them, so the reason stands beside the count. At most `limit` are named.
  */
 export function unreadPullWords(history: Pick<History, "unknowns">, limit = 3): string {
   const items = history.unknowns.flatMap((item) => {
-    const pull = /^Pull request (\S+)$/.exec(item.what);
+    const pull = /^Pull request (.+)$/.exec(item.what);
+    if (!pull) return [];
     const why = /^GitHub did not return it \((.*)\); its time shows as not known\.$/.exec(
       item.reason
     );
-    return pull && why ? [`GitHub did not return ${pull[1]}: ${why[1]}`] : [];
+    if (why) return [`GitHub did not return ${pull[1]}: ${why[1]}`];
+    const unaskable =
+      /^Not read: (the link does not name a pull request GitHub can be asked for)\.$/.exec(
+        item.reason
+      );
+    return unaskable ? [`${pull[1]} was not read: ${unaskable[1]}`] : [];
   });
   if (items.length === 0) return "see Not shown";
   const named = items.slice(0, limit).join("; ");

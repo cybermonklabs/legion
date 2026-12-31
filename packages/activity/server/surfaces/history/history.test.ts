@@ -965,6 +965,50 @@ describe("assembleHistory: pull requests read and not read", () => {
     ).toBe(true);
   });
 
+  test("a link that names no pull request GitHub can be asked for counts as linked and not read, with the issue as its record", () => {
+    const issues = new Map<string, IssueRecord>([
+      [
+        "DEMO-9",
+        issue("DEMO-9", {
+          pulls: [
+            { id: "acme/app#5", linkedAt: h(30), links: [{ from: h(30), to: null }] },
+            // The read did not ask GitHub for it, so it has no pull request record.
+            { id: "acme/my app#7", linkedAt: h(40), links: [{ from: h(40), to: null }] },
+          ],
+        }),
+      ],
+    ]);
+    const pulls = new Map<string, PullRecord>([["acme/app#5", pull("acme/app#5", {})]]);
+    const notRead = {
+      what: "Pull request acme/my app#7",
+      reason: "Not read: the link does not name a pull request GitHub can be asked for.",
+    };
+    const history = assembleHistory({
+      root: "DEMO-9",
+      issues,
+      pulls,
+      now: h(100),
+      workHours: 2,
+      unknowns: [notRead],
+    });
+    const facts = Object.fromEntries(history.facts.map((fact) => [fact.id, fact]));
+    const onIssue = {
+      label: "acme/my app#7",
+      href: (issues.get("DEMO-9") as IssueRecord).ref.href,
+    };
+    expect([facts.pulls?.value, facts.pullsUnread?.value]).toEqual([2, 1]);
+    expect(facts.pulls?.refs).toContainEqual(onIssue);
+    expect(facts.pullsUnread?.refs).toEqual([onIssue]);
+    expect(facts.unmerged?.text).toBe("pull requests closed without merge, of the 1 read");
+    expect(history.summary.join(" ")).toContain(
+      "0 of the 1 linked pull request read closed without merge, and 1 could not be read."
+    );
+    // The read's own words name it once under Not shown; the page adds no second reason.
+    expect(history.unknowns.filter((item) => item.what.includes("acme/my app#7"))).toEqual([
+      notRead,
+    ]);
+  });
+
   test("a pull request whose link time the records do not show adds no waits there and is named among the unknowns", () => {
     const issues = new Map<string, IssueRecord>([
       [

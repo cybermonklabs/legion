@@ -506,9 +506,19 @@ export function assembleHistory({
     .map((id) => pulls.get(id))
     .filter((found): found is PullRecord => found !== undefined);
   const linked = links.filter((found) => !notAPull(found.error));
+  // A link that names no pull request GitHub can be asked for was not asked (the read names it,
+  // with that reason, under Not shown). It may be a pull request, so it counts as linked and not
+  // read, with the issue that names it as its record.
+  const unaskable = new Map<string, Ref>();
+  for (const item of order)
+    for (const link of item.record.pulls)
+      if (!pulls.has(link.id) && !unaskable.has(link.id))
+        unaskable.set(link.id, { label: link.id, href: item.record.ref.href });
   // A pull request GitHub did not return is not known to be merged or not: it counts apart.
   const read = linked.filter((found) => found.node !== null);
   const unread = linked.filter((found) => found.node === null);
+  const linkedCount = linked.length + unaskable.size;
+  const unreadCount = unread.length + unaskable.size;
   const unmerged = read.filter(
     (found) => found.node !== null && found.node.mergedAt === null && found.node.closedAt !== null
   );
@@ -517,24 +527,22 @@ export function assembleHistory({
   countFact(
     "pulls",
     `pull requests linked to it or the issues under it when read, ${readTime(now)}`,
-    linked.length,
-    refsOf(linked)
+    linkedCount,
+    [...refsOf(linked), ...unaskable.values()]
   );
   countFact(
     "unmerged",
-    unread.length > 0
+    unreadCount > 0
       ? `pull requests closed without merge, of the ${read.length} read`
       : "pull requests closed without merge",
     unmerged.length,
     refsOf(unmerged)
   );
-  countFact(
-    "pullsUnread",
-    "linked pull requests GitHub did not return",
-    unread.length,
-    refsOf(unread)
-  );
-  if (unmerged.length > 0 || unread.length > 0) {
+  countFact("pullsUnread", "linked pull requests that could not be read", unreadCount, [
+    ...refsOf(unread),
+    ...unaskable.values(),
+  ]);
+  if (unmerged.length > 0 || unreadCount > 0) {
     const pullWords = (count: number) => `pull ${count === 1 ? "request" : "requests"}`;
     // GitHub's words for the ones it did not return, so that the count carries its reason.
     const why = [...new Set(unread.flatMap((found) => (found.error ? [found.error] : [])))];
@@ -543,11 +551,11 @@ export function assembleHistory({
         ? ""
         : ` (GitHub: ${why.slice(0, 2).join("; ")}${why.length > 2 ? `; ${why.length - 2} more under Not shown` : ""})`;
     second.push(
-      unread.length === 0
-        ? `${unmerged.length} of the ${linked.length} ${pullWords(linked.length)} linked when read closed without merge`
+      unreadCount === 0
+        ? `${unmerged.length} of the ${linkedCount} ${pullWords(linkedCount)} linked when read closed without merge`
         : read.length > 0
-          ? `${unmerged.length} of the ${read.length} linked ${pullWords(read.length)} read closed without merge, and ${unread.length} could not be read${because}`
-          : `${unread.length === 1 ? "the one linked pull request could not be read" : `none of the ${unread.length} linked pull requests could be read`}${because}, so whether ${unread.length === 1 ? "it" : "any"} closed without merge is not known`
+          ? `${unmerged.length} of the ${read.length} linked ${pullWords(read.length)} read closed without merge, and ${unreadCount} could not be read${because}`
+          : `${unreadCount === 1 ? "the one linked pull request could not be read" : `none of the ${unreadCount} linked pull requests could be read`}${because}, so whether ${unreadCount === 1 ? "it" : "any"} closed without merge is not known`
     );
   }
   if (second.length > 0) {
