@@ -230,7 +230,7 @@ interface TypedPrompt {
   text: string
 }
 
-type SendEnd = ComposerAdmissionResult | { readonly kind: "not-known"; readonly reason: string }
+type SendEnd = ComposerAdmissionResult | { readonly kind: "not-known" }
 
 interface ArmedComposer {
   readonly token: string
@@ -509,7 +509,9 @@ function createLink(): SessionLink {
       } finally {
         if (composer === armed) composer = undefined
       }
-      if (result.kind === "not-known") throw new Error(result.reason)
+      if (result.kind === "not-known") {
+        throw new Error("a typed prompt can have the words of the guarded Dispatch Send")
+      }
       if (result.kind === "command") {
         const recovery = armed.recovery
         if (
@@ -863,9 +865,9 @@ function createLink(): SessionLink {
       .filter(({ text }) => holdsText(message, text))
       .sort((one, other) => other.text.length - one.text.length)[0]
 
-  const leaveUnknown = (armed: ArmedComposer, reason: string): void => {
+  const leaveUnknown = (armed: ArmedComposer): void => {
     if (armed.isRefused === true) return
-    armed.result.resolve({ kind: "not-known", reason })
+    armed.result.resolve({ kind: "not-known" })
     sending = undefined
   }
 
@@ -891,7 +893,7 @@ function createLink(): SessionLink {
     if (isTyped) typed.delete(prompt)
     if (isTyped && prompt.text.length > words.length) return undefined
     if (isTyped || (typed.size > 0 && !isText(arrived.message, words))) {
-      leaveUnknown(armed, "a typed prompt can have the words of the guarded Dispatch Send")
+      leaveUnknown(armed)
       return undefined
     }
     armed.uuid = arrived.uuid
@@ -908,9 +910,8 @@ function createLink(): SessionLink {
   ): AppendClaim | undefined => {
     const armed = claim?.armed
     if (armed === undefined || armed.recovery.kind !== "prompt") return claim
-    if (stored.deny !== undefined) leaveUnknown(armed, stored.deny)
-    else if (holdsText(stored.message, armed.recovery.text)) return claim
-    else leaveRow(armed)
+    if (stored.deny === undefined && holdsText(stored.message, armed.recovery.text)) return claim
+    leaveRow(armed)
     return undefined
   }
 

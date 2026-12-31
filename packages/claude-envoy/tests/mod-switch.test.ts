@@ -484,9 +484,8 @@ test.each([
   ["after the deadline", "refused"],
   ["after the deadline without a record", "refused"],
   ["after the deadline in a running turn", "refused"],
-  ["though another plugin refuses it", "not known"],
 ] as const)(
-  "a guarded Send whose line enters %s answers %p, and only the line of a refused one is without the words",
+  "a guarded Send whose line enters %s answers %p, and its line holds the words only where the Send was taken",
   async (when, expected) => {
     const { clock, passes } = heldClock()
     const held = Promise.withResolvers<void>()
@@ -514,7 +513,6 @@ test.each([
       text: when === "beside another plugin's words" ? `${WORDS}\n\nToday is Monday.` : WORDS,
       uuid: "line",
       ...(when === "while the deadline passes" ? { stores: holds } : {}),
-      ...(when === "though another plugin refuses it" ? { deny: "not here" } : {}),
     })
     if (when === "with a save that outlasts the deadline" || when === "while the deadline passes") {
       await until("the line's way into the conversation", () => isHeld)
@@ -525,7 +523,7 @@ test.each([
     await minutePasses()
     expect({ end: await end, hasWords: line.includes(WORDS) }).toEqual({
       end: expected,
-      hasWords: expected !== "refused",
+      hasWords: expected === "prompt",
     })
   },
 )

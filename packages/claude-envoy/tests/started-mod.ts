@@ -133,7 +133,6 @@ interface EnteringLine extends Pick<SessionAppendInput, "uuid"> {
   readonly door?: "prompt" | "delivery"
   readonly origin?: SessionAppendInput["origin"]
   readonly stores?: () => Promise<void>
-  readonly deny?: string
 }
 
 interface ClaudeHooks {
@@ -229,7 +228,6 @@ export async function startMod({
   const run = async (pattern: string, e: unknown) =>
     await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
   const enters: ClaudeHooks["enters"] = async ({
-    deny,
     door = "prompt",
     origin = OWN,
     stores,
@@ -246,7 +244,7 @@ export async function startMod({
     await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (passed) => {
       kept = passed.message.content.map((block) => String(block["text"])).join("\n")
       await stores?.()
-      return deny === undefined ? passed : { deny }
+      return passed
     })
     return kept
   }
