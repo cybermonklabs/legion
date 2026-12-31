@@ -461,7 +461,7 @@ export function ompToolDescriber(deps: {
       const current = snapshot();
       if (current.branch === undefined) return undefined;
       current.live ??= liveContext(current.branch);
-      return recordedStarts(current.live).get(toolCallId);
+      return recordedStarts(current.branch).get(toolCallId);
     },
   };
 }
