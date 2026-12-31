@@ -1764,6 +1764,11 @@ func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 		t.Fatalf("migrate through 0015: %v", err)
 	}
 
+	if _, err := store.Pool.Exec(ctx, `
+		update issues set rank = '00000000000000000003' where key = 'CORE-2'
+	`); err != nil {
+		t.Fatalf("move the earlier issue after the later issue: %v", err)
+	}
 	rows, err := store.Pool.Query(ctx, `select project_key, key, rank from issues order by project_key, rank`)
 	if err != nil {
 		t.Fatalf("read ranked issues: %v", err)
@@ -1811,6 +1816,12 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	nameADefaultAssigneeOnEveryProject(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through 0009: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		update artifacts set project_key = 'OPS'
+		where id = '3348cb25-ef50-432c-9aed-381326ebb1f3'
+	`); err != nil {
+		t.Fatalf("move the CORE-1 spec to the wrong project: %v", err)
 	}
 	for _, check := range []struct {
 		name  string
@@ -1913,6 +1924,12 @@ func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate saved file lists: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `
+		delete from merge_window_base_force_pushes
+		where repo = 'acme/widgets' and base_ref = 'Stack/base'
+	`); err != nil {
+		t.Fatalf("remove the invalidation for Stack/base: %v", err)
+	}
 	var marked, saved, current int
 	if err := store.Pool.QueryRow(ctx, `
 		select
@@ -2003,6 +2020,12 @@ func TestMigrate0031RewritesNullAskOptionsToEmptyArrays(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through 0031: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `
+		update events set payload = jsonb_set(payload, '{previous,options}', 'null'::jsonb)
+		where issue_key = 'CORE-1' and seq = 2 and type = 'ask.edited'
+	`); err != nil {
+		t.Fatalf("restore null previous options on the edited event: %v", err)
+	}
 	var rowOptions, openedOptions, previousOptions string
 	if err := store.Pool.QueryRow(ctx, `
 		select a.options::text,
@@ -2050,6 +2073,12 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 	nameADefaultAssigneeOnEveryProject(t, store)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through 0035: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		update events set payload = jsonb_set(payload, '{kind}', '"action"'::jsonb)
+		where issue_key = 'CORE-1' and seq = 2 and type = 'ask.answered'
+	`); err != nil {
+		t.Fatalf("restore the action kind on the answered event: %v", err)
 	}
 	var kind, options, answer string
 	var eventKinds []string
@@ -2511,6 +2540,12 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through legion_current: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `
+		update legion_current set value = '"testing"'::jsonb, observed_at = $1, changed_at = $1
+		where project = 'INFRA' and issue_key = 'INFRA-2' and field = 'phase'
+	`, hour(1)); err != nil {
+		t.Fatalf("restore the older INFRA-2 phase observation: %v", err)
+	}
 	current := func() []string {
 		t.Helper()
 		rows, err := store.Pool.Query(ctx, `
@@ -2593,6 +2628,12 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		update legion_current set changed_at = null
+		where project = 'INFRA' and issue_key = 'INFRA-2' and field = 'phase'
+	`); err != nil {
+		t.Fatalf("undo the changed_at fill for INFRA-2's phase: %v", err)
 	}
 	current := func() []string {
 		t.Helper()
