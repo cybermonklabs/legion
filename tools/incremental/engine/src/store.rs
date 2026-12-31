@@ -1924,14 +1924,41 @@ pub struct WouldGo {
 type GivenUp = (Vec<(Rc<Maker>, Vec<Record>)>, HashSet<String>);
 
 /// What the caller of [`Store::collect_by`] promises to the records whose maker has its key in [`Maker::by`]: for each text
-/// of the key, how many of the newest records of a unit stay, and for how long a unit stays that nobody used. The engine
+/// of the key, how many of the newest records of a unit stay, and since when a unit stays that nobody used. The engine
 /// gives the key no meaning of its own.
 #[derive(Clone, Debug, Default)]
 pub struct Keeps {
     /// The key.
     pub key: String,
-    /// Each text with its number and its age.
-    pub of: HashMap<String, (usize, Duration)>,
+    /// Each text with its number and since when ([`Since`]).
+    pub of: HashMap<String, (usize, Since)>,
+}
+
+/// Since when a unit counts as used for a collection ([`Store::collect_by`]): where a file of its records was written or used
+/// at that moment or after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// So long before the clock that the collection reads once it holds the lock of the records: a caller that measured the
+    /// age from its own clock, read earlier, gets a limit that much later.
+    Age(Duration),
+    /// This moment, which the caller read, as it is: the collection reads no clock for it.
+    At(SystemTime),
+}
+
+impl Since {
+    /// The moment, where the collection's own clock says `now`.
+    fn at(self, now: SystemTime) -> SystemTime {
+        match self {
+            Since::Age(age) => now.checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH),
+            Since::At(at) => at,
+        }
+    }
+}
+
+impl From<Duration> for Since {
+    fn from(age: Duration) -> Self {
+        Since::Age(age)
+    }
 }
 
 /// A result that the caller still uses of a unit ([`Store::collect_by`]). The engine gives it no meaning of its own.
@@ -1997,12 +2024,15 @@ impl Store {
     }
 
     /// [`Store::collect`], where the caller promises results for each text of one key of [`Maker::by`] by itself
-    /// ([`Keeps`]). A record whose maker has the key is kept by the promise for its text: the newest of its unit, plug-in,
-    /// version and text, and its unit and text used within that age. A record with a text that has no promise (a maker that
-    /// the caller does not answer for) is kept as a record without the key while its file was written or used within the
-    /// last day, and goes after that: the caller may not know a maker yet that wrote a moment ago. A record without the key
-    /// is kept by `newest` and `age`, among all records of its unit, plug-in and version, as by [`Store::collect`]: so a
-    /// store of such records alone is collected as there, and later records with the key put them out of the newest.
+    /// ([`Keeps`]), and where `since` takes the place of the age: an age as there ([`Since::Age`]), or a moment that the
+    /// caller read ([`Since::At`]), so that a unit used at the start of the oldest run the caller keeps stays, however late
+    /// this reads its clock. A record whose maker has the key is kept by the promise for its text: the newest of its unit,
+    /// plug-in, version and text, and its unit and text used since the promise's [`Since`]. A record with a text that has no
+    /// promise (a maker that the caller does not answer for) is kept as a record without the key while its file was written
+    /// or used within the last day, and goes after that: the caller may not know a maker yet that wrote a moment ago. A
+    /// record without the key is kept by `newest` and `since`, among all records of its unit, plug-in and version, as by
+    /// [`Store::collect`]: so a store of such records alone is collected as there, and later records with the key put them
+    /// out of the newest.
     ///
     /// Beside all that, it keeps for each result in `in_use` the newest record of its unit that has those outputs, whatever its
     /// age and its text. Where two records have them, the older one is not kept by that. Where those that have them are not
@@ -2012,18 +2042,18 @@ impl Store {
     /// of the key, whatever it is: in doubt, a record stays. An unknown unit keeps nothing.
     pub fn collect_by(
         &mut self,
-        age: Duration,
+        since: impl Into<Since>,
         newest: usize,
         keeps: Option<&Keeps>,
         in_use: &InUse,
     ) -> Result<Collected> {
+        let since = since.into();
         let dir = self.dir.join("records");
         // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
         let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
         let now = SystemTime::now();
-        let goes = self.goes(now, age, newest, keeps, in_use)?;
-        let since = |age| now.checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
-        let oldest = since(age);
+        let goes = self.goes(now, since, newest, keeps, in_use)?;
+        let oldest = since.at(now);
         let mut named = HashSet::new();
         for record in self.records.values().flatten().filter(|record| !goes.contains(&record.id)) {
             for kept in record.outputs.values() {
@@ -2032,7 +2062,7 @@ impl Store {
                 }
             }
         }
-        let day = since(DAY);
+        let day = Since::Age(DAY).at(now);
         let live_views = self.name_views(&goes, oldest, &mut named)?;
         self.sweep("views", |name, written| !live_views.contains(name) && written < day)?;
         self.sweep("layers", |_, written| written < oldest)?;
@@ -2059,12 +2089,12 @@ impl Store {
     /// Beside a run it has the limits of [`Store::collect_by`]: what a run writes or uses after this looked is not in it.
     pub fn would_collect(
         &mut self,
-        age: Duration,
+        since: impl Into<Since>,
         newest: usize,
         keeps: Option<&Keeps>,
         in_use: &InUse,
     ) -> Result<WouldGo> {
-        let goes = self.goes(SystemTime::now(), age, newest, keeps, in_use)?;
+        let goes = self.goes(SystemTime::now(), since.into(), newest, keeps, in_use)?;
         let (_, given_up) = self.giving_up(&goes)?;
         let all = self.records.values().flatten();
         let go: HashSet<&str> = all
@@ -2103,7 +2133,7 @@ impl Store {
     fn goes(
         &mut self,
         now: SystemTime,
-        age: Duration,
+        since: Since,
         newest: usize,
         keeps: Option<&Keeps>,
         in_use: &InUse,
@@ -2116,9 +2146,8 @@ impl Store {
         }
         let most = self.most_runs()?;
         let newest = newest.max(most);
-        let since = |age| now.checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
-        let oldest = since(age);
-        let a_day_ago = since(DAY);
+        let oldest = since.at(now);
+        let a_day_ago = Since::Age(DAY).at(now);
         // When each file of records was last written or used. Nothing is removed here: the two rules below read it.
         let mut used_at: HashMap<String, SystemTime> = HashMap::new();
         self.sweep("records", |name, used| {
@@ -2129,8 +2158,8 @@ impl Store {
             |record: &Record, oldest: SystemTime| used_at.get(file_of(record)).is_none_or(|used| *used >= oldest);
         // What the caller promised to the records of a text: how many of the newest, and since when one has to be used.
         let promised = |text: &str| {
-            let (newest, age) = *keeps?.of.get(text)?;
-            Some((newest.max(most), since(age)))
+            let (newest, since) = *keeps?.of.get(text)?;
+            Some((newest.max(most), since.at(now)))
         };
         let withdrawn = self.withdrawn()?;
         let mut goes: HashSet<String> = HashSet::new();

@@ -1270,31 +1270,39 @@ fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(Stri
 ///
 /// `newest` is the caller's promise about results, which can be larger than the sixteen a decision reads, and is sixteen
 /// where the caller gives none. `age_s` is of the UNIT: a unit that was used within it keeps its `newest` records, however
-/// old they are.
+/// old they are. The engine measures it from its own clock, which it reads once it has opened the store and holds the lock
+/// of its records: a caller that measured the age from its own clock, read earlier, gets a limit that much later.
+///
+/// `oldest_ns`, in place of `age_s`, is the moment itself, in nanoseconds since 1970: a unit that was used at that moment or
+/// after it keeps its `newest` records, and the engine reads no clock for it ([`store::Since::At`]). Then the second number
+/// of each promise in `keeps` is a moment in nanoseconds since 1970 too. Give one of the two.
 ///
 /// Where `key` is given, a record whose maker says it in `by` is kept by the promise in `keeps` for its text, as `(newest,
-/// age_s)`, and goes where its text has none ([`Store::collect_by`]). The others are kept by `newest` and `age_s`.
+/// age_s)` (or `(newest, oldest_ns)`), and goes where its text has none ([`Store::collect_by`]). The others are kept by
+/// `newest` and `age_s` (or `oldest_ns`).
 ///
 /// `in_use` names, for a unit, results that the caller still uses ([`store::Used`]), each as a dict: `outputs`, by name with
 /// their content, or `None` where the caller can't tell which result it uses, and `by`, the texts of `key` of whoever uses it.
 /// The newest complete record of the unit that has the outputs stays, whatever its age and its text. Where none has them, or
 /// they are `None`, every record of the unit stays whose maker says one of the texts in `by`, or no text of the key.
 #[pyfunction]
-#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None))]
+#[pyo3(signature = (store, age_s = None, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None, *, oldest_ns = None))]
+#[allow(clippy::too_many_arguments)]
 fn collect(
     py: Python,
     store: PathBuf,
-    age_s: u64,
+    age_s: Option<u64>,
     newest: usize,
     key: Option<String>,
     keeps: HashMap<String, (usize, u64)>,
     in_use: Option<Bound<PyAny>>,
+    oldest_ns: Option<u64>,
 ) -> PyResult<(usize, usize)> {
-    let (keeps, in_use) = promises(key, keeps, in_use)?;
+    let (since, promised_since) = limits(age_s, oldest_ns)?;
+    let (keeps, in_use) = promises(key, keeps, in_use, promised_since)?;
     let found = py.detach(|| match Store::open_there(&store)? {
         Some(mut store) => {
-            let gone =
-                store.collect_by(Duration::from_secs(age_s), newest, keeps.as_ref(), &in_use)?;
+            let gone = store.collect_by(since, newest, keeps.as_ref(), &in_use)?;
             Ok((gone.records, gone.objects))
         }
         None => Ok((0, 0)),
@@ -1307,23 +1315,25 @@ type Goes = (String, String, PathBuf);
 
 /// What [`collect`] with the same arguments would remove, by the same rule, and nothing is removed or written
 /// ([`Store::would_collect`]): how many files of records, and each output that [`outputs_named`] gives now and would not give
-/// after it ([`Goes`]). `(0, [])` where there is no store.
+/// after it ([`Goes`]). `(0, [])` where there is no store. It takes `age_s` or `oldest_ns` as [`collect`] does.
 #[pyfunction]
-#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None))]
+#[pyo3(signature = (store, age_s = None, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None, *, oldest_ns = None))]
+#[allow(clippy::too_many_arguments)]
 fn would_collect(
     py: Python,
     store: PathBuf,
-    age_s: u64,
+    age_s: Option<u64>,
     newest: usize,
     key: Option<String>,
     keeps: HashMap<String, (usize, u64)>,
     in_use: Option<Bound<PyAny>>,
+    oldest_ns: Option<u64>,
 ) -> PyResult<(usize, Vec<Goes>)> {
-    let (keeps, in_use) = promises(key, keeps, in_use)?;
+    let (since, promised_since) = limits(age_s, oldest_ns)?;
+    let (keeps, in_use) = promises(key, keeps, in_use, promised_since)?;
     let found = py.detach(|| match Store::open_there(&store)? {
         Some(mut store) => {
-            let would =
-                store.would_collect(Duration::from_secs(age_s), newest, keeps.as_ref(), &in_use)?;
+            let would = store.would_collect(since, newest, keeps.as_ref(), &in_use)?;
             Ok((would.records, would.outputs.into_iter().collect()))
         }
         None => Ok((0, Vec::new())),
@@ -1331,11 +1341,28 @@ fn would_collect(
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// The limit of [`collect`] and [`would_collect`] ([`store::Since`]), and how the second number of each promise in `keeps`
+/// reads: an age in seconds where `age_s` is given, a moment in nanoseconds since 1970 where `oldest_ns` is.
+fn limits(
+    age_s: Option<u64>,
+    oldest_ns: Option<u64>,
+) -> PyResult<(store::Since, fn(u64) -> store::Since)> {
+    let age: fn(u64) -> store::Since = |seconds| store::Since::Age(Duration::from_secs(seconds));
+    let at: fn(u64) -> store::Since =
+        |nanos| store::Since::At(std::time::SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos));
+    match (age_s, oldest_ns) {
+        (Some(seconds), None) => Ok((age(seconds), age)),
+        (None, Some(nanos)) => Ok((at(nanos), at)),
+        _ => Err(PyValueError::new_err("give one of age_s and oldest_ns")),
+    }
+}
+
 /// The promises of [`collect`] and [`would_collect`] as the store takes them.
 fn promises(
     key: Option<String>,
     keeps: HashMap<String, (usize, u64)>,
     in_use: Option<Bound<PyAny>>,
+    since: fn(u64) -> store::Since,
 ) -> PyResult<(Option<store::Keeps>, store::InUse)> {
     let in_use: store::InUse = in_use
         .map(|in_use| depythonize(&in_use))
@@ -1345,7 +1372,7 @@ fn promises(
         key,
         of: keeps
             .into_iter()
-            .map(|(text, (newest, age_s))| (text, (newest, Duration::from_secs(age_s))))
+            .map(|(text, (newest, limit))| (text, (newest, since(limit))))
             .collect(),
     });
     Ok((keeps, in_use))

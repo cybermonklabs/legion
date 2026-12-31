@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Store, Used, Withdrawal};
+use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Since, Store, Used, Withdrawal};
 use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -904,6 +904,78 @@ fn a_unit_that_was_used_keeps_its_old_records_and_one_that_nobody_used_goes() {
     assert_eq!(left("still"), 0, "nobody wrote or used any record of this unit for the age");
 }
 
+/// The file of the newest record of `unit`.
+fn file_of_newest(scratch: &Scratch, unit: &str) -> std::path::PathBuf {
+    let name = scratch.store().records(unit)[0].id.split(':').next().unwrap_or_default().to_owned();
+    scratch.store_dir().join("records").join(name)
+}
+
+/// Sets the file of the newest record of `unit` to have been used at `moment`, and gives the moment as the file system
+/// keeps it, which may be coarser.
+fn used_at(scratch: &Scratch, unit: &str, moment: std::time::SystemTime) -> std::time::SystemTime {
+    let path = file_of_newest(scratch, unit);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(moment).unwrap();
+    fs::metadata(&path).unwrap().modified().unwrap()
+}
+
+/// A caller that read its clock before the collection did gives the moment itself ([`Since::At`]): a unit whose file of
+/// records was written or used at exactly that moment stays, and one used a nanosecond before it goes, however late the
+/// collection reads its own clock. The moment is two hours ago and between two seconds, which no age in whole seconds says.
+#[test]
+fn a_collection_from_a_moment_keeps_a_unit_used_at_it_and_drops_one_used_a_nanosecond_before() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}"), &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("in", "0");
+    scratch.drive(&mut plugin);
+    let moment = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60) + Duration::from_nanos(123_456_789);
+    let at = used_at(&scratch, "u", moment);
+    let after = at + Duration::from_nanos(1);
+    let would = |since: Since| scratch.store().would_collect(since, LOOKED_AT, None, &InUse::new()).unwrap().records;
+    assert_eq!((would(Since::At(at)), would(Since::At(after))), (0, 1), "a dry run counts as the collection does");
+
+    scratch.store().collect_by(Since::At(at), LOOKED_AT, None, &InUse::new()).unwrap();
+
+    assert_eq!(scratch.store().records("u").len(), 1, "a unit used at the moment stays");
+    let used = fs::metadata(file_of_newest(&scratch, "u")).unwrap().modified().unwrap();
+    assert_eq!(used, at, "the collection did not mark the unit as used");
+
+    scratch.store().collect_by(Since::At(after), LOOKED_AT, None, &InUse::new()).unwrap();
+
+    assert_eq!(scratch.store().records("u").len(), 0, "a unit used a nanosecond before the moment goes");
+}
+
+/// The promise for a text of the caller's key takes a moment too: a text whose unit was used at the moment keeps its newest
+/// record, and one used a nanosecond before it does not. The unit counts as unused by the limit of all records, so that only
+/// the promise can keep the record: a used unit keeps the one record that says what it left (the store's
+/// `keep_who_left_something`).
+#[test]
+fn a_promise_from_a_moment_keeps_the_text_used_at_it_and_not_one_used_a_nanosecond_before() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("in", "a0");
+    drive_by(&scratch, &mut plugin, Some("a"));
+    let moment = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60) + Duration::from_nanos(987_654_321);
+    let at = used_at(&scratch, "u", moment);
+    let after = Since::At(at + Duration::from_nanos(1));
+    let promise = |since: Since| Keeps { key: "project".to_owned(), of: [("a".to_owned(), (1, since))].into() };
+
+    scratch.store().collect_by(after, 1, Some(&promise(Since::At(at))), &InUse::new()).unwrap();
+
+    assert_eq!(projects_of(&scratch, "u"), ["a"], "a text used at the moment keeps its newest");
+
+    scratch.store().collect_by(after, 1, Some(&promise(after)), &InUse::new()).unwrap();
+
+    assert!(projects_of(&scratch, "u").is_empty(), "a text used a nanosecond before the moment keeps nothing");
+}
+
 /// Settles all units with a new engine whose records say `project` under the key `project` of their maker's `by`, or say
 /// nothing there.
 fn drive_by(scratch: &Scratch, plugin: &mut Closures, project: Option<&str>) {
@@ -924,7 +996,7 @@ fn keeps(of: &[(&str, usize)]) -> Keeps {
     let month = Duration::from_secs(30 * 24 * 60 * 60);
     Keeps {
         key: "project".to_owned(),
-        of: of.iter().map(|(text, newest)| ((*text).to_owned(), (*newest, month))).collect(),
+        of: of.iter().map(|(text, newest)| ((*text).to_owned(), (*newest, Since::Age(month)))).collect(),
     }
 }
 
