@@ -155,6 +155,9 @@ func decided(yes map[string]bool, choices map[string]string, request *agentwire.
 		if yes[id] {
 			decision.Noul = 1
 		}
+		if decision.Choice != "" {
+			decision.Probabilities = map[string]float64{decision.Choice: 1}
+		}
 		answers[id] = decision
 	}
 	return &agentwire.DecisionAnswer{Answers: answers}
