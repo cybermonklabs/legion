@@ -27,6 +27,7 @@ const (
 	pickGroup     = "group"
 	pickShape     = "shape"
 	pickItems     = "items"
+	pickAlsoOpen  = "also_open"
 	pickAgent     = "agent"
 	pickWaitingOn = "waiting_on"
 	priorityAsk   = "priority:"
@@ -162,6 +163,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		}
 	}
 	questions[pickStatus] = choice(states, "Which issues does `request` limit to by status? Choose any when it limits none, as in all statuses or every issue, and when it asks whether they are closed or done.")
+	questions[pickAlsoOpen] = noul("Does `request` also ask how many issues are open now, as a question of its own beside the items it limits by time, status or label? Answer no when open only limits the items it asks about.")
 	for priority := range 4 {
 		questions[fmt.Sprintf("%sP%d", priorityAsk, priority)] = noul("Does `request` limit the issues to some priorities, and is P%d one of them?", priority)
 	}
@@ -208,6 +210,7 @@ type listing struct {
 	unmatched    []string
 	query        url.Values
 	countable    bool
+	alsoOpen     bool
 	source       listed
 }
 
@@ -391,6 +394,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			noun += " that wait on " + person
 		}
 	} else {
+		l.alsoOpen = found.yes(pickAlsoOpen) && found.pick(pickStatus) != "open"
 		switch status := found.pick(pickStatus); status {
 		case "any", "":
 		case "open":
@@ -577,6 +581,11 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if err := a.countFact(ctx, l, matched); err != nil {
 		return err
 	}
+	if l.alsoOpen {
+		if err := a.openCount(ctx, l); err != nil {
+			return err
+		}
+	}
 	if !l.asks && labelsAsked.MatchString(a.request.Words) {
 		a.facts = append(a.facts, labelsOf(matched, l.source.whole))
 	}
@@ -714,6 +723,40 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 	}
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
 		matched, l.described[0], matched))
+	return nil
+}
+
+// openCount says how many issues of the listing's project or parent are open, for a question that
+// asks that beside the items it limits. The number is the server's count, or the count of a whole read.
+func (a *answer) openCount(ctx context.Context, l listing) error {
+	of, values := "open issues", url.Values{"open": {"true"}}
+	switch {
+	case l.parent != "":
+		of += " under " + l.parent
+		values.Set("parent", l.parent)
+	case l.scope != "":
+		of += " of " + l.scope
+		values.Set("project", l.scope)
+	}
+	if l.source.whole {
+		open := 0
+		for _, row := range l.rows {
+			if row["closed_at"] == nil {
+				open++
+			}
+		}
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", of, open))
+		return nil
+	}
+	total, counted, err := a.count(ctx, "/api/v2/issues", "Count the "+of, values)
+	switch {
+	case err != nil:
+		return err
+	case counted:
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count.", of, total))
+	default:
+		a.facts = append(a.facts, fmt.Sprintf("Dispatch could not count the %s. Say so, and give no number for them.", of))
+	}
 	return nil
 }
 

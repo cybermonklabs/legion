@@ -564,7 +564,7 @@ func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.Goin
 }
 
 func keptGoingReason(line goingplan.UndoLine) string {
-	for _, field := range line.Fields {
+	for _, field := range goingplan.Own(line.Fields) {
 		if !field.OK {
 			return field.Message
 		}
