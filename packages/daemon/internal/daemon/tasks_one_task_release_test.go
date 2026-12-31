@@ -10,11 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -253,10 +256,53 @@ func (r *leftIssueRig) retriedByOneNewWorker(kept workspaceState) {
 	if testwait.Holds(heldRetryQuiet, 100*time.Millisecond, func() bool { return !slices.Equal(starts(), want) }) {
 		r.t.Fatalf("after %s's step began, the daemon started %v for %s: want %v alone, no second start", worker, starts(), r.key, want)
 	}
-	if got := r.workspaceState(); got != kept {
-		r.t.Fatalf("the issue's workspace of %s holds %+v after %s's step began, want %+v, the work the failed worker left", r.key, got, worker, kept)
+	var spec runtime.SpawnSpec
+	for _, call := range r.rt.Calls() {
+		if call.Method == "Spawn" && call.Spec.Claim == worker {
+			spec = call.Spec
+		}
 	}
-	if _, created := r.podLaunches(); len(created) != 1 {
-		r.t.Fatalf("the pods of %s are %v, want only the one the release before left", r.key, created)
+	if spec.Issue != r.key || spec.Repository != r.issueRepo() {
+		r.t.Fatalf("the new worker %s was launched for the issue %q of %q, want %s of %s, whose workspace holds the failed worker's edit",
+			worker, spec.Issue, spec.Repository, r.key, r.issueRepo())
+	}
+	pod := "pod-1-" + strings.ToLower(r.key)
+	launches, created := r.podLaunches()
+	at := slices.IndexFunc(launches, func(launch tasksPodLaunch) bool { return launch.claim == worker })
+	if at < 0 || launches[at].pod != pod || !slices.Equal(created, []string{"sandbox-" + strings.ToLower(r.key) + " " + pod}) {
+		r.t.Fatalf("the pods of %s are %v and their launches %+v: want the new worker %s launched in %s, the one pod the release before left",
+			r.key, created, launches, worker, pod)
+	}
+	view := readTypedPlan(r.t, typedPlanDispatchClient(r.t, r.cfg), r.key)
+	var placed *report.Placement
+	if slot := slices.IndexFunc(view.Tasks, func(s dispatch.WorkflowTaskSlot) bool { return s.Role == string(r.left.role()) }); slot >= 0 {
+		latest := uint64(0)
+		for _, attempt := range view.Attempts {
+			for _, launch := range attempt.Launches {
+				if attempt.ID == view.Tasks[slot].Attempt && launch.Number > latest {
+					latest, placed = launch.Number, launch.Placement
+				}
+			}
+		}
+	}
+	if placed == nil || placed.Workspace != "issue" {
+		r.t.Fatalf("Dispatch places the latest launch of the %s's task of %s at %+v: want the issue's own workspace, where the failed worker left its edit",
+			r.left.role(), r.key, placed)
+	}
+	dir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.pod.mu.Lock()
+	opened := slices.Clone(r.pod.runs)
+	r.pod.mu.Unlock()
+	for _, run := range opened {
+		if strings.HasPrefix(run, string(worker)+" ") && !strings.HasSuffix(run, " -> "+dir) {
+			r.t.Fatalf("the new worker opened the working copy %s: want it to work in %s, the workspace its launch names", run, dir)
+		}
+	}
+	if got := r.workspaceStateIn(dir); got != kept {
+		r.t.Fatalf("the workspace %s that the launch of the new worker %s of %s names holds %+v, want %+v, the work the failed worker left",
+			dir, worker, r.key, got, kept)
 	}
 }

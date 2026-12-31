@@ -76,7 +76,12 @@ func (r *leftIssueRig) trackedFile() string {
 
 func (r *leftIssueRig) workspaceState() workspaceState {
 	r.t.Helper()
-	dir := r.local(r.key, r.issueDir())
+	return r.workspaceStateIn(r.issueDir())
+}
+
+func (r *leftIssueRig) workspaceStateIn(workspaceDir string) workspaceState {
+	r.t.Helper()
+	dir := r.local(r.key, workspaceDir)
 	tracked := r.trackedFile()
 	r.pod.mu.Lock()
 	head, headErr := r.pod.gitLocked(dir, "rev-parse", "HEAD")
