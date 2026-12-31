@@ -10,11 +10,29 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // These tests compile at the base and at the head: they show what differs between the two daemons.
+
+type judgeBoard struct{ dispatch.Client }
+
+func (judgeBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 4, nil, nil
+}
+
+func (judgeBoard) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
+	return dispatch.ArtifactChanges{ArtifactID: artifact, From: from, To: to,
+		Sections: []dispatch.SectionChange{{Heading: "READ-FROM-DISPATCH", Change: "changed"}}}, nil
+}
+
+func judgeNoPanic(t *testing.T) {
+	if p := recover(); p != nil {
+		t.Errorf("the test panicked: %v", p)
+	}
+}
 
 func judgeReplaceDesign(r *commandArchitect) {
 	r.t.Helper()
@@ -65,8 +83,9 @@ func judgeSaying(r *commandArchitect, word string) (count int, keys map[string]b
 // start's words is followed by what the daemon then runs by itself. How many messages wait for one architect?
 func TestJudgeSharedMessagesThatPileUpWhileAStartWaits(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	r := newCommandArchitect(t)
-	r.runner.dispatch = answeredWaitBoard{}
+	r.runner.dispatch = judgeBoard{}
 	r.takeTheImplementersTask()
 	r.owe(1)
 	r.changeTheDesign()
@@ -105,8 +124,9 @@ func TestJudgeSharedMessagesThatPileUpWhileAStartWaits(t *testing.T) {
 // owed news, then runs the start's message again.
 func TestJudgeSharedAStartSentTwiceBecauseItsNewsWasToldMeanwhile(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	r := newCommandArchitect(t)
-	r.runner.dispatch = answeredWaitBoard{}
+	r.runner.dispatch = judgeBoard{}
 	r.takeTheImplementersTask()
 	r.startTheImplementersProcess()
 	r.owe(1)
@@ -145,6 +165,7 @@ func TestJudgeSharedAStartSentTwiceBecauseItsNewsWasToldMeanwhile(t *testing.T) 
 // An older daemon meets a row with the new field beside one without it.
 func TestJudgeSharedADaemonMeetsRowsOfBothForms(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	r := newRetroOutboxRig(t, []record.Issue{checkRoot()})
 	told := &storedMessages{}
 	r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }

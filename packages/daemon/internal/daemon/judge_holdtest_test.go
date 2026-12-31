@@ -97,9 +97,11 @@ func (w *heldWords) judgeEntry(entry int64) {
 // Question 2 and 3: a retro ends because its issue goes back to todo, and the next close begins another.
 func TestJudgeARetroThatEndsAndBeginsAgain(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	for _, newestFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("newest first %t", newestFirst), func(t *testing.T) {
 			t.Parallel()
+			defer judgeNoPanic(t)
 			w := newHeldWords(t, []record.Issue{retroRunningTree(), retroClosedChild()}, claim.RoleImplementer)
 			first := w.openRetroAfterClose(w.root, w.token)
 			older := w.start(record.SuperviseRequest{RetroRun: first, Task: retroTaskLine(w.root) + " OLD-RETRO"})
@@ -129,6 +131,7 @@ func TestJudgeARetroThatEndsAndBeginsAgain(t *testing.T) {
 // R9 and R12: a person stops a worker inside the workflow whose wait's time came; it is started again.
 func TestJudgeAWaitsWordsLastThroughAPersonsStop(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	w := newHeldWords(t, []record.Issue{implementingRoot()}, claim.RoleImplementer)
 	id := w.start(w.waitTimeCame())
 	w.refusedOnce(id)
@@ -152,9 +155,11 @@ func TestJudgeAWaitsWordsLastThroughAPersonsStop(t *testing.T) {
 // R9: the root architect's wake of a retro, through a person's stop.
 func TestJudgeAWakesWordsThroughAPersonsStop(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	for _, hourPast := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the hour after the retro passed %t", hourPast), func(t *testing.T) {
 			t.Parallel()
+			defer judgeNoPanic(t)
 			w := newHeldWords(t, []record.Issue{checkRoot()}, claim.RoleArchitect)
 			run := w.openRetroAfterClose(w.root, mustClaimToken(t, w.root.Key, claim.RoleImplementer))
 			id := w.start(record.SuperviseRequest{WakeKind: pods.WakeRoleMessage, RetroWake: true, Task: retroWakeTask})
@@ -184,6 +189,7 @@ func TestJudgeAWakesWordsThroughAPersonsStop(t *testing.T) {
 // R9 and requirement 3: a look's words wait through a person's stop, and a newer look replaces them there.
 func TestJudgeALookReplacedWhileAPersonsStopHolds(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	w := newHeldWords(t, []record.Issue{checkRoot()}, claim.RoleImplementer)
 	putProductionCheck(t, w.pool, w.records, openCheck(w.root, "a1b2c3d4"))
 	first := w.start(record.SuperviseRequest{CheckLook: 1, LookID: checkLookID, Task: "JUDGE-LOOK-1"})
@@ -212,10 +218,12 @@ func TestJudgeALookReplacedWhileAPersonsStopHolds(t *testing.T) {
 // Requirement 4: a look and a wake over a release, in both orders of the message and the next boot.
 func TestJudgeALookAndAWakeOverARelease(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	for _, wake := range []bool{false, true} {
 		for _, bootFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("wake %t boot first %t", wake, bootFirst), func(t *testing.T) {
 				t.Parallel()
+				defer judgeNoPanic(t)
 				role := claim.RoleImplementer
 				if wake {
 					role = claim.RoleArchitect
@@ -247,6 +255,7 @@ func TestJudgeALookAndAWakeOverARelease(t *testing.T) {
 // R9: a release stops the agent, then a person stops it too, then the person starts it in a fresh session.
 func TestJudgeAReleaseThenAPersonsStopThenAFreshSession(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	closed := retroClosedChild()
 	w := newHeldWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer)
 	id := w.start(record.SuperviseRequest{RetroRun: w.openRetroAfterClose(closed, w.token), Task: retroTaskLine(closed)})
@@ -265,9 +274,11 @@ func TestJudgeAReleaseThenAPersonsStopThenAFreshSession(t *testing.T) {
 // Question 2: the agent's launches failed for good; its retro ends with that, or a person starts it again.
 func TestJudgeTheWordsOfAFailedAgent(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	for _, retried := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a person starts it again %t", retried), func(t *testing.T) {
 			t.Parallel()
+			defer judgeNoPanic(t)
 			closed := retroClosedChild()
 			w := judgeWords(t, []record.Issue{retroRunningTree(), closed}, claim.RoleImplementer, supervise.StateFailed, nil)
 			run := w.openRetroAfterClose(closed, w.token)
@@ -293,6 +304,7 @@ func TestJudgeTheWordsOfAFailedAgent(t *testing.T) {
 // Question 2: two messages of one agent run at the same time while the first one's check is slow.
 func TestJudgeTwoMessagesOfOneAgentAtOnce(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	closed := retroClosedChild()
@@ -348,6 +360,7 @@ func TestJudgeTwoMessagesOfOneAgentAtOnce(t *testing.T) {
 // Question 3: a step's words stand only for their own generation and entry.
 func TestJudgeAStepsWordsAreForOneEntry(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	for name, change := range map[string]func(*heldWords){
 		"nothing changed": nil,
 		"the step was entered again": func(w *heldWords) {
@@ -363,6 +376,7 @@ func TestJudgeAStepsWordsAreForOneEntry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			defer judgeNoPanic(t)
 			w := newHeldWords(t, []record.Issue{implementingRoot()}, claim.RoleImplementer)
 			w.judgeEntry(3)
 			id := w.start(record.SuperviseRequest{Phase: phase.Implementing, Entry: 3, Task: "JUDGE-STEP"})
@@ -384,6 +398,7 @@ func TestJudgeAStepsWordsAreForOneEntry(t *testing.T) {
 // Question 3: the wait's time came, and then the step was entered again, so the wait is of an older entry.
 func TestJudgeAWaitOfAnOlderEntry(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	w := newHeldWords(t, []record.Issue{implementingRoot()}, claim.RoleImplementer)
 	id := w.start(w.waitTimeCame())
 	w.refusedOnce(id)
@@ -396,8 +411,9 @@ func TestJudgeAWaitOfAnOlderEntry(t *testing.T) {
 // R10: the older message is tried first after its news was replaced. Is the newest news told, once?
 func TestJudgeReplacedNewsIsNotLost(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	r := newCommandArchitect(t)
-	r.runner.dispatch = answeredWaitBoard{}
+	r.runner.dispatch = judgeBoard{}
 	r.takeTheImplementersTask()
 	r.startTheImplementersProcess()
 	r.changeTheDesign()
@@ -471,6 +487,7 @@ func (j *judgeCopy) retro() int64 {
 // R13 and R14 with the daemon's own readers of the plan and the working copy, over the end of a daemon.
 func TestJudgeTheRealReadersAndTheKeyOverTheEndOfADaemon(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	j := newJudgeCopy(t)
 	id := j.retro()
 	j.judgeUnrecorded(id)
@@ -505,6 +522,7 @@ func TestJudgeTheRealReadersAndTheKeyOverTheEndOfADaemon(t *testing.T) {
 // R14: the words change and change back, each time with a send that was not recorded.
 func TestJudgeWordsThatChangeBack(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	j := newJudgeCopy(t)
 	id := j.retro()
 	j.judgeUnrecorded(id)
@@ -523,6 +541,7 @@ func TestJudgeWordsThatChangeBack(t *testing.T) {
 // Question 4, an agent of today: the person's answer is no longer owed when the architect's turn ends.
 func TestJudgeATypedArchitectGetsOnlyACurrentAnswer(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	for name, change := range map[string]func(*dispatch.WorkflowSnapshot){
 		"nothing changed":               func(*dispatch.WorkflowSnapshot) {},
 		"the architect acknowledged it": func(s *dispatch.WorkflowSnapshot) { s.People.Waits[0].AcknowledgedEventID = new(int64(50)) },
@@ -535,6 +554,7 @@ func TestJudgeATypedArchitectGetsOnlyACurrentAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			defer judgeNoPanic(t)
 			r := newHeldTaskRig(t, func(rig *heldTaskRig) {
 				rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 					return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
@@ -593,6 +613,7 @@ func TestJudgeATypedArchitectGetsOnlyACurrentAnswer(t *testing.T) {
 // Question 4: who else could take the person's answer?
 func TestJudgeWhoseAnswerItIs(t *testing.T) {
 	t.Parallel()
+	defer judgeNoPanic(t)
 	r := newCommandArchitect(t)
 	board := answeredWait(r.root.Key)
 	reader := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine, dispatch: answeredWaitBoard{snapshot: board}}
