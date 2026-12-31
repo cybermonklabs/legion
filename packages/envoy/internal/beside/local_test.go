@@ -698,9 +698,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
 		put: func(m Message, _ func(string)) { *told = append(*told, m) }, takeBack: func(string) bool { return false }, mail: NewMail(MailConfig{}),
 	}
-	var err error
-	l.asked, err = readAsked(l.askedFile())
-	require.NoError(t, err)
+	l.begin()
 	l.asked.Instance = ownInstance
 	return l, told
 }
@@ -898,53 +896,104 @@ func TestTheRoleThatLegionGaveStays(t *testing.T) {
 }
 
 // The listener can give the role and yet not store that this conversation gets the messages of the one before it.
-// Then it wants the same claim again.
-func TestANewConversationTakesTheRoleOver(t *testing.T) {
+// Then it wants the same claim again. A claim names one conversation, and while the holder counts as alive, the
+// listener gives the role only to a claim that names it.
+func TestANewConversationNamesEachEarlierOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, noted string
-		itself      bool
-	}{{"as the disk says", "session-0", false}, {"which the disk misses", "", false}, {"when the agent asks itself", "session-0", true}} {
+		name    string
+		earlier []string
+		holder  string
+		itself  bool
+		want    []any
+	}{
+		{"which has the role", []string{"session-a"}, "session-a", false, []any{"session-a", "session-a"}},
+		{"when the agent asks itself", []string{"session-a", "session-b"}, "session-b", true, []any{"session-b", "session-b", "session-a", "session-a"}},
+		{"of two, and the last one has the role", []string{"session-a", "session-b"}, "session-b", false, []any{"session-b", "session-b", "session-a", "session-a"}},
+		{"of two, and the last one never had the role", []string{"session-a", "session-b"}, "session-a", false, []any{"session-a", "session-b", "session-b", "session-a"}},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			holder, stored := "session-0", false
+			holder, tried := row.holder, map[any]bool{}
 			var named []any
 			l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 				switch path {
 				case "/v1/roles/lead":
 					return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: holder, ClientInstanceID: ownInstance}
 				case "/v1/roles/set":
-					holder, named = ownSession, append(named, body["previous_session_id"])
-					if !stored {
+					previous := body["previous_session_id"]
+					named = append(named, previous)
+					if body["soft"] == true && holder != ownSession && holder != previous {
+						return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: holder}
+					}
+					holder = ownSession
+					if !tried[previous] {
+						tried[previous] = true
 						return http.StatusServiceUnavailable, listenerwire.APIError{Error: "claim again", Code: listenerwire.CodeHandoverUnrecorded}
 					}
 				}
 				return http.StatusOK, registeredAnswer()
 			})
-			require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", row.noted }))
+			require.NoError(t, l.change(func(a *asked) { a.Role, a.Conversations = "lead", append(row.earlier, a.Conversations...) }))
 			if row.itself {
 				_, err := l.takeRole(t.Context(), "lead")
 				require.ErrorContains(t, err, "claim again")
+				<-l.changed
+				_, err = l.takeRole(t.Context(), "lead")
+				require.NoError(t, err)
+				require.Len(t, l.changed, 1, "the other one is named only at the next heartbeat")
 			} else {
 				require.ErrorContains(t, l.register(t.Context()), "claim again")
 			}
-			stored = true
-			for range 2 {
-				require.NoError(t, l.register(t.Context()))
+			for range row.want {
+				_ = l.register(t.Context())
 			}
-			require.Equal(t, []any{"session-0", "session-0"}, named)
+			require.NoError(t, l.register(t.Context()))
+			require.Equal(t, row.want, named)
 			require.Equal(t, ownSession, l.wants().Session)
+			saved, err := readAsked(l.askedFile())
+			require.NoError(t, err)
+			require.Equal(t, []string{ownSession}, saved.Conversations)
 		})
 	}
+}
+
+// Only an agent with a copy of this one's directory has the same instance. A claim that named its session would take
+// its role while it lives.
+func TestAnotherAgentsSessionIsNotNamed(t *testing.T) {
+	t.Parallel()
+	var named []any
+	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+		switch path {
+		case "/v1/roles/lead":
+			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-2", ClientInstanceID: ownInstance}
+		case "/v1/roles/set":
+			named = append(named, body["previous_session_id"])
+			return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: "session-2"}
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	l.Role = "lead"
+	for _, earlier := range [][]string{nil, {"session-0"}} {
+		require.NoError(t, l.change(func(a *asked) { a.Conversations = append(earlier, a.Conversations...) }))
+		require.ErrorContains(t, l.register(t.Context()), "lead is held")
+	}
+	require.Equal(t, []any{nil, "session-0"}, named)
+}
+
+// tell sends a message to one session.
+func (p *pod) tell(t *testing.T, session, text string) {
+	t.Helper()
+	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
+		TargetSession: session, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: text},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
 }
 
 // sendBoth sends one message to the session and one to the role.
 func (p *pod) sendBoth(t *testing.T, role string) {
 	t.Helper()
-	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
-		TargetSession: hubSession, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: "for the session"},
-	})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
+	p.tell(t, hubSession, "for the session")
 	p.tellRole(t, role)
 }
 
@@ -1007,6 +1056,61 @@ func TestEachStartBringsTheWaitingMessages(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The second conversation ends in its first moments: before the program asked for the role, or after Envoy gave the
+// role and did not store that the second one gets the messages of the first.
+func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
+	t.Parallel()
+	const second, third = "conversation-2", "conversation-3"
+	for _, claimed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("it had the role=%t", claimed), func(t *testing.T) {
+			t.Parallel()
+			p, role := podWithRole(t, legionsRole)
+			p.killProgram(t)
+			p.sendBoth(t, role)
+			p.server.EndSession(t, hubSession)
+			p.stop()
+			// It begins no turn, so the program waits with the role.
+			p.startAs(second)
+			p.startProgram(t)
+			testwait.Eventually(t, "the second conversation to be registered", func() bool {
+				status, _ := p.call(t, http.MethodGet, "/v1/registry/"+second, nil)
+				return status == http.StatusOK
+			})
+			p.killProgram(t)
+			p.tell(t, second, "for the second")
+			file := Settings{StateDir: p.state}.askedFile()
+			own, err := readAsked(file)
+			require.NoError(t, err)
+			require.Equal(t, hubSession, own.Session, "the second conversation had the role already")
+			again := listenerwire.RoleSetRequest{SessionID: second, Role: role, Soft: true, ClientInstanceID: own.Instance}
+			if claimed {
+				// A claim that names nobody leaves at the listener what one leaves whose handover was not stored.
+				status, answer := p.call(t, http.MethodPost, "/v1/roles/set", again)
+				require.Equal(t, http.StatusOK, status, "%s", answer)
+			}
+			p.stop()
+			p.startAs(third)
+			p.begin()
+			p.startProgram(t)
+			p.awaitRole(t, role)
+			testwait.Eventually(t, "each earlier conversation to be named", func() bool {
+				own, err := readAsked(file)
+				return err == nil && slices.Equal(own.Conversations, []string{third})
+			})
+			// The listener hands over no message of a session that it takes for alive.
+			p.server.EndSession(t, second)
+			again.SessionID = third
+			status, answer := p.call(t, http.MethodPost, "/v1/roles/set", again)
+			require.Equal(t, http.StatusOK, status, "%s", answer)
+			want := []string{"for the role", "for the second", "for the session"}
+			p.awaitWaiting(t, len(want))
+			_, waiting := p.texts()
+			slices.Sort(waiting)
+			require.Equal(t, want, waiting)
+		})
 	}
 }
 

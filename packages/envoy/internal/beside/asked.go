@@ -26,8 +26,11 @@ type asked struct {
 	// Role is the one that the agent took. The one from Legion comes with each start of the program.
 	Role    string         `json:"role,omitempty"`
 	Refused []TopicRefusal `json:"refused,omitempty"`
-	// Session is the conversation that the role was claimed for. A new one of the agent takes it over.
+	// Session is the conversation that the role was claimed for.
 	Session string `json:"session,omitempty"`
+	// Conversations are the agent's own: the present one, and each earlier one until a claim that named it was
+	// answered well.
+	Conversations []string `json:"conversations,omitempty"`
 	// Lost is the ID of the news that another agent has the role from Legion. Empty: this one has it, or
 	// was not told otherwise.
 	Lost string `json:"lost,omitempty"`
@@ -78,6 +81,22 @@ func (a asked) save(file string) error {
 	return os.Rename(file+".new", file)
 }
 
+// begin reads what the agent asked of Envoy earlier, and notes its present conversation. That is before the
+// conversation can get a message, so a later one knows it however early this program ends.
+func (l *link) begin() {
+	var err error
+	if l.asked, err = readAsked(l.askedFile()); err != nil {
+		l.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
+	}
+	if l.asked.Instance == "" {
+		l.asked.Instance = id.New()
+	}
+	l.asked.Conversations = append(without(l.asked.Conversations, []string{l.session}), l.session)
+	if err := l.asked.save(l.askedFile()); err != nil {
+		l.Log.Error("the next start of this program does not know this one, which can cost the agent its role and messages", "error", err)
+	}
+}
+
 func (s Settings) askedFile() string {
 	if s.StateDir == "" {
 		return ""
@@ -100,6 +119,7 @@ func (l *link) change(edit func(*asked)) error {
 	defer l.mu.Unlock()
 	next := l.asked
 	next.Topics, next.Leaving, next.Refused, next.News = slices.Clone(next.Topics), slices.Clone(next.Leaving), slices.Clone(next.Refused), slices.Clone(next.News)
+	next.Conversations = slices.Clone(next.Conversations)
 	edit(&next)
 	if err := next.save(l.askedFile()); err != nil {
 		return err
@@ -242,18 +262,21 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	if err != nil {
 		return err
 	}
-	if holder.ClientInstanceID == own.Instance && holder.Holder != own.Session && holder.Holder != l.session {
-		// The program ended between the listener's answer to an earlier conversation and its own note.
-		if err := l.change(func(a *asked) { a.Session = holder.Holder }); err != nil {
-			return err
+	had := holder.Holder == l.session
+	// One claim for each earlier conversation, and at least one where this one does not have the role.
+	for err == nil {
+		previous := l.before(l.wants(), holder.Holder)
+		if previous == "" && holder.Holder == l.session && holder.ClientInstanceID == own.Instance {
+			break
 		}
-		own.Session = holder.Holder
-	}
-	if l.before(own) != "" || holder.Holder != l.session || holder.ClientInstanceID != own.Instance {
 		if l.wanting.IsZero() {
 			l.wanting = time.Now()
 		}
-		_, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true, PreviousSessionID: l.before(own)})
+		_, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true, PreviousSessionID: previous})
+		if err == nil && previous != "" {
+			err = l.change(func(a *asked) { a.Conversations = without(a.Conversations, []string{previous}) })
+		}
+		holder.Holder, holder.ClientInstanceID = l.session, own.Instance
 	}
 	if err == nil {
 		l.wanting = time.Time{}
@@ -273,19 +296,25 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 		return l.lose(func(a *asked) { a.Role = "" }, news)
 	case own.Lost != "":
 		return nil
-	case (own.Session != l.session || holder.Holder == l.session) && time.Since(l.wanting) < replacedHolds:
+	case (own.Session != l.session || had) && time.Since(l.wanting) < replacedHolds:
 		return err
 	}
 	return l.lose(func(a *asked) { a.Lost = a.News[len(a.News)-1].ID }, news+" It comes back when nobody else has it.")
 }
 
-// before is the agent's earlier conversation until a claim that named it was answered well. The listener hands its
-// messages over to the one that names it, also when it no longer has the role or a registration.
-func (l *link) before(own asked) string {
-	if own.Session == l.session {
+// before is the earlier conversation that the next claim names, or empty. The listener hands its messages over to
+// the one that names it, also when it no longer has the role or a registration. A claim names one, and while the
+// holder of the role counts as alive, the listener gives the role only to a claim that names that holder. So the
+// holder comes first. One that is not the agent's own conversation is never named.
+func (l *link) before(own asked, holder string) string {
+	earlier := without(own.Conversations, []string{l.session})
+	switch {
+	case len(earlier) == 0:
 		return ""
+	case slices.Contains(earlier, holder):
+		return holder
 	}
-	return own.Session
+	return earlier[len(earlier)-1]
 }
 
 // withhold takes the news that the role is lost back while this asks for the role: the role's mail comes with the

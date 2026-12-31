@@ -351,18 +351,20 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	}
 	back, done := l.withhold(was.Lost)
 	defer done()
-	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance, PreviousSessionID: l.before(was)})
+	// The next pass claims again after a fault, and names what other earlier conversations there are. A give-back
+	// does nothing at the listener where this agent did not get the role.
+	defer l.again()
+	previous := l.before(was, "")
+	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance, PreviousSessionID: previous})
 	if err == nil {
 		err = l.has(role, was.Lost, back, func(a *asked) {
-			a.Role, a.Leaving = role, without(a.Leaving, topic)
+			a.Role, a.Leaving, a.Conversations = role, without(a.Leaving, topic), without(a.Conversations, []string{previous})
 			if was.Role != "" && was.Role != role {
 				a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+was.Role)
 			}
 		})
 	}
 	if err != nil {
-		// A give-back does nothing at the listener where this agent did not get the role.
-		l.again()
 		return nil, err
 	}
 	taken.Warnings = append(taken.Warnings, answer.Warnings...)
