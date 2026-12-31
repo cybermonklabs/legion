@@ -213,7 +213,8 @@ describe("createVendorBaseTrial", () => {
   const drawn = keyIn("vendor");
   test.each<[string, TrialStatus, boolean, Partial<TrialDependencies>, string | undefined]>([
     ["an assignee it cannot read", "excluded", true, { assigneeOf: failing }, drawn],
-    ["a trial file that is gone", "failed", true, { configPath: join(dir, "gone.json") }, drawn],
+    ["a trial file that is gone", "inactive", false, { configPath: join(dir, "gone.json") }, drawn],
+    ["a trial file it cannot read", "failed", true, { configPath: dir }, drawn],
     ["a trial file half written", "failed", true, { configPath: broken }, drawn],
     ["a module that does not load", "failed", true, { importModule: failing }, drawn],
     ["a session whose issue is not known", "excluded", true, {}, undefined],

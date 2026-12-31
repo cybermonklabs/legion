@@ -36,6 +36,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread and, by the session's own record of the trial, over a restart, so an outage does not change the prompt an issue's runs get.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
   Once a turn of a session ran on it or on an instruction trial, each later run without a trial returns the host's own prompt with `replaceSystemPromptPrefix`, since Oh My Pi otherwise keeps the prompt that a GPT-6.2 session first sent, also over a restart (`hasPreparedTrialPolicy`, `ranOnVendorBase`).
+  The trial is over at its end time, or once its file is gone.
   A run that cannot tell whether the vendor base trial still applies, since it cannot read the issue key, the trial file, the module or, with no record of the trial, the assignee, asks for no change of the prompt.
   A GPT-6.2 session then keeps the prompt it first sent, with a notice of the sections of the host's own prompt beside it, and a Claude session runs on the host's own prompt until a run can tell again.
 
