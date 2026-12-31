@@ -950,7 +950,18 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	actor, noted, err := s.resolveSessionOfAnyLength(r, authenticated, supplied)
+	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor, noted, nil
+}
+
+func (s *Server) resolveSessionOfAnyLength(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+	actor, err := sessionActorOfAnyLength(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -962,6 +973,17 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)
