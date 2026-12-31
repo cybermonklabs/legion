@@ -1094,20 +1094,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 // notification is older than unconfirmedNotificationAge. A failed read leaves the notification to be
 // read again and comes back as readErr.
 func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
-	names := func(issue string, event, revision int64) bool {
-		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
-	}
-	var notStored *DispatchEventNotStoredError
-	if errors.As(err, &notStored) && names(notStored.Issue, notStored.Event, notStored.Revision) {
-		return true, nil
-	}
-	var unconfirmed *DispatchEventUnconfirmedError
-	if !errors.As(err, &unconfirmed) || !names(unconfirmed.Issue, unconfirmed.Event, unconfirmed.Revision) ||
-		c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
-		return false, nil
-	}
-	_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
-	return readErr == nil && !found, readErr
+	return false, nil
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
