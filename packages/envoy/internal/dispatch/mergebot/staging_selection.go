@@ -16,6 +16,9 @@ type StagingSelection struct {
 	Drops       []StagingDrop
 }
 
+// SelectStagingCandidates selects which candidates a staging of group takes. A candidate the group
+// does not hold stays one where the group leaves it out beyond its size or as cooling down, as a
+// half of a split may hold: holds then keep one that waits out, naming its deadline (holdCause).
 func SelectStagingCandidates(candidates []Member, group Group, excluded map[int][]string, holds []StagingMemberHold) StagingSelection {
 	var out StagingSelection
 	for _, m := range candidates {
@@ -26,7 +29,9 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 				continue
 			}
 			m = current
-		} else if !slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Reason == LeftOutBeyondSize }) {
+		} else if !slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool {
+			return l.Number == m.Number && (l.Reason == LeftOutBeyondSize || l.Reason == LeftOutCoolingDown)
+		}) {
 			out.Drops = append(out.Drops, omittedDrop(group, m))
 			continue
 		}

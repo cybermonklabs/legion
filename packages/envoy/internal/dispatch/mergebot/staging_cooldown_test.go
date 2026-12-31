@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func stagingCount(t *testing.T, r *stagingRig) int {
@@ -144,5 +146,115 @@ func TestStagingAMembersSecondInfrastructureEndingWaitsAnHourInAnotherGroup(t *t
 	r.step(t)
 	if all := r.all(t); len(all) != 4 || !slices.Contains(stagedNumbers(all[3]), 1) || all[3].Verdict != mergebot.StagingPassed {
 		t.Fatalf("an hour after its second such ending #1 did not stage again: %+v", all)
+	}
+}
+
+// deliverStagingPass gives the bot the window's judged pass as OnEvaluation does, with the window's
+// decision at the pass's judgement, so the bot's next step records its group and may stage it.
+func deliverStagingPass(t *testing.T, r *stagingRig) {
+	t.Helper()
+	var now time.Time
+	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
+	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
+	r.readiness.Evaluation.PassAt = now
+	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
+	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+}
+
+// Under size 2 with four ready pull requests, #1 and #2 end after three cancels. Their wait takes
+// no place: at its next step, with no pass of the window, the bot builds its group again without
+// them, so #3 and #4 are staged while #1 and #2 wait, and builds it with them once the wait ends.
+func TestStagingMembersThatWaitTakeNoPlaceInTheGroupUntilTheWaitEnds(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
+	r.b.Intervals.Staging = time.Microsecond
+	for _, run := range []int64{100, 200, 300} {
+		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+	}
+	deliverStagingPass(t, r)
+	for range 6 {
+		if all := r.all(t); len(all) == 1 && !all[0].EndedAt.IsZero() {
+			break
+		}
+		r.b.Step(t.Context())
+	}
+	all := r.all(t)
+	if len(all) != 1 || !slices.Equal(stagedNumbers(all[0]), []int{1, 2}) || all[0].Verdict != mergebot.StagingCancelledThrice {
+		t.Fatalf("control: the stagings = %+v; want one of #1 and #2 under size 2, ended after three cancels; logs=%s", all, r.logs.String())
+	}
+	waiting := func(g mergebot.Group) []int {
+		var numbers []int
+		for _, l := range g.LeftOut {
+			if l.Reason == mergebot.LeftOutCoolingDown {
+				numbers = append(numbers, l.Number)
+			}
+		}
+		return numbers
+	}
+	for range 3 {
+		r.b.Step(t.Context())
+	}
+	g, _, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(botMembers(g), []int{3, 4}) || !slices.Equal(waiting(g), []int{1, 2}) {
+		t.Errorf("while #1 and #2 wait, the group holds %v and leaves out\n%s\nwant #3 and #4, with #1 and #2 left out as cooling_down", botMembers(g), leftOutText(g.LeftOut))
+	}
+	if all := r.all(t); !slices.ContainsFunc(all, func(s mergebot.Staging) bool { return slices.Equal(stagedNumbers(s), []int{3, 4}) }) {
+		t.Fatalf("no staging took #3 and #4 while #1 and #2 wait: %+v", all)
+	}
+	ageStagingEndings(t, r, 31*time.Minute)
+	for range 3 {
+		r.b.Step(t.Context())
+	}
+	if g, _, err = r.s.LastGroup(t.Context(), stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(botMembers(g), []int{1, 2}) || len(waiting(g)) != 0 {
+		t.Errorf("after the wait the group holds %v and leaves out\n%s\nwant #1 and #2 again", botMembers(g), leftOutText(g.LeftOut))
+	}
+	if all := r.all(t); len(all) < 3 || !slices.Equal(stagedNumbers(all[len(all)-1]), []int{1, 2}) {
+		t.Errorf("after the wait the stagings are %+v; want #1 and #2 staged again last", all)
+	}
+}
+
+// A group of four splits, and both halves end after three cancels. Once their wait ends the bot
+// stages the four again at the split's base: a split is no result for its members once a later
+// staging of them ended without one, so it does not hold them for ever.
+func TestStagingASplitWhoseHalvesEndedWithoutAResultIsStagedAgainAtItsBase(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
+	g := recordBotGroup(t, r, mergebot.ModeStage)
+	split := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: g.ID, BaseSHA: g.BaseSHA, Members: g.Members, StartedMode: mergebot.ModeStage}
+	if ok, err := r.s.StartStaging(t.Context(), split, nil); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, split.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{1, 2}, {3, 4}}, mergebot.ModeStage); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	for run := int64(100); run <= 600; run += 100 {
+		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+	}
+	for range 8 {
+		stagingStep(t, r)
+	}
+	all := r.all(t)
+	if len(all) != 3 || !slices.Equal(stagedNumbers(all[1]), []int{1, 2}) || !slices.Equal(stagedNumbers(all[2]), []int{3, 4}) ||
+		all[1].Verdict != mergebot.StagingCancelledThrice || all[2].Verdict != mergebot.StagingCancelledThrice {
+		t.Fatalf("control: the stagings = %+v; want the split and both its halves ended after three cancels", all)
+	}
+	ageStagingEndings(t, r, 31*time.Minute)
+	recordBotGroup(t, r, mergebot.ModeStage)
+	for range 3 {
+		stagingStep(t, r)
+	}
+	if all = r.all(t); len(all) != 4 || !slices.Equal(stagedNumbers(all[3]), []int{1, 2, 3, 4}) {
+		t.Fatalf("after the wait of both halves the stagings are %+v; want #1 to #4 staged again at the split's base", all)
 	}
 }

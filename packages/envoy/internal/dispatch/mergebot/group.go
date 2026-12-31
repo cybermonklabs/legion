@@ -21,6 +21,7 @@ type Input struct {
 	Results      map[int]IssueResults
 	Size         int
 	Excluded     map[int][]string
+	CoolingDown  map[int][]string // by number, each head that waits out its retry deadline (LeftOutCoolingDown)
 	StacksProven bool
 	EvidenceFor  []int
 }
@@ -53,6 +54,8 @@ func Build(in Input) Group {
 		group.LeftOut = append(group.LeftOut, out)
 		decided[number] = true
 	}
+	// waits says that a pull request waits out a retry deadline at its head (Input.CoolingDown).
+	waits := func(number int) bool { return slices.Contains(in.CoolingDown[number], prs[number].Head) }
 	own := func(admission mergewindow.Admission) bool {
 		number := admission.Number
 		if r, judged := ready[number]; judged {
@@ -144,7 +147,21 @@ func Build(in Input) Group {
 			}
 			unit = append(unit, uppers[top][0])
 		}
-		place(unit)
+		// A unit takes no place from its first layer that waits: that layer and each above it are
+		// left out, and a layer that does not wait itself names the one it waits behind.
+		if i := slices.IndexFunc(unit, waits); i >= 0 {
+			for _, number := range unit[i:] {
+				out := LeftOut{Reason: LeftOutCoolingDown, NamesKnown: true}
+				if !waits(number) {
+					out.Behind = unit[i]
+				}
+				left(number, out)
+			}
+			unit = unit[:i]
+		}
+		if len(unit) > 0 {
+			place(unit)
+		}
 	}
 	group.Verdicts = omittedVerdicts(in, group, trunks)
 	return group

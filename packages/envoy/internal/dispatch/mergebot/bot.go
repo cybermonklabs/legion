@@ -281,7 +281,8 @@ func (b *Bot) Run(ctx context.Context) {
 // Step records pending judged passes in order, retaining a pass on any failed record.
 // It rechecks the latest evaluation's issue results after a lease-held window
 // pass, which can see a retracted result without issuing a new judgement.
-// It also retries a group whose recorded decision contains unread results.
+// It also retries a group whose recorded decision contains unread results, and builds the group
+// again when a wait of one of its pull requests begins or ends (groupWaitsChanged).
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
@@ -342,7 +343,7 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if seen, held := b.latest[repo]; held && seen.refresh && !attempted[repo] {
+		if seen, held := b.latest[repo]; held && !attempted[repo] && (seen.refresh || b.groupWaitsChanged(ctx, repo)) {
 			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
 				seen.refresh = retry
 				b.latest[repo] = seen
@@ -386,7 +387,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false, err
 	}
-	var excluded map[int][]string
+	var excluded, coolingDown map[int][]string
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
@@ -399,6 +400,17 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false, err
 		}
+		var cooldowns map[int]StagingCooldown
+		if cooldowns, err = b.Stagings.StagingMemberCooldowns(ctx, repo, candidates); err != nil {
+			log.Error("dispatch: merge bot: read the retry deadlines", "error", err)
+			return false, err
+		}
+		coolingDown = map[int][]string{}
+		for _, c := range candidates {
+			if cooldowns[c.Number].Active {
+				coolingDown[c.Number] = []string{c.Head}
+			}
+		}
 		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
 		if err != nil {
 			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
@@ -407,7 +419,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
+		CoolingDown: coolingDown, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -426,6 +438,44 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
 	return unreadResults, nil
+}
+
+// groupWaitsChanged says that repo's last group no longer matches its pull requests' waits: a wait
+// began for one of its members, or ended for one it leaves out as cooling down (LeftOutCoolingDown),
+// so the bot builds the group again at once, with no pass of the window. It reads only the store.
+func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
+	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand || b.Stagings == nil {
+		return false
+	}
+	group, found, err := b.Store.LastGroup(ctx, repo)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read the last group for its waits", "repo", repo, "error", err)
+	}
+	if err != nil || !found {
+		return false
+	}
+	members := slices.Clone(group.Members)
+	for _, l := range group.LeftOut {
+		if l.Reason == LeftOutCoolingDown && l.Behind == 0 {
+			members = append(members, Member{Number: l.Number, Head: l.Head})
+		}
+	}
+	if len(members) == 0 {
+		return false
+	}
+	cooldowns, err := b.Stagings.StagingMemberCooldowns(ctx, repo, members)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read the retry deadlines of the group", "repo", repo, "error", err)
+		return false
+	}
+	for i, m := range members {
+		// The first len(group.Members) are the group's members; a member that now waits has
+		// changed, and so has a pull request left out as cooling down that no longer does.
+		if member, waits := i < len(group.Members), cooldowns[m.Number].Active; member == waits {
+			return true
+		}
+	}
+	return false
 }
 
 func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
