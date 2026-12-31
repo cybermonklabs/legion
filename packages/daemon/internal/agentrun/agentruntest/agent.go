@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,15 @@ const Model = "claude-scripted-1"
 // into the conversation.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
 // a setting, and the question for the list of the conversations, with an error.
+// Settings are the values of the settings at the start, by their IDs. A setting then takes each value,
+// and is said again as Claude Code says it: a change of effort comes in the answer only, and one of the
+// mode with session/set_mode says nothing of the current mode. With InAnswer the settings after a change
+// of the mode with session/set_config_option come in the answer only, as when Claude Code answers before it
+// reports the mode. Copies offers session/fork, and is called for each prompt to a copy and with an empty
+// Prompt before the answer to session/fork. Rewinds offers _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
+// runs. It can give a reason or an error in the agent's place. As with Claude Code the first prompt of the
+// conversation has no cursor, a prompt that the turn did not show cannot be taken back, and what was taken
+// back stays in the file.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -43,6 +53,10 @@ type Agent struct {
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
+	Settings  map[string]string
+	InAnswer  bool
+	Copies    func(*Copy)
+	Rewinds   func(cursor string) (reason string, refusal *acp.RequestError)
 
 	mu       sync.Mutex
 	requests []Request
@@ -63,6 +77,20 @@ func (r Request) Text() string {
 	}
 	return textOf(prompt.Prompt)
 }
+
+// Copy is a copy of the conversation that session/fork made, or a subagent's session of one. Settings are
+// the values that the answer to session/fork has: those of the conversation, and those that the request
+// sets. Agent.Copies can change them.
+type Copy struct {
+	ID       string
+	Prompt   string
+	Settings map[string]string
+
+	live *live
+}
+
+// Send sends this session/update of the copy.
+func (c *Copy) Send(update map[string]any) { c.live.updateOf(c.ID, update) }
 
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
@@ -186,6 +214,8 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	cursors     bool
+	set         map[string]string
 	turn        *Turn
 	idle        chan struct{}
 }
@@ -225,6 +255,9 @@ func (l *live) raw(message map[string]any) {
 }
 
 func (l *live) options() []any {
+	if l.agent.Settings != nil {
+		return l.settings()
+	}
 	if l.agent.Model == "" {
 		return nil
 	}
@@ -232,6 +265,68 @@ func (l *live) options() []any {
 		"id": "model", "name": "Model", "type": "select", "currentValue": l.agent.Model,
 		"options": []any{map[string]any{"name": l.agent.Model, "value": l.agent.Model}},
 	}}
+}
+
+func (l *live) settings() []any {
+	return optionsOf(l.values())
+}
+
+func (l *live) values() map[string]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.set == nil {
+		l.set = maps.Clone(l.agent.Settings)
+	}
+	return maps.Clone(l.set)
+}
+
+func optionsOf(values map[string]string) []any {
+	options := make([]any, 0, len(values))
+	for _, id := range slices.Sorted(maps.Keys(values)) {
+		options = append(options, map[string]any{
+			"id": id, "name": id, "category": id, "type": "select", "currentValue": values[id],
+			"options": []any{map[string]any{"name": "Now", "value": values[id]}, map[string]any{"name": "Plan", "value": "plan"}},
+		})
+	}
+	return options
+}
+
+func (l *live) change(id json.RawMessage, method string, params json.RawMessage) {
+	var asked struct {
+		Option string `json:"configId"`
+		Value  string `json:"value"`
+		Mode   string `json:"modeId"`
+	}
+	if err := json.Unmarshal(params, &asked); err != nil {
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
+		return
+	}
+	if method == acp.AgentMethodSessionSetMode {
+		asked.Option, asked.Value = "mode", asked.Mode
+	}
+	l.values()
+	l.mu.Lock()
+	_, known := l.set[asked.Option]
+	if known {
+		l.set[asked.Option] = asked.Value
+	}
+	l.mu.Unlock()
+	if !known {
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: "Invalid params: " + asked.Option})
+		return
+	}
+	options, mode := l.settings(), method == acp.AgentMethodSessionSetConfigOption && asked.Option == "mode"
+	if mode {
+		l.update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": asked.Value})
+	}
+	if asked.Option != "effort" && !(mode && l.agent.InAnswer) {
+		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
+	}
+	if method == acp.AgentMethodSessionSetMode {
+		l.reply(id, map[string]any{})
+		return
+	}
+	l.reply(id, map[string]any{"configOptions": options})
 }
 
 func (l *live) offer() {
@@ -247,13 +342,19 @@ func (l *live) offer() {
 
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
-		Session string             `json:"sessionId"`
-		Prompt  []acp.ContentBlock `json:"prompt"`
-		Client  struct {
+		Session  string             `json:"sessionId"`
+		Prompt   []acp.ContentBlock `json:"prompt"`
+		Settings []struct {
+			Option string `json:"configId"`
+			Value  string `json:"value"`
+		} `json:"configOptions"`
+		Client struct {
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
+				Cursors    *struct{} `json:"cursors"`
 			} `json:"session"`
 		} `json:"clientCapabilities"`
+		Cursor string `json:"cursorId"`
 	}
 	if err := json.Unmarshal(params, &asked); err != nil {
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
@@ -266,6 +367,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodInitialize:
 		l.mu.Lock()
 		l.compactions = asked.Client.Session.Compaction != nil
+		l.cursors = l.agent.Rewinds != nil && asked.Client.Session.Cursors != nil
 		l.mu.Unlock()
 		initialized := map[string]any{
 			"protocolVersion": 1,
@@ -276,6 +378,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			},
 			"agentInfo":   map[string]any{"name": "agentruntest", "version": "1"},
 			"authMethods": []any{},
+		}
+		if l.agent.Copies != nil {
+			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["fork"] = map[string]any{}
+			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["delete"] = map[string]any{}
 		}
 		if l.agent.Steering {
 			initialized["_meta"] = map[string]any{legionacp.SteeringKey: legionacp.SteeringSupported{Supported: true}}
@@ -315,11 +421,39 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.reply(id, map[string]any{"sessions": []any{}})
 			return
 		}
+		if l.agent.Settings != nil {
+			l.change(id, method, params)
+			return
+		}
 		if options := l.options(); options != nil {
 			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
 		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
+	case acp.AgentMethodSessionSetMode:
+		l.change(id, method, params)
+	case acp.AgentMethodSessionFork:
+		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), live: l}
+		for _, first := range asked.Settings {
+			copied.Settings[first.Option] = first.Value
+		}
+		l.agent.Copies(copied)
+		answer := map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)}
+		if mode, set := copied.Settings["mode"]; set {
+			answer["modes"] = map[string]any{"currentModeId": mode, "availableModes": []any{
+				map[string]any{"id": mode, "name": "Now"}, map[string]any{"id": "plan", "name": "Plan"},
+			}}
+		}
+		l.reply(id, answer)
+	case acp.AgentMethodSessionDelete:
+		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
+		if l.store.conversation != asked.Session {
+			l.turns.Go(func() {
+				l.agent.Copies(&Copy{ID: asked.Session, Prompt: textOf(asked.Prompt), live: l})
+				l.reply(id, map[string]any{"stopReason": acp.StopReasonEndTurn})
+			})
+			return
+		}
 		if refuse := l.agent.Refuse; refuse != nil {
 			if refusal := refuse(textOf(asked.Prompt)); refusal != nil {
 				l.refuse(id, refusal)
@@ -349,9 +483,58 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 			return
 		}
-		l.steer(id, asked.Prompt)
+		if l.agent.Steered == nil {
+			l.steer(id, asked.Prompt)
+			return
+		}
+		l.turns.Go(func() { l.steer(id, asked.Prompt) })
+	case legionacp.MethodRewind:
+		l.rewind(id, asked.Cursor)
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
+	}
+}
+
+func (l *live) rewind(id json.RawMessage, cursor string) {
+	busy := func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.turn != nil
+	}
+	if busy() {
+		l.reply(id, legionacp.RewindResult{Reason: "busy"})
+		return
+	}
+	reason, refusal := l.agent.Rewinds(cursor)
+	if busy() {
+		reason = "busy"
+	}
+	rows, _ := l.store.rows()
+	message := strings.TrimPrefix(cursor, "before:")
+	switch {
+	case refusal != nil:
+		l.refuse(id, refusal)
+	case reason != "":
+		l.reply(id, legionacp.RewindResult{Reason: reason})
+	case !slices.ContainsFunc(rows, func(row row) bool { return row.ID == message }):
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: "Invalid params: Cursor " + cursor + " is not a rewind position"})
+	default:
+		l.store.write(map[string]any{"type": "rewound", "from": message})
+		l.reply(id, legionacp.RewindResult{Rewound: true})
+	}
+}
+
+func (l *live) cursor(message string, anchor map[string]any) {
+	l.mu.Lock()
+	reads := l.cursors
+	l.mu.Unlock()
+	rows, _ := l.store.rows()
+	first := slices.IndexFunc(rows, func(row row) bool { return row.Type == "assistant" || row.ID == message })
+	if reads && first >= 0 && rows[first].ID != message {
+		l.update(map[string]any{
+			"sessionUpdate": "cursor_update", "cursorId": "before:" + message,
+			"capabilities": map[string]any{"fork": map[string]any{}, "rewind": map[string]any{}}, "anchor": anchor,
+		})
 	}
 }
 
@@ -368,6 +551,7 @@ func (l *live) replay(row row) {
 				l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
 			}
 		}
+		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": row.ID, "position": "before"})
 	case row.Attachment.Type == "queued_command":
 		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
 	case row.Type == "user":
@@ -450,6 +634,7 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 		if t.Prompt != nil {
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
+			t.live.cursor(t.id, map[string]any{"type": "agent_message", "messageId": "the one before", "position": "after"})
 		}
 		outcome := play(t)
 		if t.live.ctx.Err() != nil {

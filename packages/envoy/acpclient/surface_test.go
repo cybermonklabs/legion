@@ -90,6 +90,57 @@ func TestInitializeCarriesTheCallersNameAndCapabilities(t *testing.T) {
 	}
 }
 
+// The SDK has no field for session.cursors, so Connect adds it to the line itself, and changes nothing else.
+func TestInitializeAsksForCursorsOnlyWhenTheCallerDoes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		session *acp.ClientSessionCapabilities
+		cursors bool
+		want    string
+	}{
+		"with other capabilities": {&acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}, true, `{"compaction":{},"cursors":{}}`},
+		"alone":                   {nil, true, `{"cursors":{}}`},
+		"not at all":              {&acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}, false, `{"compaction":{}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, clientEnd := startAgent(t, resumeAndLoad, nil)
+			c, err := Connect(t.Context(), clientEnd, Options{
+				Client:       acp.Implementation{Name: "legion", Version: "1"},
+				Capabilities: acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}, Session: tc.session},
+				Cursors:      tc.cursors,
+				Handler:      newRecorder(),
+			})
+			if err != nil {
+				t.Fatalf("Connect = %v", err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			var sent struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					Version int `json:"protocolVersion"`
+					Client  struct {
+						Name string `json:"name"`
+					} `json:"clientInfo"`
+					Capabilities struct {
+						Subagents *struct{}       `json:"subagents"`
+						Session   json.RawMessage `json:"session"`
+					} `json:"clientCapabilities"`
+				} `json:"params"`
+			}
+			lines := sentLines(a)
+			if err := json.Unmarshal([]byte(lines[0]), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if params := sent.Params; len(lines) != 1 || sent.ID == nil || sent.Method != "initialize" || params.Version != 1 || params.Client.Name != "legion" ||
+				params.Capabilities.Subagents == nil || string(params.Capabilities.Session) != tc.want {
+				t.Fatalf("the agent got %q, want the capabilities %s for the session", lines, tc.want)
+			}
+		})
+	}
+}
+
 // Agent is the agent's own answer, which a caller reads to know what the agent offers.
 func TestAgentIsTheAgentsOwnAnswer(t *testing.T) {
 	t.Parallel()
@@ -482,6 +533,103 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
 	if err := <-done; err != nil {
 		t.Fatalf("SetOption = %v", err)
+	}
+}
+
+// Configure gives the settings of the answer, and SetMode names the mode. Both let the handler have what
+// came before the answer first.
+func TestAChangeOfASettingWaitsForTheUpdatesBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
+	for method, change := range map[string]func(context.Context, *Session) (string, error){
+		acp.AgentMethodSessionSetConfigOption: func(ctx context.Context, s *Session) (string, error) {
+			options, err := s.Configure(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{SessionId: "ses-1", ConfigId: "effort", Value: "max"}})
+			if err != nil || len(options) != 1 || options[0].Select == nil {
+				return "", fmt.Errorf("the settings %+v: %w", options, err)
+			}
+			return string(options[0].Select.CurrentValue), nil
+		},
+		acp.AgentMethodSessionSetMode: func(ctx context.Context, s *Session) (string, error) { return "max", s.SetMode(ctx, "max") },
+	} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			h := newRecorder()
+			h.holdAt(1)
+			c, a := connect(t, resumeAndLoad, nil, h)
+			s := newSession(t, c, a, "ses-1", "")
+			done := make(chan error, 1)
+			go func() {
+				value, err := change(t.Context(), s)
+				if err == nil && value != "max" {
+					err = fmt.Errorf("the value is %q", value)
+				}
+				done <- err
+			}()
+			m := a.next(method)
+			if !strings.Contains(string(m.Params), `"max"`) || !strings.Contains(string(m.Params), `"sessionId":"ses-1"`) {
+				t.Errorf("%s carried %s", method, m.Params)
+			}
+			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"max"}}}`)
+			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"effort","name":"Effort","type":"select","currentValue":"max","options":[]}]}}`, string(*m.ID)))
+			select {
+			case err := <-done:
+				t.Errorf("the change returned %v before the handler had the update", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			h.release()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// Rewind gives the agent's answer as it is, after the updates that came before it.
+func TestRewindGivesTheAgentsAnswer(t *testing.T) {
+	t.Parallel()
+	for answer, want := range map[string]legionacp.RewindResult{
+		`"result":{"rewound":true}`:                          {Rewound: true},
+		`"result":{"rewound":false,"reason":"busy"}`:         {Reason: "busy"},
+		`"error":{"code":-32602,"message":"Invalid params"}`: {},
+	} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			h := newRecorder()
+			h.holdAt(1)
+			c, a := connect(t, resumeAndLoad, nil, h)
+			s := newSession(t, c, a, "ses-1", "")
+			type answered struct {
+				result legionacp.RewindResult
+				err    error
+			}
+			done := make(chan answered, 1)
+			go func() {
+				result, err := s.Rewind(t.Context(), "before:7a")
+				done <- answered{result, err}
+			}()
+			m := a.next(legionacp.MethodRewind)
+			if string(m.Params) != `{"sessionId":"ses-1","cursorId":"before:7a"}` {
+				t.Errorf("the agent got %s", m.Params)
+			}
+			a.update(`{"sessionId":"ses-1","update":{"sessionUpdate":"config_option_update","configOptions":[]}}`)
+			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%s}`, string(*m.ID), answer))
+			if strings.Contains(answer, "error") {
+				h.release()
+				var refused *acp.RequestError
+				if got := <-done; !errors.As(got.err, &refused) || refused.Code != -32602 {
+					t.Fatalf("Rewind = %+v, want the agent's own error", got)
+				}
+				return
+			}
+			select {
+			case got := <-done:
+				t.Errorf("Rewind returned %+v before the handler had the update", got)
+			case <-time.After(100 * time.Millisecond):
+			}
+			h.release()
+			if got := <-done; got.err != nil || got.result != want {
+				t.Fatalf("Rewind = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 
@@ -910,6 +1058,13 @@ func TestAMethodNotOfferedSendsNothing(t *testing.T) {
 		}},
 		{"Session.Close", ErrNotOffered, func(ctx context.Context, c *Conn) error {
 			return (&Session{c: c, id: "ses-1"}).Close(ctx)
+		}},
+		{"Session.Fork", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			_, _, err := (&Session{c: c, id: "ses-1"}).Fork(ctx, acp.UnstableForkSessionRequest{Cwd: "/w"})
+			return err
+		}},
+		{"Session.Delete", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			return (&Session{c: c, id: "ses-1"}).Delete(ctx)
 		}},
 		{"Steer", ErrNoSteering, func(ctx context.Context, c *Conn) error {
 			return (&Session{c: c, id: "ses-1"}).Steer(ctx, []acp.ContentBlock{acp.TextBlock("x")}, nil)

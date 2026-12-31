@@ -23,6 +23,7 @@ import (
 
 const (
 	modeOption  = "mode"
+	modelOption = "model"
 	modeAllowed = "bypassPermissions"
 )
 
@@ -63,6 +64,8 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	mode     string
+	model    string
 
 	reading sync.Mutex
 	kept    conversation
@@ -74,7 +77,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool)}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model}, nil
 }
 
 // Skills names Claude Code's own directory of skills.
@@ -180,9 +183,37 @@ func (c *Claude) meta() map[string]any {
 	}
 }
 
+// Fork gives a copy without any tool. Claude Code runs the hooks of its settings also in such a copy, so
+// they are off too.
+func (c *Claude) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	c.mu.Lock()
+	model := c.model
+	c.mu.Unlock()
+	options := map[string]any{
+		"tools":             []string{},
+		"strictMcpConfig":   true,
+		"permissionPrompts": "none",
+		"settings":          map[string]any{"disableAllHooks": true},
+	}
+	if model != "" {
+		options["model"] = model
+	}
+	meta, err := acp.NewMeta(map[string]any{
+		"systemPrompt": map[string]any{"append": c.roleText},
+		"claudeCode":   map[string]any{"options": options},
+	})
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	return session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: c.settings.Directory, McpServers: []acp.McpServer{}, Meta: meta})
+}
+
 // Ask sets the permission mode that Claude Code has already.
 func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.Session) error {
-	err := session.SetOption(ctx, modeOption, modeAllowed)
+	c.mu.Lock()
+	mode := c.mode
+	c.mu.Unlock()
+	err := session.SetOption(ctx, modeOption, mode)
 	if isGone(err) {
 		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
 	}
@@ -191,6 +222,9 @@ func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.
 
 // Withholds names nothing: Claude Code has no command that turns its plan mode on.
 func (c *Claude) Withholds() map[string]string { return nil }
+
+// PlanSetting names the permission mode, which has the plan mode as one of its values.
+func (c *Claude) PlanSetting() acp.SessionConfigId { return modeOption }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.

@@ -75,26 +75,40 @@ func cancels(r *rig) (sent int) {
 	return sent
 }
 
-func promptWaits(t *testing.T) (waits bool) {
+func stacksOf(t *testing.T, function string) (stacks []string) {
 	t.Helper()
 	buffer := make([]byte, 16<<20)
-	stacks := string(buffer[:runtime.Stack(buffer, true)])
-	own, _, _ := strings.Cut(stacks, "\n")
+	all := string(buffer[:runtime.Stack(buffer, true)])
+	own, _, _ := strings.Cut(all, "\n")
 	_, bubble, found := strings.Cut(own, "synctest bubble ")
 	if !found {
 		t.Fatalf("the stack of this test begins with %q, want it to name its synctest bubble", own)
 	}
-	for stack := range strings.SplitSeq(stacks, "\n\n") {
+	for stack := range strings.SplitSeq(all, "\n\n") {
 		state, _, _ := strings.Cut(stack, "\n")
-		if !strings.HasSuffix(state, "synctest bubble "+bubble) || !strings.Contains(stack, "agentrun.(*runner).prompt(") {
-			continue
+		if strings.HasSuffix(state, "synctest bubble "+bubble) && strings.Contains(stack, "agentrun.(*runner)."+function+"(") {
+			stacks = append(stacks, stack)
 		}
+	}
+	return stacks
+}
+
+func waitsIn(t *testing.T, function, state string) bool {
+	t.Helper()
+	return slices.ContainsFunc(stacksOf(t, function), func(stack string) bool {
+		first, _, _ := strings.Cut(stack, "\n")
+		return strings.Contains(first, state)
+	})
+}
+
+func promptWaits(t *testing.T) (waits bool) {
+	t.Helper()
+	for _, stack := range stacksOf(t, "prompt") {
 		if strings.Contains(stack, "acpclient.(*Session).Prompt(") {
 			t.Fatal("a prompt was handed over while the stop of the turn before it was on its way, so that stop can end its turn")
 		}
-		waits = waits || strings.Contains(state, "sync.Mutex.Lock")
 	}
-	return waits
+	return waitsIn(t, "prompt", "sync.Mutex.Lock")
 }
 
 func TestNoPromptGoesOutWhileAStopIsOnItsWay(t *testing.T) {
