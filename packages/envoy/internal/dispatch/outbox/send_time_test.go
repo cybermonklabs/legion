@@ -734,7 +734,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(kind)
-					fence.Answered()
+					fence.RunAfterAnswered()
 					close(sent)
 					<-release
 					if settleFails {
