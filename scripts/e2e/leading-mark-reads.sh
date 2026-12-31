@@ -946,7 +946,7 @@ def main():
     for issue in issues:
         keeps = r.sql("select coalesce(string_agg(length(text_sha256) || ':' || kept_by, ','), '') from decision_keeps "
                       "where artifact_id = :'v1'::uuid", issue["spec"])
-        status, answer = r.call("GET", f"/api/v1/issues/{issue['key']}/decisions")
+        status, answer = r.call("GET", f"/api/v2/issues/{issue['key']}/decisions?include=entries&limit=1")
         entries = (answer or {}).get("entries") or []
         entry = entries[0] if len(entries) == 1 else {}
 
