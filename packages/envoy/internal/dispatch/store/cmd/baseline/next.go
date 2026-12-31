@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,6 +31,7 @@ type nextCut struct {
 	stdout, stderr io.Writer
 	template       string
 	now            func() time.Time
+	lookPath       func(program string) (string, error)
 
 	repo        string
 	server      string
@@ -39,7 +41,7 @@ type nextCut struct {
 }
 
 func runNext(args []string, stdout, stderr io.Writer) int {
-	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now}).run(args)
+	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now, lookPath: exec.LookPath}).run(args)
 }
 
 func (c *nextCut) run(args []string) int {
@@ -73,7 +75,7 @@ func (c *nextCut) run(args []string) int {
 	}
 	head, err := directoryHead(c.path(migrationsPath))
 	if err != nil {
-		return c.refuse(fmt.Errorf("the checkout's migrations: %w", err))
+		return c.refuse(fmt.Errorf("the checkout's migrations: %w\nCorrect these files, or take the migrations of main back. Then run this command again:\n     git checkout %s -- %s", err, mainRef, migrationsPath))
 	}
 	calibrates := c.calibrate || c.calibration != ""
 	if byHand != "" {
@@ -156,11 +158,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string, head hea
 			return c.refuse(err)
 		}
 		if len(different) > 0 {
-			branch, err := onABranch(ctx, c.repo)
-			if err != nil {
-				return c.refuse(err)
-			}
-			needs = append(needs, needsCheckoutOfMain(different, main.commit, branch))
+			needs = append(needs, needsCheckoutOfMain(different, main))
 		}
 	}
 	if need := c.serverNeed(ctx, set); need != "" {
@@ -169,6 +167,9 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string, head hea
 	databases, need := c.databases()
 	if need != "" {
 		needs = append(needs, need)
+	}
+	if absent := c.absentPrograms(); len(absent) > 0 {
+		needs = append(needs, needsPrograms(absent))
 	}
 	if len(needs) > 0 {
 		return c.needs(main, needs)
@@ -244,7 +245,6 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string, head hea
 	if err != nil {
 		return c.refuse(err)
 	}
-	done.databases = namesOf(databases)
 	c.printf("%s", c.calibrationSteps(newest, done))
 	return exitDone
 }
@@ -365,6 +365,13 @@ func (c *nextCut) serverNeed(ctx context.Context, set []pgmigrate.Migration) str
 	return ""
 }
 
+func (c *nextCut) absentPrograms() []string {
+	return slices.DeleteFunc([]string{"pg_dump", "pg_restore", "psql"}, func(program string) bool {
+		_, err := c.lookPath(program)
+		return err == nil
+	})
+}
+
 func (c *nextCut) extensionProblems(ctx context.Context, extensions []string) []string {
 	database, err := testdb.CreateScratch(ctx, c.server, c.template, "baseline_extensions")
 	if err != nil {
@@ -450,15 +457,14 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, newest pgmigrate.Migrat
 }
 
 type progress struct {
-	goesOn    bool
-	base      string
-	branch    bool
-	cut       bool
-	record    bool
-	entry     string
-	choices   bool
-	databases string
-	older     *calibration.Record
+	goesOn  bool
+	base    string
+	branch  bool
+	cut     bool
+	record  bool
+	entry   string
+	choices bool
+	older   *calibration.Record
 }
 
 func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Migration) (done progress, err error) {
@@ -473,7 +479,7 @@ func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Mi
 	if done.branch, err = onABranch(ctx, c.repo); err != nil {
 		return done, err
 	}
-	if done.cut, err = committed(migrationsPath+"/"+newest.Name, pinsPath); err != nil {
+	if done.cut, err = committed(migrationsPath+"/"+newest.Name, commandDir); err != nil {
 		return done, err
 	}
 	if done.record, err = committed(calibration.Path); err != nil {

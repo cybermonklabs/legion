@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,6 +42,7 @@ type cutCheckout struct {
 	set       crafted
 	ranInFull string
 	recorded  string
+	lookPath  func(program string) (string, error)
 }
 
 func (r *scratchRepo) hold(name, text string) {
@@ -114,7 +116,10 @@ func (c *cutCheckout) run(args ...string) (int, string, string) {
 func (c *cutCheckout) runOn(template string, args ...string) (int, string, string) {
 	c.t.Helper()
 	var stdout, stderr bytes.Buffer
-	next := &nextCut{stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }}
+	next := &nextCut{stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }, lookPath: c.lookPath}
+	if c.lookPath == nil {
+		next.lookPath = exec.LookPath
+	}
 	code := next.run(append([]string{"--repo", c.dir}, args...))
 	c.t.Logf("baseline cut %q exited %d\nstdout:\n%sstderr:\n%s", args, code, stdout.String(), stderr.String())
 	return code, stdout.String(), stderr.String()
@@ -254,12 +259,15 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		makeBranch   = "git switch --create"
 		commitCut    = "git add " + migrationsPath + "/" + nextName
 		pushScratch  = "git worktree add"
-		readScratch  = "git ls-remote origin refs/heads/20261210000000_baseline-cold-migration-calibration"
+		readScratch  = "git ls-remote origin refs/heads/\"20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration\""
 		commitRecord = "git add " + calibration.Path
 		addEntry     = "> \"$entry\""
 		tests        = "bazel test"
 	)
-	requireWords(t, stdout, makeBranch, commitCut, "/next-baseline-server\"/data stop", `-m "The databases: production (4 rows), staging (5 rows). `, readScratch, pushScratch)
+	requireWords(t, stdout, makeBranch, commitCut, readScratch, pushScratch)
+	if commit, remove := strings.Index(stdout, commitCut), strings.Index(stdout, "/next-baseline-server\"/data stop"); remove < commit {
+		t.Errorf("the run says at %d to remove the server and the rows, and at %d to commit the cut that needs them", remove, commit)
+	}
 	c.goesOn([]string{makeBranch, commitCut, readScratch}, nil)
 	c.git("switch", "-q", "--create", "next-baseline")
 	c.goesOn([]string{commitCut}, []string{makeBranch})
@@ -270,6 +278,11 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	c.git("commit", "-q", "-m", "the cut")
 	c.goesOn([]string{nextName, readScratch, pushScratch, "--calibration"}, []string{makeBranch, commitCut, commitRecord, tests})
 	c.requireUnchanged()
+	c.hold(choicesPath, "package main\n")
+	c.goesOn([]string{commitCut + " " + path.Dir(choicesPath) + "\n"}, nil)
+	if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(choicesPath))); err != nil {
+		t.Fatal(err)
+	}
 
 	raceless, faster, otherCommit := recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 3, 500_000)
 	raceless.Race, faster.Runner, otherCommit.Commit = false, "faster-runner", strings.Repeat("d", 40)
@@ -296,7 +309,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	full := recordOf(nextName, 1, 1_000_000)
 	full.Set.Time = 12 * time.Second
 	c.hold(calibration.Path, string(full.Text()))
-	c.goesOn([]string{"rm " + migrationsPath + "/" + nextName}, []string{commitRecord, addEntry, tests, "gh pr create"})
+	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecord, addEntry, tests, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	lowest := recordOf(nextName, 2, 400_000)
@@ -346,8 +359,8 @@ func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 		code       int
 		says       []string
 	}{
-		{"a file that gives an empty database another table", "do $$ begin " + fresh + " create table only_when_fresh (id integer); end if; end $$;\n", exitFinding, []string{"schema: FAILED", "only_when_fresh", "Correct that migration on main", "run this command again"}},
-		{"a file that fails on an upgraded database", "do $$ begin " + fresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n", exitFinding, []string{"the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "run this command again"}},
+		{"a file that gives an empty database another table", "do $$ begin " + fresh + " create table only_when_fresh (id integer); end if; end $$;\n", exitFinding, []string{"schema: FAILED", "only_when_fresh", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again"}},
+		{"a file that fails on an upgraded database", "do $$ begin " + fresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n", exitFinding, []string{"the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again"}},
 	} {
 		c.setMain(c.commit(c.set.with(crafted{"20261130000001_late.up.sql": row.late})))
 		code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
@@ -435,7 +448,7 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 	if code != exitDone {
 		t.Errorf("without records, the run exited %d; want %d", code, exitDone)
 	}
-	requireWords(t, stdout, "The baseline "+nextOlder, "The title of the run names", "gh run download", "--calibration")
+	requireWords(t, stdout, "The baseline "+nextOlder, "gh run download", "--calibration")
 	requireNoWords(t, stdout, "undo", "pg_ctl")
 	c.requireUnchanged()
 
@@ -463,7 +476,10 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 
 func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	t.Parallel()
-	c := newCutCheckout(t, crafted{"20261202000001_owner.up.sql": "alter default privileges revoke all on tables from public;\n"})
+	c := newCutCheckout(t, crafted{
+		"20261202000001_owner.up.sql": "alter default privileges revoke all on tables from public;\n",
+		dumpedBlocks[0].file:          "do $$ begin grant select on next_a to current_user; end $$;\n",
+	})
 	rows, err := os.ReadFile(c.recorded)
 	if err != nil {
 		t.Fatal(err)
@@ -509,11 +525,35 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 				t.Errorf("the run exited %d; want %d", code, row.code)
 			}
 			requireWords(t, stdout+stderr, row.says...)
-			requireNoWords(t, stdout+stderr, "canary-word")
+			requireNoWords(t, stdout+stderr, "canary-word", dumpedBlocks[0].file)
 			run.requireUnchanged()
 		})
 	}
 
+	t.Run("a checkout whose migrations do not load", func(t *testing.T) {
+		c.hold(migrationsPath+"/"+nextB, "create table next_b (id bigint primary key);\n")
+		code, _, stderr := c.run(append(slices.Clone(server), production...)...)
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, nextB, "names in a replaces line")
+		c.runLines(stderr, "git checkout ")
+		c.requireUnchanged()
+	})
+	t.Run("a machine without two client programs of PostgreSQL", func(t *testing.T) {
+		run := *c
+		run.lookPath = func(program string) (string, error) {
+			if program == "pg_restore" {
+				return program, nil
+			}
+			return "", exec.ErrNotFound
+		}
+		code, _, stderr := run.run()
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, "1. --database-url", "2. --recorded", "3. These programs are not on PATH: pg_dump, psql.")
+	})
 	t.Run("no release in the history of main", func(t *testing.T) {
 		c.git("tag", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
 		c.git("push", "-q", "origin", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")

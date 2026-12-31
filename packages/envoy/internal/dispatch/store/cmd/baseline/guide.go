@@ -14,30 +14,41 @@ const recordedQuery = "COPY (SELECT version, name, checksum, applied_checksum FR
 
 const (
 	notPrivate  = "so do not name a private server, a login or a private storage bucket"
+	newBranch   = `git switch --create "next-baseline-$(date -u +%Y%m%d%H%M%S)"`
 	needsBranch = `The checkout is not on a branch for the pull request, and the steps use the name of that branch. If you made the branch before, go to it with git switch. If not, make it now:
-     git switch --create next-baseline`
+     ` + newBranch
 	workflowPath   = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration.workflow.yaml"
 	storeBuildPath = "packages/envoy/internal/dispatch/store/BUILD.bazel"
 	entriesPath    = "packages/envoy/.changes/unreleased"
-	choicesPath    = "packages/envoy/internal/dispatch/store/cmd/baseline/varying.go"
+	commandDir     = "packages/envoy/internal/dispatch/store/cmd/baseline"
+	choicesPath    = commandDir + "/varying.go"
 	serverDir      = `"${TMPDIR:-/tmp}/next-baseline-server"`
 	rowsDir        = `"${TMPDIR:-/tmp}/next-baseline-rows"`
-	howToDecide    = `
+	readsFile      = `"${TMPDIR:-/tmp}/next-baseline-rows/reads.txt"`
+	alsoInTheTest  = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
+	runAgain       = `You do not have to commit your change now. Step 1 of the list that follows the cut commits it together with the new baseline.
+Run this command again.`
+	howToDecide = `
 If the line above names a statement of a migration, the command does not know if a baseline carries its work.
 The line gives only the start of each statement. Read the full statement in its file.
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
-  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks.
-  - If it does not, add the statement to the list guards. The baseline then repeats the statement. The field role puts it before the first object of the baseline, and the field afterRights puts it after the rights.
+  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
 A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
 
+If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with a name that the line gives:
+     git grep -l "<name>" -- '` + migrationsPath + `/*.up.sql'
+  - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. ` + alsoInTheTest + `
+  - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
+
 The lists are in ` + choicesPath + `.
 The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
 Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks ./internal/dispatch/store/cmd/baseline
-Commit it on the branch of the cut. Then run this command again.`
+     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
+` + runAgain
 	goesOnWithoutTheRest = `
    If the checkout holds a cut that an earlier session started, do only this step. Then run this command again.
    The cut then goes on, and it does not need the rest of this list.`
@@ -47,7 +58,7 @@ var machinePaths = []string{workflowPath, "bazel/postgres/extensions.bzl", "baze
 
 func needsOrigin(byHand string) string {
 	return `origin did not answer the fetch of main, and each run starts from the tip of main. Run the fetch by hand, and correct what it reports:
-     ` + byHand
+     GIT_TERMINAL_PROMPT=0 ` + byHand
 }
 
 func needsNewestBaseline(own string, main *trunk) string {
@@ -70,15 +81,24 @@ func because(problem string) string {
 	return "   " + problem + ".\n"
 }
 
-func needsCheckoutOfMain(different []string, main string, onBranch bool) string {
-	line := `Start a branch at the tip of main:
-     git switch --create next-baseline `
-	if onBranch {
-		line = `Merge main:
-     git merge `
+func needsCheckoutOfMain(different []string, main *trunk) string {
+	if main.base == main.commit {
+		return fmt.Sprintf(`The checkout holds the tip of main, but not the text of main in these migrations:
+     %[1]s/%[2]s
+   A cut starts from the texts of main. Take them back:
+     git checkout %[3]s -- %[1]s
+   If a commit holds the change, commit this too:
+     git commit -m "chore(dispatch): the migrations of main" -- %[1]s`, migrationsPath, strings.Join(different, "\n     "+migrationsPath+"/"), main.commit)
 	}
 	return fmt.Sprintf(`The checkout does not hold the migrations of main. The number of absent or different files is %d. The first is %s.
-   %s%s`, len(different), different[0], line, main)
+   A new branch at the tip of main holds them. In a branch for this cut, merge main:
+     git merge %s`, len(different), different[0], main.commit)
+}
+
+func needsPrograms(absent []string) string {
+	return fmt.Sprintf(`These programs are not on PATH: %s. The replays and the proof use the client programs of PostgreSQL 18.
+   Install them. If they are in a directory that is not on PATH, add it:
+     export PATH="/usr/lib/postgresql/18/bin:$PATH"`, strings.Join(absent, ", "))
 }
 
 func needsServer(problem string) string {
@@ -86,11 +106,10 @@ func needsServer(problem string) string {
 %s   The command makes databases, extensions and roles there. It replays the migrations in the databases. So the login must be a superuser.
    On a machine with Docker, start a server. The script prints the URL after DATABASE_URL=:
      packages/envoy/scripts/dev-postgres.sh
-   In a Legion pod, the login of the pod's test server is not a superuser. Start another server.
-   If mkdir says that the directory exists, an earlier session made the server. Then do not do the line with initdb:
+   In a Legion pod, the login of the pod's test server is not a superuser. Start another server:
      server=%[3]s
-     mkdir "$server"
-     /usr/lib/postgresql/18/bin/initdb --pgdata "$server/data" --username postgres --auth trust --encoding UTF8 --locale en_US.utf8
+     mkdir -p "$server"
+     [ -e "$server/data/PG_VERSION" ] || /usr/lib/postgresql/18/bin/initdb --pgdata "$server/data" --username postgres --auth trust --encoding UTF8 --locale en_US.utf8
      /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" --log "$server/log" --wait --options "-c listen_addresses=127.0.0.1 -c port=55432 -c unix_socket_directories=$server -c shared_preload_libraries=pg_textsearch" start
    Then give its URL:
      %[1]s "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
@@ -107,22 +126,29 @@ func needsRecorded(problem string) string {
      mkdir -p "$rows"
    To run the query with psql, run this line for each database, with a file of its own. In place of <URL>, put the URL of a login that can read:
      psql "<URL>" --no-psqlrc -c "%[2]s" > "$rows/production.tsv"
-   Give each file with a name that you choose. The names go into a commit that is public, `+notPrivate+`:
+   Give each file with a name that you choose:
      --recorded production="$rows/production.tsv" --recorded staging="$rows/staging.tsv"
    Name each database. The command cannot find one that you do not name, and that one can lack a file that the baseline covers.
-   Write down how you found each database and when you read it. The commit of the cut must give both.`, because(problem), recordedQuery, rowsDir)
+   In "$rows/reads.txt", write how you found each database and when you read it, with the names that you chose. The commit of the cut takes this text. It is public, `+notPrivate+`.`, because(problem), recordedQuery, rowsDir)
 }
 
 func (c *nextCut) needs(main *trunk, needs []string) int {
-	newest := ""
-	if main != nil && main.newest.Baseline != nil {
-		newest = fmt.Sprintf(`
+	about, when, tip := "", ", after step 1", "--no-track origin/main"
+	if main != nil {
+		when, tip = "", main.commit
+		if main.newest.Baseline != nil {
+			about = fmt.Sprintf(`
 The newest baseline of main is %s. It covers %d files. This list begins a new cut.
 If you came to finish the cut that made this baseline, that cut is on main, and nothing is left to do.
 If an earlier session started another cut, go to the branch that holds it. Then run this command again.
 `, main.newest.Name, len(main.newest.Baseline.Covers))
+		}
 	}
-	c.printNeeds(newest, needs)
+	about += fmt.Sprintf(`
+A cut has a branch and a pull request of its own. If the checkout is not on a branch for this cut, start one at the tip of main%s:
+     %s %s
+`, when, newBranch, tip)
+	c.printNeeds(about, needs)
 	_, _ = fmt.Fprintf(c.stderr, `
 Then run this command from the root of the checkout, with one --recorded for each database:
      %[1]s %[2]s <URL> --recorded <name>=<file>
@@ -147,8 +173,8 @@ func (c *nextCut) sameCalibration() string {
 	return calibration.CutCommand + " --calibrate"
 }
 
-func (c *nextCut) printNeeds(newest string, needs []string) {
-	_, _ = fmt.Fprintf(c.stderr, "cut: this run needs more, and it changed no file.\n%s", newest)
+func (c *nextCut) printNeeds(about string, needs []string) {
+	_, _ = fmt.Fprintf(c.stderr, "cut: this run needs more, and it changed no file.\n%s", about)
 	for i, need := range needs {
 		_, _ = fmt.Fprintf(c.stderr, "\n%d. %s\n", i+1, need)
 	}
@@ -170,15 +196,16 @@ func failedProof(baseline string) string {
 	return fmt.Sprintf(`
 cut: the proof of the new baseline FAILED, and no file of the checkout changed.
 Each line above that holds "FAILED" names a difference:
-  - In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
+  - In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in `+choicesPath+`. `+alsoInTheTest+`
   - In the upgrade, a migration after the cut gives a new database another result than a deployed one. Correct that migration on main first.
-Then run this command again.
+`+runAgain+`
 The baseline that failed is %s
 `, baseline)
 }
 
 func undoOf(name, base string) string {
-	return fmt.Sprintf(`     rm %[1]s/%[2]s
+	return fmt.Sprintf(`     git rm --quiet --force --ignore-unmatch %[1]s/%[2]s
+     rm -f %[1]s/%[2]s
      git checkout %[3]s -- %[4]s %[5]s
    If a commit holds the cut, commit the undo too:
      git commit -m "chore(dispatch): undo the cut of %[2]s" -- %[1]s/%[2]s %[4]s %[5]s`, migrationsPath, name, base, pinsPath, calibration.Path)
@@ -188,16 +215,6 @@ var calibrationText = steps(`
 {{if .goesOn}}The new baseline{{else}}The baseline {{.name}}{{end}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time. The result gives the new bound.
 {{- if .goesOn}}
 Until the checkout holds the calibration, coldmigration_test fails.
-
-The next steps do not use the PostgreSQL server or the files of the rows. In a Legion pod, see which of them are still there:
-     ls -d "${TMPDIR:-/tmp}"/next-baseline-*
-   If the answer names the server, stop it and remove it:
-     /usr/lib/postgresql/18/bin/pg_ctl --pgdata {{.server}}/data stop
-     rm -r {{.server}}
-   If the answer names the rows, remove them:
-     rm -r {{.rows}}
-   On a machine with Docker, remove the container dispatch-pg and its data if you made it only for this cut:
-     docker rm --force --volumes dispatch-pg
 {{end}}
 Do these steps from the root of the checkout. Run the lines of one step in one shell.
 {{- if and .goesOn (not .onBranch)}}
@@ -206,47 +223,61 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 {{if not .goesOn}}1. Commit the change that needs the calibration, if it is not in a commit.
 {{- else if .committed}}1. This step is done. A commit holds the new files.
-{{- else}}1. Commit the new files. In place of <reads>, put how you found each deployed database and when you read it. The body of the pull request needs them. The commit is public, ` + notPrivate + `:
-     git add {{.migrations}}/{{.name}} {{.pins}}
-     git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "The databases: {{with .databases}}{{.}}. {{end}}<reads>"
+{{- else}}1. Commit the new files, and each change that you made to the command for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, and when you read it. The commit is public, ` + notPrivate + `:
+     git add {{.migrations}}/{{.name}} {{.directory}}
+     reads=$(cat {{.reads}}) &&
+       git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "$reads"
+{{- end}}
+{{- if .goesOn}}
+
+After the commit of step 1, nothing uses the PostgreSQL server or the files of the rows. In a Legion pod, see which of them are still there:
+     ls -d "${TMPDIR:-/tmp}"/next-baseline-*
+   If the answer names the server, stop it and remove it:
+     /usr/lib/postgresql/18/bin/pg_ctl --pgdata {{.server}}/data stop
+     rm -r {{.server}}
+   If the answer names the rows, remove them:
+     rm -r {{.rows}}
+   On a machine with Docker, remove the container dispatch-pg and its data if you made it only for this cut:
+     docker rm --force --volumes dispatch-pg
 {{- end}}
 
-2. Push a scratch branch that holds the workflow of the calibration. First see if an earlier session pushed it:
+2. Push a scratch branch that holds the workflow of the calibration. Its name holds the commit that the run measures: the newest one of the checkout. First see if an earlier session pushed it:
      git ls-remote origin refs/heads/{{.scratch}}
    If the answer holds a line, this step is done. Go to step 3.
    If the answer is empty, push the branch. The push starts the three jobs. It also prints a link that opens a pull request. Do not use the link, because the scratch branch never merges:
-     scratch=$(mktemp -d)
-     git worktree add --detach "$scratch" HEAD
-     cp {{.workflow}} "$scratch/.github/workflows/cold-migration-calibration.yaml"
-     git -C "$scratch" add .github/workflows/cold-migration-calibration.yaml
-     git -C "$scratch" commit -m "ci: calibrate $(git rev-parse --short=12 HEAD) with {{.name}}"
-     git -C "$scratch" push --force origin HEAD:refs/heads/{{.scratch}} &&
+     scratch=$(mktemp -d) &&
+       git worktree add --detach "$scratch" HEAD &&
+       cp {{.workflow}} "$scratch/.github/workflows/cold-migration-calibration.yaml" &&
+       git -C "$scratch" add .github/workflows/cold-migration-calibration.yaml &&
+       git -C "$scratch" commit -m "ci: calibrate $(git rev-parse --short=12 HEAD) with {{.name}}" &&
+       git -C "$scratch" push --force origin HEAD:refs/heads/{{.scratch}} &&
        git worktree remove --force "$scratch"
 
 3. Read the state and the conclusion of the run:
      gh run list --branch {{.scratch}}
    The three jobs take about 10 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. You can also stop here. This command prints these steps again:
      {{.again}}
-{{- if not .goesOn}}
-   The title of the run names the commit that it measures. If your branch does not hold this commit, the run is of an earlier calibration. Then run the lines of step 2 that push the branch.
-{{- end}}
    When the run is "completed" with the conclusion "success", go to step 4.
    When it is "completed" with another conclusion, a job made no record. Find the cause:
      gh run view --log-failed "$(gh run list --branch {{.scratch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
    If the cause is in the checkout and no commit corrects it yet, correct it and commit the correction. Then run the lines of step 2 that push the branch.
 
-4. Get the three records of the run and give them to this command. The last two lines delete the scratch branch and the records:
+4. Get the three records of the run and give them to this command. The last two lines delete the records and each scratch branch of this baseline:
      records=$(mktemp -d)
      gh run download --dir "$records" "$(gh run list --branch {{.scratch}} --limit 1 --json databaseId --jq '.[0].databaseId')" &&
        {{.command}} --calibration "$records" &&
-       git push origin --delete {{.scratch}} &&
-       rm -r "$records"
+       rm -r "$records" &&
+       git push origin --delete $(git ls-remote origin "refs/heads/{{.scratches}}" | cut -f2)
 {{- if .goesOn}}
 
 To undo this cut:
 {{.undo}}
 {{- end}}
 `)
+
+func scratchOf(baseline pgmigrate.Migration, commit string) string {
+	return strings.TrimSuffix(baseline.Name, ".up.sql") + "-" + commit + "-cold-migration-calibration"
+}
 
 func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) string {
 	again := calibration.CutCommand
@@ -257,13 +288,14 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) 
 		"goesOn":     done.goesOn,
 		"committed":  done.cut,
 		"onBranch":   done.branch,
-		"databases":  done.databases,
 		"name":       baseline.Name,
 		"files":      len(baseline.Baseline.Covers),
 		"migrations": migrationsPath,
-		"pins":       pinsPath,
+		"directory":  commandDir,
+		"reads":      readsFile,
 		"workflow":   workflowPath,
-		"scratch":    strings.TrimSuffix(baseline.Name, ".up.sql") + "-cold-migration-calibration",
+		"scratch":    `"` + scratchOf(baseline, "$(git rev-parse --short=12 HEAD)") + `"`,
+		"scratches":  scratchOf(baseline, "*"),
 		"command":    calibration.CutCommand,
 		"again":      again,
 		"server":     serverDir,
@@ -327,6 +359,10 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 2. {{if .merged}}This step is done. The branch holds main at {{.main}} of {{.date}}.
 {{- else}}Merge main. This run read it at {{.date}}:
      git merge {{.main}}
+   If git names a conflict in {{.record}}, keep the file of this branch:
+     git checkout --ours -- {{.record}} &&
+       git add {{.record}} &&
+       git commit --no-edit
 {{- end}}
    The next lines are of this commit of main. Read them also if the merge is done.
 {{- if .calibratedOn}}
@@ -370,14 +406,9 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 4. Open the pull request as a draft. First see if it is open:
      gh pr list --head "$(git branch --show-current)"
-
-{{- if or .statements .choices}}
-   If the answer holds a pull request, read its body. Add each decision of the list below that the body does not hold. Then go to step 5:
+   If the answer holds a pull request, read its body. Add each point of the list below that the body does not give. Then go to step 5:
      gh pr view --json body --jq .body
      gh pr edit --body-file <body>
-{{- else}}
-   If the answer holds a pull request, this step is done. Go to step 5.
-{{- end}}
    If it holds none, write the body in a file. The pull request is public, ` + notPrivate + `. The body must give:
      - each database, how you found it, and when you read it. The commit of the cut gives them:
          git log -1 --diff-filter=A --format=%b -- {{.migrations}}/{{.name}}
@@ -394,7 +425,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      gh pr create --draft --head "$(git branch --show-current)" --title "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations (<issue>)" --body-file <body>
 
 5. Run the tests of the new baseline. CI does not run all of them before a merge. First see if they ran:
-     gh pr view --json comments --jq '.comments[].body | select(startswith("The tests of the new baseline"))'
+     gh pr view --json comments --jq '[.comments[].body | select(startswith("The tests of the new baseline"))] | last // empty'
    If the answer names a commit at which they passed, put it in place of <commit>:
      git log --first-parent --no-merges --oneline <commit>..HEAD
    If this line prints nothing, only merges of main came after that commit, and this step is done. Go to step 6.
