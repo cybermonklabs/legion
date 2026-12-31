@@ -1268,7 +1268,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, sta
 		return err
 	}
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrAwaitingPodRound) {
+		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree) || errors.Is(err, runtime.ErrAwaitingPodRound) {
 		m.claim.State = StateQueued
 		if unwritten := m.persist(starting); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)

@@ -92,8 +92,7 @@ func TestTheOrphanSweepDeletesAChildsSandboxThatNoLiveTreeHolds(t *testing.T) {
 			defer g.store.mu.Unlock()
 			delete(g.store.homes, labelledChild)
 		}},
-		"the child's tree is cleaned up":                {labelledChild, func(g *rig) { g.store.close(testTree) }},
-		"another tree that ended made it for the child": {"LEGION-300", func(*rig) {}},
+		"the child's tree is cleaned up": {labelledChild, func(g *rig) { g.store.close(testTree) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -175,12 +174,28 @@ func TestALaunchInTheChildsTreeKeepsThePodOfASandboxUnderTheChildsOwnKey(t *test
 	})
 	t.Run("the launch names another tree than the child's", func(t *testing.T) {
 		t.Parallel()
-		g := newRig(t, nil)
-		sandboxUID, podUID := g.childUnder(labelledChild)
-		g.store.running[labelledChild] = runningClaim{tree: labelledChild, claim: string(childToken) + ":working"}
-		if err := launchIn(g, "LEGION-300"); errors.Is(err, runtime.ErrPreviousTreeInUse) || err == nil || !strings.Contains(err.Error(), "still runs roles") {
-			t.Fatalf("a launch in a tree that the child is not in = %v, want it refused while the child's role runs", err)
+		for name, row := range map[string]struct {
+			home string
+			want func(error) bool
+		}{
+			"the child is in a tree": {home: testTree, want: func(err error) bool { return errors.Is(err, runtime.ErrLaunchOfLeftTree) }},
+			"the child is in no tree": {want: func(err error) bool {
+				return err != nil && !errors.Is(err, runtime.ErrPreviousTreeInUse) && strings.Contains(err.Error(), "still runs roles")
+			}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				g := newRig(t, nil)
+				sandboxUID, podUID := g.childUnder(labelledChild)
+				g.store.mu.Lock()
+				g.store.homes[labelledChild] = row.home
+				g.store.running[labelledChild] = runningClaim{tree: labelledChild, claim: string(childToken) + ":working"}
+				g.store.mu.Unlock()
+				if err := launchIn(g, "LEGION-300"); !row.want(err) {
+					t.Fatalf("a launch in a tree that the child is not in (home %q) = %v, want it refused, and the pod kept", row.home, err)
+				}
+				g.requireTheChildsPod(sandboxUID, podUID, labelledChild)
+			})
 		}
-		g.requireTheChildsPod(sandboxUID, podUID, labelledChild)
 	})
 }

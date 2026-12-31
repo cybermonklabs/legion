@@ -29,6 +29,9 @@ func (liveTrees) IssueRunsElsewhere(context.Context, string, string, string) (st
 func (liveTrees) IssueSandboxHome(context.Context, string, string) (string, error) {
 	return "", nil
 }
+func (liveTrees) ReadIssueHome(context.Context, string, string) (runtime.IssueHome, error) {
+	return runtime.IssueHome{}, nil
+}
 func (s liveTrees) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
 	return token != "" && token == s.live, nil
 }
