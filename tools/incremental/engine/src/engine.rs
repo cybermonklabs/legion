@@ -3855,7 +3855,6 @@ impl<'a> Engine<'a> {
                 return Ok(Err(Box::new(Err(why))));
             }
             let write = self.writes_at(&at);
-            self.note_put(unit, &at);
             if let Some(dir) = chmod {
                 // It stays writable, as the host's own restore left it before the engine.
                 let made = fs::metadata(&dir).and_then(|there| {
@@ -3871,7 +3870,10 @@ impl<'a> Engine<'a> {
             {
                 there = away::Expect { look: None, content: Some(put) };
             }
-            match self.store.restore(&content, &at, dir_goes, &there)? {
+            let began = SystemTime::now();
+            let did = self.store.restore(&content, &at, dir_goes, &there)?;
+            self.note_put(unit, &at, began);
+            match did {
                 Ok(Some(outcome)) => {
                     self.world.wrote(write);
                     outcome.beside.iter().for_each(|beside| tell_beside(self.world.root(), &at, beside));
@@ -4696,8 +4698,9 @@ impl<'a> Engine<'a> {
     fn clear_left(&mut self, left: &Leftovers) {
         for (unit, goes) in &left.goes {
             for one in goes {
-                self.note_put(unit, &one.at);
+                let began = SystemTime::now();
                 let did = self.clear(one);
+                self.note_put(unit, &one.at, began);
                 // Whoever was decided before this saw it there. No result says that this unit makes something there: it was another
                 // version of the plug-in that made it, or a result that is no more.
                 if !matches!(did, Ok(false)) {
@@ -4761,10 +4764,10 @@ impl<'a> Engine<'a> {
     }
 
     /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]).
-    fn note_put(&mut self, unit: &str, at: &Path) {
+    fn note_put(&mut self, unit: &str, at: &Path, began: SystemTime) {
         if self.races.is_open() {
             let at = Ways::new(&self.world).of_output(at.to_owned());
-            at.as_output().last().into_iter().for_each(|at| self.races.puts(unit, at));
+            at.as_output().last().into_iter().for_each(|at| self.races.put(unit, at, began));
         }
     }
 
