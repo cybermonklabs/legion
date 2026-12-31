@@ -475,11 +475,12 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 // session's consumer at its ack floor at once, creating it again under the same name in the fixed
 // naming mode, where a nak of the deleted consumer's delivery names that relay's own delivery of
 // the message (processNak) and has it sent again, behind later ones. The row gives the receiver a
-// relay set whose session leaves four frames unanswered, joins the lease over pod-b's live record,
-// holds the stopped run's hand-back at its first nak (sessionRelays.beforeGiveBack) until the pod's
-// binding of the durable has ended, then lets it go and reads every answer to the session's
-// consumer on the wire. A cleared term bounded by the receive loop's context alone gave all four
-// back once the row let it go.
+// relay set whose session receipts each of four frames and settles none, so that the pull hands on
+// all four (bus.SessionPull.FrameAnswered) and the relay holds them, joins the lease over pod-b's
+// live record, holds the stopped run's hand-back at its first nak (sessionRelays.beforeGiveBack)
+// until the pod's binding of the durable has ended, then lets it go and reads every answer to the
+// session's consumer on the wire. A cleared term bounded by the receive loop's context alone gave
+// all four back once the row let it go.
 func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
 	// Not parallel: its test leases lapse if one renewal is 300 ms late.
 	const machineID = "box-join-standby-hand-back"
@@ -519,7 +520,7 @@ func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
 		return term != nil
 	})
 	sessionID := "ses_standby_hand_back_" + id.New()
-	standIn := startSessionStandIn(t, relaying.url, sessionID, nil)
+	standIn := startSessionStandIn(t, relaying.url, sessionID, answerReceived)
 	relaying.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	const held = 4
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -596,7 +597,7 @@ func holdTake(t *testing.T, rig *receiverRig) *heldTakeKV {
 	t.Helper()
 	kv := rig.lease.kv
 	held := &heldTakeKV{KeyValue: kv.Legacy(), reached: make(chan struct{}), release: make(chan struct{})}
-	rig.lease.kv = bus.NewKeyValue(held, kv.WatchHandle(), kv.Streams())
+	rig.lease.kv = boundedLegacyLeaseKV(kv, held)
 	t.Cleanup(held.Release)
 	return held
 }

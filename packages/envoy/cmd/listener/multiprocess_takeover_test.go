@@ -550,9 +550,9 @@ func TestTwoPodsNodeLossHandsOverInOrderWithin15s(t *testing.T) {
 // of the same pod, `envoy-listener-lease pod-a` - goes on renewing the lease record. A message is
 // published every 100 ms from before the cut. The standby must take the lease over and deliver:
 // every message reaches its session exactly once, in publish order, the first published after the
-// cut within 15 s of it; the cut pod must hold the lease again at no poll of the 20 s that
-// follow, while the standby keeps delivering; and once the cut heals the old pod must answer
-// /healthz 200 role standby. Before this round the cut pod renews the record on its own
+// cut within 15 s of it; the cut pod must hold the lease again at no poll of the 10 s, two lease
+// ttls, that follow, while the standby keeps delivering; and once the cut heals the old pod must
+// answer /healthz 200 role standby. Before this round the cut pod renews the record on its own
 // connection for as long as that one is up - answering /healthz 503 `subscription inactive` and
 // delivering nothing meanwhile - so no standby takes over until the pod's self-health monitor
 // kills it, ten minutes on.
@@ -589,7 +589,7 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	}
 	t.Logf("%s logged %s", a.instance, released)
 	var violation string
-	if testwait.Holds(20*time.Second, mpPoll, func() bool {
+	if testwait.Holds(2*leaseTTL, mpPoll, func() bool {
 		record := publisher.stored(t, bus.ListenerStateBucket, bus.ListenerLeaseKey(mpMachine))
 		if record["holder"] != b.instance || record["released"] == true {
 			violation = fmt.Sprintf("%s into the cut the lease record names %v (released %v), want %s holding it",

@@ -235,16 +235,11 @@ func (r *durableReceiver) Start(loops func(ctx context.Context) []<-chan struct{
 // taken up by the receive loop, whose term then ends as any term of the lease does, or, when the
 // loop did not take it up (join), is released here all the same.
 func (r *durableReceiver) Stop(ctx context.Context) {
+	r.stopJoin(ctx)
 	r.mu.Lock()
-	stop, done, stopJoining, joinTried := r.stop, r.done, r.stopJoining, r.joinTried
+	stop, done := r.stop, r.done
 	r.stopBudget = ctx
 	r.mu.Unlock()
-	if stopJoining != nil {
-		stopJoining()
-		if !closedWithin(ctx, joinTried) {
-			r.logger.Warn("listener lease join still running at shutdown; a lease it takes after this is left to expire")
-		}
-	}
 	if stop != nil {
 		stop()
 		if !closedWithin(ctx, done) {
@@ -265,6 +260,20 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 	defer cancel()
 	if err := l.clearDrained(clearCtx); err != nil {
 		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
+	}
+}
+
+func (r *durableReceiver) stopJoin(ctx context.Context) {
+	r.mu.Lock()
+	stopJoining, joinTried := r.stopJoining, r.joinTried
+	r.stopJoining = nil
+	r.mu.Unlock()
+	if stopJoining == nil {
+		return
+	}
+	stopJoining()
+	if !closedWithin(ctx, joinTried) {
+		r.logger.Warn("listener lease join still running at shutdown; a lease it takes after this is left to expire")
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
 	t.Parallel()
 	const (

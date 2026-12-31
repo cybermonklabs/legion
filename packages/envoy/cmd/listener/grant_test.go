@@ -420,7 +420,7 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if marked, err := b.HandBackMarked(t.Context(), next.Term); !marked || err != nil {
 		t.Fatalf("pod-b reads its term marked %v (%v), want the mark pod-a's stop wrote", marked, err)
 	}
-	if successor, _, err := a.Successor(); !successor || err != nil {
+	if successor, _, err := a.Successor(t.Context()); !successor || err != nil {
 		t.Fatalf("pod-a reads its successor %v (%v), want pod-b's record", successor, err)
 	}
 	c := testLease(kv, "pod-c", productionLeaseConfig(), clock.now)

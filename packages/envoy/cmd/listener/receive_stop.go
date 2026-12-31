@@ -223,11 +223,13 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 	if deadline.Before(bridged) {
 		deadline = bridged
 	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	poll := time.NewTicker(r.timing.lingerPoll)
 	defer poll.Stop()
 	untaken := true
 	for {
-		taken, receiving, err := r.lease.Load().Successor()
+		taken, receiving, err := r.lease.Load().Successor(ctx)
 		switch {
 		case err != nil:
 			untaken = false
@@ -242,7 +244,10 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 		case untaken && !now.Before(bridged):
 			return time.Since(start), lingerEndUntaken
 		}
-		<-poll.C
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+		}
 	}
 }
 

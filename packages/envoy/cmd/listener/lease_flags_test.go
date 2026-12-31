@@ -385,7 +385,7 @@ func TestLeaseSubscribedIsWrittenAndAGracefulReleaseCarriesUnsettled(t *testing.
 	if record, _ := readLease(t, kv); !record.Released || !record.Unsettled || !record.Subscribed {
 		t.Fatalf("record after the graceful release = %+v, want released, unsettled, still subscribed until Drained", record.leaseFields)
 	}
-	if taken, subscribed, err := a.Successor(); err != nil || taken || subscribed {
+	if taken, subscribed, err := a.Successor(t.Context()); err != nil || taken || subscribed {
 		t.Fatalf("pod-a reads a successor taken %v, subscribed %v (%v) over its own released record, want none", taken, subscribed, err)
 	}
 
@@ -397,16 +397,16 @@ func TestLeaseSubscribedIsWrittenAndAGracefulReleaseCarriesUnsettled(t *testing.
 	if record, _ := readLease(t, kv); record.Holder != "pod-b" || !record.Unsettled || record.Subscribed || !record.StaleBinding {
 		t.Fatalf("record after pod-b's acquisition = %+v, want pod-b's, unsettled, not subscribed, beside pod-a's binding", record.leaseFields)
 	}
-	if taken, subscribed, err := a.Successor(); err != nil || !taken || subscribed {
+	if taken, subscribed, err := a.Successor(t.Context()); err != nil || !taken || subscribed {
 		t.Fatalf("pod-a reads a successor taken %v, subscribed %v (%v) before pod-b subscribed, want taken, not subscribed", taken, subscribed, err)
 	}
 	b.Subscribed(next.Term)
 	clock.advance(leaseRenewEvery)
 	b.step()
-	if taken, subscribed, err := a.Successor(); err != nil || !taken || !subscribed {
+	if taken, subscribed, err := a.Successor(t.Context()); err != nil || !taken || !subscribed {
 		t.Fatalf("pod-a reads a successor taken %v, subscribed %v (%v) once pod-b's record says so, want taken and subscribed", taken, subscribed, err)
 	}
-	if taken, subscribed, err := b.Successor(); err != nil || taken || subscribed {
+	if taken, subscribed, err := b.Successor(t.Context()); err != nil || taken || subscribed {
 		t.Fatalf("pod-b reads a successor taken %v, subscribed %v (%v) over its own record, want none", taken, subscribed, err)
 	}
 }

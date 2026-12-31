@@ -1018,9 +1018,12 @@ func (p *outcomesProof) handOver(t *testing.T) {
 func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool) {
 	id := "ses_outcomes_" + strings.ToLower(step)
 	var atB atomic.Bool
-	var uCopies atomic.Int32
+	var uCopies, tCopies atomic.Int32
 	stand, _ := p.session(t, id, func(f listenertest.Frame) []string {
 		data := string(f.Msg.Data)
+		if strings.Contains(data, step+" T") {
+			tCopies.Add(1)
+		}
 		switch {
 		case !atB.Load():
 			if strings.Contains(data, step+" T") {
@@ -1074,10 +1077,27 @@ func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool
 	awaitRelayLeft(t, p.a, mark, id)
 	handOver := awaitLogRecords(t, p.a, relayEventForget, map[string]any{"session_id": id, "cause": string(relayForgetHandOver)}, 1)[0]
 	if got := recordSeqs(t, handOver); !slices.Equal(got, []uint64{tSeq}) {
-		t.Fatalf("A's hand-over gave back %v, want T at %d", got, tSeq)
+		t.Fatalf("A's hand-over forgot %v, want T at %d", got, tSeq)
+	}
+	keptLine, wantReturned, wantT := relayMovedGiveBackLine, float64(1), int32(3)
+	madeAgainLine, _ := relayHandOverLines(relayCancelNotOurs)
+	if recreates {
+		wantReturned, wantT = 0, 2
+	}
+	stopped := testwait.Until(t, "A's relay of "+id+" to log its stop as the session moved", func() ([]map[string]any, bool) {
+		var found []map[string]any
+		for _, line := range []string{keptLine, madeAgainLine, relayMovedUnreadLine} {
+			found = append(found, linesIn(p.a.Output.String(), line, map[string]any{"session_id": id})...)
+		}
+		return found, len(found) > 0
+	})
+	if want := map[bool]string{true: madeAgainLine, false: keptLine}[recreates]; stopped[0]["msg"] != want || stopped[0]["returned"] != wantReturned {
+		t.Errorf("A's relay of %s logged %q with %v given back as the session moved, want %q with %v: B made the consumer again %t", id, stopped[0]["msg"], stopped[0]["returned"], want, wantReturned, recreates)
 	}
 	p.a.Control.Release(t, aPull.ID)
-	movedFrame(t, stand, step+" T", aInbox, "2")
+	if !recreates {
+		movedFrame(t, stand, step+" T", aInbox, "2")
+	}
 	p.delta(t, p.a, beforeA, outcomeCounts{
 		outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, openReceiptsTotalMetric: 1,
 	})
@@ -1092,6 +1112,58 @@ func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool
 	}
 	p.settled(t, id, uSeq)
 	p.delta(t, p.b, beforeDone, outcomeCounts{outcomeSeries(outcomeDone): 2, openReceiptsMetric: -2})
+	if got := tCopies.Load(); got != wantT {
+		t.Errorf("%s's session was sent T %d times, want %d: A's give-back repeats T only on the consumer B kept", id, got, wantT)
+	}
+}
+
+func (p *outcomesProof) overlapUntaken(t *testing.T) {
+	const id = "ses_outcomes_o7f"
+	var aInbox atomic.Pointer[string]
+	stand, _ := p.session(t, id, func(f listenertest.Frame) []string {
+		data, inbox := string(f.Msg.Data), relayInbox(f)
+		if strings.Contains(data, "O7f T") {
+			aInbox.CompareAndSwap(nil, &inbox)
+		}
+		held := aInbox.Load()
+		switch {
+		case held == nil:
+			return listenertest.Done(f)
+		case *held == inbox:
+			return nil
+		}
+		return listenertest.Received(f)
+	})
+	heard := p.a.Control.Arm(t, barrierRelayBeforeMoveHeard, listenertest.Selector{SessionID: id})
+	bStart := p.b.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
+	mark := p.a.Control.Seq(t)
+	p.registerAt(t, p.b, id, "epoch-1")
+	p.a.Control.AwaitReached(t, mark, heard)
+	started := p.b.Control.AwaitReached(t, 0, bStart)
+	if started.Boundary == nil {
+		t.Fatalf("UNKNOWN: B's start reported no boundary")
+	}
+	published := time.Now()
+	tSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O7f T")
+	if tSeq <= started.Boundary.LastSeq {
+		t.Fatalf("UNKNOWN: T at %d is not above B's boundary %d", tSeq, started.Boundary.LastSeq)
+	}
+	held := relayInbox(nextOf(t, stand, "O7f T"))
+	p.b.Control.Release(t, bStart.ID)
+	uSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O7f U")
+	u := movedFrame(t, stand, "O7f U", held, "1")
+	p.a.Control.Release(t, heard.ID)
+	awaitRelayLeft(t, p.a, mark, id)
+	movedAt := time.Now()
+	tAtB := movedFrame(t, stand, "O7f T", held, "2")
+	arrived := time.Now()
+	t.Logf("T reached the session through B %s after its publish and %s after A's relay stopped", arrived.Sub(published), arrived.Sub(movedAt))
+	if took := arrived.Sub(movedAt); took > 15*time.Second {
+		t.Errorf("T, which A held and the session never took, reached the session through B %s after A's relay stopped, want within 15 s", took)
+	}
+	stand.Reply(u, bus.RelayReplyDone)
+	stand.Reply(tAtB, bus.RelayReplyDone)
+	p.settled(t, id, max(tSeq, uSeq))
 }
 
 func (p *outcomesProof) overlapKept(t *testing.T) {
@@ -1395,6 +1467,7 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOv
 	p := newOutcomesProof(t, pacedPullListenerBinary(t), outcomesRecordAge)
 	t.Run("O7c an overlap with a recreation", func(t *testing.T) { p.overlapRestart(t, "O7c", true) })
 	t.Run("O7e an overlap whose restart keeps the consumer", func(t *testing.T) { p.overlapRestart(t, "O7e", false) })
+	t.Run("O7f a move while A holds a frame the session never took", p.overlapUntaken)
 }
 
 // The named step is the D12 case of an overlap of two listeners with no restart, on the build

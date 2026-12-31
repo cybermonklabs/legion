@@ -596,8 +596,8 @@ func relayHandOverLines(reason relayCancelReason) (whole, failed string) {
 		return "session relay stopped; the session has no record, so nothing relays it and it gave the server back nothing: the messages it held stand on the session's consumer, the relay that takes the session at its next registration restarts that consumer at the ack floor and sends each once more, and nobody is delivered them where a stop or a reap deleted that consumer with the record",
 			"session relay stopped; the session has no record, so nothing relays it and it gave the server back nothing, and the server did not confirm the end of its pull: the messages it held stand on the session's consumer, the relay that takes the session at its next registration restarts that consumer at the ack floor and sends each once more, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
 	case relayCancelNotOurs:
-		return "session relay stopped; the session is no longer this listener's to relay, so it gave the server back nothing: the relay that takes the session next restarts its consumer at the ack floor and sends each message this run held once more",
-			"session relay stopped; the session is no longer this listener's to relay, so it gave the server back nothing, and the server did not confirm the end of its pull: the relay that takes the session next restarts its consumer at the ack floor and sends each message this run held once more"
+		return "session relay stopped; the session is no longer this listener's to relay, and the consumer this run pulled from was made again or is gone, so it gave the server back nothing: a consumer made again sends each message this run held from its ack floor",
+			"session relay stopped; the session is no longer this listener's to relay, and the consumer this run pulled from was made again or is gone, so it gave the server back nothing, and the server did not confirm the end of its pull: a consumer made again sends each message this run held from its ack floor"
 	}
 	return "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait",
 		"session relay stopped; it could not give the server back every message it held, and each one it did not is delivered again only after the consumer's ack wait"
@@ -2737,9 +2737,11 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	dropped := m.endFrames(run)
 	var returned int
 	var err error
-	if reason.disowns() {
-		err = detached
-	} else {
+	gives, unread := !reason.disowns(), error(nil)
+	if reason == relayCancelNotOurs {
+		gives, unread = m.consumerStands(run)
+	}
+	if gives {
 		returned, err = m.release(sessionID, dropped)
 		fromPull, pullErr := pull.Release(m.handOverCtx, m.giveBackBound)
 		returned += fromPull
@@ -2747,11 +2749,19 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 		if err == nil && returned > 0 {
 			err = m.confirmGiveBack()
 		}
+	} else {
+		err = detached
 	}
 	if pull.MayLeaveRequest() {
 		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
 	}
 	whole, failed := relayHandOverLines(reason)
+	switch {
+	case reason == relayCancelNotOurs && gives:
+		whole, failed = relayMovedGiveBackLine, relayMovedGiveBackFailedLine
+	case unread != nil:
+		whole, failed, err = relayMovedUnreadLine, relayMovedUnreadLine, errors.Join(unread, err)
+	}
 	fields := []slog.Attr{
 		slog.String("session_id", sessionID),
 		slog.String("relay_machine_id", m.machineID),
@@ -2766,6 +2776,29 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	default:
 		m.logger.Info(whole, fields...)
 	}
+}
+
+const (
+	relayMovedGiveBackLine       = "session relay stopped; the session is no longer this listener's to relay, and the consumer this run pulled from still stands, so it gave the server back the messages it held: each comes again at once, after any the next relay already sent, with the same id"
+	relayMovedGiveBackFailedLine = "session relay stopped; the session is no longer this listener's to relay, and the consumer this run pulled from still stands, but it could not give the server back every message it held: each one it did not comes again after the consumer's ack wait or at the next restart at its ack floor"
+	relayMovedUnreadLine         = "session relay stopped; the session is no longer this listener's to relay, and it could not read whether the consumer this run pulled from still stands, so it gave the server back nothing: each message it held comes again after the consumer's ack wait or at the next restart at its ack floor"
+)
+
+func (m *sessionRelays) consumerStands(run *relayRun) (bool, error) {
+	left := m.handOverLeft()
+	if run.consumerCreated.IsZero() || left <= 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(m.handOverCtx, min(left, m.replyReadWait))
+	defer cancel()
+	info, err := m.delivery.consumers.Info(ctx, run.sessionID)
+	switch {
+	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return info.Name == run.consumerName && info.Created.Equal(run.consumerCreated), nil
 }
 
 func (m *sessionRelays) noteRepositoryGap(ctx context.Context, sessionID string) (string, error) {

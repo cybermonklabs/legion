@@ -345,13 +345,14 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A no-record delivery still decides whether to return the message or store its wake report, at any delivery count.
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most).
-   The subscription then stays until the lease record names another holder `subscribed`, 3 s after the NAKs at most and 1.25 s after the release at least (the floor that holds the deliver subject while a standby subscribes), and then drains (2 s at most); when every part of the hand-over went through, the clean-hand-back mark is written (one bucket call, 250 ms at most, `handBackMarkWait`).
+   The subscription then stays until the lease record names another holder `subscribed`, until 1.25 s after the release when no other holder took the lease by then (the floor that holds the deliver subject while a standby subscribes), and at most until the later of 3 s after the NAKs and that floor, each read of the record ending at that bound too; it then drains (2 s at most), and when every part of the hand-over went through, the clean-hand-back mark is written (one bucket call, 250 ms at most, `handBackMarkWait`).
    The stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    These bounds add up to 11.25 s (`handBackMax`), so a hand-back whose every step runs to its bound outlasts the 10 s budget.
    The stopped relays' settle is not in `handBackMax`: the shutdown's next step waits up to 750 ms (`relaySettleGrace`) for each stopped relay to settle the frame it had unanswered.
    The budget also bounds how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, while the hand-back may still be running.
-   Before it closes the lease's own connection and drains the NATS client (step 7), the shutdown waits for that hand-back until 11.25 s (`handBackMax`) after the stop began, so a hand-back inside its bounds writes its mark however soon the steps in between return.
+   Before it closes the lease's own connection and drains the NATS client (step 7), the shutdown waits for the receive loop to end, which is the hand-back and then the wait for the holder-only loops, 5 s after receiving stopped at the latest (`holderLoopsStopWait`), until 11.25 s (`handBackMax`) after receiving stopped, the point the hand-back's bounds count from, so a hand-back inside its bounds writes its mark however soon the steps in between return.
+   Receiving stops once a lease join still trying at the stop has returned (`durableReceiver.stopJoin`), and the wait ends 15 s into the stop at the latest (`listenerStopBeforeDrain`: the receive stop's 10 s and the role lane's 5 s, or `handBackMax` where that is longer), so the stop keeps its 28 s, and only a hand-back that a join held back more than 3.75 s is cut before its own bound.
    A hand-back still running then is cut off by the listener's own shutdown, not the runtime's kill: the lease's connection closes under a mark write still in flight, and `client.Drain` ends the subscription of a hand-back still lingering or draining.
    So a longer grace period in the runtime keeps no more marks, and after a stop that wrote none the next holder holds until its messages settle or its 7 s cap.
    A listener without a lease drains its subscription and NAKs what it has not handled at once, in stream order;
@@ -368,7 +369,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
 
-7. once the receive stop's hand-back has ended, or 11.25 s have passed since the stop began (step 2), the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
+7. once the receive loop has ended, or 11.25 s have passed since receiving stopped and at the latest 15 s into the stop (step 2), the NATS client drains while the lease's own connection closes, and the stop waits for a delivery, a request or a report of one that still runs.
    All of these share 13 s.
    At their end each report that is still open logs its line and is counted (`docs/architecture.md`, "Kept reports");
 
@@ -378,6 +379,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 The process exits 1.
 A runtime must allow about 28 s after SIGTERM; give it 30 s.
 The hub's listener pod gives it 40 s, the 5 s pre-stop wait included (`terminationGracePeriodSeconds` in `infra/gcp/testdata/clustered-hub-listener-pod.golden`).
+A test build that shortens the HTTP stop's grace (`stopHTTPGraceBuild`, 3 s in the `census_records` and `held_exits` groups and in the tests that build their binaries the same way) has a stop budget of 21 s (3 s, the lane's 3 s and 2 s, and the drain's 13 s), while the wait for the hand-back still ends at 11.25 s at the latest there: a stop in such a build whose hand-back runs to its bound ends 24.25 s in, past that budget, and the event lines still queued at 21 s are lost.
 A lease left unreleased (the budget ran out) is taken by a standby once it expires, as after a hard stop.
 
 ## Start: what ends it and what it waits out

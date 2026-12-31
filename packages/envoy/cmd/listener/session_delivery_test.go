@@ -843,7 +843,7 @@ func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
 	if bare.MachineID != "test-machine" || !bare.SelfSubscribed || bare.Epoch != "" || bare.ConsumerStart != 0 || bare.Title != "" {
 		t.Fatalf("the claim over the missing record wrote %+v, want test-machine, self-subscribed and no delivery set", bare)
 	}
-	stopped, _ := relayHandOverLines(relayCancelNotOurs)
+	stopped := relayMovedGiveBackLine
 	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
 		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()})) > 0
 	}) {

@@ -183,7 +183,7 @@ func TestLeaseFormerBootsAreNotChangedByAResumeAfterALapse(t *testing.T) {
 	var fail atomic.Bool
 	clock := newFakeLeaseClock()
 	putLease(t, kv, `{"holder":"pod-old","boot":"00000000000000aa","released":true}`)
-	a := testLease(bus.NewKeyValue(faultyLeaseKV{KeyValue: kv.Legacy(), fail: &fail}, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+	a := testLease(boundedLegacyLeaseKV(kv, faultyLeaseKV{KeyValue: kv.Legacy(), fail: &fail}), "pod-a", productionLeaseConfig(), clock.now)
 	a.step()
 	acquired, _ := readLease(t, kv)
 	if got := formerBootNames(acquired); len(got) != 1 || got[0] != "00000000000000aa" {
@@ -213,8 +213,10 @@ func TestLeaseFormerBootsAreNotChangedByAResumeAfterALapse(t *testing.T) {
 // A pod whose term ended, by a step-down or by a release, still counts a released former boot's
 // settle from that term's start: nothing clears its start (leaseTerm.started) when a term ends, so
 // FormerHolder goes on reporting what is left of ledgerFormerSettle since the start, as it did
-// while the term held. A term end that cleared it would report no time, and the ledger would take
-// over at once an attempt the released boot may still be forwarding, which delivers it twice.
+// while the term held. The successor's record the step-down reads still names the released boot,
+// as a take carries every former boot younger than leaseFormerBootAge forward. A term end that
+// cleared the start would report no time, and the ledger would take over at once an attempt the
+// released boot may still be forwarding, which delivers it twice.
 func TestLeaseFormerHolderCountsFromTheStartOfATermThatEnded(t *testing.T) {
 	t.Parallel()
 	const releasedBoot = "00000000000000cc"
@@ -223,7 +225,8 @@ func TestLeaseFormerHolderCountsFromTheStartOfATermThatEnded(t *testing.T) {
 		end  func(t *testing.T, kv bus.KeyValue, b *lease)
 	}{
 		{"step-down", func(t *testing.T, kv bus.KeyValue, b *lease) {
-			putLease(t, kv, `{"holder":"pod-d","boot":"00000000000000dd"}`)
+			putLease(t, kv, fmt.Sprintf(`{"holder":"pod-d","boot":"00000000000000dd","former_boots":[{"boot":%q,"stopped":%q,"released":true},{"boot":%q,"stopped":%q}]}`,
+				releasedBoot, b.now().UTC().Format(time.RFC3339Nano), b.boot, b.now().UTC().Format(time.RFC3339Nano)))
 			b.step()
 		}},
 		{"release", func(t *testing.T, kv bus.KeyValue, b *lease) {

@@ -1215,7 +1215,6 @@ go_test(
         "relay_frame_latency_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
-        "relay_log_volume_gate_test.go",
         "relay_log_volume_live_test.go",
         "relay_move_marks_live_test.go",
         "relay_moves_live_test.go",
@@ -1719,8 +1718,6 @@ go_tagged_test(
 )
 
 # A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
-_MULTIPROCESS_LONG = ["receive_lost"]
-
 _MULTIPROCESS_ALONE = [
     "connections",
     "kill_delivery",
@@ -1775,13 +1772,13 @@ go_test_part(
     go_test_part(
         name = "listener_multiprocess_" + group + "_test",
         size = "small",
-        timeout = "moderate" if group in _MULTIPROCESS_LONG else "short",
+        timeout = "short",
         of = "listener_multiprocess_state_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        deadline = 120 if group in _MULTIPROCESS_LONG else 60,
+        deadline = 60,
         shared = True,
         tags = ["x86_64"] + (["exclusive-if-local"] if group in _MULTIPROCESS_ALONE else ["cpu:2"]),
     )

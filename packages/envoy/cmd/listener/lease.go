@@ -524,8 +524,9 @@ func (l *lease) wake() {
 // holder's subscription is up (subscribed). A pod that stopped gracefully reads it once its own
 // lease is released, so it lets go of the deliver subject only once another pod receives it, or
 // once no other pod has taken the lease.
-func (l *lease) Successor() (taken, receiving bool, err error) {
-	entry, err := l.bucket().Get(l.key)
+func (l *lease) Successor(ctx context.Context) (taken, receiving bool, err error) {
+	kv := l.bucket()
+	entry, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(l.key) })
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, false, nil
 	}

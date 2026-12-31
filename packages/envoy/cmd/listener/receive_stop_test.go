@@ -27,7 +27,8 @@ import (
 // A holder's graceful stop runs on two connections: the term's subscription is on the main client's
 // (durableReceiver.subscribeLocked), and the clean-hand-back mark, the hand-back's last step, is
 // written on the lease's own. stopListener closes neither until the hand-back has ended or
-// handBackMax has run from the stop's start
+// handBackMax has run from the point receiving stops, where the hand-back's bounds begin, and never
+// past listenerStopBeforeDrain into the stop
 // (TestTheStopClosesTheLeaseConnectionOnlyOnceTheHandBackEndsOrItsBoundRunsOut). That wait makes
 // no stop longer than its worst case: before the main client's drain the stop spends at most
 // stopHTTPGrace, which the receive stop shares with the relays and the HTTP stop, and then the role
@@ -42,22 +43,28 @@ func TestTheHandBackFitsTheStopBudgetBeforeTheMainClientsDrain(t *testing.T) {
 
 // A graceful stop whose hand-back outlasts the receive stop's budget (stopHTTPGrace) closes the
 // lease's connection and drains the main client only once that hand-back has ended, or once
-// handBackMax has run from the stop's start, whichever comes first, so a hand-back inside its bound
-// writes its mark on an open connection however soon the steps between return. The rows run
-// stopListener on a fake clock, with a role lane that has nothing to drain and returns at once, and
-// a receiver whose loop, the hand-back, the row ends itself. In the first the hand-back is still
-// running 10.5 s into the stop, and the stop, past every step before the drain, keeps the lease's
-// connection open until the row ends the hand-back. In the second the hand-back never ends, and the
-// stop closes the lease's connection at handBackMax and logs that the hand-back was still running.
+// handBackMax has run from the point receiving stops, after a join try still running has returned,
+// and at the latest listenerStopBeforeDrain into the stop, so a hand-back inside its bound writes
+// its mark on open connections however soon the steps between return. The rows run stopListener on
+// a fake clock, with a role lane that has nothing to drain and returns at once, and a receiver
+// whose loop, the hand-back, the row ends itself. In the first the hand-back is still running
+// 10.5 s into the stop, and the stop, past every step before the drain, keeps both connections open
+// until the row ends the hand-back. In the second the hand-back never ends, and the stop closes
+// them at handBackMax and logs that the hand-back was still running. In the third a join try
+// returns 2 s into the stop, and the bound runs from there. In the fourth it returns 5 s in, and the
+// stop ends the wait at listenerStopBeforeDrain, before handBackMax has run from receiving's stop.
 func TestTheStopClosesTheLeaseConnectionOnlyOnceTheHandBackEndsOrItsBoundRunsOut(t *testing.T) {
 	t.Parallel()
 	const stillRunning = "the receive stop's hand-back still running at its bound; the lease's close and the main client's drain end it"
 	for _, row := range []struct {
-		name string
-		ends bool
+		name          string
+		join, at, end time.Duration
+		ends          bool
 	}{
-		{"a hand-back still running 10.5 s into the stop", true},
-		{"a hand-back that outlasts handBackMax", false},
+		{"a hand-back still running 10.5 s into the stop", 0, 10500 * time.Millisecond, handBackMax, true},
+		{"a hand-back that outlasts handBackMax", 0, 10500 * time.Millisecond, handBackMax, false},
+		{"a hand-back that begins once a join try returns 2 s into the stop", 2 * time.Second, 12500 * time.Millisecond, 2*time.Second + handBackMax, false},
+		{"a hand-back that begins once a join try returns 5 s into the stop", 5 * time.Second, 14500 * time.Millisecond, listenerStopBeforeDrain(), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -67,6 +74,10 @@ func TestTheStopClosesTheLeaseConnectionOnlyOnceTheHandBackEndsOrItsBoundRunsOut
 			endHandBack := func() { ended.Do(func() { close(handBack) }) }
 			t.Cleanup(endHandBack)
 			receiver := &durableReceiver{logger: rig.cfg.logger, stop: func() {}, done: handBack}
+			joinTried := make(chan struct{})
+			if row.join > 0 {
+				receiver.stopJoining, receiver.joinTried = func() {}, joinTried
+			}
 			receiver.lease.Store(&lease{disconnect: func() { close(disconnected) }})
 			start := rig.clock.Now()
 			stopped := make(chan struct{})
@@ -76,21 +87,31 @@ func TestTheStopClosesTheLeaseConnectionOnlyOnceTheHandBackEndsOrItsBoundRunsOut
 				stopListener(rig.cfg.logger, parts, listenerLoops{receiver: receiver})
 			}()
 			rig.clock.AwaitArmedAt(t, "the receive stop's budget", start.Add(stopHTTPGrace))
-			rig.clock.AwaitArmedAt(t, "the hand-back's bound", start.Add(handBackMax))
-			rig.clock.Set(start.Add(10500 * time.Millisecond))
+			if row.join > 0 {
+				rig.clock.Set(start.Add(row.join))
+				close(joinTried)
+			}
+			rig.clock.AwaitArmedAt(t, "the hand-back's bound", start.Add(row.end))
+			rig.clock.Set(start.Add(row.at))
 			testwait.Receive(t, "the stop to pass every step before the main client's drain", lastDrain)
 			select {
 			case <-disconnected:
-				t.Fatalf("the stop closed the lease's connection 10.5 s into it, with the hand-back still running inside its %s bound", handBackMax)
+				t.Fatalf("the stop closed the lease's connection %s into it, with the hand-back still running inside its bound at %s", row.at, row.end)
 			case <-time.After(200 * time.Millisecond):
+			}
+			if conn := rig.client.Connection(); conn.IsDraining() || conn.IsClosed() {
+				t.Fatalf("the stop drained the main client %s into it, with the hand-back still running inside its bound at %s", row.at, row.end)
 			}
 			if row.ends {
 				endHandBack()
 			} else {
-				rig.clock.Set(start.Add(handBackMax))
+				rig.clock.Set(start.Add(row.end))
 			}
 			testwait.Receive(t, "the stop to close the lease's connection", disconnected)
 			testwait.Receive(t, "the stop to end", stopped)
+			if !rig.client.Connection().IsClosed() {
+				t.Fatal("the stop ended with the main client not drained")
+			}
 			if warned := strings.Contains(rig.logs.String(), stillRunning); warned == row.ends {
 				t.Fatalf("the stop logged %q: %t, want %t:\n%s", stillRunning, warned, !row.ends, rig.logs.String())
 			}
@@ -883,7 +904,7 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 			uri := testnats.URL(t)
 			handle, _ := recordingHandler()
 			if row.binding {
-				putLeaseRecord(t, uri, row.machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
+				putLeaseRecord(t, uri, row.machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`)
 				bindAsADeadHolder(t, uri, row.machineID)
 			}
 			busURI := uri
@@ -1182,14 +1203,15 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}
 }
 
-// A successor whose subscribe the server never got - its SUB is still unsent when the flush times
-// out - settles for the ack wait's cap and goes on owing its own successor one, though it took a
-// record that reads as a clean hand-back. No mark vouches for that hand-over: a stopping pod
-// writes one only once it has read its successor receiving, and a term whose SUB the server never
-// read records nothing. So the hold does not end at the hand-back delay, and what the durable
-// pushed meanwhile, which went to no subscriber of this machine's, is waited out. A resubscribe
-// that lands later records the term receiving, which clears no debt, so the record this term
-// releases tells the pod after it to wait an ack wait out too.
+// A successor whose subscribe the server never got - the relay holds its SUB unsent, so the
+// subscribe's wait for the server to accept it (bus.Client.SubscribeAccepted) cannot end and the
+// term records no receiving - settles for the ack wait's cap and goes on owing its own successor
+// one, though it took a record that reads as a clean hand-back. No mark vouches for that
+// hand-over: a stopping pod writes one only once it has read its successor receiving. So the hold
+// does not end at the hand-back delay, and what the durable pushed meanwhile, which went to no
+// subscriber of this machine's, is waited out. The subscribe that lands once the link is back
+// records the term receiving, which clears no debt, so the record this term releases tells the
+// pod after it to wait an ack wait out too.
 func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
@@ -1198,7 +1220,7 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	leaveARetryOutstanding(t, uri, machineID, "retry")
 	handle, _ := recordingHandler()
 	timing := testReceiveTiming()
-	timing.settleCap = 15 * time.Second
+	timing.settleCap = 30 * time.Second
 	standby := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-b", handle, timing, testLeaseTiming())
 	if _, err := standby.client.JS().ConsumerInfo(bus.Stream, standby.consumer); err != nil {
 		t.Fatalf("read the durable on pod-b's connection: %v", err)
@@ -1215,16 +1237,17 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	if settling["cap"] != timing.settleCap.String() {
 		t.Fatalf("pod-b's hold = %v, want the ack wait's cap %s: a candidate holds for it until its mark arrives", settling, timing.settleCap)
 	}
-	subscribed := standby.awaitState(t, receiveActive, 15*time.Second)
+	testwait.Receive(t, "the relay to hold pod-b's SUB unsent", relay.swallowed)
+	if state := standby.receiver.report().State; state == receiveActive {
+		t.Fatalf("pod-b reads its term receiving while the server has not got its SUB: %v", state)
+	}
 
 	relay.arm("", 0)
 	relay.drop()
 	conn := standby.client.Conn
 	waitFor(t, "pod-b to notice the dropped link", func() bool { return !conn.IsConnected() })
 	waitFor(t, "pod-b to reconnect", conn.IsConnected)
-	if err := standby.receiver.resubscribe(context.Background()); err != nil {
-		t.Fatalf("resubscribe pod-b: %v", err)
-	}
+	subscribed := standby.awaitState(t, receiveActive, 30*time.Second)
 	checkThrough := subscribed.Add(handBackDelay + settleMargin + 500*time.Millisecond)
 	if testwait.Holds(time.Until(checkThrough), testwait.Poll, func() bool {
 		return strings.Contains(standby.logs.String(), "settle hold ended")

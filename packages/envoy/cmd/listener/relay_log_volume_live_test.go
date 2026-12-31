@@ -1,9 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -20,10 +20,12 @@ import (
 
 // The normal build at the merge base is supplied by the person running the comparison; the test
 // builds both head children through cmdtest. It skips in CI, which supplies no merge-base binary.
-// Two main runs establish a stable baseline. The ordinary lifecycle does not
-// change when the receive lease is present. Once the durable is rebuilt, the
-// normal and observed core builds must also have the same log volume. Their
-// rebind keeps its lease, unlike a rebind of the pre-lease binary.
+// Two main runs establish a stable baseline. Main has held a receive lease since #2404, so every
+// binary here holds one, and its rebind keeps its term. The ordinary lifecycle does not change,
+// except that the head's hand-over of a session that moved says whether the consumer it pulled
+// from still stands, in one of two lines where main writes one; the head's counts fold both into
+// main's line. Once the durable is rebuilt, the normal and observed core builds must also have the
+// same log volume.
 func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	// Not parallel: each window counts every line inside one minute of the legacy-subjects
 	mainBinary := os.Getenv("ENVOY_LOG_VOLUME_MAIN_LISTENER")
@@ -48,11 +50,8 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 			compareVolume(t, "same-term rebind with observation", got.rebind, observed.rebind)
 		})
 	})
-	t.Run("main ordered loss", func(t *testing.T) {
-		t.Logf("complete ordered binding loss counts: %v", runVolumeOwnership(t, mainBinary, false))
-	})
 	t.Run("head coalesced loss", func(t *testing.T) {
-		t.Logf("complete coalesced receive-term loss counts: %v", runVolumeOwnership(t, moveListenerBinary(t), true))
+		t.Logf("complete coalesced receive-term loss counts: %v", runVolumeOwnership(t, moveListenerBinary(t)))
 	})
 }
 
@@ -167,22 +166,49 @@ func startVolumeListener(t *testing.T, binary, uri, machine string, observe bool
 
 func awaitVolumeLines(t *testing.T, l *listenertest.Listener, message string, where map[string]any, n int) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d %q line(s) on port %d matching %v", n, message, l.Port, where), func() (int, bool) {
-		count := len(linesIn(l.Output.String(), message, where))
+	awaitVolumeLinesOf(t, l, []string{message}, where, n)
+}
+
+func awaitVolumeLinesOf(t *testing.T, l *listenertest.Listener, messages []string, where map[string]any, n int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d line(s) of %q on port %d matching %v", n, messages, l.Port, where), func() (int, bool) {
+		count := 0
+		for _, message := range messages {
+			count += len(linesIn(l.Output.String(), message, where))
+		}
 		return count, count >= n
 	})
 }
 
-func runVolumeLifecycle(t *testing.T, binary string, observe, lease bool) volumeLifecycle {
+func movedLines(head bool) []string {
+	if !head {
+		whole, _ := relayHandOverLines(relayCancelNewEpoch)
+		return []string{whole}
+	}
+	madeAgain, _ := relayHandOverLines(relayCancelNotOurs)
+	return []string{relayMovedGiveBackLine, madeAgain}
+}
+
+func asMainsMovedLine(counts map[string]int) map[string]int {
+	whole, _ := relayHandOverLines(relayCancelNewEpoch)
+	folded := maps.Clone(counts)
+	for _, line := range movedLines(true) {
+		if n, ok := folded[line]; ok {
+			folded[whole] += n
+			delete(folded, line)
+		}
+	}
+	return folded
+}
+
+func runVolumeLifecycle(t *testing.T, binary string, observe, head bool) volumeLifecycle {
 	uri := testnats.URL(t)
 	publisher := connectPublisher(t, uri)
 	const machineA, machineB = "volume-a", "volume-b"
 	a := startVolumeListener(t, binary, uri, machineA, observe)
 	b := startVolumeListener(t, binary, uri, machineB, observe)
-	if lease {
-		a.WaitForOutput(t, `"msg":"durable receiving"`)
-		b.WaitForOutput(t, `"msg":"durable receiving"`)
-	}
+	a.WaitForOutput(t, `"msg":"durable receiving"`)
+	b.WaitForOutput(t, `"msg":"durable receiving"`)
 	window := openVolumeWindow(a, b)
 	sessions := []*splitSession{{id: "ses_volume_one"}, {id: "ses_volume_two"}}
 	for _, s := range sessions {
@@ -217,19 +243,18 @@ func runVolumeLifecycle(t *testing.T, binary string, observe, lease bool) volume
 	for _, s := range sessions {
 		awaitSessionConsumerStored(t, publisher.Conn, s.id)
 		registerAsTheClientDoes(t, b.Port, consumerRegistration(s.id, "epoch-2"))
-		awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNotOurs.String()}, 1)
+		awaitVolumeLinesOf(t, a, movedLines(head), map[string]any{"session_id": s.id, "reason": relayCancelNotOurs.String()}, 1)
 		s.nextOf(t, s.first)
 	}
 	ordinary := window.close(t)
+	if head {
+		ordinary = asMainsMovedLine(ordinary)
+	}
 	window = openVolumeWindow(a, b)
 	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineA), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatal(err)
 	}
-	if lease {
-		awaitRelaying(t, a, []bool{true})
-	} else {
-		awaitVolumeLines(t, a, "session relays follow the receive-term election", map[string]any{"relaying": false}, 1)
-	}
+	awaitRelaying(t, a, []bool{true})
 	a.WaitForOutput(t, `"msg":"self-health recovered"`)
 	const after = "ses_volume_after_rebind"
 	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), after, listenertest.Done)
@@ -247,18 +272,11 @@ func awaitVolumeSettled(t *testing.T, publisher *bus.Client, sessionID string) {
 	})
 }
 
-func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]int {
+func runVolumeOwnership(t *testing.T, binary string) map[string]int {
 	uri := testnats.URL(t)
 	publisher := connectPublisher(t, uri)
 	const machine = "volume-ownership"
-	durable := bus.ListenerDurable(machine)
-	listenerURI := uri
-	var gate *volumeGate
-	if !coalesced {
-		gate = startVolumeGate(t, uri, durable)
-		listenerURI = gate.url
-	}
-	l := startVolumeListener(t, binary, listenerURI, machine, coalesced)
+	l := startVolumeListener(t, binary, uri, machine, true)
 	sessionIDs := []string{"ses_volume_empty_one", "ses_volume_empty_two"}
 	standIns := map[string]*listenertest.StandIn{}
 	for _, sessionID := range sessionIDs {
@@ -268,55 +286,21 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 		awaitVolumeSettled(t, publisher, sessionID)
 	}
 	window := openVolumeWindow(l)
-	var drain listenertest.Hold
-	if coalesced {
-		drain = l.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
-	}
+	drain := l.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	registerAsTheClientDoes(t, l.Port, consumerRegistration(sessionIDs[0], "epoch-1"))
-	if coalesced {
-		l.Control.AwaitReached(t, 0, drain)
-	} else {
-		gate.arm()
-	}
-	reason := "binding_lost"
-	if coalesced {
-		reason = relayCancelTermEnded.String()
-		state, err := publisher.JS().KeyValue(bus.ListenerStateBucket)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := state.Delete(bus.ListenerLeaseKey(machine)); err != nil {
-			t.Fatalf("end the old receive term: %v", err)
-		}
-	} else if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
+	l.Control.AwaitReached(t, 0, drain)
+	reason := relayCancelTermEnded.String()
+	state, err := publisher.JS().KeyValue(bus.ListenerStateBucket)
+	if err != nil {
 		t.Fatal(err)
 	}
-	whole, failed := relayHandOverLines(relayCancelTermEnded)
-	if coalesced {
-		awaitRelaying(t, l, []bool{true, false, true})
-		awaitVolumeLines(t, l, "durable receiving", nil, 2)
-		l.Control.Release(t, drain.ID)
-	} else {
-		testwait.Receive(t, "main's first durable re-creation to be held on its original link", gate.reached)
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
-		settled := false
-		for !settled && ctx.Err() == nil {
-			settled = len(linesIn(l.Output.String(), "session relays follow the receive-term election", map[string]any{"relaying": false})) == 1 &&
-				len(linesIn(l.Output.String(), whole, map[string]any{"reason": reason})) == len(sessionIDs)
-			if !settled {
-				select {
-				case <-ctx.Done():
-				case <-time.After(10 * time.Millisecond):
-				}
-			}
-		}
-		cancel()
-		gate.release()
-		if !settled {
-			t.Fatal("main's loss and both whole hand-overs did not finish within the original create request's budget; released its original bytes without replay")
-		}
-		l.WaitForOutput(t, `"msg":"self-health recovered"`)
+	if err := state.Delete(bus.ListenerLeaseKey(machine)); err != nil {
+		t.Fatalf("end the old receive term: %v", err)
 	}
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	awaitRelaying(t, l, []bool{true, false, true})
+	awaitVolumeLines(t, l, "durable receiving", nil, 2)
+	l.Control.Release(t, drain.ID)
 	for _, sessionID := range sessionIDs {
 		awaitVolumeLines(t, l, whole, map[string]any{"session_id": sessionID, "reason": reason}, 1)
 	}
@@ -331,12 +315,8 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 	if wholeLines := linesIn(output, whole, map[string]any{"reason": reason}); len(wholeLines) != len(sessionIDs) {
 		t.Errorf("empty-pull retirement wrote %d whole hand-over lines, want %d: %v", len(wholeLines), len(sessionIDs), wholeLines)
 	}
-	wantRebuilds := 1
-	if coalesced {
-		wantRebuilds = 0
-	}
-	if started := linesIn(output, "self-health rebuild started", nil); len(started) != wantRebuilds {
-		t.Errorf("the hand-over wrote %d rebuild-started events, want %d: %v", len(started), wantRebuilds, started)
+	if started := linesIn(output, "self-health rebuild started", nil); len(started) != 0 {
+		t.Errorf("the hand-over wrote %d rebuild-started events, want none: %v", len(started), started)
 	}
 	for _, line := range []string{"self-health rebuild failed", "subscribe failed, retrying"} {
 		if strings.Contains(output, line) {

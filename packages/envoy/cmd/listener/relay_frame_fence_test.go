@@ -31,14 +31,15 @@ import (
 // ack floor, once each, in stream order and under the same event ids, and the session takes nothing
 // from the old pod.
 //
-// Each row holds the old pod's relay at its first frame's publish (sessionRelays.publish), cuts
-// the session-consumer link, and lets the publish go on into its wait for the connection, which
-// the goroutines' traces show (framePublishWaitsForItsConnection). It then ends the term, or lets
-// its loss deadline pass, with the run's own context live, since the relay loop has not cancelled
-// the run, and only then brings the link back. A publish that waited on the run's context alone
-// sent the frame from the old pod once the link was back, past its term's end or its loss
-// deadline: the session took that frame from the old pod, and the message again from the next
-// holder.
+// Each row has the session settle a first message, so that the pull asks for more than one at a
+// time (bus.SessionPull.FrameAnswered), holds the old pod's relay at the next frame's publish
+// (sessionRelays.publish), cuts the session-consumer link, and lets the publish go on into its wait
+// for the connection, which the goroutines' traces show (framePublishWaitsForItsConnection). It
+// then ends the term, or lets its loss deadline pass, with the run's own context live, since the
+// relay loop has not cancelled the run, and only then brings the link back. A publish that waited
+// on the run's context alone sent the frame from the old pod once the link was back, past its
+// term's end or its loss deadline: the session took that frame from the old pod, and the message
+// again from the next holder.
 func TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextHolderDeliversIt(t *testing.T) {
 	// Not parallel: it reads every goroutine's trace to see the frame's publish wait for its
 	clock := newFakeLeaseClock()
@@ -112,14 +113,17 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 
 	sessionID := "ses_frame_fence_" + id.New()
 	var nextListener atomic.Pointer[string]
+	var openSeq atomic.Uint64
 	standIn := startSessionStandIn(t, url, sessionID, func(frame relayedFrame) []string {
-		if next := nextListener.Load(); next != nil && frame.listener() == *next {
+		if next := nextListener.Load(); (next != nil && frame.listener() == *next) || frame.seq == openSeq.Load() {
 			return answerDone(frame)
 		}
 		return nil
 	})
 	old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	agent := contracts.LegacyAgentSubject(sessionID)
+	opener, opened := old.storeEvent(t, agent)
+	openSeq.Store(opened)
 	first, firstSeq := old.storeEvent(t, agent)
 	second, _ := old.storeEvent(t, agent)
 
@@ -139,8 +143,9 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	}
 
 	old.relays.setOwned(c.term)
-	testwait.Receive(t, "the relay of session "+sessionID+" to reach its first frame's publish", reached)
-	awaitAckState(t, old.consumers, sessionID, 2, 0)
+	requireFrames(t, standIn.receive(t, 1), opener)
+	testwait.Receive(t, "the relay of session "+sessionID+" to reach its held frame's publish", reached)
+	awaitAckState(t, old.consumers, sessionID, 2, opened)
 
 	conn := consumersClient.Connection()
 	link.Cut()

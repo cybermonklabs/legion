@@ -106,16 +106,18 @@ func (rig *besideRig) holderFrame(t *testing.T, within time.Duration) time.Time 
 	}
 }
 
-// A lease holder whose term must settle - here one that took a dead holder's record - subscribes
-// beside a push binding it finds rather than waiting it out (durableReceiver.serve), and that
-// binding can be a pod that delivers without a lease, whose relays act on the session consumers
-// until its join stands it by and for the hand-over bound that decision gives them
-// (lease.handOverWait, durableReceiver.joinTerm). A relay of the holder that restarted a session's
-// consumer at its ack floor meanwhile would create it again under the same name and send the
-// frame the other pod's relay still holds a second time, beside that pod's relay. So the holder's
-// relays wait, before their first restart, for that pod's standby mark and relayFormerSettle after
-// they read it, or, with no mark, besideCap from the holder's acquisition (lease.BesideWait,
-// relayRestartWait).
+const boundDeadHolderRecord = `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`
+
+// A lease holder whose term must settle - here one that took the record of a dead holder that was
+// receiving (boundDeadHolderRecord) - subscribes beside a push binding it finds rather than waiting
+// it out (durableReceiver.serve), and that binding can be a pod that delivers without a lease, whose
+// relays act on the session consumers until its join stands it by and for the hand-over bound that
+// decision gives them (lease.handOverWait, durableReceiver.joinTerm). A relay of the holder that
+// restarted a session's consumer at its ack floor meanwhile would create it again under the same
+// name and send the frame the other pod's relay still holds a second time, beside that pod's relay.
+// So the holder's relays wait, before their first restart, for that pod's standby mark and
+// relayFormerSettle after they read it, or, with no mark, besideCap from the holder's acquisition
+// (lease.BesideWait, relayRestartWait).
 //
 //   - The joining race: pod-a's join reads the dead holder's record, pod-b takes it while pod-a's
 //     own take is held (heldTakeKV), and pod-a decides only once pod-b receives beside it and more
@@ -143,7 +145,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 	t.Run("the joining race", func(t *testing.T) {
 		const machineID = "box-beside-joining"
 		rig := startBesideRig(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, boundDeadHolderRecord)
 		take := holdTake(t, rig.a)
 		joinRigLease(rig.a)
 		testwait.Receive(t, "pod-a's take of the dead holder's record", take.reached)
@@ -169,7 +171,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 	t.Run("no pod standing by", func(t *testing.T) {
 		const machineID = "box-beside-never"
 		rig := startBesideRig(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, boundDeadHolderRecord)
 		acquired := rig.startHolder(t)
 		sent := rig.holderFrame(t, 10*time.Second)
 		limit := rig.b.lease.besideCap()
@@ -182,7 +184,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 	t.Run("a holder that received before the join read the bucket", func(t *testing.T) {
 		const machineID = "box-beside-late"
 		rig := startBesideRig(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, boundDeadHolderRecord)
 		rig.startHolder(t)
 		rig.b.awaitRecord(t, "pod-b's, subscribed", func(record leaseRecord) bool { return record.Holder == "pod-b" && record.Subscribed })
 		joinRigLease(rig.a)
@@ -196,7 +198,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 		const machineID = "box-beside-second"
 		rig := startBesideRig(t, machineID)
 		c, relaysC := rig.startWaitingPod(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, boundDeadHolderRecord)
 		take := holdTake(t, rig.a)
 		joinRigLease(rig.a)
 		testwait.Receive(t, "pod-a's take of the dead holder's record", take.reached)

@@ -1671,6 +1671,10 @@ func listenerStopBudget() time.Duration {
 	return listenerStopHTTPGrace() + stopLaneDrain + listenerLaneForwardTimeout + stopClientDrain
 }
 
+func listenerStopBeforeDrain() time.Duration {
+	return max(listenerStopHTTPGrace()+stopLaneDrain+listenerLaneForwardTimeout, handBackMax)
+}
+
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
 	deadline := time.Now().Add(listenerStopBudget())
 	stopListener(logger, parts, loops)
@@ -1706,9 +1710,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.handovers.end()
 
 	clk := cmp.Or(parts.clock, clock.Real())
+	began := clk.Now()
 	shutdownCtx, cancel := clock.WithShownTimeout(clk, context.Background(), listenerStopHTTPGrace())
 	defer cancel()
-	handBackCtx, endHandBack := clock.WithShownTimeout(clk, context.Background(), handBackMax)
+	loops.receiver.stopJoin(shutdownCtx)
+	handBackCtx, endHandBack := clk.WithDeadline(context.Background(), began.Add(min(clk.Now().Sub(began)+handBackMax, listenerStopBeforeDrain())))
 	defer endHandBack()
 	loops.receiver.Stop(shutdownCtx)
 
