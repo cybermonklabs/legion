@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index d80408e882c3..d0faee918afd 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -807,7 +807,7 @@ const (
+ 
+ func replayLostReplies(outcomes [][]string) (committed, unresolved int) {
+ 	committed = len(outcomes[replayReadCommitted]) + len(outcomes[replayWatchedCommitted])
+-	unresolved = len(outcomes[replayUnread]) - len(outcomes[replayWatchedCommitted]) - len(outcomes[replayWatchedAborted])
++	unresolved = len(outcomes[replayUnread]) - len(outcomes[replayWatchedCommitted])
+ 	return committed, unresolved
+ }
+ 
