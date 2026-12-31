@@ -135,7 +135,7 @@ func TestAnUploadPastTheBoundByItsImageLinksIsWeighedAsTheTextItStores(t *testin
 	t.Parallel()
 	renderings := func(t *testing.T, line string) (linked, unlinked string) {
 		t.Helper()
-		tree, err := pmdoc.ParseForWrite(line, nil)
+		tree, _, _, err := pmdoc.ParseWritten(line, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

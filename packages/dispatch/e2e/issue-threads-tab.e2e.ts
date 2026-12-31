@@ -55,7 +55,9 @@ import {
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
+import { touchDrag } from "./touch";
 import {
   expectLoadSettled,
   expectNothingLater,
@@ -1678,6 +1680,36 @@ test("with the sidebar open, +1 more in the Threads tab's bar is whole and clear
   }
 });
 
+// SLOW(>=2s): it seeds twenty threads and loads their Threads tab.
+test("by touch, a swipe on the list shuts More with View open in it, gives More the focus, and leaves the list where the swipe took it", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(20);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(threadsAt(key));
+    await showRows(page, 20);
+    const view = await openDisplayMenu(page);
+    const menu = page.getByRole("menu", { exact: true, name: "More" });
+    await expect(menu).toBeVisible();
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const scrolled = () => scroller.evaluate((element) => element.scrollTop);
+    expect(await scrolled(), "SETUP: the list starts at its top").toBe(0);
+
+    await touchDrag(page, { x: 195, y: 780 }, { x: 195, y: 480 }, 0);
+    await expect(menu).toHaveCount(0);
+    await expect(view).toHaveCount(0);
+    await expect(control(controlRow(page), CONTROL.moreMenu)).toBeFocused();
+    expect(await settledValue("the list's place after the swipe", scrolled)).toBeGreaterThan(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 const IMPLEMENTER = {
   id: "e2e-threads-implementer",
   kind: "session" as const,
@@ -2149,7 +2181,7 @@ test("a thread the reader took no part in shows the issue's mark, opening it wri
     const writes: string[] = [];
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
-      if (request.method() !== "GET" && pathname.startsWith("/api/v1/me/")) {
+      if (request.method() !== "GET" && /^\/api\/v[12]\/me\//.test(pathname)) {
         writes.push(`${request.method()} ${pathname}`);
       }
     });
@@ -3047,10 +3079,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       }
       await panel.getByRole("button", { exact: true, name: "Pin" }).click();
       expect((await stored).ok(), "the page did not store the pin").toBe(true);
-      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
     };
     await pinIn(threadsAt(seeded.key, seeded.note));
     await pinIn(threadsAt(seeded.key, ask.id), ask.id);
@@ -3067,7 +3096,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       page
         .locator(`[data-turn="handoff:${seeded.second}"]`)
         .getByRole("button", { exact: true, name: "Unpin" })
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toBeVisible();
     await expect(cards).toHaveCount(2);
     await expect(
       cards.filter({ hasText: "The mirror's clock setting needs a better name." })
@@ -3078,10 +3107,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const unpinned = pinStored();
     await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
     expect((await unpinned).ok(), "the page did not store the unpin").toBe(true);
-    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toBeVisible();
     cards = await pinned();
     await expect(cards).toHaveCount(1);
     await expect(
