@@ -113,6 +113,7 @@ interface Sample {
   readonly question: number | null;
   readonly height: number | null;
   readonly drawing: number | null;
+  readonly eased: boolean;
   readonly options: number | null;
   readonly answer: number | null;
   readonly scrollY: number;
@@ -138,19 +139,23 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
       window.__plainSamples = samples;
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
-      const easeOneFrame = (card: Element | null) => {
+      const easeOneFrame = (card: Element | null, question: Element | null) => {
+        let eased = false;
         for (const ease of card?.getAnimations({ subtree: true }) ?? []) {
           if (!(ease instanceof CSSTransition) || ease.transitionProperty !== "height") continue;
           const at = ease.playState === "paused" ? Number(ease.currentTime) + frameMs : 0;
           ease.pause();
           if (at < Number(ease.effect?.getComputedTiming().endTime)) ease.currentTime = at;
           else ease.finish();
+          if (ease.effect instanceof KeyframeEffect && ease.effect.target === question)
+            eased = true;
         }
+        return eased;
       };
       const sample = (t: number) => {
         const card = document.querySelector(cardSelector);
-        easeOneFrame(card);
-        const question = card?.querySelector("[data-ask-question]");
+        const question = card?.querySelector("[data-ask-question]") ?? null;
+        const eased = easeOneFrame(card, question);
         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
           (set) => set.querySelector("[data-ask-option]") !== null
         );
@@ -171,6 +176,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
             question?.firstElementChild == null
               ? null
               : tenths(question.firstElementChild.getBoundingClientRect().height),
+          eased,
           height: box === undefined ? null : tenths(box.height),
           live: question?.getAttribute("aria-live") ?? null,
           options: pageTop(options),
@@ -254,18 +260,11 @@ function savedWordingAt(samples: readonly Sample[], after: number): number {
   return index;
 }
 
-interface HeightRun {
-  readonly steps: number[];
-  readonly px: number;
-}
-
-function heightChanges(samples: readonly Sample[], from: number, to: number): HeightRun[] {
-  const runs: HeightRun[] = [];
+function heightChanges(samples: readonly Sample[], from: number, to: number): number[][] {
+  const runs: number[][] = [];
   let steps: number[] = [];
   const close = () => {
-    if (steps.length > 0) {
-      runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
-    }
+    if (steps.length > 0) runs.push(steps);
     steps = [];
   };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
@@ -390,17 +389,17 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
   }
   const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
-    description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
+    description: changes.map((steps) => steps.join(" ")).join(" | ") || "none",
     type: "steps of each change of the question's height",
   });
   expect(
     changes.length,
     "the question's height changed while the words came, so the ease is exercised"
   ).toBeGreaterThan(0);
-  for (const change of changes)
+  for (const steps of changes)
     expect(
-      easesOut(change.steps),
-      `the steps ${change.steps.map((step) => `${step} px`).join(", ")} never grow`
+      easesOut(steps),
+      `the steps ${steps.map((step) => `${step} px`).join(", ")} never grow`
     ).toBe(true);
   const grew = distinctLengths(samples, firstWordsAt(samples), hi);
   test.info().annotations.push({
@@ -462,6 +461,7 @@ function drawnSamples(move: number): Sample[] {
       badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
       busy: after ? null : "true",
       drawing: 300 + Math.min(index, 40),
+      eased: false,
       focusKept: true,
       height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 20 ? 6 : 0),
       live: "polite",
@@ -493,11 +493,6 @@ function jumpedSamples(jump: number): Sample[] {
   );
 }
 
-function stalled(samples: readonly Sample[], gap: number): Sample[] {
-  const at = 130;
-  return samples.map((sample, index) => (index >= at ? { ...sample, t: sample.t + gap } : sample));
-}
-
 function heldSamples(steps: readonly number[], retargetAt: number): Sample[] {
   const samples = drawnSamples(0);
   const start = 20;
@@ -511,14 +506,10 @@ function heldSamples(steps: readonly number[], retargetAt: number): Sample[] {
   });
 }
 
-test("the per-frame rule passes a smooth draft and fails a shrink or a jump, also where a frame came late", () => {
+test("the per-frame rule passes a smooth draft and fails a shrink or a jump", () => {
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
-  expect(() => expectStationary(stalled(drawnSamples(0), 133), 115)).not.toThrow();
-  expect(() => expectStationary(stalled(jumpedSamples(24), 133), 115)).toThrow(
-    /below the question moves/
-  );
 });
 
 test("one change of the drawing's height starts one ease, not two", () => {
@@ -548,6 +539,10 @@ for (const surface of ["reading pane", "conversation"] as const) {
       await page.waitForTimeout(AFTER_END_MS + 200);
 
       const samples = await samplesOf(page);
+      expect(
+        samples.filter((sample) => sample.eased).length,
+        "the frames in which the sampler drove the ease of the question's height"
+      ).toBeGreaterThan(0);
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectStationary(samples, applied);

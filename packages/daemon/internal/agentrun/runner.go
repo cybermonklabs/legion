@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -46,6 +47,10 @@ const (
 // ErrProgramEnded when the program ended by itself, and does not start it again. Each other error is
 // from before the first call of Daemon.Changed: the agent did not start. It is journal.ErrInUse when
 // another launcher runs this agent. That one keeps its socket and its program.
+//
+// When the program ended by itself, Run returns only after each report that the agent saved has its
+// final answer, however long that takes: the next agent would do the work of such a report again. The
+// end of ctx also ends that wait, because Dispatch must not hold back an order to end the agent.
 //
 // When the journal could not be saved in time, the error also says of how many turns it lacks the end,
 // and Run returns that error after the end of ctx too. The next run ends the turn whose start is in the
@@ -103,6 +108,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		changed:  make(chan struct{}),
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
+		passed:   make(map[string]bool),
+		gotAt:    make(map[string]time.Time),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
@@ -133,6 +140,7 @@ type runner struct {
 	session      *acpclient.Session
 	calls        calls
 	owed         string
+	wantsTask    bool
 	closing      bool
 	turn         *turn
 	queue        []*turn
@@ -143,6 +151,8 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	untaken      map[string]bool
+	passed       map[string]bool
+	gotAt        map[string]time.Time
 }
 
 func (r *runner) run(ctx context.Context, listener net.Listener) error {
@@ -162,10 +172,12 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	work.Go(func() { r.tell(telling) })
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
+	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
-	if err == nil {
+	ran := err == nil
+	if ran {
 		err = r.watch(ctx, conn, exited)
 	}
 
@@ -185,10 +197,35 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	r.interrupt()
 	r.caughtUp(life)
 	r.tellOnce(life)
+	if ran {
+		r.tellReports(ctx)
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
 	return err
+}
+
+func (r *runner) tellReports(ctx context.Context) {
+	for failures := 1; r.owesReport(); failures++ {
+		if backoff.Sleep(ctx, backoff.Wait(retryDelay, failures)) != nil {
+			return
+		}
+		r.tellOnce(ctx)
+		r.telling.Lock()
+		r.passRefusalsOn(ctx)
+		r.telling.Unlock()
+	}
+}
+
+func (r *runner) owesReport() bool {
+	r.telling.Lock()
+	defer r.telling.Unlock()
+	requests, _ := r.savedRequests()
+	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
+		_, wait := saved.request.(launcherwire.SavedWait)
+		return !wait && !saved.answered || r.unheard(saved)
+	})
 }
 
 func (r *runner) recover(ctx context.Context) error {
@@ -215,6 +252,7 @@ func (r *runner) recover(ctx context.Context) error {
 	} else {
 		r.calls = nil
 	}
+	r.wantsTask = r.journal.WantsTask()
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
@@ -251,9 +289,10 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	go func() { exited <- process.Wait() }()
 
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
-		Client:  acp.Implementation{Name: "legion", Version: "1"},
-		Handler: handler{r},
-		Log:     r.log,
+		Client:       acp.Implementation{Name: "legion", Version: "1"},
+		Capabilities: acp.ClientCapabilities{Session: &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}},
+		Handler:      handler{r},
+		Log:          r.log,
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
@@ -275,6 +314,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
+	r.daemon.Opened(r)
 	for i := range r.calls {
 		r.calls[i].owed = r.owes()
 	}
@@ -288,7 +328,7 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin("", interruptedPrompt(r.calls.open(), r.hasTask()))
+	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
@@ -342,7 +382,7 @@ func (r *runner) announce() {
 	if r.conversation == "" {
 		return
 	}
-	state := State{Conversation: r.conversation}
+	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
 	if r.turn != nil {
 		state.Turn = r.turn.id
 	}

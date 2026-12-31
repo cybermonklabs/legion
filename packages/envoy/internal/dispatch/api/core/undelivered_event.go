@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -8,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -22,7 +22,7 @@ type UndeliveredEvent struct {
 	WrittenAt  time.Time           `json:"-" dispatch:"private"`
 	Stopped    time.Time           `json:"-" dispatch:"private"`
 	Document   undeliveredDocument `json:"-" dispatch:"private"`
-	Payload    map[string]any      `json:"-" dispatch:"private"`
+	Payload    json.RawMessage     `json:"-" dispatch:"private"`
 }
 
 type undeliveredDocument struct {
@@ -46,7 +46,11 @@ func (e UndeliveredEvent) Project() string {
 // tellsOfAnotherProject says whether the event tells its owner of an issue of another project. A key
 // that names no project counts as one.
 func (e UndeliveredEvent) TellsOfAnotherProject() bool {
-	second, told := rolesend.SecondIssue(e.Payload)
+	payload, err := model.DecodeEventPayload(e.EventType, e.Payload)
+	if err != nil {
+		payload = model.UndecodedEventPayload(e.Payload)
+	}
+	second, told := model.SecondIssue(model.Event{Type: e.EventType, Payload: payload})
 	project, ok := contracts.IssueProject(second)
 	return told && (!ok || project != e.Project())
 }

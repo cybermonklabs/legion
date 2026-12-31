@@ -95,7 +95,7 @@ func newRoundTripSeed(t *testing.T, handler http.Handler, served *api.ServerForT
 	t.Helper()
 	s := &roundTripSeed{n: n, prefix: uuid.NewString(), copies: map[string][]roundTripUnit{}}
 	body := s.Body
-	s.heavy = apitest.CreateInteractionIssue(t, handler, "RHEAVY", "One long ask thread", "Scale fixture.").Key
+	s.heavy = apitest.CreateInteractionIssue(t, handler, "RHEAVY", "One long ask thread", "Scale fixture.\n\nUnpinned fixture.\n").Key
 	issue := apitest.CreateInteractionIssue(t, handler, "RINB", "Open asks assigned to the reader", "Scale fixture.").Key
 	apitest.AssignIssue(t, handler, issue, "alice")
 	artifact := testserver.CreateProjectDocument(t, handler, "RHEAVY", "Document with its own asks", "Separate from the issue.\n")
@@ -188,12 +188,18 @@ func (s *roundTripSeed) secondPart(t *testing.T, handler http.Handler, database 
 		if anchor == nil || anchor.NamesNoBlock() {
 			t.Fatalf("anchor fixture has no block: %+v", anchor)
 		}
+		unpinned := apitest.CreateThreadComment(t, handler, s.heavy, map[string]any{
+			"body": body("unpinned anchor fixture", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture. Unpinned fixture."},
+		}, "bob").Anchor
+		if unpinned == nil || unpinned.Orphaned || !unpinned.NamesNoBlock() {
+			t.Fatalf("cross-block anchor fixture is not live and unpinned: %+v", unpinned)
+		}
 		for _, kind := range []string{"ask reply", "comment reply"} {
 			var replies [3]string
 			for i := range replies {
 				replies[i] = s.copies[kind][i].ids[0]
 			}
-			seedRoundTripOmissionReplies(t, database, replies, anchor)
+			seedRoundTripOmissionReplies(t, database, replies, anchor, unpinned)
 		}
 	}
 }
@@ -411,12 +417,12 @@ func requireAnchoredRoundTripAsk(t *testing.T, created *httptest.ResponseRecorde
 	return ask.ID
 }
 
-func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor *model.Anchor) {
+func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor, unpinned *model.Anchor) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
 		with replies as (
 			update comments
-			set anchor = case id when $1 then $4::jsonb when $2 then $4::jsonb - 'block_id' else anchor end,
+			set anchor = case id when $1 then $4::jsonb when $2 then $5::jsonb else anchor end,
 			    body = case id when $3 then '' else body end
 			where id in ($1, $2, $3)
 			returning id, anchor, body
@@ -425,7 +431,7 @@ func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]st
 		set payload = e.payload || jsonb_build_object('anchor', r.anchor, 'body', r.body)
 		from replies r
 		where e.type = 'comment.created' and e.payload->>'id' = r.id::text
-	`, ids[0], ids[1], ids[2], anchor)
+	`, ids[0], ids[1], ids[2], anchor, unpinned)
 	if err != nil {
 		t.Fatalf("seed comment omission inputs: %v", err)
 	}
@@ -656,10 +662,13 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 		}
 		for i := range 2 {
 			response, read := rig.Request(t, target, false)
+			unprepared := roster == "unreadable roster" && i == 1
+			if roster == "unreadable roster" && !unprepared {
+				read.Trips = withoutTheCloseAtRelease(t, read.Trips)
+			}
 			measurement := measureRead(t, names, descriptions, read)
 			label := roundTripRoutes[0].label() + " (" + roster + ")"
 			reportReadResponse(t, table, label, n, "present", fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
-			unprepared := roster == "unreadable roster" && i == 1
 			if !unprepared {
 				requireReadStages(t, measurement, stages)
 			} else if !slices.EqualFunc(measurement.stages, stagesAfterARefusal, apitest.SameReadStage) {
@@ -683,6 +692,16 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			}
 		}
 	}
+}
+
+func withoutTheCloseAtRelease(t *testing.T, trips []storetest.RoundTrip) []storetest.RoundTrip {
+	t.Helper()
+	last := len(trips) - 1
+	if last < 0 || trips[last].Closes == 0 || len(trips[last].Statements)+len(trips[last].Prepared)+len(trips[last].Refused) != 0 {
+		t.Errorf("the request's last exchange does not only close what the refused statements left prepared: %+v", trips)
+		return trips
+	}
+	return trips[:last]
 }
 
 func runDisplayTreeRow(t *testing.T, rig testserver.ReadWireRig, table *strings.Builder, row roundTripRoute, target string, n int,

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -123,6 +124,9 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 	if kept := accesslog.Clip(want.CallerID); got.CallerID != kept {
 		wrong("caller_id", got.CallerID, kept)
 	}
+	if got.ActingSession != want.ActingSession {
+		wrong("acting_session", got.ActingSession, want.ActingSession)
+	}
 	if kept := accesslog.Clip(want.Client); got.Client != kept {
 		wrong("client", got.Client, kept)
 	}
@@ -156,7 +160,7 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 	}
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, searchorigin.V2SearchResults.String()) {
-		results = apitest.DecodeBody[api.SearchResultsV2ForTest](t, response).Items
+		results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
 	} else {
 		results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 	}
@@ -376,7 +380,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
-	author := threeByte(api.SearchAuthorMaxForTest)
+	author := threeByte(apiMoveSearch.SearchAuthorMaxForTest)
 	searcher := strings.Repeat("s", 255) + "€" + strings.Repeat("t", 42)
 	agent := strings.Repeat("u", 255) + "€" + strings.Repeat("v", 42)
 	if len(searcher) != 300 || len(agent) != 300 {
@@ -413,9 +417,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the worst search answered %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
-	if len(answer.Items) != api.SearchMaxLimitForTest {
-		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), api.SearchMaxLimitForTest)
+	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	if len(answer.Items) != apiMoveSearch.SearchMaxLimitForTest {
+		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apiMoveSearch.SearchMaxLimitForTest)
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
@@ -425,7 +429,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if record.CallerID != accesslog.Clip(searcher) || len(record.CallerID) > 256 {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
-	if len(record.ResultIDs) != api.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
+	if len(record.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
 		record.Filters.Author != author || len(record.Filters.Kinds) != 4 || record.Words != words || record.WordsCut {
 		t.Errorf("the worst record holds %d results, the filters %+v and words cut %v, want every field of the worst search, its words whole",
 			len(record.ResultIDs), record.Filters, record.WordsCut)
@@ -463,14 +467,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
-	kinds, known := api.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
+	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
 	if !known {
 		t.Fatal("the four kinds of the exact worst case do not parse")
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: exact, Projects: projects, NumberProject: "NUMBERPROJ", Status: longestStatus,
-		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: api.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
-	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, api.SearchMaxLimitForTest), Total: api.SearchMaxLimitForTest, Limit: api.SearchMaxLimitForTest}
+		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
+	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apiMoveSearch.SearchMaxLimitForTest), Total: apiMoveSearch.SearchMaxLimitForTest, Limit: apiMoveSearch.SearchMaxLimitForTest}
 	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
 	if !held {
 		t.Fatal("the named task source has no marker line")
@@ -548,7 +552,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
 			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
-	if len(exactRecord.ResultIDs) != api.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
+	if len(exactRecord.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
@@ -602,12 +606,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 
 // Each field of a search's record that the search sends is stored as the request sent it: the
 // words, the filters, keyword-only, the page, the source, the caller's kind and id as the access
-// log names them, the client (the User-Agent), and the time, between the request's start and its
-// answer; and the results it answered, each as its kind and id in rank order. One row for each
-// kind of caller - a person at the browser, a personal token, the deployment's shared agent token
-// and a broker token - each with its own User-Agent; a keyword-only search with every filter
-// /api/v1 takes and a full one; one at a cut; and one through GET /api/v2/search-results naming
-// 12 projects, which keeps the first 10 and the count.
+// log names them, the session a broker token proved, the client (the User-Agent), and the time,
+// between the request's start and its answer; and the results it answered, each as its kind and id
+// in rank order.
 func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -632,6 +633,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 		}
 	}
 	person := func(_ *testing.T, target string) *http.Request { return apitest.SearchAs(target, "alice", "") }
+	everyKind := []string{"issue", "document", "comment", "ask", "message"}
 	for _, row := range []struct {
 		name      string
 		send      func(t *testing.T, target string) *http.Request
@@ -654,7 +656,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			send: func(t *testing.T, target string) *http.Request {
 				return caller.Presenting(t, http.MethodGet, target, brokerToken, nil)
 			},
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, ActingSession: apitest.BrokerTestSession, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
 		{name: "a person's search at a cut", send: person, agent: "claude-envoy/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {cut.String()}}.Encode(),
 			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
 				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
@@ -662,6 +664,19 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			target: "/api/v2/search-results?" + url.Values{"q": {"lighthouse"}, "project": twelve, "from": {"2026-01-02T03:04:05Z"}, "to": {"2026-12-02T03:04:05Z"}}.Encode(),
 			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
 				Filters: core.SearchRecordFiltersForTest{Projects: twelve[:10], ProjectCount: 12, Since: "2026-01-02T03:04:05Z", Until: "2026-12-02T03:04:05Z"}}},
+		{name: "a person's run ID search naming no kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?q=" + searchedRunID,
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest}},
+		{name: "a person's run ID search naming every kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {searchedRunID}, "kind": everyKind}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
+				Filters: core.SearchRecordFiltersForTest{Kinds: everyKind}}},
+		{name: "a person's run ID search naming every kind through /api/v2", send: person, agent: "dispatch/1.4.0", target: "/api/v2/search-results?" + url.Values{"q": {searchedRunID}, "kind": everyKind}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
+				Filters: core.SearchRecordFiltersForTest{Kinds: everyKind}}},
+		{name: "a person's run ID search naming every kind at a cut", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {searchedRunID}, "kind": everyKind, core.AsOfParameterForTest: {cut.String()}}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: searchedRunID, Limit: core.SearchDefaultLimitForTest,
+				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
+		{name: "a person's prose search naming every kind", send: person, agent: "dispatch/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, "kind": everyKind}.Encode(),
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.send(t, row.target)
@@ -1043,7 +1058,7 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
 // embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
 // and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
-// with SQLSTATE 57014, the error of a statement_timeout (searchStatementEnded); the keyword read,
+// with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded); the keyword read,
 // which reads no embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read
 // beside the meaning statement (runHedgedMeaningSearch): there the test ends the meaning statement
 // only once that read has answered, and the record lists the same steps.
@@ -1189,9 +1204,11 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"an answer", live, bounded, nil, core.SearchOutcomeOKForTest},
 		{"an answer as its bound ended", live, ended, nil, core.SearchOutcomeOKForTest},
 		{"its statement_timeout", live, bounded, statementEnded, core.SearchOutcomeTimedOutForTest},
+		{"its projected text consumed the bound", live, bounded, fmt.Errorf("project exact-number text: %w", core.ErrSearchOutOfTimeForTest), core.SearchOutcomeTimedOutForTest},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, core.SearchOutcomeTimedOutForTest},
 		{"the search's client gone", cancelled, bounded, context.Canceled, core.SearchOutcomeCanceledForTest},
 		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, core.SearchOutcomeCanceledForTest},
+		{"a projection timeout after the search's client went", cancelled, bounded, core.ErrSearchOutOfTimeForTest, core.SearchOutcomeCanceledForTest},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, core.SearchOutcomeCanceledForTest},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
 	} {
@@ -1709,11 +1726,11 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 
 type searchResultsV2BeforeTheRecord struct {
 	core.PageForTest[displaymodel.SearchResult]
-	Reachable int                        `json:"reachable"`
-	TookMS    int64                      `json:"took_ms"`
-	Degraded  string                     `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading   `json:"query"`
-	Filters   api.SearchFiltersV2ForTest `json:"filters"`
+	Reachable int                                  `json:"reachable"`
+	TookMS    int64                                `json:"took_ms"`
+	Degraded  string                               `json:"degraded,omitempty"`
+	Query     model.SearchQueryReading             `json:"query"`
+	Filters   apiMoveSearch.SearchFiltersV2ForTest `json:"filters"`
 }
 
 // A client built before the record reads each route's answer, which now carries search_id beside
@@ -1762,7 +1779,7 @@ func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &older); err != nil {
 			t.Fatalf("the answer does not decode as 5dd96109's searchResultsV2: %v", err)
 		}
-		newer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		newer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 		if len(older.Items) == 0 || !slices.EqualFunc(older.Items, newer.Items, func(a, b displaymodel.SearchResult) bool { return a.Kind == b.Kind && a.ID == b.ID }) ||
 			older.Total != newer.Total {
 			t.Errorf("5dd96109's struct reads %d hits of %d, want the answer's %d of %d", len(older.Items), older.Total, len(newer.Items), newer.Total)
@@ -1793,8 +1810,8 @@ func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 	if records := testserver.SearchRecordsWhere(t, database, "true"); len(records) != 0 {
 		t.Fatalf("the refused insert stored %+v", records)
 	}
-	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, api.SearchRecordFailuresMetricForTest+" 1\n") {
-		t.Fatalf("/metrics reads %s, want %s 1", scraped, api.SearchRecordFailuresMetricForTest)
+	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, apiMoveSearch.SearchRecordFailuresMetricForTest+" 1\n") {
+		t.Fatalf("/metrics reads %s, want %s 1", scraped, apiMoveSearch.SearchRecordFailuresMetricForTest)
 	}
 }
 

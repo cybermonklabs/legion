@@ -1,15 +1,11 @@
 package main
 
 import (
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -17,34 +13,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_RUM_CLIENT_TOKEN":   rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
 	"DISPATCH_RUM_SITE":           rumSiteReachesIntake,
 	"DISPATCH_RUM_ENV":            rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
-	"DISPATCH_API_V1_END": func(t *testing.T) {
-		want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
-		boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})
-		if _, offset := boot.APIV1End.Zone(); !boot.APIV1End.Equal(want) || offset != 9*60*60 {
-			t.Errorf("APIV1End = %v (offset %ds), want %v", boot.APIV1End, offset, want)
-		}
-		for _, unset := range []string{"", " "} {
-			if boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": unset}); !boot.APIV1End.IsZero() {
-				t.Errorf("DISPATCH_API_V1_END=%q: APIV1End = %v, want no end", unset, boot.APIV1End)
-			}
-		}
-		for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
-			refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
-		}
-		unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
-			boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})
-			response := httptest.NewRecorder()
-			routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/no-such-route", nil))
-			return response
-		}
-		ahead := time.Now().Add(24 * time.Hour).Truncate(time.Second)
-		if response := unknownPathUnder(ahead); response.Code != http.StatusNotFound || response.Header().Get("Sunset") != ahead.UTC().Format(http.TimeFormat) {
-			t.Errorf("the end a day ahead: GET /api/v1/no-such-route answered %d with Sunset %q, want 404 with %q", response.Code, response.Header().Get("Sunset"), ahead.UTC().Format(http.TimeFormat))
-		}
-		if response := unknownPathUnder(time.Now().Add(-24 * time.Hour)); response.Code != http.StatusGone || errorCode(response) != "API_V1_ENDED" {
-			t.Errorf("the end a day back: GET /api/v1/no-such-route answered %d %s, want 410 API_V1_ENDED", response.Code, response.Body.String())
-		}
-	},
 	"DISPATCH_DEV_SIGNIN": func(t *testing.T) {
 		if boot, err := resolveBootConfig(devSignInEnvironment(nil)); err != nil || !boot.DevSignIn {
 			t.Errorf("DISPATCH_DEV_SIGNIN=1: DevSignIn %t, %v", boot.DevSignIn, err)

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -396,6 +397,50 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 	}
 }
 
+func TestARepairThatSettlesAnIssueEmbedsItsTextUnderTheNextIdentity(t *testing.T) {
+	t.Parallel()
+	for _, schema := range []string{"expand", "contract"} {
+		t.Run(schema, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "BACK", "BACK-1", "The title it went back to")
+			embedRowAs(t, database.Pool, issueKind, "BACK-1", foreignIdentity)
+			mustExec(t, database.Pool, `update embeddings set text_snapshot = 'The title between', content_hash = `+
+				contentHash("'The title between'")+` where kind = 'issue' and id = 'BACK-1'`)
+			mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key)
+				select kind, id, text_snapshot, content_hash, project_key from embeddings where kind = 'issue' and id = 'BACK-1'`)
+			if schema == "contract" {
+				mustExec(t, database.Pool, kepttriggers.DropSQL)
+			}
+			activateTestQueue(t, database)
+			clearFixtureIssueMarks(t, database)
+			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
+			if err := Cover(t.Context(), deps); err != nil {
+				t.Fatal(err)
+			}
+			if n := pendingCount(t, database); n != 0 {
+				t.Fatalf("%d rows wait after the repair, want none: the vector holds the issue's text", n)
+			}
+			var restored bool
+			if err := database.Pool.QueryRow(t.Context(), `select text_snapshot = $1 and content_hash = `+contentHash("$1::text")+`
+				from embeddings where kind = 'issue' and id = 'BACK-1'`, "The title it went back to").Scan(&restored); err != nil || !restored {
+				t.Fatalf("the repaired issue's row does not hold its current text and hash: %v", err)
+			}
+			embedder := newPlaceEmbedder(configuredIdentity)
+			deps.Embedder = embedder
+			if _, err := recheckCoverage(t.Context(), deps); err != nil {
+				t.Fatal(err)
+			}
+			if stored, failed, _, _, err := ProcessBatch(t.Context(), deps); err != nil || stored != 1 || failed != 0 {
+				t.Fatalf("the next identity stored %d and failed %d: %v; want the issue stored", stored, failed, err)
+			}
+			if texts := embeddedTexts(embedder); !texts["The title it went back to"] || texts["The title between"] {
+				t.Fatalf("the next identity embedded %v, want the issue's own text", texts)
+			}
+		})
+	}
+}
+
 func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 	t.Helper()
 	var artifactID string
@@ -557,7 +602,7 @@ func TestTheCoverageLoopRepairsAnIssueItSkippedOnceItsOwnerLockIsLetGo(t *testin
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	loop.start(t, ctx, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	loop.start(t, ctx, withBeforeCoverageWait(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)}, closeOnceSettled(parked)))
 	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	loop.rest(t, "the scan loop to rest after the boot pass")
 	const want = "Old title\n\nWhat the skipped issue's spec says"
@@ -637,6 +682,7 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 		from embeddings e where (e.kind,e.id)=(q.kind,q.id) and q.kind = 'issue' and q.id = 'CASW-1'`, retryAt); err != nil {
 		t.Fatalf("write the live row's queue state: %v", err)
 	}
+	mustExec(t, writer, holdEmbedderWrites)
 
 	passDone := make(chan error, 1)
 	go func() {
@@ -858,13 +904,12 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	requireOneCanary("a pass while the deployment is missing")
 
 	reported := make(chan bool, 1)
-	running := deps
-	running.coverageParked = func(awaitingAnswer bool) {
+	running := withBeforeCoverageWait(t, deps, func(awaitingAnswer bool) {
 		select {
 		case reported <- awaitingAnswer:
 		default:
 		}
-	}
+	})
 	stop := runQueue(t, running)
 	if !testwait.Receive(t, "Run's coverage loop to park after its boot pass", reported) {
 		t.Fatal("Run's coverage loop settled with nothing owed while the deployment is missing: it took the failed canary for proof")
@@ -996,7 +1041,7 @@ func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPas
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	loop.start(t, context.Background(), withBeforeCoverageWait(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)}, closeOnceSettled(parked)))
 	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	loop.rest(t, "the scan loop to rest once the boot pass's rows are embedded")
 	if one, two := modelOf(t, database, "ROLL-1"), modelOf(t, database, "ROLL-2"); one != configuredIdentity || two != configuredIdentity {
@@ -1018,7 +1063,7 @@ func TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone(t *testi
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	loop.start(t, context.Background(), withBeforeCoverageWait(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)}, closeOnceSettled(parked)))
 	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	loop.rest(t, "the scan loop to rest once the boot drain is done")
 	if model := modelOf(t, database, "CLEAN-1"); model != configuredIdentity {
@@ -1053,12 +1098,12 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parks := make(chan coveragePark, 4)
-	loop.start(t, ctx, Deps{Store: database, Embedder: embedder, coverageParked: func(awaitingAnswer bool) {
+	loop.start(t, ctx, withBeforeCoverageWait(t, Deps{Store: database, Embedder: embedder}, func(awaitingAnswer bool) {
 		select {
 		case parks <- coveragePark{awaitingAnswer: awaitingAnswer, now: fake.Now()}:
 		default:
 		}
-	}})
+	}))
 
 	if park := testwait.Receive(t, "the coverage loop to park after its boot pass", parks); !park.awaitingAnswer {
 		t.Fatal("the coverage loop settled with nothing owed while the embedder does not answer: its boot pass did not skip the identity steps")
@@ -1435,6 +1480,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 		values ('issue', 'SIDE-1', $1::text, encode(sha256(convert_to($1::text, 'UTF8')), 'hex'))`, blockedTitle); err != nil {
 		t.Fatalf("insert SIDE-1's row uncommitted: %v", err)
 	}
+	mustExec(t, insert, `lock table artifact_versions in access exclusive mode`)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	loop := newScanLoop(newQueueClock(t, database))

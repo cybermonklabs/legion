@@ -26,7 +26,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
@@ -399,6 +399,9 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
   expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  expect(dismissRefusalText(1, false, "It is gone.")).toBe(
+    "Could not dismiss 1 thread: It is gone."
+  );
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
@@ -547,7 +550,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -675,7 +678,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []

@@ -66,13 +66,13 @@ type Policy struct {
 	CacheControl            string
 	List                    ListBounds
 	Refusals                []apicode.Refusal
+	RefusalForm             RefusalForm
 	CLI                     []CLIBinding
 	NoCommand               string
 	DataChecks              []DataCheck
 	Freshness               Freshness
 	Deadline                Deadline
 	StatusChangeForm        bool
-	AnswersLatency          bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []absent.Field
@@ -84,11 +84,30 @@ type Freshness int
 // Deadline is how long a route's request may run. Its zero value is every route's today.
 type Deadline int
 
+// RefusalForm is the form of a route's refusals on /api/v2. Its zero value states none, and the
+// route takes its module's default form. On /api/v1 a route answers /api/v1's form whatever it
+// states.
+type RefusalForm int
+
+const (
+	// RefusalPlain answers a refusal as its code and message, {code, error}, beside the members a
+	// richer refusal body carries, under application/json.
+	RefusalPlain RefusalForm = iota + 1
+	// RefusalProblem answers a refusal as an RFC 9457 problem under application/problem+json. Only
+	// a row the rules of /api/v2 bind states it, and the route's refusal policy and its document
+	// hold each refusal it answers.
+	RefusalProblem
+)
+
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
-// routes, and the limited-token gate answers it 401 on every other route.
+// routes, and the limited-token gate answers it 401 on every other route. On a route whose query
+// the /api/v2 decoder reads, Queries holds each whole query the judge may send, as url.Values
+// encodes what the decoder read of it and "" for none. The judge is answered 401 on any other
+// query there, because a query key can name another document or ask for more of an issue or an ask.
 type JudgeAdmission struct {
-	Slug string
+	Slug    string
+	Queries []string
 }
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
@@ -115,10 +134,10 @@ func (row RouteRow) policy() Policy {
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
-		List: row.List, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,
+		List: row.List, Refusals: row.Refusals, RefusalForm: row.RefusalForm, CLI: row.CLI, NoCommand: row.NoCommand,
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
-		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
-		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
+		StatusChangeForm: row.StatusChangeForm,
+		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,

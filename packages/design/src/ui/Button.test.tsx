@@ -47,33 +47,6 @@ test("the compact and the small look fade alike while held, and take the held co
   ]);
 });
 
-test.each([
-  ["link", ["text-primary", "dark:text-accent"]],
-  ["link-danger", ["text-danger"]],
-] as const)(
-  "a %s button is its label in its colour with no border or fill, and takes a 44 px target under a coarse pointer",
-  (variant, colour) => {
-    render(<Button variant={variant}>Revoke</Button>);
-    const button = screen.getByRole("button", { name: "Revoke" });
-    const words = [...button.classList];
-    expect(words).toEqual(
-      expect.arrayContaining([
-        ...colour,
-        "text-sm",
-        "font-medium",
-        "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
-        "any-pointer-coarse:before:min-w-[min(44px,2.75rem)]",
-        "not-aria-disabled:hover:underline",
-        "aria-disabled:opacity-60",
-      ])
-    );
-    expect(words.filter((word) => /^(?:border|bg-|rounded|p[xy]?-|h-|min-h-)/.test(word))).toEqual(
-      []
-    );
-    expect(button.hasAttribute("data-design-focus")).toBe(true);
-  }
-);
-
 test.each(["success", "danger"] as const)(
   "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
   (role) => {
@@ -306,4 +279,52 @@ test("a button draws its icon before its label, hidden from assistive technology
   const icon = button.firstElementChild;
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
+});
+
+test("a button draws a count after its label in parentheses, with the number's text, the unit and the marks it is given", () => {
+  render(
+    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: "1234+" }}>
+      Show more
+    </Button>
+  );
+  const button = screen.getByRole("button");
+  expect(button.textContent).toBe("Show more (1234+ left)");
+  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1234+");
+});
+
+test("a link button takes a second line in a narrow place only where it is told to wrap", () => {
+  const { rerender } = render(<Button variant="link">Show more</Button>);
+  const words = () => [...screen.getByRole("button", { name: "Show more" }).classList];
+  expect(words()).toEqual(expect.arrayContaining(["shrink-0", "whitespace-nowrap"]));
+  rerender(
+    <Button variant="link" wrap>
+      Show more
+    </Button>
+  );
+  expect(words()).toEqual(
+    expect.arrayContaining([
+      "min-w-min",
+      "text-left",
+      "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+    ])
+  );
+  expect(words()).not.toContain("shrink-0");
+  expect(words()).not.toContain("whitespace-nowrap");
+});
+
+test("a button draws a count before its label where the words start with it", () => {
+  render(
+    <Button count={{ place: "before", value: "1,234" }} variant="link">
+      more rows below
+    </Button>
+  );
+  expect(screen.getByRole("button", { name: "1,234 more rows below" })).toBeTruthy();
+});
+
+test("a compact secondary button with a name draws its icon alone, in its own look", () => {
+  render(<Button aria-label="Open beside" icon="square-plus" variant="secondary-compact" />);
+  const button = screen.getByRole("button", { name: "Open beside" });
+  expect(button.textContent).toBe("");
+  expect(button.firstElementChild?.getAttribute("data-icon")).toBe("square-plus");
+  expect(button.className).toContain("sm:min-h-7");
 });

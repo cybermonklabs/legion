@@ -27,7 +27,6 @@ export const detailsValue =
   "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word]";
 export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
 export const pressClearanceAcross = "xl:any-pointer-coarse:gap-x-6";
-export const pressClearanceAboveAnyWidth = "any-pointer-coarse:mt-3";
 export const pressClearanceAroundAnyWidth = "any-pointer-coarse:py-3";
 export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {
@@ -99,6 +98,7 @@ export const pageInkFill = "bg-page-ink text-page-paper";
 export const pageSegmentDoneBg = "bg-page-passed";
 export const backdrop50 = "bg-backdrop/50";
 export const borderTransparent = "border-transparent";
+export const textareaBorderTransparent = "[&_textarea]:border-transparent";
 export const textTransparent = "text-transparent";
 export const card = "border-line bg-surface";
 export const canvasText = "bg-canvas text-ink-primary";

@@ -140,7 +140,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
       {documents.isError ? (
         <QueryError
           message={DOCUMENTS_NOT_LOADED}
-          onRetry={() => void documents.refetch()}
+          onRetry={() => documents.refetch()}
           retrying={documents.isFetching}
         />
       ) : null}

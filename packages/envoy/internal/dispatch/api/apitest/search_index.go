@@ -245,6 +245,19 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 		SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
+	unread := []struct{ table, triggers string }{
+		{"issues", "issues_embeddings_enqueue search_coverage_issues_rows meaning_vectors_issue_insert"},
+		{"artifacts", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
+		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
+	}
+	turn := func(way string) {
+		for _, on := range unread {
+			for _, trigger := range strings.Fields(on.triggers) {
+				SeedExec(t, database, way+" "+trigger, "alter table "+on.table+" "+way+" trigger "+trigger)
+			}
+		}
+	}
+	turn("disable")
 	word := nearCopyPlanWordSQL
 	for _, step := range []struct{ what, statement string }{
 		{"the projects", `insert into projects (key, name, default_assignee)
@@ -265,11 +278,12 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
+	turn("enable")
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
 type ReportedPlans struct {
-	Sent   sentText
+	Sent   SentText
 	mu     sync.Mutex
 	plans  []json.RawMessage
 	faults []string
@@ -277,13 +291,14 @@ type ReportedPlans struct {
 
 var statementParameter = regexp.MustCompile(`\$[0-9]+`)
 
-// sentText is a statement's text between its parameters: the simple protocol sends each value in
+// SentText is a statement's text between its parameters: the simple protocol sends each value in
 // its parameter's place.
-type sentText []string
+type SentText []string
 
-func SentAs(statement string) sentText { return statementParameter.Split(statement, -1) }
+func SentAs(statement string) SentText { return statementParameter.Split(statement, -1) }
 
-func (s sentText) is(text string) bool {
+// Is reports whether text is the statement, with each parameter's value in its place.
+func (s SentText) Is(text string) bool {
 	rest, found := strings.CutPrefix(text, s[0])
 	if !found || len(s) == 1 {
 		return found && rest == ""
@@ -311,7 +326,7 @@ func (p *ReportedPlans) Notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
-	if p.Sent.is(explained.Text) {
+	if p.Sent.Is(explained.Text) {
 		p.plans = append(p.plans, explained.Plan)
 	}
 }

@@ -11,12 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEvent, error) {
-	rows, err := db.Query(ctx, `
+func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, error) {
+	rows, err := deps.Store.Pool.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
@@ -43,27 +42,39 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-			return nil, err
-		}
-		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
+		item.event.Payload = storedPayload(deps, item.event, payload)
+		item.reachesNobody = events.ReachesNobody(item.event)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
 	})
 }
 
+func storedPayload(deps Deps, event model.Event, stored []byte) any {
+	payload, err := model.DecodeEventPayload(event.Type, stored)
+	if err != nil {
+		deps.log().Error("dispatch outbox: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
+		return model.UndecodedEventPayload(stored)
+	}
+	return payload
+}
+
 // SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
 // who holds each role within the context that envoy returns, every role at once, and the database
-// within ctx. It asks for that context only when an event goes to a role.
+// within ctx. It asks for that context only when an event goes to a role. An event whose payload does not
+// decode gives an error beside the destinations that are known, its own and those of the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
-	items, err := readEvents(ctx, deps.Store.Pool, ids)
+	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
 		return nil, err
 	}
 	if len(items) != len(ids) {
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
+	var failures []error
 	for _, item := range items {
+		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded {
+			failures = append(failures, fmt.Errorf("the payload of event %d (%s) does not decode, so whom else it reaches is unknown", item.event.ID, item.event.Type))
+		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
@@ -83,7 +94,6 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 		return nil, err
 	}
 	selected := make([][]destination, len(items))
-	var failures []error
 	var routed []string
 	for index, item := range items {
 		if item.owner == "" {
@@ -113,7 +123,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				continue
 			}
 			resolution := resolved[dest.role]
-			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
+			forward := eventRoleForward(deps, item, dest.role, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)

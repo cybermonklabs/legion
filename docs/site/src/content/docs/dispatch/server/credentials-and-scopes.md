@@ -12,6 +12,10 @@ The broker's proxy signs `https://` and the bound host, with no port, also where
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
+A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and writes nothing.
+The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
+The broker gets one second to answer there, and without an answer the write is refused with `503 BROKER_UNAVAILABLE` and writes nothing.
+An event stream whose caller no longer resolves ends with no `end` event.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
 Compare the session that a path names with the one that the credential proves, whatever actor the body names, unless the route lets a credential that holds `person` act for another session: else a body that names the path's session could authorize another session, or replay its kept answer.
 A message to a session, or a stop of its turn, needs `person` and is the person's own, so Dispatch does not compare the sessions.
@@ -78,6 +82,7 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
 A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
+On `/api/v2`, `Judge` also lists the whole queries that the `dispatch-judge` token may send, because a query of these reads can ask for another document or for more of an issue or an ask.
 
 ## Deploy tokens
 
@@ -94,7 +99,8 @@ Keep the approve-only ask-kind check outside keyed replay, so a token cannot rec
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
 Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
 A delegated JSON write accepts only the members its operation permits.
-When the `/api/v2` member parser is reached, a body whose members cannot be decoded is refused with `400 INVALID_JSON` before a member-dependent permission check.
+A delegated body that is not one JSON object, such as a list, a string or an object with more text after it, is refused with `400 INVALID_JSON` before that rule applies.
+`null` counts as an object with no members, so the operation refuses it for what it lacks.
 Keep each GET whose read class writes state closed to a delegated token, because what it writes is none of the text answers that the token may write.
 
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.

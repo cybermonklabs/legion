@@ -3,7 +3,7 @@
 package docs
 
 import (
-	"slices"
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,8 +55,10 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	testwait.Receive(t, "the room's append to reach the store", appends.entered)
 	before := serviceClock.Armed()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
+	testcleanup.Add(t, cancel)
 	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
+	go func() { shutdown <- service.Shutdown(ctx) }()
 	testwait.Until(t, "the drain parked in its wait for the room's held append", func() (int, bool) {
 		select {
 		case err := <-shutdown:
@@ -67,7 +69,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 		return waiters, waiters == 1
 	})
 	parked := wakes.Load()
-	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 2 {
+	if extra := clocktest.ArmedSince(before, serviceClock.Armed()); len(extra) != 2 {
 		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want its drain budget and the caller's deadline less the release reserve: a wait that polls arms a timer for each poll", extra)
 	}
 	testwait.Span(t, held, "a poll in the drain's wait would run on a timer of no clock the test hands the service, "+
@@ -82,7 +84,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 		t.Fatalf("shutdown: %v", err)
 	}
 	counting.Store(false)
-	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 0 {
+	if extra := clocktest.ArmedSince(before, serviceClock.Armed()); len(extra) != 0 {
 		t.Errorf("once Shutdown returned the service's clock holds %v beyond what it held before Shutdown, want nothing: a wait of the drain left a timer armed", extra)
 	}
 
@@ -103,17 +105,4 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	if number <= versioned || markdown != "after\n" {
 		t.Errorf("the drain versioned %q as version %d, want the held edit after version %d", markdown, number, versioned)
 	}
-}
-
-func armedBeyond(before, armed []time.Time) []time.Time {
-	left := slices.Clone(before)
-	var gained []time.Time
-	for _, at := range armed {
-		if index := slices.IndexFunc(left, at.Equal); index >= 0 {
-			left = slices.Delete(left, index, index+1)
-			continue
-		}
-		gained = append(gained, at)
-	}
-	return gained
 }

@@ -1,7 +1,11 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
+  button,
   CONTROL_ROWS,
+  choiceLabel,
+  controlTarget,
   expectedRoles,
+  measureOwnLookTargets,
   measureTargets,
   openControls as open,
   openPage,
@@ -21,6 +25,7 @@ const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
 const WRAPPED_NAME = "observatory/telescope-dome-controller";
+const FILLED_NAME = "33% of the window";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
 
@@ -154,6 +159,10 @@ const FOCUSABLE = [
   "Details",
   LONG_NAME,
   "Assign",
+  "Undo",
+  "Erase",
+  "Past changes",
+  "Digest",
 ];
 
 for (const width of [1440, 390]) {
@@ -300,6 +309,29 @@ test.describe("with a touch screen", () => {
     );
   });
 
+  test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
+    page,
+  }) => {
+    await open(page, 390);
+    await page.addStyleTag({ content: "button { min-width: 44px; min-height: 44px; }" });
+    const plain = await page.getByRole("button", { name: "Merge" }).boundingBox();
+    expect(plain?.height, "the floor on a plain button").toBe(44);
+    for (const [role, name, size] of [
+      ["checkbox", "Notify", { height: 16, width: 16 }],
+      ["radio", "Low", { height: 16, width: 16 }],
+      ["switch", "Live", { height: 20, width: 32 }],
+    ] as const) {
+      const mark = page.getByRole(role, { exact: true, name });
+      expect(await mark.boundingBox(), `${role}: its size`).toMatchObject(size);
+      const target = await mark.evaluate((button) => {
+        const label = button.closest("label") as HTMLElement;
+        const { minHeight } = getComputedStyle(label, "::before");
+        return Math.max(label.getBoundingClientRect().height, Number.parseFloat(minHeight) || 0);
+      });
+      expect(target, `${role}: px of its label's target`).toBeGreaterThanOrEqual(44);
+    }
+  });
+
   test("a compact and a small button keep their faces and take a press from 44 px", async ({
     page,
   }) => {
@@ -350,34 +382,23 @@ test.describe("with a touch screen", () => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
-      const target = await textButtons(page)
-        .getByRole("button", { name, exact: true })
-        .evaluate((button) => {
-          button.scrollIntoView({ block: "center" });
-          const face = button.getBoundingClientRect();
-          const before = getComputedStyle(button, "::before");
-          let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
-          if (before.position === "absolute") {
-            const width = Number.parseFloat(before.width);
-            const height = Number.parseFloat(before.height);
-            const x = face.left + face.width / 2;
-            const y = face.top + face.height / 2;
-            left = Math.min(left, x - width / 2);
-            right = Math.max(right, x + width / 2);
-            top = Math.min(top, y - height / 2);
-            bottom = Math.max(bottom, y + height / 2);
-          }
-          const hit = document.elementFromPoint(face.left + face.width / 2, top + 1);
-          return {
-            width: right - left,
-            height: bottom - top,
-            hits: hit !== null && button.contains(hit),
-          };
-        });
-      expect(target.width, `${name} target width`).toBeGreaterThanOrEqual(44);
-      expect(target.height, `${name} target height`).toBeGreaterThanOrEqual(44);
-      expect(target.hits, `${name} receives input at the top of its target`).toBe(true);
+    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME, FILLED_NAME]) {
+      const button = textButtons(page).getByRole("button", { name, exact: true });
+      const target = await controlTarget(button);
+      expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);
+      expect(target.bottom - target.top, `${name} target height`).toBeGreaterThanOrEqual(44);
+      expect(target.reached.top, `${name} receives input at the top of its target`).toBe(true);
+      const met = await button.evaluate((element) => {
+        const label = element.firstElementChild;
+        if (label === null) throw new Error("A text button needs its label");
+        const words = label.getBoundingClientRect();
+        const drawn = document.elementFromPoint(
+          words.left + words.width / 2,
+          words.top + words.height / 2
+        );
+        return drawn !== null && label.contains(drawn);
+      });
+      expect(met, `the pointer meets what ${name} draws, not its press area`).toBe(true);
     }
   });
 
@@ -419,6 +440,57 @@ test.describe("with a touch screen", () => {
         await expect(control).toHaveAttribute("aria-checked", "true");
       }
     });
+  }
+
+  test("text links, a disclosure button and a medium-weight checkbox each hold a 44 px target of their own", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    await measureOwnLookTargets(page);
+  });
+});
+
+test("a medium-weight checkbox draws its label at 500 and a plain one at 400", async ({ page }) => {
+  await open(page, 1440);
+  await expect(choiceLabel(page, "Digest")).toHaveCSS("font-weight", "500");
+  await expect(choiceLabel(page, "Notify")).toHaveCSS("font-weight", "400");
+});
+
+test("a disclosure button's triangle stands before its label and turns down while it is open", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const disclosure = button(page, "Past changes");
+  for (const [expanded, turn] of [
+    ["false", "none"],
+    ["true", "90deg"],
+    ["false", "none"],
+  ] as const) {
+    await expect(disclosure).toHaveAttribute("aria-expanded", expanded);
+    await expect(disclosure.locator("svg")).toHaveCSS("rotate", turn);
+    const drawn = await disclosure.evaluate((node) => {
+      const triangle = node.querySelector("svg")?.getBoundingClientRect();
+      const words = node.lastChild;
+      if (triangle === undefined || words === null) {
+        throw new Error("A disclosure button needs its triangle and its label");
+      }
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const label = range.getBoundingClientRect();
+      return {
+        width: triangle.width,
+        height: triangle.height,
+        gap: label.left - triangle.right,
+        off: Math.abs(triangle.top + triangle.height / 2 - (label.top + label.height / 2)),
+      };
+    });
+    expect(drawn.width, "the triangle's width").toBeCloseTo(10, 1);
+    expect(drawn.height, "the triangle's height").toBeCloseTo(10, 1);
+    expect(drawn.gap, "the space from the triangle to the label").toBeCloseTo(8, 0);
+    expect(drawn.off, "the triangle's centre off the label's").toBeLessThanOrEqual(1);
+    await disclosure.click();
   }
 });
 
@@ -579,6 +651,24 @@ for (const scheme of SCHEMES) {
       await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     }
   });
+
+  test(`a link and a link-danger button draw words in their colour, with no line and no fill, in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    for (const [name, role] of [
+      ["Undo", "link"],
+      ["Erase", "danger"],
+    ] as const) {
+      const link = button(page, name);
+      await expect(link).toHaveCSS("color", roles[role] ?? "no such role");
+      await expect(link).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      for (const side of ["top", "right", "bottom", "left"]) {
+        await expect(link).toHaveCSS(`border-${side}-width`, "0px");
+      }
+    }
+  });
 }
 
 test("a refused button keeps its label and focus", async ({ page }) => {
@@ -670,6 +760,39 @@ test("a wrapped text button shows its whole label on more lines, beside its sibl
   expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
 });
 
+test("a link button that wraps stays as wide as its longest word in a row with no room left", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const link = await page
+    .getByRole("button", { name: "Show references", exact: true })
+    .evaluate((button) => {
+      const words = button.firstChild;
+      const before = button.previousElementSibling;
+      const row = button.parentElement;
+      if (!(words instanceof Text) || before === null || row === null) {
+        throw new Error("A link button needs its words, the text before it and a row");
+      }
+      const [first, last] = [...words.data.matchAll(/\S+/gu)].map((word) => {
+        const range = document.createRange();
+        range.setStart(words, word.index);
+        range.setEnd(words, word.index + word[0].length);
+        return { lines: range.getClientRects().length, width: range.getBoundingClientRect().width };
+      });
+      return {
+        first,
+        last,
+        room: row.getBoundingClientRect().right - before.getBoundingClientRect().right,
+        width: button.getBoundingClientRect().width,
+      };
+    });
+  expect(link.room, "the row has room left").toBeLessThanOrEqual(0);
+  expect([link.first?.lines, link.last?.lines], "a word stands on more than one line").toEqual([
+    1, 1,
+  ]);
+  expect(link.width).toBeGreaterThanOrEqual((link.last?.width ?? Number.POSITIVE_INFINITY) - 0.5);
+});
+
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({
   page,
 }) => {
@@ -712,6 +835,25 @@ test("a text button takes the rest of its line and cuts a long label with an ell
     expect(line.middle, `${name}'s sibling shares its line`).toBeGreaterThan(line.sibling.top);
     expect(line.middle, `${name}'s sibling shares its line`).toBeLessThan(line.sibling.bottom);
   }
+});
+
+test("a text button's focus ring is square, or has the corner the button is given", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const drawn: Record<string, { style: string; radius: string }> = {};
+  for (const name of [SHORT_NAME, FILLED_NAME]) {
+    const button = textButtons(page).getByRole("button", { name, exact: true });
+    await focusByKeyboard(page, button);
+    drawn[name] = await button.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { style: style.outlineStyle, radius: style.borderTopLeftRadius };
+    });
+  }
+  expect(drawn).toEqual({
+    [SHORT_NAME]: { style: "solid", radius: "0px" },
+    [FILLED_NAME]: { style: "solid", radius: "8px" },
+  });
 });
 
 test("the tooltip has its role and description link on hover and on keyboard focus", async ({
@@ -841,6 +983,18 @@ for (const scheme of SCHEMES) {
       await renderedContrast(count, "text"),
       `attention Count text contrast in ${scheme}`
     ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test(`text link and disclosure label contrast in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    for (const name of ["Undo", "Erase", "Past changes"]) {
+      const control = button(page, name);
+      await expect(control).toBeVisible();
+      expect(
+        await renderedContrast(control, "text"),
+        `${name} text contrast in ${scheme}`
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   for (const [role, name] of [

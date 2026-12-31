@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -184,9 +185,9 @@ func grantOf(t testing.TB, p process) natsgrant.Permissions {
 	t.Helper()
 	path := grantSource(p)
 	if path == treesGrant {
-		grant, extra := natsgrant.Dispatch(p.machineID), natsgrant.PrivateProjectsWrite()
+		grant, extra := natsgrant.Dispatch(p.machineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite()
 		if p.kind == "webhook-listener" {
-			grant, extra = natsgrant.WebhookListener(p.machineID), natsgrant.PrivateProjectsRead()
+			grant, extra = natsgrant.WebhookListener(p.machineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsRead()
 		}
 		grant.Publish = slices.Concat(grant.Publish, extra)
 		return grant

@@ -28,7 +28,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
-import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, holdReadMarks } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
@@ -514,8 +514,16 @@ const HEADING_AT_MOST = { mouse: 36, touch: TOUCH_TARGET } as const;
 /** Where row 9 reads group headings: the Inbox's band headings, and a grouped table's heading
  *  lines (`ListGroupRow`'s `table` form, which carries `data-hand-off-container`). */
 const HEADINGS = {
-  inbox: { lines: '[data-testid="inbox-list"] li:has(> h2)', named: "heading" },
-  table: { lines: "tr[data-hand-off-container]", named: "table heading" },
+  inbox: {
+    lines: '[data-testid="inbox-list"] li:has(> h2)',
+    named: "heading",
+    type: "12px 16px 600 normal none",
+  },
+  table: {
+    lines: "tr[data-hand-off-container]",
+    named: "table heading",
+    type: "14px 20px 600 normal none",
+  },
 } as const;
 
 const TRIANGLE_CONTRAST = 3;
@@ -532,7 +540,7 @@ async function expectCompactHeadings(
   where: keyof typeof HEADINGS,
   touch: boolean
 ): Promise<void> {
-  const { lines, named: kind } = HEADINGS[where];
+  const { lines, named: kind, type } = HEADINGS[where];
   const headings = page.locator(lines);
   await expect(headings.first(), `${named}: a ${kind}`).toBeVisible();
   const heights = await headings.evaluateAll((all) =>
@@ -543,6 +551,24 @@ async function expectCompactHeadings(
   expect
     .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
     .toBeLessThanOrEqual(touch ? HEADING_AT_MOST.touch : HEADING_AT_MOST.mouse);
+  const types = await headings.locator("button[aria-expanded] > svg + [title]").evaluateAll((all) =>
+    all.map((words) => {
+      const style = getComputedStyle(words);
+      return [
+        style.fontSize,
+        style.lineHeight,
+        style.fontWeight,
+        style.letterSpacing,
+        style.textTransform,
+      ].join(" ");
+    })
+  );
+  expect
+    .soft(
+      [...new Set(types)],
+      `${named}: size, line, weight, letter spacing and capitals of each ${kind}`
+    )
+    .toEqual([type]);
   const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) => {
     const canvas = document.createElement("canvas");
     canvas.width = 1;
@@ -757,10 +783,7 @@ const PHONE_WINDOWS = [
 /** The most of the window's top that may stand above the opened item's card. */
 const CARD_AT_MOST = 128;
 
-/** The opened item's card, whatever its kind: a question's card or record, an approval's
- *  question, or a thread. */
-const ITEM_CARD =
-  ":is([data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-inbox-thread])";
+const ITEM_CARD = ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])";
 
 /** How the reader presses a row: the mouse clicks it and a finger taps it. */
 type Press = "click" | "tap";
@@ -942,18 +965,19 @@ interface CardParts {
   readonly question: { readonly top: number; readonly width: number } | null;
 }
 
-/** The card of `askId` and the pane it stands in (`CardParts`), or null where neither is drawn. */
 function cardParts(page: Page, askId: string): Promise<CardParts | null> {
   return page.evaluate((id): CardParts | null => {
-    const card = [...document.querySelectorAll(`[data-ask-card="${id}"]`)].find(
+    const card = [...document.querySelectorAll(`article[data-ask-card="${id}"]`)].find(
       (element) => element.getClientRects().length > 0
     );
-    const content = card?.closest("[data-inbox-pane-content]");
+    const content = card?.closest('[data-testid="inbox-pane"]');
     if (card === undefined || content === null || content === undefined) return null;
     const style = getComputedStyle(content);
     const box = content.getBoundingClientRect();
     const question = card.querySelector("[data-ask-question]")?.getBoundingClientRect();
-    const asker = card.querySelector("[data-ask-asker-name]")?.getBoundingClientRect();
+    const asker = card
+      .querySelector("[data-ask-byline] [data-byline-name]")
+      ?.getBoundingClientRect();
     const cardBox = card.getBoundingClientRect();
     return {
       askerBottom: asker === undefined ? null : Math.round(asker.bottom),
@@ -1094,7 +1118,7 @@ async function hoverCardsHoldOneColumn(page: Page, ask: string, pointer: string)
     await page.setViewportSize({ height: HEIGHT, width });
     await page.goto(`/?item=${ask}`);
     const reference = page
-      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref]`)
+      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref="dispatch://CORE-1"]`)
       .filter({ visible: true })
       .first();
     await expect(reference, `${named}: the question's reference`).toBeVisible();
@@ -1200,8 +1224,7 @@ test("with a mouse: the Inbox passes design audits and leaves no empty band @pr"
   page,
   scene,
 }, testInfo) => {
-  // The no-empty-band step opens the seeded reply. Once its read mark lands, More has no item
-  // left and correctly disappears. Audit both widths before opening that reply.
+  await holdReadMarks(page);
   for (const width of [1440, SPLIT_WIDTH] as const) {
     await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
       auditsAt(page, scene, width));
@@ -1217,6 +1240,7 @@ test("with a mouse: Inbox headings and cards stay readable across widths @pr", a
   page,
   scene,
 }, testInfo) => {
+  await holdReadMarks(page);
   await restoreDraggedListWidth(page);
   await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
     row8WithMouse(page, testInfo));
@@ -1239,6 +1263,7 @@ test.describe("with touch", () => {
     scene,
   }, testInfo) => {
     test.setTimeout(300_000);
+    await holdReadMarks(page);
     await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1023x768 and 820x1000", () =>
       row8WithTouch(page, testInfo));
     await test.step("row 9: a group's heading is one 44 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>

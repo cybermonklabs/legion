@@ -689,7 +689,6 @@ var (
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
 	PresentSearchTxForTest                   = presentSearchTx
-	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
@@ -745,3 +744,40 @@ func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source sugg
 		record:      relatedRecord{project: project, terms: terms, crossProject: outcome},
 	})
 }
+
+type SearchExactNumberSourceFieldsForTest struct {
+	Fields []string
+	Id     string
+	Kind   string
+}
+
+func NewSearchExactNumberSourceForTest(fields SearchExactNumberSourceFieldsForTest) *searchExactNumberSource {
+	return &searchExactNumberSource{fields: fields.Fields, id: fields.Id, kind: fields.Kind}
+}
+
+var ProjectSearchExactNumberSourcesForTest = projectSearchExactNumberSources
+
+var SearchExactNumberPageSQLForTest = searchExactNumberPageSQL
+
+func SearchExactNumberProjectionIdsForTest(v searchExactNumberProjection) []string { return v.ids }
+
+func SearchExactNumberProjectionKindsForTest(v searchExactNumberProjection) []string { return v.kinds }
+
+func SearchExactNumberProjectionTextsForTest(v searchExactNumberProjection) []string { return v.texts }
+
+type SearchExactNumberSourceForTest = searchExactNumberSource
+
+var SearchExactNumberSourcesSQLForTest = searchExactNumberSourcesSQL
+
+const SearchIssuesAloneForTest = searchIssuesAlone
+
+var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
+
+var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
+
+func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const SearchItemsWorkerRetryForTest = SearchItemsWorkerRetry

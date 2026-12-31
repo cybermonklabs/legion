@@ -79,6 +79,7 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -149,7 +150,15 @@ func (s *Server) discoverIssueChecks(
 	}
 	var reader *ComparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return IssueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
 			if err := s.TakeResultsRead(ctx); err != nil {
 				return IssueCheckResults{}, nil, err
 			}
@@ -163,13 +172,14 @@ func (s *Server) discoverIssueChecks(
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
 		}
 		reader.headCI = headCI
-	}
-	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
@@ -186,14 +196,14 @@ func (s *Server) discoverIssueChecks(
 	}
 	for index := range checks {
 		check := &checks[index]
-		ciAtCut := atCut && ValidCICheck(*check, HasOrdinaryResult(check.Results))
-		if view.Standing && atCut {
-			keepResultsThatMayStand(check)
+		if atCut {
+			ci := ValidCICheck(*check, HasOrdinaryResult(check.Results))
+			if view.Standing {
+				keepResultsThatMayStand(check)
+			}
+			checkAtTheCut(ctx, check, index, ci)
 		} else if view.Standing {
 			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.NoComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -479,7 +489,11 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 }
 
 func (w LineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w LineWords) holds(word string) bool {
@@ -564,4 +578,23 @@ func SessionOf(actor model.Actor) string {
 		return actor.ID
 	}
 	return ""
+}
+
+func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+}
+
+func (s *Server) RequireIssueExists(ctx context.Context, key string) error {
+	err := s.RefuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Errorf(apicode.NotFound, "issue not found")
+	}
+	return err
+}
+
+func NonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }

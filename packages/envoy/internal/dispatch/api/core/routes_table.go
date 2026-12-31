@@ -35,6 +35,7 @@ const (
 
 type IDRoute struct {
 	Kind            string
+	OrDefinition    bool
 	WithinIssue     bool
 	Blocks          bool
 	NotFound        apicode.Code
@@ -132,14 +133,12 @@ type RouteDecl struct {
 
 	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
 
-	StatusChangeForm    bool
-	AnswersLatency      bool
-	RefusesClosedOwner  bool
-	AbsentFields        []asof.AbsentField
-	Freshness           Freshness
-	Deadline            Deadline
-	DecisionBlockExempt string
-	GoingExempt         string
+	StatusChangeForm   bool
+	RefusesClosedOwner bool
+	AbsentFields       []asof.AbsentField
+	Freshness          Freshness
+	Deadline           Deadline
+	GoingExempt        string
 }
 
 var RouteDescriptionNumbers = message.NewPrinter(language.English)
@@ -260,4 +259,8 @@ func byPatternThenMethod(left, right RouteDecl) int {
 
 func ByRowPatternThenMethod(left, right RouteRow) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
+}
+
+func (s *Server) bound(handler func(*Server, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { handler(s, w, r) }
 }

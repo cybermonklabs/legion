@@ -1,4 +1,5 @@
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -13,9 +14,9 @@ import { flushSync } from "react-dom";
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
@@ -165,23 +166,32 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
   const title = asker.origin?.session_title?.trim();
   const tmux = asker.origin?.tmux;
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
-      <CopyButton value={asker.id} what="session ID">
-        <span {...pageChrome}>{CONTROL_LABELS.session_id}</span>
-      </CopyButton>
-      {title === undefined || title === "" ? null : (
-        <CopyButton value={title} what="session title">
-          <span {...pageChrome}>{CONTROL_LABELS.session_title}</span>
-        </CopyButton>
-      )}
-      {tmux === undefined || tmux === "" ? null : (
-        <CopyButton value={tmux} what="tmux target">
-          <code className="font-mono" {...authorText}>
-            {tmux}
-          </code>
-        </CopyButton>
-      )}
-    </span>
+    <PaletteScope name="page">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-1 md:pb-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:pt-1">
+        <CopyWordsButton
+          label={`Copy session ID ${asker.id}`}
+          marks={pageChrome}
+          text={asker.id}
+          words={CONTROL_LABELS.session_id}
+        />
+        {title === undefined || title === "" ? null : (
+          <CopyWordsButton
+            label={`Copy session title ${title}`}
+            marks={pageChrome}
+            text={title}
+            words={CONTROL_LABELS.session_title}
+          />
+        )}
+        {tmux === undefined || tmux === "" ? null : (
+          <CopyWordsButton
+            label={`Copy tmux target ${tmux}`}
+            marks={authorText}
+            text={tmux}
+            words={tmux}
+          />
+        )}
+      </span>
+    </PaletteScope>
   );
 }
 
@@ -296,10 +306,13 @@ function ItemControls({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const [reading, setReading] = useState<readonly string[]>([]);
+  const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const actions = useCommentActionQueue({
+    comments: comments.data,
+    onError: () => void rereadComments(),
     onSuccess: ({ id }) => {
       flushSync(() => setReading((ids) => [...ids, id]));
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>
+      void rereadComments().finally(() =>
         setReading((ids) => {
           const landed = ids.indexOf(id);
           return ids.filter((_, index) => index !== landed);
@@ -329,14 +342,15 @@ function ItemControls({
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
       : undefined;
+  const actionFailure = actions.actionFailures.get(item.id);
   const head = comment !== undefined && comment.reply_to === null && comment.ask_id === null;
-  const undecided = comment?.suggestion !== null && comment?.suggestion?.accepted === null;
+  const undecided = comment?.suggestion?.accepted === null;
+  const decisionUnread = undecided && actionFailure?.decided === true;
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  const actionFailure = actions.actionFailures.get(item.id);
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -381,6 +395,7 @@ function ItemControls({
   ];
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
+  const failureLeft = useFocusHandOff(() => threadControl.current ?? pinControl.current);
   const held = useRef<PressWatch | null>(null);
   const hear = (event: SyntheticEvent) => held.current?.hear(event.nativeEvent);
   useEffect(() => () => held.current?.stop(), []);
@@ -419,7 +434,7 @@ function ItemControls({
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
         </PageButton>
-        {!isClosed && head && comment !== undefined ? (
+        {!isClosed && head && comment !== undefined && !decisionUnread ? (
           <PageButton
             onClick={(event) => {
               armHeldClick(event);
@@ -431,7 +446,7 @@ function ItemControls({
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
           </PageButton>
         ) : null}
-        {!isClosed && head && undecided && !orphaned ? (
+        {!isClosed && head && undecided && !decisionUnread && !orphaned ? (
           <>
             {anchored ? (
               <PageButton
@@ -520,7 +535,7 @@ function ItemControls({
         </ul>
       )}
       {actionFailure === undefined ? null : (
-        <div {...authorText}>
+        <div {...authorText} ref={failureLeft}>
           <DetailsErrorLine
             message={actionFailure.message}
             onRetry={actionFailure.retryable ? actions.retryItem : undefined}

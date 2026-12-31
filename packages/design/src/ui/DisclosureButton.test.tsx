@@ -23,18 +23,6 @@ test("a disclosure button is a native button of type button that runs its press 
   expect(button.getAttribute("aria-expanded")).toBe("true");
 });
 
-test("a disclosure button's triangle stands before its label in the disclosure colour and turns down while its content is open", () => {
-  const { rerender } = render(<DisclosureButton open={false}>Ended tokens (2)</DisclosureButton>);
-  const button = screen.getByRole("button", { name: "Ended tokens (2)" });
-  const triangle = button.firstElementChild;
-  expect(triangle?.tagName.toLowerCase()).toBe("svg");
-  expect(triangle?.getAttribute("aria-hidden")).toBe("true");
-  expect(triangle?.classList.contains("text-text-disabled")).toBe(true);
-  expect(triangle?.classList.contains("rotate-90")).toBe(false);
-  rerender(<DisclosureButton open>Ended tokens (2)</DisclosureButton>);
-  expect(button.firstElementChild?.classList.contains("rotate-90")).toBe(true);
-});
-
 test("a dense disclosure button keeps a 44 px press square by touch without a 44 px box", () => {
   render(
     <DisclosureButton dense open={false}>
@@ -57,7 +45,7 @@ test("a disclosure button of the inherited tone takes the type and colour of the
   );
   const button = screen.getByRole("button", { name: "Today" });
   expect(button.classList.contains("text-sm")).toBe(false);
-  expect(button.classList.contains("text-empty-state")).toBe(false);
+  expect(button.classList.contains("text-disclosure")).toBe(false);
   expect(button.lastElementChild?.className).toBe("truncate");
   const triangle = button.firstElementChild;
   expect(triangle?.getAttribute("fill")).toBe("currentColor");

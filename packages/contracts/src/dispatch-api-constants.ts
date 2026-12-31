@@ -656,21 +656,22 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   `duplicate`. Every live session is reached from that stored copy — by the relay of its own
  *   consumer — so the stream's check sits between the bus and each of them.
  * - Each host hands its agent at most one frame per such key inside this window, which catches a
- *   repeat the stream's own window no longer holds: an Oh My Pi session by the host records in its
- *   journal (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code or Codex session by
- *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`. A frame the host answered with an
- *   error instead (under Oh My Pi, a BTW whose side turn failed) was never handed over, so it makes
- *   no later frame a repeat, though the stream still suppresses a re-send under that key inside its
- *   window.
+ *   repeat the stream's own window no longer holds: a session with host records by those (`repeats`
+ *   in `@legion/envoy-client/host/identity`), and a Claude Code session that has none, since its
+ *   Envoy id is not its transcript's, by `createDeliveryDedupe` in `@legion/envoy-client/delivery`.
+ *   A frame the host answered with an error instead (under Oh My Pi, a BTW whose side turn failed)
+ *   was never handed over, so it makes no later frame a repeat, though the stream still suppresses a
+ *   re-send under that key inside its window.
  *
  * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new process.
- * Two plugins remember past a restart. pi-envoy, from the releases that carry
- * `@legion/envoy-client/host/records`, records each frame in the session's journal for as long as
- * the conversation lasts, and drops a Retry for 72 hours after its agent saw the message, unless
- * the words were corrected since. claude-envoy, from the releases that carry
+ * Two plugins remember past a restart. From the releases that carry
+ * `@legion/envoy-client/host/records`, pi-envoy records each frame in the session's journal, and
+ * claude-envoy in a file of the session, for as long as the conversation lasts. Both drop a Retry
+ * for 72 hours after the agent saw the message, unless the words were corrected since. For a Claude
+ * Code session without host records, claude-envoy, from the releases that carry
  * `@legion/envoy-client/delivery-ledger`, keeps a ledger of the frames its session was handed, in a
  * file per session id, for 72 hours and up to 20,000 frames. Only a crash between the hand-over and
  * that save still lets that Retry through. Older plugins still forget, and the dashboard cannot
@@ -855,9 +856,7 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. In a process that moves its database to BM25, the built-in read answers instead
- *  and orders eligible candidates its own way. An answer already marked for its meaning half
- *  keeps that mark. */
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
@@ -1059,8 +1058,8 @@ export function serviceSubjectLabel(subject: string): string {
   return subject;
 }
 
-/** How the message of a Dispatch process's `404 NOT_FOUND` starts when the process has no route for
- *  the request ("no route for GET /api/v1/…"). While a release rolls out, two builds of Dispatch
+/** How the message of a Dispatch process's `404` starts when the process has no route for the
+ *  request ("no route for GET /api/v2/…"). While a release rolls out, two builds of Dispatch
  *  answer, and the older one answers this way for a route only the newer one serves. No handler
  *  ran, so a client may send the request again whatever its method. */
 export const NO_ROUTE_MESSAGE_PREFIX = "no route for ";
@@ -1147,8 +1146,8 @@ export async function retryNoRoute<T>(
 /**
  * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
  * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
- * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
- * keyword fill's inventory test does, learns of a new one from the same list.
+ * `internal/contracts` as `DispatchEventTypes`, so a Go reader of every type learns of a new one
+ * from the same list.
  */
 export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
   Object.keys(EVENT_TYPE_MEMBERS) as EventType[]

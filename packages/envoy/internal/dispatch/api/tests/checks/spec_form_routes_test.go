@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -56,7 +57,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before := readFormState(t, tree.Database, first.Key)
 	requireFormRefusal(t, "path 1, open a request", apitest.RequestFormApproval(t, tree.Handler, first.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(first, 1)...)
 	requireFormRefusal(t, "path 3 with no request open", apitest.ReviewFormDocument(t, tree.Handler, first.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(first, 1)...)
-	requireFormRefusal(t, "path 4 with no request open", reviewFormVersion(t, tree.Handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.Findings(first, 1)...)
+	requireFormRefusal(t, "path 4 with no request open", apitest.ReviewFormVersion(t, tree.Handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.Findings(first, 1)...)
 	testserver.AwaitSettled(t, tree.Database, first.PrimaryArtifactID)
 	if after := readFormState(t, tree.Database, first.Key); after != before {
 		t.Fatalf("the refused writes on the first version changed %+v to %+v", before, after)
@@ -69,7 +70,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before = readFormState(t, tree.Database, moved.Key)
 	requireFormRefusal(t, "path 2, hand the moved request back", apitest.RequestFormApproval(t, tree.Handler, moved.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 3 on the moved request", apitest.ReviewFormDocument(t, tree.Handler, moved.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(moved, 2)...)
-	requireFormRefusal(t, "path 4 on the moved request", reviewFormVersion(t, tree.Handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.Findings(moved, 2)...)
+	requireFormRefusal(t, "path 4 on the moved request", apitest.ReviewFormVersion(t, tree.Handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 5 on the moved request", answerFormApproval(t, tree.Handler, ask, docs.ApprovalOptionApprove, ""), specform.ActApproval, fault.Findings(moved, 2)...)
 	testserver.AwaitSettled(t, tree.Database, moved.PrimaryArtifactID)
 	if after := readFormState(t, tree.Database, moved.Key); after != before {
@@ -224,7 +225,7 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 		t.Fatalf("path 3: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 	versioned := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Path 4 control", statement.Document(twentyFiveWords))
-	if response := reviewFormVersion(t, tree.Handler, versioned.PrimaryArtifactID, 1, "approved"); response.Code != http.StatusCreated {
+	if response := apitest.ReviewFormVersion(t, tree.Handler, versioned.PrimaryArtifactID, 1, "approved"); response.Code != http.StatusCreated {
 		t.Fatalf("path 4: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 	inbox := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Path 5 control", statement.Document(statement.Clean))
@@ -244,7 +245,7 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 	}
 }
 
-func requireScope(t *testing.T, read api.SpecFormReadForTest, scope string, root *string) {
+func requireScope(t *testing.T, read documents.SpecFormReadForTest, scope string, root *string) {
 	t.Helper()
 	if read.Scope != scope || !reflect.DeepEqual(read.Root, root) {
 		t.Fatalf("read = scope %q, root %v; want %q, %v", read.Scope, apitest.PtrText(read.Root), scope, apitest.PtrText(root))
@@ -364,7 +365,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	before := readFormState(t, tree.Database, issue.Key)
 	read := testserver.SpecFormReadOf(t, tree.Handler, issue.PrimaryArtifactID)
 	read.FindingLines = nil
-	want := api.SpecFormReadForTest{
+	want := documents.SpecFormReadForTest{
 		ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1,
 		InScope: true, Scope: "covered", Plays: "spec", Root: new("ACME-1"),
 		Texts: map[specform.Kind]int{

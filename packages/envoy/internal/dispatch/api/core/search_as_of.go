@@ -6,7 +6,6 @@ import (
 
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -422,22 +421,6 @@ func searchAsOfPostFilters(posts, post, cut string) string {
                  and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
                            when ` + post + `.edited_at >= q.updated_since then ` + searchAsOfEditedAt(posts, post+".id") + ` >= q.updated_since
                            else false end)`
-}
-
-func searchAsOfIssueThen(cut string, columns ...string) string {
-	now := make([]string, len(columns))
-	then := make([]string, len(columns))
-	for index, column := range columns {
-		now[index] = "present_issue." + column
-		then[index] = "x." + column
-	}
-	return `
-                cross join lateral (select ` + asof.IssueUnchangedAfter("present_issue", cut) + ` as unchanged offset 0) i_unchanged
-                cross join lateral (
-                  select ` + strings.Join(now, ", ") + ` where i_unchanged.unchanged
-                  union all
-                  select ` + strings.Join(then, ", ") + ` from issues x where x.key = present_issue.key and not i_unchanged.unchanged
-                ) i`
 }
 
 func searchAsOfVersionThen(kind, post, cut string) string {

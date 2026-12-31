@@ -21,6 +21,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
@@ -32,17 +33,15 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  type SignedInUser,
+} from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  Ask,
-  AskWithTrees,
-  AuthenticatedUser,
-  RequirementCoverage,
-  Version,
-} from "../../api/types";
+import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -70,6 +69,8 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { AskCard } from "../inbox/AskCard";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -84,6 +85,7 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
+import { DOCUMENT_PLACE, heldKeysNow, leaveCursor, onHeldKeys } from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -92,6 +94,7 @@ import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
+import { useBuildBehind } from "./build-behind";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
@@ -99,8 +102,11 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
+import { cursorLeftIn } from "./left-cursor";
+import { drawLostDocumentLine } from "./lost-document-line";
 import {
   blockOffsets,
   blockPlacements as collectBlockPlacements,
@@ -225,6 +231,7 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  hostedBlockId?: string;
   insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
@@ -240,7 +247,7 @@ export interface ProofDocumentProps {
   };
   surface?: "page" | "pane";
   undo?: EditorOptions["undo"];
-  user: AuthenticatedUser;
+  user: SignedInUser;
   version?: number;
 }
 
@@ -317,6 +324,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -378,6 +386,7 @@ export function ProofDocument({
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const [syncGivenUp, setSyncGivenUp] = useState(false);
+  const [refusing, setRefusing] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
   const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
@@ -426,6 +435,11 @@ export function ProofDocument({
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
   const page = surface === "page";
+  const leaveTheCursor = useCallback(() => {
+    const construction = constructionRef.current;
+    if (construction === undefined) return;
+    leaveCursor(construction.view.dom, (field) => cursorLeftIn(construction, field));
+  }, []);
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
       connection !== undefined && connection === refusedConnectionRef.current
@@ -507,12 +521,7 @@ export function ProofDocument({
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
       ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
       : "d";
-  const { define, popover: definition } = useDocumentDefine(
-    root,
-    definePlace,
-    blockAsks,
-    defineRetryKey
-  );
+  const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
@@ -624,6 +633,20 @@ export function ProofDocument({
     },
     [queryClient, artifact.id, onAskAnswered]
   );
+  const hostedBlockCard = useCallback(
+    (ask: Ask): ReactNode => (
+      <AskCard
+        ask={ask}
+        frame="block"
+        markRead
+        onAnswered={blockAnswered}
+        owner={blockOwner}
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    [blockAnswered, blockOwner]
+  );
   const openBlockAsks = useMemo(
     () =>
       blockAsks
@@ -681,7 +704,7 @@ export function ProofDocument({
         if (whole !== linkedBlockId) {
           linkHash = blockFragment(whole);
           followedHashRef.current = linkHash;
-          window.history.replaceState(null, "", linkHash);
+          window.history.replaceState(window.history.state, "", linkHash);
         }
         return handle.focusBlock(whole, { reveal });
       });
@@ -823,7 +846,13 @@ export function ProofDocument({
     name: artifact.name,
     slug: artifact.slug,
   }));
-  useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
+  useLayoutEffect(
+    () => () => {
+      leaveTheCursor();
+      sessionRef.current?.takeUnreadInput();
+    },
+    [leaveTheCursor]
+  );
 
   useEffect(() => {
     const parent = root.current;
@@ -868,6 +897,7 @@ export function ProofDocument({
       setLoadError(error instanceof Error ? error.message : String(error));
     };
     const teardown = () => {
+      leaveTheCursor();
       const tornDown = editor;
       currentSync = undefined;
       if (mounted && syncWaitOver) setSyncGivenUp(true);
@@ -884,6 +914,7 @@ export function ProofDocument({
       }
       if (refusedConnectionRef.current === document) {
         refusedConnectionRef.current = undefined;
+        setRefusing(false);
       }
       if (tornDown !== undefined) {
         parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
@@ -1052,6 +1083,7 @@ export function ProofDocument({
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
+              if (readOnly) leaveTheCursor();
               construction?.setAccess(liveAccess(connection, isClosedRef.current));
             },
             onOutsideSchema: () => readAfterRefusal(sync),
@@ -1064,6 +1096,8 @@ export function ProofDocument({
                 return;
               }
               refusedConnectionRef.current = connection;
+              setRefusing(true);
+              leaveTheCursor();
               construction?.setAccess("read");
               void outcome.then(({ changed, dropped, kept, keptInTab }) => {
                 if (!mounted || document !== connection) {
@@ -1238,6 +1272,7 @@ export function ProofDocument({
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    leaveTheCursor,
     liveAccess,
     loadTransport,
     openLink,
@@ -1257,12 +1292,13 @@ export function ProofDocument({
 
   useEffect(() => {
     setQuoteRefusal(undefined);
+    if (isClosed) leaveTheCursor();
     constructionRef.current?.setAccess(liveAccess(connectionRef.current, isClosed));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
     wasClosedRef.current = isClosed;
-  }, [isClosed, liveAccess, readmit]);
+  }, [isClosed, leaveTheCursor, liveAccess, readmit]);
 
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
@@ -1286,8 +1322,34 @@ export function ProofDocument({
     };
   }, [editorHandle, highlightTerm, page]);
 
+  useEffect(() => {
+    drawLostDocumentLine();
+    return drawLostDocumentLine;
+  }, []);
+  const allHeldKeys = useSyncExternalStore(onHeldKeys, heldKeysNow);
+  const heldKeys = allHeldKeys?.document === artifact.id ? allHeldKeys : undefined;
+  const admittedReadOnly = schemaReadOnly && !isClosed && connection === "connected";
+  const buildBehind = useBuildBehind(admittedReadOnly);
+  const textIs = ((): TextIs => {
+    if (admittedReadOnly && buildBehind) return "of a retired build";
+    if (isClosed || schemaReadOnly || shownLoadError !== undefined) return "closed";
+    if (admission !== undefined && !newerContent) return "closed";
+    if (editorHandle === undefined || refusing) return "coming back";
+    if (editorAccess(page, isClosed, schemaReadOnly) === "edit") return "there";
+    const question = heldKeys?.question;
+    const boxIsBack =
+      question === undefined
+        ? anchoredThread !== undefined
+        : openBlockAsks.some((ask) => ask.block_id === question);
+    return boxIsBack ? "there" : "closed";
+  })();
+
   return (
-    <section aria-label="Document editor" className="space-y-4">
+    <section
+      aria-label="Document editor"
+      className="space-y-4"
+      {...{ [DOCUMENT_PLACE]: artifact.id }}
+    >
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
@@ -1298,7 +1360,7 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={isNamingVersion}
       />
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
       )}
@@ -1311,6 +1373,7 @@ export function ProofDocument({
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
       <UnsavedInput artifactId={artifact.id} />
+      <HeldKeysLine held={heldKeys} text={textIs} />
       {removedAdmission === undefined ? null : (
         <div className="space-y-3" data-testid="removed-document">
           <p className={failedText} role="alert">
@@ -1369,7 +1432,7 @@ export function ProofDocument({
         </div>
       )}
       {}
-      {schemaReadOnly && !isClosed && connection === "connected" ? <p>Reload to edit.</p> : null}
+      {admittedReadOnly && heldKeys === undefined ? <p>Reload to edit.</p> : null}
       {}
       {page && version === undefined && openDecision !== undefined ? (
         <nav
@@ -1482,13 +1545,14 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
+                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
-                onAnswered={blockAnswered}
                 owner={blockOwner}
                 readOnly={blocksReadOnly}
                 rowResolution={isClosed}

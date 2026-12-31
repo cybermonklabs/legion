@@ -5,6 +5,7 @@ import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
+import { refusedFor } from "../../components/held-press";
 import { pressClearance } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
@@ -62,7 +63,7 @@ function NewPriorityForm({
           />
         </Field>
       </div>
-      <Button refused={refusal} title={refusal} type="submit">
+      <Button {...refusedFor(refusal)} title={refusal} type="submit">
         Add priority
       </Button>
       <Button onClick={onClose}>Cancel</Button>

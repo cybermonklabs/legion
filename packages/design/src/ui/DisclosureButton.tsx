@@ -22,7 +22,7 @@ export function DisclosureButton({
     <button
       {...props}
       aria-expanded={open}
-      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11"} ${tone === "quiet" ? "text-sm text-empty-state" : ""}`}
+      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11"} ${tone === "quiet" ? "text-sm text-disclosure" : ""}`}
       data-design-focus=""
       type="button"
     >

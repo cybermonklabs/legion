@@ -51,7 +51,7 @@ const projectPrivacySQL = `
 // switch other than a cancelled one, or that named names with the revision its key in the
 // private-projects bucket names. A project it does not have is not in the answer.
 func ReadPrivacy(ctx context.Context, q store.Queryer, named map[string]int64) (map[string]ProjectPrivacy, error) {
-	return readPrivacy(ctx, q, named, `p.visibility = 'private' or newest.state <> 'cancelled' or named.key is not null`)
+	return readPrivacy(ctx, q, named, store.HiddenProjectSQL+` or named.key is not null`)
 }
 
 func readPrivacy(ctx context.Context, q store.Queryer, named map[string]int64, where string) (map[string]ProjectPrivacy, error) {
@@ -73,6 +73,11 @@ func readPrivacy(ctx context.Context, q store.Queryer, named map[string]int64, w
 		return nil, fmt.Errorf("read the projects' privacy: %w", err)
 	}
 	return projects, nil
+}
+
+func newestSwitchSays(ctx context.Context, tx pgx.Tx, key, state string) (bool, error) {
+	projects, err := readPrivacy(ctx, tx, map[string]int64{key: 0}, `named.key is not null`)
+	return cmp.Or(projects[key].NewestState, switchCancelled) == state, err
 }
 
 const revisionsAhead = 1_000_000

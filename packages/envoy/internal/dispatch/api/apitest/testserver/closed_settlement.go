@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -25,12 +26,12 @@ func NewClosedSettlementHandler(t *testing.T) (http.Handler, *store.Store, *docs
 	return handler, database, documentService, settles
 }
 
-func ClosedSettlementHandlerSettlingAfter(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service) {
+func ClosedSettlementHandlerSettlingAfter(t *testing.T, settle time.Duration, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
-	return closedSettlementHandlerOn(t, docs.Deps{Settle: settle})
+	return closedSettlementHandlerOn(t, docs.Deps{Settle: settle}, adjust...)
 }
 
-func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *store.Store, *docs.Service) {
+func closedSettlementHandlerOn(t *testing.T, deps docs.Deps, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := NewInteractionHandler(t, func(database *store.Store) docs.API {
@@ -38,7 +39,7 @@ func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *sto
 		documentService = docs.New(deps)
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
-	})
+	}, adjust...)
 	return handler, database, documentService
 }
 

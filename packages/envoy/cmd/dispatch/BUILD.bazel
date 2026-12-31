@@ -8,9 +8,14 @@ load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_buil
 load(":request_role_tests.bzl", "request_role_tests")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
-load(":test_servers.bzl", "LINE_SERVERS", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
+load(":test_servers.bzl", "LINE_SERVERS", "PRODUCTION_SERVER", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
 workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
@@ -27,7 +32,6 @@ workspace_sources(name = "tree")
 # gazelle:exclude proof_failover_test.go
 # gazelle:exclude version_size_test.go
 # gazelle:exclude versions_repack_check_test.go
-# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
@@ -63,7 +67,26 @@ _EVENT_STORE_PARTS = [
         "clickhouse_migrated",
         {"tags": ["resources:memory:1500"]},
     ),
+    (
+        "event_store_silent_replica_test",
+        "TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders",
+        "clickhouse_replicas_first_migrated",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:3000",
+        ]},
+    ),
 ]
+
+# keep
+_EVENT_LINES_PARTS = {
+    "dispatch_event_lines_behind_test": "TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention",
+    "dispatch_event_lines_held_back_test": "TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection",
+    "dispatch_event_lines_test": "TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute",
+    "dispatch_event_lines_twin_test": "TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits",
+    "dispatch_event_lines_unacknowledged_test": "TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward",
+}
 
 # keep
 _PLAIN_BINARY = {
@@ -124,7 +147,16 @@ _TEST_BINARIES = [
         "command": command,
     }
     for binary, (command, settings) in LINE_SERVERS.items()
-]
+] + [{
+    "binaries": [{
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % setting for setting in PRODUCTION_SERVER[2].items()]),
+        ],
+        "path": "$(rlocationpath :%s)" % PRODUCTION_SERVER[0],
+    }],
+    "command": PRODUCTION_SERVER[1],
+}]
 
 go_library(
     name = "dispatch_lib",
@@ -156,12 +188,22 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/platform",
+        "//packages/envoy/internal/dispatch/api/search",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -215,16 +257,18 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/projectowners",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
@@ -301,6 +345,7 @@ dispatch_checkout_builds(
 )
 
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVERS] + [
+    ":" + PRODUCTION_SERVER[0],
     ":dispatch",
     ":dispatch_test_c1",
     ":dispatch_test_c2",
@@ -326,6 +371,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    "//bazel/tools:duckdb",
 ]
 
 # keep
@@ -481,6 +527,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
         cases = [
+            "TestASearchIndexStepLetsAnAutomaticVacuumFinish",
             "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
             "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
         ],
@@ -512,15 +559,31 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        args = ["-test.parallel=1"],
-        cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
+        args = ["-test.parallel=2"],
+        cases = [
+            "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
+            "TestMigrateExitsNonZeroWhenARequiredPassFails",
+        ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_migrate_bounds_test.tsv",
             deadline = 120,
             services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestTheBackfillStep"],
+        rule = dict(
+            name = "dispatch_backfill_step_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -558,6 +621,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
             "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",
@@ -573,6 +637,7 @@ _DISPATCH_TEST_PARTS = [
             data = [
                 ":dispatch",
                 ":dispatch_test_plain",
+                "//packages/envoy/loadtest:cluster/manifests/dispatch.yaml",
             ],
             deadline = 60,
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
@@ -627,6 +692,19 @@ _DISPATCH_TEST_PARTS = [
         rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
     ),
     dict(
+        cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
+        rule = dict(
+            name = "dispatch_merge_bot_runtime_anchors_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = ["//packages/envoy:go_tree"],
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchNamesAMissingStreamAgainEachMinute"],
         rule = dict(
             name = "dispatch_missing_stream_line_test",
@@ -639,9 +717,22 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestTheServerStartHandsEveryConnectionTheSeedItReadOnce"],
+        rule = dict(
+            name = "dispatch_nats_credential_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = [
             "TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession",
             "TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine",
+            "TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue",
         ],
         rule = dict(
             name = "dispatch_blocked_log_pipe_test",
@@ -701,18 +792,20 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
+] + [
     dict(
-        cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
+        cases = [case],
         rule = dict(
-            name = "dispatch_ci_repair_wiring_test",
+            name = name,
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = ["//packages/envoy:go_tree"],
             deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
-    ),
+    )
+    for name, case in _EVENT_LINES_PARTS.items()
 ] + [
     dict(
         cases = _LIVE_TESTS["deploys_test"],
@@ -862,9 +955,13 @@ go_test(
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
+    env = {
+        "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
+    tags = ["cpu:2"],  # keep
     tools = [
         "git",
         "jq",
@@ -889,6 +986,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
@@ -904,7 +1002,6 @@ go_test(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -915,7 +1012,16 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/legion",
+        "//packages/envoy/internal/dispatch/api/platform",
+        "//packages/envoy/internal/dispatch/api/search",
+        "//packages/envoy/internal/dispatch/api/usecases",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -936,6 +1042,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
@@ -948,6 +1055,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/githubreads/githubreadstest",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -971,7 +1079,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
-        "//packages/envoy/internal/dispatch/openapifiles",
+        "//packages/envoy/internal/dispatch/openapifiles/openapifilestest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -997,13 +1105,16 @@ go_test(
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
@@ -1014,6 +1125,7 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -1026,6 +1138,7 @@ go_test(
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -1038,6 +1151,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
@@ -1064,6 +1178,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -1192,30 +1307,51 @@ with_tools_test(
 )
 
 # keep
-_FULL_MARGIN_MEMORY = ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]
-
-# keep
-_FULL_MARGIN_MEMORY_SMALL = {
-    "dispatch_full_margin_memory_other_test": "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_other_test_shard_2": "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_delimiters_test": "TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_tables_links_test_shard_2": "TestAutolinksWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_breaks_footnotes_test": "TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound",
+_MEMORY_PARTS = {
+    "dispatch_full_margin_memory_test": ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+    "dispatch_memory_history_test": ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"],
+    "dispatch_memory_decode_cap_test": ["TestVersionsPastTheDecodeCapRebuildTheDocument"],
+    "dispatch_memory_write_limits_test": ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
 }
 
 # keep
-_MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
-
-# keep
-_MEMORY_DECODE_CAP = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
-
-# keep
-_MEMORY_WRITE_LIMITS = [
-    "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold",
-    "TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
-    "TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
-]
+_MEMORY_SMALL_PARTS = {
+    "dispatch_full_margin_memory_other_test": (
+        "postgres_large",
+        ["TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_other_test_shard_2": (
+        "postgres_large",
+        ["TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_delimiters_test": (
+        "postgres_dispatch",
+        ["TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_tables_links_test": (
+        "postgres_dispatch",
+        ["TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_tables_links_test_shard_2": (
+        "postgres_dispatch",
+        ["TestAutolinksWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_breaks_footnotes_test": (
+        "postgres_dispatch",
+        ["TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_write_limits_text_test": (
+        "postgres_dispatch",
+        ["TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold"],
+    ),
+    "dispatch_memory_write_limits_asks_test": (
+        "postgres_dispatch",
+        [
+            "TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
+            "TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
+        ],
+    ),
+}
 
 # keep
 go_tagged_test(
@@ -1225,7 +1361,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
+        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -1250,37 +1386,11 @@ go_tagged_test(
         ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
         case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
+        services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
-    for name, cases in [
-        (
-            "dispatch_full_margin_memory_test",
-            _FULL_MARGIN_MEMORY,
-        ),
-        ("dispatch_memory_history_test", _MEMORY_HISTORY),
-        ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
-        ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
-    ]
+    for name, cases in _MEMORY_PARTS.items()
 ]
-
-# keep
-go_test_part(
-    name = "dispatch_full_margin_memory_other_test",
-    size = "small",
-    timeout = "short",
-    of = "dispatch_memory_test",
-    args = [
-        "-test.run",
-        anchored([_FULL_MARGIN_MEMORY_SMALL["dispatch_full_margin_memory_other_test"]]),
-    ],
-    deadline = 60,
-    services = ["postgres_large"],
-    shared = True,
-    tags = [
-        "cpu:4",
-        "resources:memory:4000",
-    ],
-)
 
 # keep
 [
@@ -1291,18 +1401,17 @@ go_test_part(
         of = "dispatch_memory_test",
         args = [
             "-test.run",
-            anchored([case]),
+            anchored(cases),
         ],
         deadline = 60,
-        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
+        services = [service],
         shared = True,
         tags = [
             "cpu:4",
             "resources:memory:4000",
         ],
     )
-    for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
-    if name != "dispatch_full_margin_memory_other_test"
+    for name, (service, cases) in _MEMORY_SMALL_PARTS.items()
 ]
 
 # keep
@@ -1338,6 +1447,7 @@ dispatch_test_parts([
             deadline = 60,
             env = {
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
                 "SERVED_ADDRESSES_E2E_DISPATCH_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
             },
@@ -1394,6 +1504,25 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
     gotags = _BASEBUILD_GOTAGS,
+)
+
+# keep
+go_test_part(
+    name = "history_reader_qualification_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheHistoryReaderRunQualifiesOnlyWithAPassingHeadAndAFailingBase"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    env_inherit = [],
+    gotags = ["basebuild"],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"

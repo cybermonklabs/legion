@@ -443,7 +443,7 @@ func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T)
 	written := scene.append(t, 2, 0, 0, 0)
 	other := appendEvent(t, scene.database, scene.broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-		Payload: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"}},
 	})
 	otherSubjects := []string{
 		contracts.LegacyDispatchIssueSubject("T-2", "message.created"),
@@ -498,16 +498,15 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 	written := make([]model.Event, 5)
 	for index := range written {
 		number := index + 1
-		eventType := "message.created"
-		if number == 3 {
-			eventType = longType
-		}
 		written[index] = model.Event{
-			IssueKey: new("T-1"), Type: eventType, Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)},
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)}},
 		}
 	}
 	written = appendEvents(t, scene.database, scene.broker, written...)
+	if _, err := scene.database.Pool.Exec(t.Context(), `update events set type = $2 where id = $1`, written[2].ID, longType); err != nil {
+		t.Fatal(err)
+	}
 	scene.scan(t).await(t)
 	asked := false
 	for _, preflight := range scene.publisher.preflights {
@@ -569,7 +568,7 @@ func TestAnUnsubscribeRequestThatMayHaveBeenSentGoesAloneBesideTheLanesBatches(t
 	requests := make([]model.Event, 20)
 	for index := range requests {
 		actor := model.Actor{Kind: "session", ID: "planner"}
-		requests[index] = unsubscribeEvent("subscription.remove_requested", actor, map[string]any{"request": index})
+		requests[index] = unsubscribeEvent(model.SubscriptionRemoveRequested, actor)
 		requests[index].IssueKey = new("T-1")
 	}
 	written := appendEvents(t, scene.database, scene.broker, requests...)

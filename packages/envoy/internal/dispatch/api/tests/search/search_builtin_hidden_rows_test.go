@@ -17,7 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -102,7 +103,7 @@ func hiddenRowsAnswerOf(t *testing.T, reader string, response *httptest.Response
 	return answer
 }
 
-var hiddenRowsTarget = "/api/v1/search?" + url.Values{"q": {hiddenRowsQuery}, "keywords_only": {"true"}, "limit": {strconv.Itoa(api.SearchMaxLimitForTest)}}.Encode()
+var hiddenRowsTarget = "/api/v1/search?" + url.Values{"q": {hiddenRowsQuery}, "keywords_only": {"true"}, "limit": {strconv.Itoa(search.SearchMaxLimitForTest)}}.Encode()
 
 func (w hiddenRowsWorld) Reads(t *testing.T, target string) hiddenRowsAnswer {
 	t.Helper()
@@ -168,7 +169,10 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 	if got, want := w.Reads(t, hiddenRowsTarget), newHiddenRowsWorld(t, hiddenRowsDeleted, hiddenRowsDeparted).Reads(t, hiddenRowsTarget); !got.equal(want) || len(got.rows) != hiddenRowsReadable-2 {
 		t.Errorf("once a readable row leaves the reader's access the reader reads %+v, want the answer of a database that never held it: %+v", got, want)
 	}
+}
 
+func TestHiddenRowsChangeNoPastBuiltinKeywordAnswer(t *testing.T) {
+	t.Parallel()
 	const pastReadable, pastHidden, pastConversation = 6, 10, contracts.SearchKindDepth + 30
 	filled := storetest.Filled{Key: t.Name() + " same-readable-comments", Fill: func(_ context.Context, database *store.Store) error {
 		database.TextVersionsReachMargin = apitest.AsOfReachMargin
@@ -272,11 +276,11 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 				ownedTotal += pastConversation
 			}
 			if owned.total != ownedTotal || owned.reachable != min(ownedTotal, contracts.SearchKindDepth) ||
-				len(owned.rows) != min(ownedTotal, api.SearchMaxLimitForTest) || owned.capped {
+				len(owned.rows) != min(ownedTotal, search.SearchMaxLimitForTest) || owned.capped {
 				t.Errorf("at a past time the conversation's session reads %+v, want %d comments and %d reachable (%s)", owned, ownedTotal, min(ownedTotal, contracts.SearchKindDepth), target)
 			}
-			if world.hidden != 0 && !slices.Equal(owned.rows, conversationRows[:api.SearchMaxLimitForTest]) {
-				t.Errorf("at a past time the conversation's session reads %v, want its highest-ranked comments %v (%s)", owned.rows, conversationRows[:api.SearchMaxLimitForTest], target)
+			if world.hidden != 0 && !slices.Equal(owned.rows, conversationRows[:search.SearchMaxLimitForTest]) {
+				t.Errorf("at a past time the conversation's session reads %v, want its highest-ranked comments %v (%s)", owned.rows, conversationRows[:search.SearchMaxLimitForTest], target)
 			}
 			for _, row := range projectRows {
 				if found := slices.Contains(whole.rows, row); found != (world.hidden != 0) {
@@ -287,7 +291,7 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 				}
 			}
 			for at, row := range conversationRows {
-				if found, want := slices.Contains(owned.rows, row), world.hidden != 0 && at < api.SearchMaxLimitForTest; found != want {
+				if found, want := slices.Contains(owned.rows, row), world.hidden != 0 && at < search.SearchMaxLimitForTest; found != want {
 					t.Errorf("at a past time the conversation's session finds %s: %t, want %t (%s)", row, found, want, target)
 				}
 				if slices.Contains(whole.rows, row) {

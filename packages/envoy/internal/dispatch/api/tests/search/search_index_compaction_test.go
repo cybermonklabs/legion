@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -85,9 +86,9 @@ func TestASearchIndexCompactionPassJoinsUntilNothingIsOwed(t *testing.T) {
 	if took, err := duty.TryTransactionLease(ctx, other, "search-index-compaction"); err != nil || !took {
 		t.Fatalf("take the lease as another process's step does: took %v, %v", took, err)
 	}
-	pass := api.NewSearchIndexCompactionForTest(clock.Real(), database)
+	pass := search.NewSearchIndexCompactionForTest(clock.Real(), database)
 	before := owingSearchIndexes(t, database)
-	if !api.SearchIndexCompactionRunForTest(pass, ctx) {
+	if !search.SearchIndexCompactionRunForTest(pass, ctx) {
 		t.Error("the pass beside another process's step failed, want it to leave the joins to that step")
 	}
 	if owing := owingSearchIndexes(t, database); !slices.Equal(owing, before) {
@@ -96,7 +97,7 @@ func TestASearchIndexCompactionPassJoinsUntilNothingIsOwed(t *testing.T) {
 	if err := other.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !api.SearchIndexCompactionRunForTest(pass, ctx) {
+	if !search.SearchIndexCompactionRunForTest(pass, ctx) {
 		t.Error("the pass failed")
 	}
 	if owing := owingSearchIndexes(t, database); len(owing) != 0 {
@@ -117,7 +118,7 @@ func TestTheSearchIndexCompactionEndsWhereNoBM25IndexRanks(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Returns(t, "the job on a database without pg_textsearch", func() {
-		api.RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool})
+		search.RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool})
 	})
 }
 
@@ -218,12 +219,12 @@ func TestTwoCutOffStepsInARowPauseTheirIndexAlone(t *testing.T) {
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
 	compactor := &scriptedCompactor{t: t}
-	pass := api.NewSearchIndexCompactionForTest(fake, compactor)
+	pass := search.NewSearchIndexCompactionForTest(fake, compactor)
 	cut := scriptedStep{"first", 4 * time.Minute, fmt.Errorf("%w: the limit", store.ErrSearchIndexStepCut)}
 	first, second := scriptedStep{index: "first"}, scriptedStep{index: "second"}
 	run := func(when string) {
 		t.Helper()
-		if !api.SearchIndexCompactionRunForTest(pass, ctx) {
+		if !search.SearchIndexCompactionRunForTest(pass, ctx) {
 			t.Fatalf("%s the pass failed", when)
 		}
 		compactor.requireDone(when)
@@ -231,15 +232,15 @@ func TestTwoCutOffStepsInARowPauseTheirIndexAlone(t *testing.T) {
 
 	compactor.expect([]string{"first"}, cut, first)
 	run("with one cut and then a join")
-	if paused := compactionLines(records, api.SearchIndexCompactionPausedLineForTest); len(paused) != 0 {
+	if paused := compactionLines(records, search.SearchIndexCompactionPausedLineForTest); len(paused) != 0 {
 		t.Fatalf("after one cut the pass says %v", paused)
 	}
 	compactor.expect([]string{"first", "second"}, cut, second, cut)
 	run("with two cuts in a row")
-	if paused := compactionLines(records, api.SearchIndexCompactionPausedLineForTest); len(paused) != 1 || paused[0]["level"] != "ERROR" || paused[0]["index"] != "first" || paused[0]["took"] != "4m0s" {
+	if paused := compactionLines(records, search.SearchIndexCompactionPausedLineForTest); len(paused) != 1 || paused[0]["level"] != "ERROR" || paused[0]["index"] != "first" || paused[0]["took"] != "4m0s" {
 		t.Fatalf("after two cuts in a row the pass says %v, want one ERROR line with the index and its time", paused)
 	}
-	fake.Advance(api.SearchIndexCompactionPauseForTest - time.Second)
+	fake.Advance(search.SearchIndexCompactionPauseForTest - time.Second)
 	compactor.expect([]string{"first", "second"}, second)
 	compactor.asked = nil
 	run("inside the pause")
@@ -250,8 +251,59 @@ func TestTwoCutOffStepsInARowPauseTheirIndexAlone(t *testing.T) {
 	compactor.expect([]string{"first"}, first)
 	run("after the pause")
 
-	if cuts := compactionLines(records, api.SearchIndexStepCutLineForTest); len(cuts) != 3 || cuts[0]["level"] != "WARN" || cuts[0]["cut"] != "true" || cuts[0]["levels_before"] != "[8]" || cuts[0]["levels"] != "[0 1]" {
+	if cuts := compactionLines(records, search.SearchIndexStepCutLineForTest); len(cuts) != 3 || cuts[0]["level"] != "WARN" || cuts[0]["cut"] != "true" || cuts[0]["levels_before"] != "[8]" || cuts[0]["levels"] != "[0 1]" {
 		t.Errorf("the three cuts say %v, want a WARN line each with the levels before and after", cuts)
+	}
+}
+
+// A pass leaves an index to a VACUUM without a word and without a failure, and the index after it
+// still gets its step. After half an hour of that it says so once. An index that got a step, or owes
+// none any more, starts that time anew.
+//
+// Negative controls: a pass that counts the VACUUM as a failure ends as failed; one that keeps what it
+// noted of a VACUUM that is done says nothing of the next one.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestAPassLeavesAnIndexToAVacuum(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Unix(0, 0))
+	compactor := &scriptedCompactor{t: t}
+	pass := search.NewSearchIndexCompactionForTest(fake, compactor)
+	vacuum := scriptedStep{index: "first", err: store.ErrSearchIndexStepBesideVacuum}
+	run := func(when string, lines int, owing []string, steps ...scriptedStep) {
+		t.Helper()
+		compactor.expect(owing, steps...)
+		if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
+			t.Fatalf("%s the pass failed", when)
+		}
+		compactor.requireDone(when)
+		if told := compactionLines(records, search.SearchIndexVacuumLongLineForTest); len(told) != lines {
+			t.Fatalf("%s the passes say %v, want %d such lines", when, told, lines)
+		}
+	}
+
+	run("beside a VACUUM of the first index", 0, []string{"first", "second"}, vacuum, scriptedStep{index: "second"}, vacuum)
+	fake.Advance(search.SearchIndexVacuumLongForTest - time.Second)
+	run("shortly before half an hour", 0, []string{"first"}, vacuum)
+	fake.Advance(time.Second)
+	run("after half an hour", 1, []string{"first"}, vacuum)
+	fake.Advance(time.Hour)
+	run("an hour later", 1, []string{"first"}, vacuum)
+	if told := compactionLines(records, search.SearchIndexVacuumLongLineForTest)[0]; told["level"] != "WARN" || told["index"] != "first" || told["for"] != "30m0s" {
+		t.Errorf("the line of a long VACUUM is %v, want a WARN with the index and the time", told)
+	}
+
+	run("once the VACUUM is done", 1, []string{"first"}, scriptedStep{index: "first"})
+	run("beside the next VACUUM", 1, []string{"first"}, vacuum)
+	fake.Advance(search.SearchIndexVacuumLongForTest)
+	run("half an hour later", 2, []string{"first"}, vacuum)
+	run("with nothing owed after it", 2, nil)
+	run("beside a third VACUUM", 2, []string{"first"}, vacuum)
+	fake.Advance(search.SearchIndexVacuumLongForTest)
+	run("half an hour into the third", 3, []string{"first"}, vacuum)
+	if failed := compactionLines(records, search.SearchIndexStepFailedLineForTest); len(failed) != 0 {
+		t.Errorf("the passes beside a VACUUM say %v, want no failure", failed)
 	}
 }
 
@@ -264,19 +316,19 @@ func TestASlowStepLogsItsLineAndABusyIndexHoldsUpNoOther(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	compactor := &scriptedCompactor{t: t}
-	pass := api.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
+	pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
 	busy := scriptedStep{"first", 40 * time.Second, fmt.Errorf("%w: the lock", store.ErrSearchIndexStepBusy)}
 	compactor.expect([]string{"first", "second"}, busy, scriptedStep{index: "second", took: 6 * time.Second}, scriptedStep{index: "first", took: time.Second})
-	if !api.SearchIndexCompactionRunForTest(pass, t.Context()) {
+	if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
 		t.Fatal("the pass failed")
 	}
 	compactor.requireDone("over a busy index and a slow step")
-	lines := compactionLines(records, api.SearchIndexStepLineForTest)
+	lines := compactionLines(records, search.SearchIndexStepLineForTest)
 	if len(lines) != 2 || lines[0]["level"] != "INFO" || lines[0]["index"] != "second" || lines[0]["took"] != "6s" || lines[0]["cut"] != "false" ||
 		lines[0]["levels_before"] != "[8]" || lines[0]["levels"] != "[0 1]" || lines[1]["level"] != "DEBUG" {
 		t.Errorf("a step of 6 s and one of 1 s say %v, want an INFO line with its index, time and levels, and a DEBUG line", lines)
 	}
-	if waited := compactionLines(records, api.SearchIndexStepBusyLineForTest); len(waited) != 1 || waited[0]["index"] != "first" {
+	if waited := compactionLines(records, search.SearchIndexStepBusyLineForTest); len(waited) != 1 || waited[0]["index"] != "first" {
 		t.Errorf("the step that gave up its wait says %v, want one line that names its index", waited)
 	}
 }
@@ -297,17 +349,17 @@ func TestAnIndexThatFailsHoldsUpNoOtherAndIsTriedOnceAPass(t *testing.T) {
 		unread     map[string]error
 		steps      []scriptedStep
 	}{
-		{"its question fails", api.SearchIndexCompactionReadLineForTest, map[string]error{"first": broken}, []scriptedStep{{index: "second"}}},
-		{"its step fails", api.SearchIndexStepFailedLineForTest, nil, []scriptedStep{{index: "first", err: broken}, {index: "second"}}},
+		{"its question fails", search.SearchIndexCompactionReadLineForTest, map[string]error{"first": broken}, []scriptedStep{{index: "second"}}},
+		{"its step fails", search.SearchIndexStepFailedLineForTest, nil, []scriptedStep{{index: "first", err: broken}, {index: "second"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 			compactor := &scriptedCompactor{t: t, unread: row.unread}
-			pass := api.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
+			pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
 			for n := 1; n <= 2; n++ {
 				compactor.expect([]string{"first", "second"}, row.steps...)
-				if api.SearchIndexCompactionRunForTest(pass, t.Context()) {
+				if search.SearchIndexCompactionRunForTest(pass, t.Context()) {
 					t.Errorf("pass %d answers that it went well, want that it failed", n)
 				}
 				compactor.requireDone(fmt.Sprintf("in pass %d", n))
@@ -335,11 +387,11 @@ func TestASearchIndexIsAskedAgainOnlyOnceItsAnswerCanHaveChanged(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Unix(0, 0))
 	compactor := &scriptedCompactor{t: t}
-	pass := api.NewSearchIndexCompactionForTest(fake, compactor)
+	pass := search.NewSearchIndexCompactionForTest(fake, compactor)
 	asks := func(when string, want ...string) {
 		t.Helper()
 		compactor.asked = nil
-		if !api.SearchIndexCompactionRunForTest(pass, t.Context()) {
+		if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
 			t.Fatalf("%s the pass failed", when)
 		}
 		if !slices.Equal(compactor.asked, want) {
@@ -368,9 +420,9 @@ func TestASearchIndexIsAskedAgainOnlyOnceItsAnswerCanHaveChanged(t *testing.T) {
 func TestAPassThatFindsTheLeaseHeldAsksNoFurther(t *testing.T) {
 	t.Parallel()
 	compactor := &scriptedCompactor{t: t}
-	pass := api.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
+	pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
 	compactor.expect([]string{"first", "second"}, scriptedStep{index: "first", err: store.ErrSearchIndexStepHeld})
-	if !api.SearchIndexCompactionRunForTest(pass, t.Context()) {
+	if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
 		t.Error("the pass beside another process's step failed, want it to leave the joins to that step")
 	}
 	compactor.requireDone("beside another process's step")
@@ -392,11 +444,11 @@ func TestTheSearchIndexCompactionWaitsBetweenItsPasses(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexCompactionOnForTest(ctx, fake, compactor)
+		search.RunSearchIndexCompactionOnForTest(ctx, fake, compactor)
 	}()
 	first := fake.AwaitArmed(t, "the wait after the first pass", 1)[0]
-	if ahead := first.Sub(fake.Now()); ahead < api.SearchIndexCompactionIntervalForTest || ahead > 2*api.SearchIndexCompactionIntervalForTest {
-		t.Errorf("after its first pass the job waits %s, want about %s", ahead, api.SearchIndexCompactionIntervalForTest)
+	if ahead := first.Sub(fake.Now()); ahead < search.SearchIndexCompactionIntervalForTest || ahead > 2*search.SearchIndexCompactionIntervalForTest {
+		t.Errorf("after its first pass the job waits %s, want about %s", ahead, search.SearchIndexCompactionIntervalForTest)
 	}
 	fake.Set(first)
 	fake.AwaitArmedWhere(t, "the wait after the second pass", func(armed []time.Time) bool {
