@@ -893,7 +893,7 @@ jobs:
     needs: [plan_and_reserve, image_source]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
-      (github.event_name == 'workflow_dispatch' ||
+      ((github.event_name == 'workflow_dispatch' && inputs.images != 'dispatch') ||
       (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: Intake backlog image (${{ matrix.arch }})
