@@ -36,7 +36,8 @@ interface WrState {
   readonly button: string;
   readonly buttonScope: string;
   readonly scope: string;
-  readonly drawn: Record<"head" | "picker" | "question", Record<string, number>>;
+  readonly drawn: Record<"all" | "head" | "picker" | "question", Record<string, number>>;
+  refusalAt?: number;
   readonly events: Record<string, unknown>[];
   oldSpot?: Spot;
 }
@@ -120,7 +121,9 @@ type Timing =
   | { readonly kind: "after-drawn"; readonly ms: number; readonly name: string; readonly repeats: number }
   | { readonly kind: "down-v4-up-v5"; readonly name: string; readonly repeats: number }
   /** One press only, 1.5 s after version 5 is drawn: the control, a meant press that must be stored for version 5. */
-  | { readonly kind: "meant-only"; readonly name: string; readonly repeats: number };
+  | { readonly kind: "meant-only"; readonly name: string; readonly repeats: number }
+  /** Pointer down (Enter key down) with head, question and picker on 4; up `ms` after version 5 is wholly drawn. */
+  | { readonly kind: "hold"; readonly ms: number; readonly name: string; readonly repeats: number };
 
 const TIMINGS: readonly Timing[] = [
   { kind: "at-409", name: "at-409", repeats: RAPID_REPEATS },
@@ -128,6 +131,7 @@ const TIMINGS: readonly Timing[] = [
   ...[1300, 3000].map((ms) => ({ kind: "after-drawn" as const, ms, name: `v5+${ms}ms`, repeats: SLOW_REPEATS })),
   { kind: "down-v4-up-v5", name: "down-v4-up-v5", repeats: RAPID_REPEATS },
   { kind: "meant-only", name: "meant-only", repeats: SLOW_REPEATS },
+  ...[1300, 3000].map((ms) => ({ kind: "hold" as const, ms, name: `hold-up-v5all+${ms}ms`, repeats: RAPID_REPEATS })),
 ];
 const INPUTS = ["old-place", "new-place", "enter"] as const;
 type Input = (typeof INPUTS)[number];
@@ -152,7 +156,7 @@ function instrument({
     askId,
     button,
     buttonScope,
-    drawn: { head: {}, picker: {}, question: {} },
+    drawn: { all: {}, head: {}, picker: {}, question: {} },
     events: [],
     scope,
   };
@@ -224,16 +228,17 @@ function instrument({
       found.getAttribute("aria-disabled") === "true" || (found instanceof HTMLButtonElement && found.disabled);
     return `${Math.round(box.x + box.width / 2)},${Math.round(box.y + box.height / 2)}${off ? " off" : ""}`;
   };
-  const note = (part: "head" | "picker" | "question", text: string, pattern: RegExp, t: number) => {
+  const note = (part: "head" | "picker" | "question", text: string, pattern: RegExp, t: number): string | undefined => {
     const found = pattern.exec(text);
     if (found !== null) state.drawn[part][found[1]] ??= t;
+    return found?.[1];
   };
-  for (const type of ["pointerdown", "pointerup", "pointercancel", "click", "submit", "keydown", "contextmenu"]) {
+  for (const type of ["pointerdown", "pointerup", "pointercancel", "click", "submit", "keydown", "keyup", "contextmenu"]) {
     window.addEventListener(
       type,
       (event) => {
         const key = event instanceof KeyboardEvent ? event.key : "";
-        if (type === "keydown" && !["Enter", " ", "Tab", "Escape"].includes(key)) return;
+        if ((type === "keydown" || type === "keyup") && !["Enter", " ", "Tab", "Escape"].includes(key)) return;
         state.events.push({
           focus: describe(document.activeElement),
           k: type,
@@ -300,9 +305,13 @@ function instrument({
   const frame = () => {
     const t = now();
     const drawn = read();
-    note("head", drawn.head, /v(\d+)/, t);
-    note("picker", drawn.picker, /Version\D*(\d+)/, t);
-    note("question", drawn.question, /version (\d+)/, t);
+    const head = note("head", drawn.head, /v(\d+)/, t);
+    const picker = note("picker", drawn.picker, /Version\D*(\d+)/, t);
+    const question = note("question", drawn.question, /version (\d+)/, t);
+    // Wholly drawn: the head, the question and the picker (where the card has one) name the same version.
+    const hasPicker = drawn.picker !== "-";
+    if (head !== undefined && head === question && (!hasPicker || head === picker)) state.drawn.all[head] ??= t;
+    if (drawn.refusal !== "") state.refusalAt ??= t;
     const atOld =
       state.oldSpot === undefined ? "" : describe(document.elementFromPoint(state.oldSpot.x, state.oldSpot.y));
     const buttonAt = buttonState(visible(buttonScope));
@@ -357,6 +366,25 @@ async function tabTo(page: Page, name: string): Promise<number> {
     await page.keyboard.press("Tab");
   }
   return -1;
+}
+
+/** Waits until `ms` after head, question and picker first all showed version 5, by the page's clock. */
+async function waitAllPlus(page: Page, ms: number, notes: string[]): Promise<void> {
+  const left = await page.evaluate((after) => {
+    const at = window.__wr?.drawn.all["5"];
+    return at === undefined ? 0 : at + after - performance.now();
+  }, ms);
+  if (left > 40) await page.waitForTimeout(left - 30);
+  await page
+    .waitForFunction(
+      (after) => {
+        const at = window.__wr?.drawn.all["5"];
+        return at === undefined || performance.now() >= at + after - 6;
+      },
+      ms,
+      { polling: 2, timeout: 10_000 }
+    )
+    .catch(() => notes.push("the wait for the lift time ran out"));
 }
 
 /** Waits until `ms` after the head first drew version 5, by the page's clock. */
@@ -424,6 +452,8 @@ async function waitIn<T>(
 }
 
 const drewHead = (version: string) => window.__wr?.drawn.head[version] !== undefined;
+const drewAll = (version: string) => window.__wr?.drawn.all[version] !== undefined;
+const refused = () => window.__wr?.refusalAt !== undefined;
 const answeredAtLeast = (count: number) => (window.__wr?.answered ?? 0) >= count;
 
 for (const width of WIDTHS) {
@@ -463,7 +493,20 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   page.on("request", (request) => {
     if (request.method() === "POST" && writePaths.includes(new URL(request.url()).pathname)) nodeAnswerPosts += 1;
   });
-  const cdp = width === 390 && timing.kind === "down-v4-up-v5" ? await page.context().newCDPSession(page) : null;
+  const cdp =
+    width === 390 && (timing.kind === "down-v4-up-v5" || timing.kind === "hold")
+      ? await page.context().newCDPSession(page)
+      : null;
+  // For the hold case only: the ask and Inbox list reads wait from the first press until the pointer is down,
+  // so the pointer goes down while head, question and picker still show version 4. Input is not changed.
+  let readsHeld: Promise<void> | null = null;
+  let releaseReads = () => undefined as void;
+  if (timing.kind === "hold") {
+    await page.route(new RegExp(`/api/(v1/inbox|v2/me/inbox|v1/asks/${askId})(\\?|$)`), async (route) => {
+      if (route.request().method() === "GET" && readsHeld !== null) await readsHeld;
+      await route.fallback().catch(() => undefined);
+    });
+  }
   await page.addInitScript(instrument, {
     artifact,
     askId,
@@ -498,6 +541,11 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   // The meant press goes where the button stands once version 5 has been drawn for 1.5 s.
   const pressSpot =
     timing.kind === "meant-only" && input !== "enter" ? ((await centreOf(button, 1_000)) ?? firstSpot) : firstSpot;
+  if (timing.kind === "hold") {
+    readsHeld = new Promise<void>((resolve) => {
+      releaseReads = () => resolve();
+    });
+  }
   await mark(page, "first press", { pressSpot, stamp5 });
   if (input === "enter") await page.keyboard.press("Enter");
   else await pressAt(page, width, pressSpot);
@@ -512,6 +560,24 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   }
   if (timing.kind === "meant-only") {
     // No second press.
+  } else if (timing.kind === "hold") {
+    await waitIn(page, refused, null, 5_000, notes, "no refusal drawn after the first press");
+    secondSpot = input === "enter" ? null : await placeNow();
+    let up: () => Promise<void>;
+    if (input === "enter") {
+      await page.keyboard.down("Enter");
+      up = () => page.keyboard.up("Enter");
+    } else if (secondSpot === null) {
+      notes.push(`no ${name} button to press after the 409`);
+      up = async () => undefined;
+    } else {
+      up = await pointerDown(page, width, cdp, secondSpot);
+    }
+    await mark(page, "held down");
+    releaseReads();
+    await waitIn(page, drewAll, "5", 10_000, notes, "v5 not wholly drawn in 10 s; lifted anyway");
+    await waitAllPlus(page, timing.ms, notes);
+    await up();
   } else if (timing.kind === "down-v4-up-v5") {
     secondSpot = await placeNow();
     if (secondSpot === null) {
