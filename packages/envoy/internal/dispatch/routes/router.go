@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -797,7 +798,13 @@ func isRetainedAssetPath(normalized string) bool {
 	return isReservedPath(normalized, assetRoots) && !slices.Contains(assetRoots, normalized)
 }
 
+var lostRetainedEntry atomic.Bool
+
 func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, key string) {
+	if strings.HasPrefix(key, "assets/index-") && strings.HasSuffix(key, ".js") && lostRetainedEntry.CompareAndSwap(false, true) {
+		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
+		return
+	}
 	keys := acceptedAssetKeys(key, req.Header.Get("Accept-Encoding"))
 	list := strings.Join(keys, "\x00")
 	if answered, asset, ok := r.assets.lookup(list, keys); ok {
