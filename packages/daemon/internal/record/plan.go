@@ -1495,10 +1495,11 @@ func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys [
 	return waited, nil
 }
 
-// IssuesTheNativeImportOwns reads which of keys hold a task_workflow_imports row. The upgrade staged each
-// such issue for the native import, which owns its tasks from then on, staged or imported.
-func (s *Postgres) IssuesTheNativeImportOwns(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select m.issue from task_workflow_imports m where m.issue = any($1::text[]) order by m.issue`, keys)
+// IssuesTheNativeImportOwns reads which of keys hold a task_workflow_imports row of project. The upgrade staged
+// each such issue for the native import, which owns its tasks from then on, staged or imported.
+func (s *Postgres) IssuesTheNativeImportOwns(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select m.issue from task_workflow_imports m where m.project = $1 and m.issue = any($2::text[])
+		order by m.issue`, project, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d issues the native import owns: %w", len(keys), err)
 	}

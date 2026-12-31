@@ -62,7 +62,7 @@ func (e *Engine) positionalBootIssues(ctx context.Context, tx pgx.Tx) ([]record.
 	for i, issue := range issues {
 		keys[i] = issue.Key
 	}
-	owned, err := e.store.IssuesTheNativeImportOwns(ctx, tx, keys)
+	owned, err := e.store.IssuesTheNativeImportOwns(ctx, tx, e.cfg.Project, keys)
 	if err != nil {
 		return nil, err
 	}
