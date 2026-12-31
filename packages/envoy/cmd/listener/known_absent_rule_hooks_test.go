@@ -143,16 +143,29 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 	}
 }
 
-// TestADeletionRemovesNoEntryThatTheLeaderRefusesToRead: a deletion that cannot read the entry it
-// removes cannot tell whose it is. It is refused, a stranger's and also the session's own, whose first
-// check still read the entry.
+// TestADeletionRemovesNoEntryThatTheLeaderRefusesToRead: a deletion or an unsubscribe that cannot read
+// the session's entry cannot tell whose the session is. It is refused, a stranger's and also the
+// session's own. In the last row the first look at the entry was answered, and the deletion itself
+// could not read it.
 func TestADeletionRemovesNoEntryThatTheLeaderRefusesToRead(t *testing.T) {
 	t.Parallel()
 	for _, listener := range storelessListeners {
-		for _, own := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/the session's own: %t", listener, own), func(t *testing.T) {
+		for _, row := range []struct {
+			by       string
+			own      bool
+			request  sessionRequest
+			answered int
+		}{
+			{"a stranger's", false, deletionRequest, 0},
+			{"a stranger's", false, interestDeletionRequest, 0},
+			{"a stranger's", false, unsubscribeRequest, 0},
+			{"the session's own", true, interestDeletionRequest, 0},
+			{"the session's own", true, unsubscribeRequest, 0},
+			{"the session's own", true, deletionRequest, 1},
+		} {
+			t.Run(fmt.Sprintf("%s/%s, %s", listener, row.request.name, row.by), func(t *testing.T) {
 				t.Parallel()
-				removesNothingUnread(t, listener, own)
+				removesNothingUnread(t, listener, row.request, row.own, row.answered)
 			})
 		}
 	}
@@ -162,12 +175,12 @@ func refusedRead(context.Context, int) error {
 	return fmt.Errorf("read the session's entry: %w", bus.ErrRefused)
 }
 
-func removesNothingUnread(t *testing.T, listener storelessListener, own bool) {
+func removesNothingUnread(t *testing.T, listener storelessListener, request sessionRequest, own bool, answered int) {
 	t.Helper()
 	c := listener.start(t)
-	owner, by, answered := ownerOf(c), strangerTo(t), 0
+	owner, by := ownerOf(c), strangerTo(t)
 	if own {
-		by, answered = owner, 1
+		by = owner
 	}
 	reads := &knownLeaderReads{}
 	reads.openBucket(t, c.rig.url, bus.SessionBucket)
@@ -185,7 +198,7 @@ func removesNothingUnread(t *testing.T, listener storelessListener, own bool) {
 		refused.Add(1)
 		return fmt.Errorf("read the session's entry: %w", bus.ErrRefused)
 	}, nil)
-	deletionRequest.requireRefused(t, c, by, token, s, s.projects)
+	request.requireRefused(t, c, by, token, s, s.projects)
 	if refused.Load() == 0 {
 		t.Fatal("UNKNOWN: no leader read of the entry was refused")
 	}
