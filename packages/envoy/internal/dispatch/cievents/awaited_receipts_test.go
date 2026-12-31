@@ -144,6 +144,17 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			rig.storeStatus(guid, readerSHA, 50, 2*time.Hour)
 			rig.lose("ready", "")
 		}, awaitedStream, 50, true, true},
+		{"lost, a commit status whose second no answer settles yet", func() {
+			rig.storeStatus(guid, readerSHA, 50, 2*time.Hour)
+			rig.exec(`update ci_receipt_debts set status_created_at = now() - interval '29 minutes', status_id = 701`)
+			rig.lose("ready", "")
+		}, awaitedStream, 50, true, false},
+		{"lost, a commit status before a later one that the record holds", func() {
+			rig.storeStatus(guid, readerSHA, 50, 2*time.Hour)
+			rig.exec(`update ci_receipt_debts set status_created_at = $1, status_id = 701`, time.Now().Add(-10*time.Minute))
+			applyEach(t, rig.pool, testStatus{readerSHA, "ci/test", "success", 702, time.Now().Add(-5 * time.Minute), botA}.delivery(t, 7))
+			rig.lose("ready", "")
+		}, awaitedStream, 50, true, true},
 
 		{"lost, a commit status whose object was claimed at its head", func() {
 			rig.storeStatus("earlier", readerSHA, 45, 2*time.Hour)
@@ -151,6 +162,13 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			rig.storeStatus(guid, readerSHA, 50, time.Hour)
 			rig.lose("ready", "")
 		}, awaitedStream, 50, false, false},
+		{"lost, a versioned status after an older release claimed its unversioned sibling", func() {
+			rig.storeStatus("earlier", readerSHA, 45, 2*time.Hour)
+			rig.exec(`update ci_receipt_debts set claimed_through = 1000, answered_through = 45`)
+			rig.storeStatus(guid, readerSHA, 50, time.Hour)
+			rig.exec(`update ci_receipt_debts set status_created_at = $1, status_id = 701 where delivery_guid = $2`, stamp(80), guid)
+			rig.lose("ready", "")
+		}, awaitedStream, 50, true, true},
 		{"lost, and passed over by the repair", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("ready", "")
@@ -223,7 +241,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			}
 			claimed := false
 			if len(listed) == 1 && !listed[0].skippable {
-				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false); err != nil {
+				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, time.Now(), false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -231,7 +249,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
 			}
 			if debt, passedOver := rig.debt(guid); !row.claimed && !passedOver {
-				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || claimed {
+				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, time.Now(), false); err != nil || claimed {
 					t.Errorf("the claim by itself takes the receipt: %t, %v; want false", claimed, err)
 				}
 			}

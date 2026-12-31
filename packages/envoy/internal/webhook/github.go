@@ -179,7 +179,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		stored, refused := options.storeCICopy(store, failures, publisher, contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload},
 			body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
-			}, line.published)
+			})
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored {
 			if laneRefused := options.storeCILane(store, failures, delivery, targetID, event, action, payload, body, line.published); refused == nil {

@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -629,6 +630,15 @@ func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e c
 		published(e.Topic, false, false, len(e.Payload))
 	}
 	return sink.sequence, nil
+}
+
+func (sink *readinessWebhookSink) PublishStoredOnceWithin(ctx context.Context, e contracts.Envelope, stream string) (uint64, error) {
+	return sink.PublishStoredEachWithin(ctx, e, stream, "", nil)
+}
+
+// CIStreamInfo answers epoch 1, the copy stream identity WithCICopies gives the handler below.
+func (readinessWebhookSink) CIStreamInfo(context.Context, string) (envoybustest.NotificationStreamState, error) {
+	return envoybustest.NotificationStreamState{Epoch: 1}, nil
 }
 
 func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }

@@ -8,6 +8,7 @@ Its endpoints that list an App webhook's deliveries and redeliver one accept onl
 The App delivers to the Envoy listener's `/webhook/github`.
 A redelivery carries the original `X-GitHub-Delivery`, and the listener makes the JetStream message id of the delivery's envelope from it.
 So redelivering a delivery adds no second copy of an envelope that reached `ENVOY_NOTIFICATIONS` within the stream's duplicate window, but for a CI reference or receipt whose webhook secret has changed since.
+For a CI delivery, the listener also stores a receipt of the redelivery, with no `Nats-Msg-Id`, before its copy; where an earlier attempt stored the copy, that receipt names a sequence after it, and Dispatch keeps the lowest sequence a receipt of the delivery names ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
 
 A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
 If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes.

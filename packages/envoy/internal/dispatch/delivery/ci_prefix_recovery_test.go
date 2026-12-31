@@ -254,7 +254,7 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	for _, delivery := range []string{"missed-before-reconnect", "missed-before-reconnect-redelivery"} {
 		input, raw, seq := copies(delivery, missed)
 		lastCopy = seq
-		item, err := contracts.GitHubCIReceiptForCopy(input, seq, epoch)
+		item, err := contracts.GitHubCIReceiptFirstForCopy(input, seq, epoch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -328,6 +328,9 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	r.awaitAckFloor(tail)
 	if held, answered := r.debts(); held != len(receipts) || answered != 0 {
 		t.Fatalf("retained broker receipts must be committed and initially unread: got %d/%d", held, answered)
+	}
+	if _, err := r.pool.Exec(t.Context(), `update ci_receipt_debts set received_at = received_at - interval '30 minutes' where kind = 'status'`); err != nil {
+		t.Fatal(err)
 	}
 	r.pass(r.stream().Now)
 	got := r.paths()

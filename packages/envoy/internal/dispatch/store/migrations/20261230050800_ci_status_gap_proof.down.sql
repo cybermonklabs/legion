@@ -1,7 +1,10 @@
--- Run it once no process of this release serves, since that release writes the columns. The release
--- before then judges each status by its last_message_at, in the window's evidence too, so it can take
--- as passed a status that this release held after a gap. The file deletes when each status was
--- proved: after a later upgrade, a gap recorded before holds each status stored until then.
+-- Run it once no process of this release serves, since that release writes the columns, and after the
+-- down file of 20261231034500_ci_status_gap_rules, whose function calls the one that this file drops.
+-- A release that does not know known_at then judges each status by its last_message_at, so its record
+-- can show as passed a status that this release held after a gap. The merge window takes no such view:
+-- the function below is that of 20261228151437_ci_lane_gap_cover, which refuses a view without that
+-- file's mark while a gap holds a status of the head. The file deletes when each status was proved:
+-- after a later upgrade, a gap recorded before holds each status stored until then.
 create or replace function ci_window_evidence_current(p_repo text, p_head text, p_view jsonb)
 returns boolean language sql stable as $$
     select coalesce(
@@ -15,9 +18,12 @@ returns boolean language sql stable as $$
         ), 0) <= coalesce((p_view ->> 'stream_epoch')::bigint, 0)
         and not exists (
             select from ci_commit_statuses s where lower(s.repo) = lower(p_repo) and s.head_sha = p_head
-                and s.last_message_at >= coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity')
-                and s.last_message_at < e.gap_to)
-        and not exists (select from ci_receipt_uncovered d where d.repo = lower(p_repo) and d.head_sha = p_head),
+                and coalesce(ci_status_known_at(s), '-infinity') >= least(coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity'), coalesce(e.gap_to, '-infinity'))
+                and coalesce(ci_status_known_at(s), '-infinity') < greatest(coalesce((p_view #>> '{evidence,gap_to}')::timestamptz, '-infinity'), coalesce(e.gap_to, '-infinity')))
+        and not exists (select from ci_receipt_uncovered d where d.repo = lower(p_repo) and d.head_sha = p_head)
+        and (coalesce(p_view #>> '{evidence,lane_gap_rule}' = 'known_at', false) or e.gap_to is null or not exists (
+            select from ci_commit_statuses s where lower(s.repo) = lower(p_repo) and s.head_sha = p_head
+                and coalesce(ci_status_known_at(s), '-infinity') < e.gap_to)),
         false)
     from ci_window_evidence_stamp(p_repo, p_head) e
 $$;

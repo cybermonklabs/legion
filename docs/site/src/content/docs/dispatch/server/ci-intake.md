@@ -29,6 +29,7 @@ These events need every open head read again with no fact of a head, and each ma
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 `ci-lane serve` and `ci-lane legacy` where they change the mode, since they decide which record the readers use;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
+a loss range of the [CI repair](/legion/dispatch/server/ci-repair/) whose receipt coverage becomes proved, or that becomes unknown after it was, since a gap that a covered range holds marks no status;
 and each bind of `dispatch-ci`, which covers a record write a build before made with no mark.
 The intake applies messages while that marking runs, and the marking runs again until it commits, the intake stops or the hold ends.
 After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
@@ -54,9 +55,17 @@ The record keeps the newest status of each context at a commit (`ci_commit_statu
 It keeps no creator: nothing reads one.
 A newer status replaces the row whole.
 Only statuses from the webhook of the listener's App reach the lane.
-A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while nothing proves it since the greatest `gap_to` of the recorded lane gaps.
-A newer status that comes after the gap proves it, by a delivery or by a repair or backfill answer whose read began after the gap; at an open pull request's current head each such answer that holds a status of the context proves it.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker and no later message gave a status of it at least as new as the one it holds, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while nothing proves it since the greatest `gap_to` of the recorded lane gaps that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves").
+A status is proved at the earlier of two times (`ci_status_gap_proved_at`), and at no time where it lacks either one.
+The first is the time of its last proof: that of the delivery that brought it as a newer status, or the start of the read whose answer did, and at an open pull request's current head also the start of each read whose answer holds a status of the context.
+The second is the time its state is known at (`known_at`).
+That time is the latest of GitHub's `created_at` of a status the record took for the context and the start of a successful read whose answer held the context at the held status or a newer one; a message's arrival moves it nothing, so an older status, a status created before the gap and delivered after it, a failed or empty read, a read that answers an older status than the held one, and a read begun before the gap clear nothing.
+So a newer status proves its context where GitHub created it after the gap, and at an open pull request's current head an answer does where its read began after the gap.
 A failed answer, one with no status of the context, a marker, the same status delivered again and an older one prove nothing.
+`known_at` belongs to the status the record holds: a status that replaces the held one takes its own creation time, never the time a read confirmed the status it replaced.
+The record keeps which status it was proved for (`known_status_created_at`, `known_status_id`) and reads `known_at` only while that is the status it holds, so a write by a Dispatch of the release before this one, which leaves those columns as they were, drops the confirmation with the status it replaced.
+A known time exists only with the status it was proved for: where the pair names another status, the record drops both, so no later message, a failed read among them, can hand that time to a status no read confirmed.
+A context with a receipt in a covered gap that no answer has covered yet reads `ci_copy_not_applied` instead.
 
 The intake runs the copy, receipt and repair consumers each under a hold and a position of its own, and only one Dispatch process holds each hold at a time.
 The hub's topology declares `dispatch-ci` on `ENVOY_CI_COPIES` and `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` (`topology.Declared`), and the intake only binds them: it refuses one that is missing or whose filter is not its stream's whole subject space.
@@ -106,6 +115,9 @@ The hub refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ
 It removes every copy below its cutoff:
 `--seq <n>` every copy before sequence `<n>`, and `--all` every copy the stream holds when the command inspects it.
 Take `<n>` from `ENVOY_CI_COPIES` and `dispatch-ci` (`nats stream info ENVOY_CI_COPIES`, `nats consumer info ENVOY_CI_COPIES dispatch-ci`), never from `ENVOY_NOTIFICATIONS`, whose sequences are another stream's.
+Every other consumer of the copy stream loses those copies too: Dispatch's `dispatch-ci` durable, any session follower of the copies, and any other reader (`nats consumer ls ENVOY_CI_COPIES` lists them all).
+The receipts of the copies it removes stay in `ENVOY_CI_RECEIPTS`, so the repair reads their objects where a covered loss range reaches them.
+Before you run the command, confirm that each of those readers can lose the copies below the cutoff.
 It is the only purge that writes gap rows.
 The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
 The command connects as the deployment's operator:

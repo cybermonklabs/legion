@@ -7,6 +7,7 @@
 # TYPE envoy_expiry_walk_place_age_seconds gauge
 # TYPE envoy_fanout_unresponsive_skipped_total counter
 # TYPE envoy_github_ci_copy_stored_bytes histogram
+# TYPE envoy_github_ci_receipts_refused_total counter
 # TYPE envoy_interest_chunks_collected_total counter
 # TYPE envoy_interest_reaper_deleted_total counter
 # TYPE envoy_interest_reaper_stopped_total counter

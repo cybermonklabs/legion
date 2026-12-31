@@ -824,6 +824,28 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	}
 }
 
+// The status list a statuses-only backfill reads pages on until it has seen every context the
+// record holds, and that includes a context whose stored status the record withholds behind an
+// unanswered receipt (ci_copy_not_applied): its status is the one the run must read, so the read
+// that settles the receipt is not cut off on an earlier page.
+// Mutant: only stored statuses counted (the receipt-held context is not wanted; fails).
+func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	sha := backfillSHA(41)
+	rig.storeStatus(sha, "ci/shown", "success")
+	rig.storeStatus(sha, "ci/held", "success")
+	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+		stream_epoch, raw_seq, received_at, raw_stream) values ($1, 1, $2, 'status', 0, 'ci/held', 0, 'held-delivery', 7, 3, now(), $3)`,
+		backfillRepo, sha, "ENVOY_CI_COPIES")
+	want, err := heldContexts(t.Context(), rig.db.Pool, backfillHead{repo: backfillRepo, sha: sha})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !want["ci/held"] || !want["ci/shown"] {
+		t.Errorf("the backfill wants contexts %v, want both ci/shown and ci/held, which an unanswered receipt withholds", want)
+	}
+}
+
 // The backfill's body keeps these bytes after dropping creator: every other field of RepoStatus,
 // members in name order, a large integer exact, false and empty texts present, and absent or null
 // fields omitted. The repair reader separately pins the explicit nulls of a GraphQL answer.
@@ -885,5 +907,75 @@ func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
 				t.Errorf("the refused backfill asked GitHub %v", requests)
 			}
 		})
+	}
+}
+
+// The statuses-only backfill skips a head that holds only an unanswered receipt or has no
+// evidence. The full backfill reads receipt-only heads and skips heads already recorded whole,
+// including a whole head whose CI evidence consists of statuses.
+func TestTheStatusesOnlyBackfillSkipsAHeadHeldOnlyByAReceipt(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	held, checkOnly, empty, other := backfillSHA(51), backfillSHA(52), backfillSHA(53), backfillSHA(54)
+	rig.openPR(1, held)
+	rig.openPR(2, checkOnly)
+	rig.openPR(3, empty)
+	rig.openPR(4, other)
+	rig.deliverStatus(other, "ci/other", "success", 540, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), "legion-bot[bot]", 77)
+	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+		stream_epoch, raw_seq, received_at, raw_stream)
+		select $1, 1, $2, 'status', 0, 'ci/held', 0, 'lost-status', stream_epoch, 1, now(), $4 from ci_event_positions where durable = $5 and worker = 0
+		union all
+		select $1, 1, $3, 'check_run', 520, '', 0, 'lost-run', stream_epoch, 1, now(), $4 from ci_event_positions where durable = $5 and worker = 0`,
+		backfillRepo, held, checkOnly, "ENVOY_CI_COPIES", envoybustest.DispatchCICopiesPosition)
+	if rig.known(held) || rig.whole(held) {
+		t.Fatalf("control: the receipt-only head reads known %t and whole %t, want neither", rig.known(held), rig.whole(held))
+	}
+	if !rig.known(other) || !rig.whole(other) {
+		t.Fatalf("control: the head with stored statuses reads known %t and whole %t, want both", rig.known(other), rig.whole(other))
+	}
+	rig.github.head(held, &fakeHead{statuses: []map[string]any{fakeStatus(512, "ci/held", "success", 30, "legion-bot[bot]", 77)}})
+	rig.github.head(checkOnly, &fakeHead{statuses: []map[string]any{fakeStatus(522, "ci/other", "success", 30, "legion-bot[bot]", 77)}})
+	rig.github.head(empty, &fakeHead{statuses: []map[string]any{fakeStatus(532, "ci/other", "success", 30, "legion-bot[bot]", 77)}})
+	before := len(rig.github.seen())
+	code, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
+	if code != 0 {
+		t.Fatalf("the backfill exited %d:\n%s", code, out)
+	}
+	requests := rig.github.seen()[before:]
+	for _, sha := range []string{held, checkOnly, empty, other} {
+		if named := headRequests(requests, sha); len(named) != 0 {
+			t.Errorf("the statuses-only backfill asked GitHub about skipped head %s: %v", sha, named)
+		}
+	}
+	if rig.known(held) || rig.whole(held) {
+		t.Errorf("the skipped receipt-only head reads known %t and whole %t, want neither", rig.known(held), rig.whole(held))
+	}
+	for _, judged := range []struct {
+		sha  string
+		want backfillOutcome
+		why  string
+	}{
+		{held, backfillNotWhole, "an unanswered status receipt leaves the head incomplete"},
+		{checkOnly, backfillNotWhole, "a head whose only evidence is a check run's receipt is not read as one GitHub holds no CI for"},
+		{empty, backfillNoCI, "control: a head with no evidence at all, read whole with nothing, holds no CI"},
+	} {
+		got, err := judgeBackfilled(t.Context(), rig.db.Pool, backfillHead{repo: backfillRepo, sha: judged.sha}, 0, false)
+		if err != nil || got != judged.want {
+			t.Errorf("%s was judged %d, %v; want %d: %s", judged.sha, got, err, judged.want, judged.why)
+		}
+	}
+	rig.clock.Advance(time.Hour)
+	before = len(rig.github.seen())
+	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
+		t.Fatalf("the full backfill exited %d:\n%s", code, out)
+	}
+	requests = rig.github.seen()[before:]
+	if !slices.ContainsFunc(headRequests(requests, held), func(r backfillRequest) bool { return strings.HasSuffix(r.path, "/check-runs") }) {
+		t.Errorf("the full backfill did not list check runs for the receipt-only head %s", held)
+	}
+	if named := headRequests(requests, other); len(named) != 0 {
+		t.Errorf("the full backfill asked GitHub about the head already recorded whole from statuses: %v", named)
 	}
 }
