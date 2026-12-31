@@ -119,6 +119,11 @@ func (m *MessageRelay) resolve(ctx context.Context) ResolvedMention {
 
 func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
 	resolved := m.resolve(ctx)
+	kept, checked := resolved, strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix)
+	throughRoleService := (&Server{Server: m.S}).throughRoleService(core.MessageTarget(m.Message.Target), checked)
+	if throughRoleService {
+		kept = resolved.recordable()
+	}
 	stands, err := (&Server{Server: m.S}).newerMessageAttemptInAnotherModeStands(ctx, m.Intent, m.read.Delivery)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -130,8 +135,8 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 			failure: &failure, updateAttempt: true,
 		}, nil
 	}
-	m.title = resolved.title
-	pending, held, err := (&Server{Server: m.S}).prepareMessageIntentSend(ctx, m.Intent, m.Message, resolved, state.claim, m.urgency)
+	m.title = kept.title
+	pending, held, err := (&Server{Server: m.S}).prepareMessageIntentSend(ctx, m.Intent, m.Message, kept, state.claim, m.urgency)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
@@ -141,6 +146,10 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		}, nil
 	}
 	m.Message, m.pending = pending.message, pending
+	target := pending.resolved
+	if throughRoleService {
+		target = resolved
+	}
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.Message.IssueKey == nil && m.Message.BroadcastID == nil &&
 		m.Message.Author.Kind == "user" && m.Message.Author.Act == nil &&
@@ -149,11 +158,11 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		directSend = &listenerwire.DirectSend{MessageID: m.Message.ID, Attempt: pending.attempt}
 	}
 	return resolvedDelivery{
-		project: pending.project, target: pending.resolved, route: core.MessageTarget(m.Message.Target),
+		project: pending.project, target: target, route: core.MessageTarget(m.Message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
-		directSend: directSend, checked: strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix),
+		directSend: directSend, checked: checked,
 	}, nil, nil
 }
 

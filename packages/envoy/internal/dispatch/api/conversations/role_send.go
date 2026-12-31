@@ -9,8 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-func (s *Server) throughRoleService(d resolvedDelivery) bool {
-	return s.Deps.RoleSender != nil && routeRole(d.route) != "" && !d.checked
+func (s *Server) throughRoleService(route string, checked bool) bool {
+	return s.Deps.RoleSender != nil && routeRole(route) != "" && !checked
+}
+
+// recordable is what an attempt keeps of the read behind m where the role service sends it. The service
+// chooses the holder itself, so a read that refused decided nothing. The listener's way takes a refusal
+// on the attempt for the end of its last try, and would send to the refused session alone.
+func (m ResolvedMention) recordable() ResolvedMention {
+	if m.ResolveError != "" {
+		m.SessionID, m.attemptSessionID, m.title = nil, "", ""
+	}
+	return m
 }
 
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
@@ -27,7 +37,7 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 	case answer.Outcome == rolesend.Stored:
 		outcome.envelopeID, outcome.queued, outcome.destination = &answer.EventID, true, "role_kept"
 	case answer.Reason == rolesend.ForbiddenMode && d.target.lacksMode():
-		outcome.failure = d.target.ResolveError
+		outcome.failure, outcome.refused = d.target.ResolveError, &d.target
 	default:
 		outcome.failure = rolesend.TellAnswer("", answer).Failure
 	}

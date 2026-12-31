@@ -732,7 +732,7 @@ func (s *Server) settlePastBoundIntent(
 		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {
 			bound = model.IntentMaxRetryAge
 		}
-		triedBefore := state.firstTried != nil
+		triedBefore := !state.nothingLeft(intent)
 		hours := int(bound / time.Hour)
 		failure = fmt.Sprintf(intentPastBoundFormat, hours)
 		known = rolesend.Account{Arrival: rolesend.NotDelivered, Why: fmt.Sprintf(neverSentWhyFormat, hours), Own: true}

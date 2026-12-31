@@ -226,6 +226,7 @@ const (
 	unconfirmedSend = "Envoy did not confirm that it took the message for the role; the message may already have been delivered."
 	unreadSend      = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
 	holderLacksMode = "session s-role-holder (Holder) does not advertise steer"
+	idIsTaken       = "Envoy already holds another message under its id (`key_taken`)"
 )
 
 func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
@@ -283,7 +284,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				{"refused with too_large", held, []rolesend.Answer{refused("too_large")},
 					recordedAttempt{state: "failed", session: holder, failure: "it is too large for Envoy (`too_large`)"}, ""},
 				{"refused with key_taken", held, []rolesend.Answer{refused("key_taken")},
-					recordedAttempt{state: "failed", session: holder, failure: "Envoy already holds another message under its id (`key_taken`)"}, ""},
+					recordedAttempt{state: "failed", session: holder, failure: idIsTaken}, ""},
 				{"refused with a word that nobody knows", held, []rolesend.Answer{refused("a_later_word")},
 					recordedAttempt{state: "failed", session: holder, failure: "`a_later_word`"}, ""},
 				{"refused with a bare 400", held, []rolesend.Answer{rolesend.StatusAnswer(400)},
@@ -431,12 +432,12 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 		rig := newRoleSendRig(t)
 		rig.reads.set(held)
 		for _, row := range []struct {
-			name, kind             string
+			name, kind, want       string
 			nobody, selectedBefore bool
 		}{
-			{name: "of a mention that had found no holder", kind: listenerwire.DispatchPostComment, nobody: true},
-			{name: "of a comment, selected before that try", kind: listenerwire.DispatchPostComment, selectedBefore: true},
-			{name: "of a message, selected before that try", kind: listenerwire.DispatchPostMessage, selectedBefore: true},
+			{name: "of the listener, which had found nobody to send to", kind: listenerwire.DispatchPostComment, nobody: true, want: idIsTaken},
+			{name: "of a comment, selected before that try", kind: listenerwire.DispatchPostComment, selectedBefore: true, want: unconfirmedSend},
+			{name: "of a message, selected before that try", kind: listenerwire.DispatchPostMessage, selectedBefore: true, want: unconfirmedSend},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				post := rig.seed(t, row.kind)
@@ -456,8 +457,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), selected, nil, model.Fence{}); err != nil {
 					t.Fatalf("relay the post: %v", err)
 				}
-				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.failure != unconfirmedSend {
-					t.Errorf("the attempt is %s with the failure %q, want failed with %q", got.state, got.failure, unconfirmedSend)
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.failure != row.want {
+					t.Errorf("the attempt is %s with the failure %q, want failed with %q", got.state, got.failure, row.want)
 				}
 			})
 		}

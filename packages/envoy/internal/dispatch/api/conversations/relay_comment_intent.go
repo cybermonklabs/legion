@@ -112,7 +112,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
-		foundNobody: attempt.ResolveError != nil && attempt.SessionID == nil && (routeRole(intent.Target) == "" || c.S.Deps.RoleSender == nil),
+		foundNobody: attempt.ResolveError != nil && attempt.SessionID == nil,
 	}
 	switch {
 	case commentDeleted:
@@ -144,7 +144,11 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	target, resolveError := (&Server{Server: c.S}).commentMentionResolution(ctx,
 		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
-	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, target, state.claim, resolveError)
+	kept := target
+	if (&Server{Server: c.S}).throughRoleService(c.Intent.Target, false) {
+		kept, resolveError = target.recordable(), nil
+	}
+	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, state.claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}

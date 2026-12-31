@@ -46,6 +46,15 @@ func holds(session string, capabilities ...string) http.HandlerFunc {
 	}
 }
 
+// holdsNoLonger answers that role's holder is session, which is gone.
+func holdsNoLonger(session string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"role": servedRole, "holder": session, "holder_state": envoy.StateGone, "last_seen": apitest.ReadAsBeforeLastSeen,
+		})
+	}
+}
+
 // postRig relays posts to a role that nobody holds and that a daemon answers for, so the listener keeps
 // each one. The listener runs during before it answers.
 type postRig struct {
@@ -53,6 +62,7 @@ type postRig struct {
 	database *store.Store
 	server   *api.ServerForTest
 	issue    string
+	listener string
 	during   func()
 }
 
@@ -74,6 +84,7 @@ func newPostRig(t *testing.T) *postRig {
 		})
 	}))
 	testcleanup.Add(t, listener.Close)
+	rig.listener = listener.URL
 	var deps core.Deps
 	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	rig.server = testserver.DirectServer(deps)
@@ -330,7 +341,7 @@ func TestATryThatStoppedBeforeItsRecordIsJudgedByWhatItFound(t *testing.T) {
 	t.Parallel()
 	const nobody = "no holder for role " + servedRole
 	for _, row := range []struct{ name, session, failure, want string }{
-		{name: "nobody", failure: nobody, want: nobody},
+		{name: "nobody, by the listener's own read", failure: nobody, want: nobody},
 		{name: "a session that has gone since", session: "s-gone", want: rolesend.UnconfirmedCause},
 	} {
 		t.Run(row.name, func(t *testing.T) {

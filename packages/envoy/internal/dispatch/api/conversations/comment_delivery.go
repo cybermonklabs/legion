@@ -127,7 +127,7 @@ func (d PreparedDelivery) sendLimitPassed() bool {
 
 func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (PreparedDelivery, SendOutcome) {
 	target := d.target
-	throughRoleService := s.throughRoleService(d)
+	throughRoleService := s.throughRoleService(d.route, d.checked)
 	if target.ResolveError != "" && !throughRoleService {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}

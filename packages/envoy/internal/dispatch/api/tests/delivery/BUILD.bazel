@@ -102,6 +102,7 @@ go_test(
         "role_send_bounds_test.go",
         "role_send_end_test.go",
         "role_send_test.go",
+        "role_send_turn_test.go",
         "settle_wait_clock_test.go",
         "timed_thread_reads_test.go",
         "undelivered_event_test.go",
