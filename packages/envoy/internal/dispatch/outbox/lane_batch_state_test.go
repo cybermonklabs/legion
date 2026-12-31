@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -587,6 +588,7 @@ func TestALaneRunEndsBeforeASendThatGoesAlone(t *testing.T) {
 		}, 3},
 		{"a delivery intent", func(send *chainSend) { send.dest.intent = &model.DeliveryIntent{} }, 3},
 		{"a copy decided behind a mention", func(send *chainSend) { send.dest.postIntentComment = "comment" }, 3},
+		{"a copy that nobody could judge", func(send *chainSend) { send.dest.unjudged = errors.New("no answer") }, 3},
 		{"a copy on another form of the session's name", func(send *chainSend) { send.dest.subject = otherForm }, 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
