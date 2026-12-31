@@ -592,6 +592,9 @@ func TestAPromptThatTheModelAnsweredIsSavedWithoutARow(t *testing.T) {
 		if !strings.Contains(log.String(), "the conversation does not show it") {
 			t.Fatalf("the log says nothing of a prompt that the conversation lacks:\n%s", log.String())
 		}
+		if held := agentrun.Held(r.daemon.orders()); held != 0 {
+			t.Fatalf("the runner still looks for %d messages, want none", held)
+		}
 	})
 }
 
