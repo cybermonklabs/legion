@@ -54,6 +54,17 @@ func (s *server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Reque
 	return caller, session, true
 }
 
+func (s *server) unsubscribeRequestSight(r *http.Request, caller model.Actor) ([][]byte, error) {
+	if core.CredentialProvesSession(caller) {
+		return nil, nil
+	}
+	viewer, err := s.ViewerAt(r.Context(), caller)
+	if err != nil {
+		return nil, err
+	}
+	return [][]byte{access.VisibilityArgument(viewer)}, nil
+}
+
 func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Request) {
 	caller, session, ok := s.unsubscribeRequestsSession(w, r, &model.Actor{
 		Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id")),
@@ -66,16 +77,10 @@ func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	// A credential that proves no session only names the one it acts as, so it reads the
-	// requests of the issues and documents it sees; a session reads its own of every project.
-	var sight [][]byte
-	if !core.CredentialProvesSession(caller) {
-		viewer, err := s.ViewerAt(r.Context(), caller)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		sight = append(sight, access.VisibilityArgument(viewer))
+	sight, err := s.unsubscribeRequestSight(r, caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	requests, err := core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID, sight...)
 	if err != nil {
@@ -94,11 +99,16 @@ func (s *server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Request) {
-	_, session, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
+	caller, session, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
-	report, err := s.reportUnsubscribeRequest(r.Context(), session, r.PathValue("event_id"))
+	sight, err := s.unsubscribeRequestSight(r, caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	report, err := s.reportUnsubscribeRequest(r.Context(), session, r.PathValue("event_id"), sight...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -109,7 +119,7 @@ func (s *server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, eventID string) (*model.Event, error) {
+func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, eventID string, sight ...[]byte) (*model.Event, error) {
 	missing := core.Errorf(apicode.UnsubscribeRequestNotFound, "session %s has no unsubscribe request %s", session.ID, eventID)
 	requestID, wellFormed := events.ParseEnvelopeEventID(eventID)
 	if !wellFormed {
@@ -121,12 +131,16 @@ func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	}
 	defer tx.Rollback(ctx)
 	var own core.Owner
+	seen, args := "", []any{requestID, session.ID}
+	if len(sight) > 0 {
+		seen, args = ` and `+access.ItemOwnerClause("issue_key", "artifact_id", "$3"), append(args, sight[0])
+	}
 	err = tx.QueryRow(ctx, `
 		select issue_key, artifact_id::text from events
 		where id = $1 and (issue_key is not null or artifact_id is not null)
 		  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
-		  and payload -> 'reported' is distinct from 'true'::jsonb
-	`, requestID, session.ID).Scan(&own.IssueKey, &own.ArtifactID)
+		  and payload -> 'reported' is distinct from 'true'::jsonb`+seen+`
+	`, args...).Scan(&own.IssueKey, &own.ArtifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, missing
 	}

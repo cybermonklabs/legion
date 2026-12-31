@@ -1014,6 +1014,70 @@ func TestAnUnprovenTokenListsNoUnsubscribeRequestOfAProjectItCannotSee(t *testin
 	}
 }
 
+// TestAnUnprovenTokenReportsNoUnsubscribeRequestOfAProjectItCannotSee: PUT
+// /agents/{session_id}/unsubscribe-requests/{event_id}/report shares the list's sight, so mallory's
+// report of a private project's request answers as one of an unknown id and leaves the request
+// open, while alice's token, which sees the project, and the session's own broker token, which
+// sees no private project, each report one.
+func TestAnUnprovenTokenReportsNoUnsubscribeRequestOfAProjectItCannotSee(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	f := newCheckInFixtureServing(t, time.Now().UTC().Truncate(time.Second),
+		testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
+	user := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Now().UTC().Add(-time.Hour)
+	request := func(topic string) string {
+		t.Helper()
+		at = at.Add(time.Minute)
+		return events.EnvelopeEventID(testserver.SeedUnsubscribeEvent(t, f.Database, core.IssueOwnerForTest(f.Issue), "subscription.removed", user,
+			model.SubscriptionRemovedEventPayload{SessionID: apitest.AnswersSession, By: user, Topics: []string{topic}}, at).ID)
+	}
+	byAlice, bySession := request(contracts.LegacyDispatchIssueSubject(f.Issue, ">")), request(contracts.LegacyDispatchIssueSubject(f.Issue, "comment.>"))
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	mallory, alice := personTokenListing(t, f, "mallory", "ANS"), personTokenListing(t, f, "alice", "ANS")
+	report := func(token, event string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.bearer(t, token, http.MethodPut, "/api/v2/agents/"+apitest.AnswersSession+"/unsubscribe-requests/"+event+"/report", apitest.AnswersSession, "")
+	}
+	open := func() []string {
+		t.Helper()
+		response := f.bearer(t, alice, http.MethodGet, "/api/v2/agents/"+apitest.AnswersSession+"/unsubscribe-requests", "", "")
+		requireStatus(t, "alice lists the session's unsubscribe requests", response, http.StatusOK, "")
+		var ids []string
+		for _, item := range apitest.DecodeBody[core.PageForTest[struct {
+			EventID string `json:"event_id"`
+		}]](t, response).Items {
+			ids = append(ids, item.EventID)
+		}
+		return ids
+	}
+
+	unknown := events.EnvelopeEventID(1 << 40)
+	hidden, missing := report(mallory, byAlice), report(mallory, unknown)
+	requireStatus(t, "mallory reports the private project's request", hidden, http.StatusNotFound, "UNSUBSCRIBE_REQUEST_NOT_FOUND")
+	if a, b := strings.ReplaceAll(hidden.Body.String(), byAlice, "{id}"), strings.ReplaceAll(missing.Body.String(), unknown, "{id}"); hidden.Code != missing.Code || a != b {
+		t.Fatalf("mallory's report of the hidden request answers %d %s, and of an unknown one %d %s, want the same", hidden.Code, a, missing.Code, b)
+	}
+	if got, want := open(), []string{byAlice, bySession}; !slices.Equal(got, want) {
+		t.Fatalf("after mallory's report the open requests are %v, want %v", got, want)
+	}
+
+	requireStatus(t, "alice reports the request", report(alice, byAlice), http.StatusNoContent, "")
+	caller := testserver.NewBrokerCaller(t)
+	const own = "session-answers-broker-token"
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Session = apitest.AnswersSession
+	broker.Says(own, answer)
+	itself := httptest.NewRecorder()
+	f.Handler.ServeHTTP(itself, caller.Presenting(t, http.MethodPut,
+		"/api/v2/agents/"+apitest.AnswersSession+"/unsubscribe-requests/"+bySession+"/report", own, map[string]any{}))
+	requireStatus(t, "the session's own token reports its request", itself, http.StatusNoContent, "")
+	if got := open(); len(got) != 0 {
+		t.Fatalf("after both reports the open requests are %v, want none", got)
+	}
+}
+
 // TestAPersonalTokensListHoldsACheckInWriteToTheProjectsItSees: a personal token holds the person
 // scope beside a list of projects, which decides what it sees, and holds it to no one project. The
 // three check-in writes answer such a token as DELETE /api/v2/artifacts/{id}, a person write that
