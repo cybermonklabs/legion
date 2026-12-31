@@ -251,19 +251,19 @@ func (e trailersUnread) Error() string { return e.err.Error() }
 func (e trailersUnread) Unwrap() error { return e.err }
 
 func foreignMerge(ctx context.Context, s Staging, action MergeAction, layers []MergeLayer, commits []Commit, directTrailers bool, base mergeBase) (string, string, error) {
-	reason, err := recoveredLandTrailers(ctx, s, action, layers, commits, directTrailers)
-	if err != nil {
-		return "", "", trailersUnread{err}
-	}
-	if reason != "" {
-		return RefusedMergedOutside, reason, nil
-	}
 	pull, branch, err := base(ctx)
 	if err != nil {
 		return "", "", err
 	}
 	if reason := mergedElsewhere(layers[0].Number, pull, branch); reason != "" {
 		return RefusedAnotherBranch, reason, nil
+	}
+	reason, err := recoveredLandTrailers(ctx, s, action, layers, commits, directTrailers)
+	if err != nil {
+		return "", "", trailersUnread{err}
+	}
+	if reason != "" {
+		return RefusedMergedOutside, reason, nil
 	}
 	return "", "", nil
 }

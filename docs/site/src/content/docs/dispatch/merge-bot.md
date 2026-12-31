@@ -942,8 +942,9 @@ counts as the bot's own merge when every layer merged at its tested head into th
 and each squash commit has one parent: for the first layer any commit, since `main` may have moved
 under the merge, and for each later layer the commit of the layer below. A pull request that GitHub
 shows merged into another branch, or whose base the bot cannot read, is no merge of the bot's: its
-row records the refusal, of the kind `merged_into_another_branch`, and the landing stops. The bot
-reads the base before it confirms any merge:
+row records the refusal, of the kind `merged_into_another_branch` whatever the squash's trailers
+say, and the landing stops. The bot reads the base before it confirms any merge, and before it
+reads the squash's trailers:
 on the direct squash's reply, when it settles the journal and when it recovers a finished landing
 in stage mode. While the bot has not read the default branch, it confirms no such merge and waits.
 This covers a merge whose answer the bot lost, and a merge GitHub's
