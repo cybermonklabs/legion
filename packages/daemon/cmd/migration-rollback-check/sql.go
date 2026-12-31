@@ -131,8 +131,8 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 	// first for types, or in a schema the search path can name. "*" stands for the tables of an
 	// IMPORT FOREIGN SCHEMA into pg_temp.
 	created := make(map[string]bool)
-	// plainTypes holds the composite and enum types the migration creates, as it writes their names:
-	// they have no constraints of their own.
+	// plainTypes holds the composite and enum types the migration creates, by the identifiers of
+	// their names: they have no constraints of their own.
 	plainTypes := make(map[string]bool)
 	// The CHECK evaluator reads types and operators as PostgreSQL's built-in ones. A refused
 	// statement that a record accepts, other than CREATE TRIGGER, can change that: a DO block, a
@@ -197,11 +197,18 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		if settle {
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
-		// A refused or settled statement already has its finding, and a record takes a finding once.
-		ownFinding := false
-		if risk := domainTypes(stmt, created, plainTypes); risk != "" && refusal == nil && !settle {
-			changes = append(changes, columnChange{column: column{relation: tableOf(stmt.GetAlterTableStmt().GetRelation())}, risk: risk, statementFinding: true})
-			ownFinding = true
+		// A type the migration creates proves its name only while no refused statement before it, here
+		// or a lasting one in an earlier new migration, can have created, renamed or dropped a type.
+		proven := plainTypes
+		if unsettled != "" {
+			proven = nil
+		}
+		domains := domainTypes(stmt, created, proven)
+		// A refused or settled statement names these columns in its own refusal instead, since a
+		// record takes a finding once.
+		ownFinding := domains != "" && refusal == nil && !settle
+		if ownFinding {
+			changes = append(changes, columnChange{column: column{relation: tableOf(stmt.GetAlterTableStmt().GetRelation())}, risk: domains, statementFinding: true})
 		}
 		first := len(result.changes)
 		result.changes = append(result.changes, changes...)
@@ -232,10 +239,16 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			}
 		}
 		if settle {
-			result.changes = append(result.changes, columnChange{column: column{relation: checks[0].column.relation}, finding: finding,
-				risk: fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(settled, ", "), unsettled)})
+			risk := fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(settled, ", "), unsettled)
+			if domains != "" {
+				risk += "; the statement also " + domains
+			}
+			result.changes = append(result.changes, columnChange{column: column{relation: checks[0].column.relation}, finding: finding, risk: risk})
 		}
 		if refusal != nil {
+			if domains != "" && unrecordable == "" {
+				refusal = fmt.Errorf("%w; the statement also %s", refusal, domains)
+			}
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			refused := statementRefusal{finding: finding, err: problem}
 			if unrecordable != "" {
@@ -299,7 +312,7 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 // checks when it adds the column, a type in pg_catalog, which holds no domain, a serial type, which
 // PostgreSQL makes an integer type with a sequence's default before it looks up any type, a built-in
 // type named without a schema that no relation or type the migration creates shadows, or a
-// composite or enum type the migration creates.
+// composite or enum type of plainTypes, keyed as plainTypeName keys it.
 func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool) string {
 	alter := stmt.GetAlterTableStmt()
 	var columns []string
@@ -320,7 +333,7 @@ func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool) string
 		case len(names) == 2 && names[0] == "pg_catalog":
 		case len(names) == 1 && serialTypes[name]:
 		case len(names) == 1 && builtinTypes[name] && !created[name] && !created["*"]:
-		case !builtinTypes[name] && plainTypes[name]:
+		case !builtinTypes[name] && plainTypes[strings.Join(names, "\x00")]:
 		default:
 			columns = append(columns, fmt.Sprintf("%s of type %s", column{relation: tableOf(alter.GetRelation()), name: def.GetColname()}, name))
 		}
@@ -331,12 +344,13 @@ func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool) string
 	return "adds " + strings.Join(columns, ", ") + ", and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"
 }
 
-// plainTypeName is the name of the composite or enum type a statement creates, as it writes it, or
-// is "".
+// plainTypeName is the name of the composite or enum type a statement creates, as the identifiers
+// it writes joined by a NUL byte, which no identifier holds, or is "". So "public.probe", one quoted
+// identifier, and public.probe, a type in schema public, are different names.
 func plainTypeName(stmt *pgquery.Node) string {
 	if composite := stmt.GetCompositeTypeStmt(); composite != nil {
 		if schema := composite.GetTypevar().GetSchemaname(); schema != "" {
-			return schema + "." + composite.GetTypevar().GetRelname()
+			return schema + "\x00" + composite.GetTypevar().GetRelname()
 		}
 		return composite.GetTypevar().GetRelname()
 	}
@@ -344,7 +358,7 @@ func plainTypeName(stmt *pgquery.Node) string {
 	for _, name := range stmt.GetCreateEnumStmt().GetTypeName() {
 		names = append(names, name.GetString_().GetSval())
 	}
-	return strings.Join(names, ".")
+	return strings.Join(names, "\x00")
 }
 
 // builtinTypes are the names of PostgreSQL's built-in base, range and multirange types in pg_catalog
