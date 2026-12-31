@@ -115,6 +115,7 @@ type Options struct {
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	TaskDeliveryCheck    func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
 	Pause                PauseService
@@ -206,6 +207,7 @@ type server struct {
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
+	taskDeliveryCheck        func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	completions              workflowcore.CompletionRunner
 	reportCompletion         completionWork
 	issueLocks               *issuelock.Locks
@@ -312,6 +314,7 @@ func newServer(opts Options) *server {
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
+		taskDeliveryCheck:        opts.TaskDeliveryCheck,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
