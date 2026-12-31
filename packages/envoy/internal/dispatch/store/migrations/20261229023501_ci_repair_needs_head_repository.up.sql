@@ -19,7 +19,7 @@
 -- the release before, which reads it (cievents.headGaveUp), reads it unchanged. Rolling back past
 -- this migration is an image rollback alone (internal/dispatch/store/README.md, "Rolling
 -- releases").
-create or replace view ci_repair_needs as
+create or replace view ci_repair_needs with (security_invoker = on) as
 with askable as not materialized (
     select lower(h.repo) as repo, h.head_sha
     from pull_request_heads h
