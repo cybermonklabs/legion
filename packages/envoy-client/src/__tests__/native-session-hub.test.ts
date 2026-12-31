@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { agentStreamControlSubject } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
-import grants from "../../../contracts/fixtures/native-session-grant.json";
 import { REVIEWER, SESSION, TESTER } from "../../test/native/hub-bench";
 import { StandInRoleService } from "../../test/native/hub-service";
 import { NatsCluster } from "../../test/native/nats-cluster";
@@ -14,7 +13,7 @@ import {
   LATER,
   SessionHub,
 } from "../../test/native/session-hub-bench";
-import { CALLS_WITHOUT_RIGHT, COMMITS } from "../../test/native/session-hub-sources";
+import { COMMITS } from "../../test/native/session-hub-sources";
 import type { Call } from "../../test/native/session-mail/types";
 import { withoutPublish } from "../../test/native/silent-connection";
 import { useNatsServerDirectory } from "../../test/nats-server";
@@ -28,10 +27,6 @@ const follow = (id: string, topic: string) => ({ id, topic, kind: "follow" }) as
 
 const isPresenceEnd = ({ verb, request }: Call): boolean =>
   verb === "heartbeat" && "end" in JSON.parse(new TextDecoder().decode(request.body));
-
-test("the session's rights do not name the four calls that the hub's test adds", () => {
-  expect(grants.publish.filter((subject) => CALLS_WITHOUT_RIGHT.includes(subject))).toEqual([]);
-});
 
 describe.skipIf(process.env.LEGION_E2E !== "1")(
   `session mail over three NATS servers, with the rights of ${COMMITS.rights} and the stream of ${COMMITS.stream}`,

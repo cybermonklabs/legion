@@ -113,6 +113,45 @@ test("while the program ends, a place that was answered lower goes one last time
   }
 });
 
+test("the answer to a receipt for the mailbox before ends no pause of a receipt for the present one", () => {
+  const early = "calls: one_at_a_time (receipt)";
+  for (const isOfPresent of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    b.read([copy(1)]);
+    b.host = { ...b.host, handled: new Set([ID(1)]) };
+    const older = b.send(receipt(1));
+    b.now += 6_250;
+    const store = isOfPresent ? "mailbox-1" : "mailbox-2";
+    const { request } = receipt(1) as Extract<SessionRequest, { verb: "receipt" }>;
+    const present: SessionRequest = { verb: "receipt", request: { ...request, mailbox_id: store } };
+    if (!isOfPresent) {
+      b.store = store;
+      b.judge.live(store, 1n, ID(1));
+      b.read([copy(1)]);
+    }
+    const hears = (call: number, to: SessionRequest) =>
+      b.judge.answered(
+        call,
+        {
+          request_id: call.toString(16).padStart(32, "0"),
+          refusal: { code: "other_mailbox", mailbox_id: store },
+        },
+        to,
+        [],
+        b.seen
+      );
+    hears(b.send(present), present);
+    b.answer(older, {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[SESSION, place(1)]]),
+    });
+    b.send(present);
+    expect(b.judge.faults.includes(early)).toBe(!isOfPresent);
+  }
+});
+
 test("such a gap waits too where the lower answer came to a receipt that named no place", () => {
   const b = repeats();
   b.judge.connects(b.now);

@@ -363,6 +363,24 @@ const orders = [
     order:
       "a copy is stored, and its live copy is late → a handled message gets a second number → the rights grow → the newest list in both are restored → time passes → a connection stands → another program follows a topic",
   },
+  {
+    name: "a late refusal of a receipt for the mailbox before ends no pause of the present one's receipt",
+    start: "a long wait beside a later try",
+    order:
+      "a handled message gets a second number → time passes → the mailboxes are restored → receipt is answered → mail is answered → receipt hears of the mailbox that it names",
+  },
+  {
+    name: "the same with a new copy and a receipt that no answer has shown",
+    start: "a long wait beside a later try",
+    order:
+      "a handled message gets a second number → time passes → the mailboxes are restored → receipt is answered → a copy is stored, and its live copy is lost → mail is answered → the host handles the oldest → receipt hears of the mailbox that it names",
+  },
+  {
+    name: "a put-off message that comes from memory leaves the number where the page from the start has set it",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "the host follows its topic once more → heartbeat is answered → heartbeat is answered by another copy of the service → mail is answered → mail is answered with a wait → a late live copy comes",
+  },
 ];
 
 for (const { name, start, order } of orders) {

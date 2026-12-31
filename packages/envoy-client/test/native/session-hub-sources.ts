@@ -11,13 +11,13 @@ export const MAILBOX_STREAM = {
   republish: { src: "notifications.envoy.mailbox.session.>", dest: "envoy.live.session.>" },
 };
 
-export const CALLS_WITHOUT_RIGHT = ["list", "mail", "receipt", "refuse"].map(
+const MAIL_CALLS = ["list", "mail", "receipt", "refuse"].map(
   (verb) => `envoy.catchup.v1.${verb}.session.${grants.session_id}.${grants.context_id}`
 );
 
 export const SESSION_GRANT: Grant = {
   ...grants,
-  publish: [...grants.publish, ...CALLS_WITHOUT_RIGHT],
+  publish: [...new Set([...grants.publish, ...MAIL_CALLS])],
 };
 
 export const SERVICE_GRANTS: Readonly<Record<"reads" | "fanout", Grant>> = {
