@@ -1,0 +1,16 @@
+# nats-routes-record-of-a-hub-that-stages-restart: routes record takes a record of a hub that the next stage restarts.
+# package: ./infra/routes/
+# must fail: TestRoutesRefusesAHubThatEachStageRestarts/record
+--- a/packages/envoy/infra/routes/command.go
++++ b/packages/envoy/infra/routes/command.go
+@@ -134,10 +134,6 @@ func record(ctx context.Context, target Target, out string, stdout, stderr io.Wr
+ 		stderrf(stderr, "envoy-infra routes record: not recorded: which cluster it reads is not known: %v\n", err)
+ 		return 2
+ 	}
+-	if err := refuseRestartedByStages(ctx, src, target); err != nil {
+-		stderrf(stderr, "envoy-infra routes record: not recorded: %v\n", err)
+-		return 2
+-	}
+ 	rec, err := Take(ctx, src, target.Namespace, target.StatefulSet, time.Now())
+ 	if err != nil {
+ 		stderrf(stderr, "envoy-infra routes record: not recorded: %v\n", err)

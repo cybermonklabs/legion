@@ -113,7 +113,7 @@ func TestEachReasonForAChangeLetsGoOfAnotherValue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store := seededStore(t)
-	alter(t, store, rowsForEveryReason)
+	alter(t, store, rowsForEveryReason+quietTreeTold+quietTreeNotice)
 	m, err := loadManifest(reviewedJSON)
 	if err != nil {
 		t.Fatal(err)

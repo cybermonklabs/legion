@@ -26,6 +26,8 @@ var rowsOfOldBuilds = []queuedRow{
 	{"close_wait_publish", "FIX-2", `{"generation":1}`, "outbox.close_wait_publish"},
 	{"conflict_confirm", "FIX-1", `{"number":101,"head":"` + head + `","firstReadAt":"2026-12-20T00:00:00Z"}`, "outbox.conflict_confirm"},
 	{"controller_notice", "FIX-1", `{"kind":"triage","reason":"new"}`, ""},
+	{"controller_notice", "FIX-1", `{"kind":"parked-decision","decision":"design-approved","reason":"a decision"}`, "boot.outbox.notice-for-an-architect"},
+	{"controller_notice", "FIX-1", `{"kind":"core-obligation-controller","reason":"a refusal","obligation":{"kind":"step","subject":"s","episode":1}}`, "boot.outbox.notice-for-an-architect"},
 	{"controller_notice", "FIX-1", `{"kind":"pod-wait-held","role":"implementer","reason":"The last read of its workspace failed."}`, "boot.outbox.pod-wait-held"},
 	{"controller_notice", "FIX-1", `{"kind":"closed-check-failed","reason":"a fail"}`, "outbox.closed-check-failed"},
 	{"controller_notice", "FIX-1", `{"kind":"tree-stalled","reason":"a stall"}`, ""},
@@ -202,13 +204,19 @@ const (
 	quietTreeNotice = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('controller_notice', 'FIX-1', '{"kind":"tree-stalled","reason":"a stall"}', 0, now(), '');`
 )
 
-func TestANoticeOfAQuietTreeStaysAndItsMarkIsClearedOnlyWhereItWasLost(t *testing.T) {
+func TestTheMarkOfAQuietTreeIsClearedWithItsNoticeAndHeldWhereTheNoticeWasLost(t *testing.T) {
 	t.Parallel()
 	t.Run("a store that takes both migrations at once", func(t *testing.T) {
 		t.Parallel()
 		store := seededStore(t)
 		alter(t, store, quietTreeTold+quietTreeNotice)
-		requireOK(t, rehearse(t, store, options{}, "read"))
+		o := rehearse(t, store, options{}, "read")
+		requireOK(t, o)
+		for _, want := range []string{"outbox deleted kind=controller_notice notice=tree-stalled", "issues changed [tree_stalled_told_at]"} {
+			if !strings.Contains(o.markdown, want) {
+				t.Errorf("report.md does not list %q", want)
+			}
+		}
 	})
 	t.Run("a store that lost its notice already", func(t *testing.T) {
 		t.Parallel()

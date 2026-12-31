@@ -160,7 +160,7 @@ func textCanBeSent(ctx context.Context, tx pgx.Tx, issue record.Issue, payload r
 
 func reachesItsAgent(row int64, payload record.SuperviseRequest, held supervise.Claim) bool {
 	superseded := row < held.LastStartRow && held.SessionOfAnotherAgent(payload.Agent)
-	if superseded || slices.Contains(held.DeliveredRows, row) || held.State == supervise.StateFailed && payload.RuleResume {
+	if superseded || slices.Contains(held.DeliveredRows, row) || supervise.IsGone(held.State) && payload.RuleResume {
 		return false
 	}
 	unread := held.Pending

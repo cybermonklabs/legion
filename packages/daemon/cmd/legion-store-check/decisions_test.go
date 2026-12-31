@@ -66,7 +66,7 @@ func TestTheRetiredWordsOfTheWorkspaceTakeNoOtherMessageWithThem(t *testing.T) {
 	}
 	stay := map[string]struct{ kind, payload string }{
 		"another notice":                      {"notice", `{"kind":"worker-died","role":"architect","reason":"r"}`},
-		"another notice of the controller":    {"controller_notice", `{"kind":"triage","reason":"r"}`},
+		"another notice of the controller":    {"controller_notice", `{"kind":"architect-stalled","reason":"r"}`},
 		"one of the words on another kind":    {"role_message", `{"role":"architect","kind":"workspace-kept","body":"b"}`},
 		"a word that begins with one of them": {"notice", `{"kind":"workspace-kept-elsewhere","role":"architect","reason":"r"}`},
 		"the sentence in the middle":          {"role_message", `{"role":"architect","body":"Note: ` + keptPod + `"}`},
@@ -325,12 +325,37 @@ func TestANoticeOfAWaitingRoleIsHeldWhateverItSays(t *testing.T) {
 	for name, reason := range map[string]string{
 		"it names work in the workspace alone": obsolete,
 		"it names another cause too":           obsolete + " The image of the pod cannot be pulled.",
+		"it names no workspace":                "implementer of FIX-1 cannot start. The cache of its node is not ready.",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := seededStore(t)
 			alter(t, store, queueRow, "controller_notice", `{"kind":"pod-wait-held","role":"implementer","reason":"`+reason+`"}`)
 			requireRefused(t, rehearse(t, store, options{}, "boot"), "boot", "outbox deleted kind=controller_notice notice=pod-wait-held", "FIX-1", "hold (boot.outbox.pod-wait-held)")
+		})
+	}
+}
+
+func TestARetiredNoticeIsHeldWhereTheNewDaemonTellsAnArchitectInstead(t *testing.T) {
+	t.Parallel()
+	for kind, held := range map[string]bool{
+		"todo": false, "slot-free": false, "triage": false, "project-paused": false, "project-resumed": false, "memory-guard-kill": false, "production-check-held": false,
+		"parked-decision": true, "intake-gave-up": true, "update-stalled": true, "core-obligation-controller": true,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, queueRow, "controller_notice", `{"kind":"`+kind+`","reason":"r"}`)
+			o := rehearse(t, store, options{}, "read")
+			deleted := "outbox deleted kind=controller_notice notice=" + kind
+			if held {
+				requireRefused(t, o, "boot", deleted, "FIX-1", "hold (boot.outbox.notice-for-an-architect)")
+				return
+			}
+			requireOK(t, o)
+			if !strings.Contains(o.markdown, deleted) {
+				t.Errorf("report.md does not list %q", deleted)
+			}
 		})
 	}
 }

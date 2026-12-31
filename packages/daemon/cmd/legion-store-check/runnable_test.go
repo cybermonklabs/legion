@@ -56,6 +56,8 @@ func TestAQueuedRowIsKeptOnlyWhereTheNewDaemonRunsIt(t *testing.T) {
 		"a start of a cancelled release, for what a person decided":                   {before: resumed("architect", `{"task":"Go on.","kept":{"step":"spec","artifact":"a-FIX-1","approved":1,"latest":2}}`), entry: unmarked, issue: "FIX-1"},
 		"a start of a cancelled release, of an agent that failed and gets no new try": {before: resumed("implementer", `{"ruleResume":true}`) + claimed("fix-1-implementer", `state = 'failed', locator = null`),
 			entry: unmarked, issue: "FIX-1"},
+		"a start of a cancelled release, of an agent that ran out of its tries": {before: resumed("implementer", `{"ruleResume":true}`) + claimed("fix-1-implementer", `state = 'failed', locator = null, failed_at = now()`),
+			after: claimed("fix-1-implementer", `exhausted_at = failed_at`), entry: unmarked, issue: "FIX-1"},
 		"a start of a cancelled release, for a task that needs a newer plugin":  {before: resumed("reviewer", `{"minPluginContract":100000,"task":"Go on."}`), entry: unmarked, issue: "FIX-1"},
 		"a start of a cancelled release, for a role that no plan defines":       {before: resumed("ghost", `{}`), entry: unmarked, issue: "FIX-1"},
 		"a start of a cancelled release, which the daemon cannot read":          {before: resumed("reviewer", `{"wakeDetail":"message-1"}`), entry: unmarked, issue: "FIX-1"},

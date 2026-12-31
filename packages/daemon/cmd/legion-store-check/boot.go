@@ -23,7 +23,8 @@ func (c *check) boot(ctx context.Context) (word, error) {
 		return c.notRun()
 	}
 	c.report.note("boot calls run: HasLegacySandboxClaims before the migration, then Migrate, TakeEpoch, RetireObsoleteWorkAtBoot, EndProjectReleasesAtBoot, " +
-		"RecordWorkflowBoot with ResetGatesAfterEarlierRelease for every design step, and InitFlowBoot")
+		"RecordWorkflowBoot with ResetGatesAfterEarlierRelease for every design step, and InitFlowBoot. Then, as the daemon's first pass over its queue does, " +
+		"SettleRetiredControllerNotice for each queued controller notice that the new daemon no longer sends, and the notice is deleted")
 	c.report.note("boot calls not run, because they need Dispatch, GitHub, a runtime or the deployment's settings: the state_boot row and the claims' states that are published with it " +
 		"(a waiting state row then gets the run of that boot), backfillRepositories and the publications of openWorkflow, " +
 		"reconcileTaskAdmissionAtBoot, the end of an interrupted Dispatch recovery, the import of each task workflow, the catch-ups, recoverReports, replayLaunches, replayTerminal, recoverLateCounts, " +
@@ -112,9 +113,36 @@ func (c *check) bootProject(ctx context.Context, role string, key word) error {
 				return records.InitFlowBoot(ctx, tx, project, now)
 			})
 		}},
+		{"SettleRetiredControllerNotice", func() error { return store.Transact(ctx, st.Pool(), settleRetiredNotices) }},
 	} {
 		if err := call.run(); err != nil {
 			return bootCallError{call.name, err}
+		}
+	}
+	return nil
+}
+
+func settleRetiredNotices(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, "select id, kind, issue, payload from outbox order by id")
+	if err != nil {
+		return err
+	}
+	queued, err := pgx.CollectRows(rows, func(stored pgx.CollectableRow) (record.OutboxRow, error) {
+		var row record.OutboxRow
+		return row, stored.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload)
+	})
+	if err != nil {
+		return err
+	}
+	for _, row := range queued {
+		if _, retired := record.RetiredControllerNotice(row); !retired {
+			continue
+		}
+		if err := record.SettleRetiredControllerNotice(ctx, tx, row); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "delete from outbox where id = $1", row.ID); err != nil {
+			return err
 		}
 	}
 	return nil

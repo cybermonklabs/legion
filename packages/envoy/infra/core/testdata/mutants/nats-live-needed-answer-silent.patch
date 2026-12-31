@@ -3,12 +3,12 @@
 # must fail: TestTheReviewedFanoutGrantReadsItsBuckets/reviewed-grant
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -336,7 +336,7 @@
- 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
+@@ -371,7 +371,7 @@
  	}
  
--	for _, stream := range fanoutReaderStreams() {
-+	for _, stream := range []string{kvStream + native.PositionsBucket} {
- 		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
+ 	for _, stream := range fanoutReaderStreams() {
+-		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
++		_ = stream
  	}
  	for _, reader := range in.FanoutReaders {
+ 		consumer := reader.Stream + "." + reader.Durable

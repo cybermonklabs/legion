@@ -1,9 +1,12 @@
 package legionfacts
 
 import (
+	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const keptBudget = 4_000_000
@@ -12,6 +15,7 @@ type keptInputs struct {
 	inputs   *metrics.Kept
 	wrote    *feedCursors
 	standing *pageStanding
+	taken    events.Taken
 }
 
 type pageStanding struct {
@@ -29,6 +33,24 @@ func (k *keptInputs) judge(cursors feedCursors, committed bool) {
 	if k.wrote == nil || !committed || !sameCursors(*k.wrote, cursors) {
 		k.forgetAll()
 	}
+}
+
+func (k *keptInputs) forgetTakenOfAResetLog(ctx context.Context, q store.Queryer) error {
+	if len(k.taken.IDs()) == 0 {
+		return nil
+	}
+	reset, err := k.taken.LogWasReset(ctx, q)
+	if reset {
+		k.taken = events.Taken{}
+	}
+	return err
+}
+
+func (k *keptInputs) take(read []readEvent, position int64) {
+	for _, event := range read {
+		k.taken.Take(event.id, event.at)
+	}
+	k.taken.PassedBy(position)
 }
 
 func (k *keptInputs) committed(cursors feedCursors) {

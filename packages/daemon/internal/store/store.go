@@ -24,6 +24,8 @@ type Store struct {
 	leftSessionsQueued atomic.Pointer[func(issue string)]
 	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
 	releasing          sync.Map
+	// plannedAgents holds, by issue, the slots of the open tasks of its selected plan (ExpectPlanAgents).
+	plannedAgents sync.Map
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {

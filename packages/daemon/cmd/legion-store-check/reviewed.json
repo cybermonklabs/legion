@@ -490,6 +490,21 @@
       "name": "issue_versions",
       "sha256": "2ce74d11e37645353c82c3b7569ae2b629fda4245f59ed03fb8d6cbb02cc50ad",
       "effect": "adds"
+    },
+    {
+      "name": "task_launch_branch",
+      "sha256": "f06b49a38236c6725feb26f02c1eac945b9cbf7f60fd4c3ec13109a029d97cb5",
+      "effect": "adds"
+    },
+    {
+      "name": "claims_exhausted_at",
+      "sha256": "9a24ff3d3454dab4a7546fad31848838c59676aa199a7622130aa30dd5154951",
+      "effect": "adds"
+    },
+    {
+      "name": "claims_end_cause",
+      "sha256": "cb7c4126f8a51692de30d4aa149930d2604632f9bee830e5f54d80c5af4dfda5",
+      "effect": "adds"
     }
   ],
   "maps": {
@@ -2036,10 +2051,68 @@
         ],
         "notice": "pod-wait-held"
       },
-      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "migration": [
+        "boot: RetireObsoleteWorkAtBoot",
+        "boot: SettleRetiredControllerNotice"
+      ],
       "reason": "It tells the controller that a role cannot start while its pod is kept. It can say that the workspace holds work that no branch or tag on origin holds, and it can name other causes too.",
       "verdict": "hold",
       "evidence": "the role seen started, and each cause that the message names seen settled."
+    },
+    {
+      "id": "boot.outbox.retired-notice",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "controller_notice",
+        "notice": [
+          "todo",
+          "slot-free",
+          "triage",
+          "project-paused",
+          "project-resumed",
+          "memory-guard-kill",
+          "production-check-held",
+          "tree-stalled"
+        ]
+      },
+      "migration": "boot: SettleRetiredControllerNotice",
+      "reason": "A reminder to the controller. The new daemon deletes it unsent, and what it tells of stands in the store or is over. For a tree where nobody works, the daemon looks at the tree again and tells its architect.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 4faa89a8, packages/daemon/internal/daemon/outbox.go, outbox.run, and packages/daemon/internal/record/outbox_notice_kinds.go, retiredControllerNoticeKinds: the daemon settles each of these kinds unsent. The admission pass fills a free slot by itself, a pause stands in project_pauses, a production check in production_checks, and a kill by the memory guard gets a log line. For tree-stalled: legion 962dd2e0, SettleRetiredControllerNotice."
+    },
+    {
+      "id": "boot.outbox.notice-for-an-architect",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "controller_notice",
+        "notice": [
+          "parked-decision",
+          "intake-gave-up",
+          "update-stalled",
+          "core-obligation-controller"
+        ]
+      },
+      "migration": "boot: SettleRetiredControllerNotice",
+      "reason": "It tells the controller what a person decided on a parked tree, which events the daemon gave up, which update round stands still, or which obligation was refused. The new daemon tells such a thing to an architect. It deletes a message that is already queued for the controller, so nobody hears of it.",
+      "verdict": "hold",
+      "evidence": "the decision, the event, the round or the obligation that the message names seen settled, or the architect of its issue told."
+    },
+    {
+      "id": "boot.issues.quiet-tree-told",
+      "table": "issues",
+      "difference": "changed",
+      "columns": [
+        "tree_stalled_told_at"
+      ],
+      "after": "new->>'tree_stalled_told_at' is null",
+      "migration": "boot: SettleRetiredControllerNotice",
+      "reason": "It says that a notice of a quiet tree was queued. The new daemon clears it with that notice, looks at the tree again and tells its architect.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 962dd2e0, packages/daemon/internal/record/outbox_notice_kinds.go, SettleRetiredControllerNotice: \"once the marker is clear, the next admission pass tells the root's architect if the tree is still quiet\"."
     },
     {
       "id": "boot.outbox.issue_bundle",
@@ -2239,9 +2312,9 @@
       ],
       "after": "new->>'tree_stalled_told_at' is null",
       "migration": "recover_quiet_tree_notices",
-      "reason": "It says that the controller was told of a quiet tree. Without it, the daemon looks at the tree again and can tell the controller once more.",
+      "reason": "It says that a notice of a quiet tree was queued. Without it, the daemon looks at the tree again and can tell its architect.",
       "verdict": "hold",
-      "evidence": "the tree seen at work, or its controller told."
+      "evidence": "the tree seen at work, or its architect told."
     }
   ],
   "unread": [

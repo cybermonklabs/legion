@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,10 +18,14 @@ import (
 
 func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testSourceRuleDrainEndsMissingHeadersBeforeForwarding)
+}
+
+func testSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T, options ...bus.ConnectOption) {
 	for _, on := range []bool{false, true} {
 		t.Run(fmt.Sprint(on), func(t *testing.T) {
 			t.Parallel()
-			rig := sourceRuleRig(t, on)
+			rig := sourceRuleRig(t, on, options...)
 			const role, holder = "source-kept", "ses_source_kept"
 			standIn := startSessionStandIn(t, rig.url, holder, answerDone)
 			rig.register(t, holder, nil)
@@ -31,7 +36,7 @@ func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 			} {
 				item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
 				item.Source, item.SourceSession = row.source, ""
-				sourceRuleStore(t, rig.harness.client, bus.KeptRoleSubject(role), item, row.origin)
+				sourceRuleKeep(t, rig.harness.client, role, item, row.origin)
 				if row.origin != "" || !on {
 					if err := drainKeptRole(sourceRuleContext(t), rig.harness.config, role, time.Now); err != nil {
 						t.Fatal(err)
@@ -44,7 +49,7 @@ func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 				}
 			}
 			ordinary := listenerTestEnvelope("notifications.role."+role, "ordinary-"+id.New())
-			sourceRuleStore(t, rig.harness.client, bus.KeptRoleSubject(role), ordinary, ordinary.Topic)
+			sourceRuleKeep(t, rig.harness.client, role, ordinary, ordinary.Topic)
 			if err := drainKeptRole(sourceRuleContext(t), rig.harness.config, role, time.Now); err != nil {
 				t.Fatal(err)
 			}
@@ -74,6 +79,61 @@ func TestSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T) {
 				t.Errorf("Dispatch has %d expiry notices, want %d", got, wantNotices)
 			}
 		})
+	}
+}
+
+func TestTheDrainAndTheJudgeOfADuplicateReadACopyAlike(t *testing.T) {
+	t.Parallel()
+	const role, holder = "read-alike", "ses_read_alike"
+	url, lane, agent := testnats.URL(t), bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(holder)
+	item := passEnvelope(role, "agent", passSender, "own-key-"+id.New(), "a kept message")
+	identity := keptRoleIdentity(role, item)
+	clearID, keyedID := identity.LogicalID(), "envoy.storage.v1."+strings.Repeat("a", 64)
+	whole := marshalListenerEnvelope(t, item)
+	forged, named := item, item
+	forged.Source, named.SourceSession = "dispatch", "github"
+	frame := roleForward{item: item, sessionID: holder}.forwarded()
+	frame.DedupeKey = callersForwardKey(item)
+	key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
+	mark := takenCopyIdentity(role, key, 7)
+	const never, unchecked, always = "never", "with the check off", "always"
+	for _, row := range []struct {
+		name, subject, msgID string
+		data                 []byte
+		copy                 *bus.KeptCopyIdentity
+		reaches              string
+		withdrawn            bool
+	}{
+		{"a whole copy", lane, clearID, whole, nil, always, false},
+		{"a whole copy under a keyed id", lane, keyedID, whole, &identity, always, false},
+		{"a whole copy on the role's keep-time lane", bus.KeptRoleForSubject(2*time.Hour, role), clearID, whole, nil, always, false},
+		{"a copy under a keyed id without coordinates", lane, keyedID, whole, nil, never, false},
+		{"no envelope", lane, clearID, undecodableCopy(t, item), nil, never, false},
+		{"a copy on another subject", agent, clearID, whole, nil, never, false},
+		{"a copy on another role's lane", bus.KeptRoleSubject(role + "-other"), clearID, whole, nil, never, false},
+		{"a publisher's source", lane, clearID, marshalListenerEnvelope(t, forged), nil, unchecked, false},
+		{"a publisher's name for its sender", lane, clearID, marshalListenerEnvelope(t, named), nil, unchecked, false},
+		{"two sources", lane, clearID, bytes.Replace(whole, []byte("{"), []byte(`{"source":"agent",`), 1), nil, unchecked, false},
+		{"a withdrawal mark", lane, mark.LogicalID(), marshalListenerEnvelope(t, withdrawnFrame(frame, key, 7)), nil, always, true},
+	} {
+		for _, on := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/check=%t", row.name, on), func(t *testing.T) {
+				t.Parallel()
+				cfg := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, url, on)).config
+				stored := bus.StoredMessage{Subject: row.subject, Sequence: 9, MsgID: row.msgID, Data: row.data, Time: time.Now(), Keep: bus.Keep{Origin: item.Topic, Copy: row.copy}}
+				if _, keepFor, kept := bus.ParseKeptRoleSubject(row.subject); kept && keepFor > 0 {
+					stored.Keep.For, stored.Keep.Key = keepFor, item.DedupeKey
+				}
+				want := row.reaches == always || row.reaches == unchecked && !on
+				if _, reaches := readKeptCopy(cfg, stored, role); reaches != want {
+					t.Errorf("a writer that meets the copy as a duplicate lets it stand: %t, want %t", reaches, want)
+				}
+				drained := judgeKeptRoleCopy(cfg, role, holder, session.SessionEntry{}, stored, keptCopyClaim{}, time.Now, func(bus.MsgKey, string) bool { return false })
+				if forwards := drained.step == keptCopyForward; forwards != (want && !row.withdrawn) {
+					t.Errorf("the drain hands the copy over: %t (step %d), want %t", forwards, drained.step, want && !row.withdrawn)
+				}
+			})
+		}
 	}
 }
 
