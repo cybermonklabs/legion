@@ -51,6 +51,7 @@ env -i DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=d
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_WEB_DIST="$web_dist" \
   HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent "$dispatch" migrate
 if [[ $mode == layout ]]; then
+  "${psql[@]}" -d dispatch_e2e -c 'delete from schema_migrations where version = 20261229063000'
   "${psql[@]}" -d postgres -c 'create database dispatch_e2e_migrated template dispatch_e2e allow_connections false'
 fi
 "$pgbin/pg_ctl" -D "$data" -m fast -w stop
