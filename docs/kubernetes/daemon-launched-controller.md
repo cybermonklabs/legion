@@ -103,7 +103,7 @@ So:
 
 - The controller's own config home is on the role homes volume, a disk `emptyDir` that counts against the controller pod's ephemeral storage ([Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)).
   Its home overlay's upper and work directories are under `/legion/.role-homes/<pod UID>/controller` on the controller's volume, which outlives the pod, so each pod of the controller starts on a home layer of its own, and its launcher removes the last pod's beside the controller as it starts; in a microVM they are on a 256 MiB memory filesystem of the controller's own, which counts against the pod's memory and lasts one generation.
-  Its `/tmp` and `/var/tmp` are its own directories under `/legion/.role-tmp` on the controller's volume, so they keep what the controller left there across its pods.
+  Its `/tmp` and `/var/tmp` are under `/legion/.role-tmp/<pod UID>/controller` on the same volume, so they last as long as the pod, as before, and the launcher of the next pod removes them in the same way.
 
 Before the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), the daemon started the controller's launcher without `--roles-dir`.
 So a rollback across that release goes image first, then daemon, or both together.

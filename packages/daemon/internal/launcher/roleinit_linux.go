@@ -262,7 +262,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			continue
 		}
 		own := filepath.Base(replaced.from(role, homes))
-		if err := makeUnlinked(cfg.TempDir, cfg.Role, own); err != nil {
+		if err := makeUnlinked(filepath.Dir(cfg.TempDir), filepath.Base(cfg.TempDir), cfg.Role, own); err != nil {
 			return fmt.Errorf("make the role's own %s directory: %w", own, err)
 		}
 	}
@@ -1003,7 +1003,7 @@ func containCovered(cover RoleCover, proc procCover, absentMayStay bool) error {
 		{cover.TempDir, "the roles' temporary directory"},
 		{cover.homeLayersRoot(), "the pods' home layers directory"},
 	} {
-		err := makeUnlinked(made.path)
+		err := makeUnlinked(filepath.Dir(made.path), filepath.Base(made.path))
 		switch {
 		case err == nil:
 		case absentMayStay && noRoom(err):

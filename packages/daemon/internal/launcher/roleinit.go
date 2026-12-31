@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,10 +31,15 @@ func (c Config) fixedRoot() string {
 }
 
 func (c Config) tempDir() string {
-	if c.roleTempDir != "" {
-		return c.roleTempDir
+	root := cmp.Or(c.roleTempDir, RoleTempDir)
+	if c.controllerPod() {
+		return filepath.Join(root, c.PodUID)
 	}
-	return RoleTempDir
+	return root
+}
+
+func (c Config) controllerPod() bool {
+	return slices.Equal(c.Roles, []string{string(claim.RoleController)})
 }
 
 // homeLayers is the directory on the pod's volume that holds the home layer of each role of this

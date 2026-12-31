@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -52,7 +51,7 @@ const maxWaitingMemoryKills = 32
 
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
-	controllerPod := slices.Equal(cfg.Roles, []string{string(claim.RoleController)})
+	controllerPod := cfg.controllerPod()
 	logf := managers[0].log.linef
 	if !cfg.firstProcess() {
 		logf("launcher: memory guard: off reason=the launcher is pid %d, not the container's first process, so it neither sees nor owns every process of the container",
