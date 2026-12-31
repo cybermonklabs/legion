@@ -14,7 +14,7 @@ const copyHeader = "Envoy-Role-Copy"
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
-		Store: stores.Mail, Barrier: native.RoleMailboxPrefix + "hold.barrier", Now: options.Now, MaxAge: rolelease.CopyAge,
+		Store: stores.Mail, Now: options.Now, MaxAge: rolelease.CopyAge,
 		PageBytes: stores.MaxAnswer - native.RolePageMetadataMaxBytes, Fits: pageBytes,
 		Note: func(c rolemailbox.Copy) (string, error) {
 			record, err := copyRecord(c)

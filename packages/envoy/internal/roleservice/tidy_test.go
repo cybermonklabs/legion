@@ -41,17 +41,25 @@ func TestALeaseEnds30DaysAfterItsHolderWentIfNoMailWaits(t *testing.T) {
 	}
 }
 
+// Each pass has an engine of its own, as after a change of the connection.
 func TestTheCleanUpRunsOnceAnHour(t *testing.T) {
 	s := newPassScene(t)
 	s.releases("reviewer", "ses_a", native.RoleReleaseModeRelease, s.claims("reviewer", "ses_a", native.RoleClaimModeSoft))
 	s.world.Pass(3*day - 30*time.Minute)
 	stands := func(after time.Duration) bool {
 		s.world.Pass(after)
+		s.engine = s.on(s.world.Stores())
 		s.pass()
 		return record(t, &s.world.Leases, "ACME.reviewer").Found
 	}
-	first, within, hour := stands(0), stands(time.Hour-1), stands(1)
-	if !first || !within || hour {
+	first, within := stands(0), stands(time.Hour-1)
+	cut, end := context.WithCancel(t.Context())
+	end()
+	s.world.Pass(1)
+	if err := s.engine.Pass(cut); err == nil {
+		t.Error("a pass that is cut is whole")
+	}
+	if hour := stands(0); !first || !within || hour {
 		t.Errorf("the lease stands in the first pass %t, within the hour %t, and after it %t; want true, true, false", first, within, hour)
 	}
 }

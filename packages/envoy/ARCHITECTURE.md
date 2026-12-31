@@ -1657,13 +1657,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While nobody can say which projects are private, an event whose text depends on that waits in the mailbox for a later read, and is never cut for good.
 
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
-  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
+  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; each stream of role mail refuses a second message on a subject.
   Such an answer can copy a whole record that somebody wrote elsewhere, with headers of the hub that nats.go does not always show, or with no header at all.
   So a stored message is judged by its raw header (`bus.WrittenByClient`): a put counts only if it names the revision that it replaces, and a message in a mailbox only if a client surely wrote it.
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  What lies in a stream of role mail under no copy's subject, or under one of a role whose mail lies in another stream, would never end, so a pass deletes it, but for the barrier of an operator's hold.
+  One that has the header of a copy stays, and the log and a gauge count it: a release that places copies otherwise can have stored it.
+
+- Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
+  Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
+  The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.
+  Each stream says in its metadata which one it is and of how many, and the service serves no role from a stream with another count, since mail that waits would not be found.
+
+- A minute pass lists all waiting mail and reads only the copies that it does not know yet and those that are 72 hours old, since a copy never changes.
+  The clean-up of the leases and the links reads all of them, so it runs once an hour for each process (`roleservice.Signals`) and not once for each new engine.
 
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife`.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.

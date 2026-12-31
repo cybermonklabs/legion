@@ -151,6 +151,15 @@ The process looks again every 2 seconds, and starts once the store is right.
 A process that has started and then cannot reach a store answers each call and each send `unavailable`.
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
 
+Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
+Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
+A new process does not start while one of them has other subjects, lacks that metadata, names another count, has no `envoy_stream_id`, or has `allow_msg_ttl` or a `subject_transform`: it could lose a message.
+While one of them has no leader, a send, a page and a receipt hear `unavailable` for the roles whose mail lies there.
+A claim and the question who holds the role need no mail, and every other role is served.
+A minute pass does its work for the others and is not whole.
+Until all waiting mail can be listed again, the ages of the unread messages rise and never fall, so an alert can go on for a message that has ended.
+After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
+
 ## Which side serves a role
 
 The roles are in two groups, the small one, whose record lists its roles, and the rest.
@@ -372,7 +381,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
+| `envoy_role_service_unreadable_copies` | Role messages that cannot be read, and those that another release stored where this one looks for none. Each keeps its place until an operator deletes it. The log names the role of one that lies in a mailbox. |
 | `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. For an older one, follow its section: it can also come right by itself. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |

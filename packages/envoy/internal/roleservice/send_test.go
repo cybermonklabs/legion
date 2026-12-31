@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -18,14 +19,7 @@ import (
 
 func plainScene(t *testing.T) *scene { return newScene(t, t.Name()) }
 
-func waiting(t *testing.T, s *scene) int {
-	t.Helper()
-	subjects, err := s.world.Mail.Subjects(t.Context(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(subjects)
-}
+func waiting(_ *testing.T, s *scene) int { return len(s.world.Mail.Stored()) }
 
 func TestWhatASendIsAnswered(t *testing.T) {
 	large := func(ask *roleservice.SendRequest) {
@@ -238,6 +232,23 @@ func TestARepeatAfterALossOfTheMailboxStoresTheMessageAgain(t *testing.T) {
 	s.world.Mail.Lose()
 	if again := s.send(sender, "m-1", nil); again.Result != rolelease.SendStored || again.EventID != first.EventID || waiting(t, s) != 1 {
 		t.Errorf("the repeat = %+v with %d copies, want stored and one", again, waiting(t, s))
+	}
+}
+
+func TestARepeatAfterALossOfAnotherRolesMailboxStoresNothing(t *testing.T) {
+	s := plainScene(t)
+	s.send(sender, "m-1", nil)
+	if err := s.world.Mail.End(t.Context(), s.world.Mail.Stored()[0], 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, lost := range []struct {
+		role   string
+		copies int
+	}{{"stopped", 0}, {"reviewer", 1}} {
+		s.world.Mail.Lose(rolemailbox.Name(acme(lost.role).Mailbox()))
+		if again := s.send(sender, "m-1", nil); again.Result != rolelease.SendStored || waiting(t, s) != lost.copies {
+			t.Errorf("the repeat after a loss of the part with %s = %+v with %d copies, want stored and %d", lost.role, again, waiting(t, s), lost.copies)
+		}
 	}
 }
 

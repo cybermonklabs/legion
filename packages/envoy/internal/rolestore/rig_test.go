@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -33,7 +34,6 @@ const (
 func rights() []string {
 	allow := []string{
 		"$JS.API.INFO",
-		"$JS.API.STREAM.INFO." + native.RoleMailboxStream,
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.CONSUMER.CREATE." + leasesStream + ".>",
 		"$JS.API.CONSUMER.DELETE." + leasesStream + ".>",
@@ -44,6 +44,9 @@ func rights() []string {
 		"$KV." + bus.RoleGroupsBucket + ".>",
 		storetest.NoticeSubject,
 		storetest.PushSubject,
+	}
+	for n := range topology.RoleMailStreams {
+		allow = append(allow, "$JS.API.STREAM.INFO."+n.Name())
 	}
 	for _, stream := range []string{leasesStream, linksStream, groupsStream} {
 		allow = append(allow, "$JS.API.STREAM.PURGE."+stream)

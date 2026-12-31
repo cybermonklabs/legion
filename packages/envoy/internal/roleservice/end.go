@@ -47,7 +47,7 @@ func (e ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End
 }
 
 func (e ender) noteEnd(ctx context.Context, copyID, reason string) error {
-	identity, err := e.mail.Identity(ctx)
+	identity, err := e.mail.Identity(ctx, rolemailbox.Name(e.role.Mailbox()))
 	if err != nil {
 		return err
 	}

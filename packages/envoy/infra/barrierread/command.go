@@ -16,7 +16,7 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
        envoy-infra step-read --namespace <ns> --statefulset <name> <census flags> [--deny <subject>]... [--rule <name>]... --render-release <version> --render-floor <commit> --expected-render <file>
        census flags: --kubeconfig <file> --census-namespace <ns> --broker-url <url> --credentials-file <file> --reader-service-account <email> --broker-audience <audience> [--hold-id <id>]
   barrier-read, just before an apply that captures a barrier subject: passes only when the auth.conf
-    that the hub's StatefulSet mounts declares a static user, and every one refuses both barrier subjects and
+    that the hub's StatefulSet mounts declares a static user, and every one refuses every barrier subject and
     both flow-control forms; on a stack with a callout, when a census that it starts shows every
     server that the hub's StatefulSet declares at the login level that promises those denies, or
     above, and, but in a hold that is held, no client left that a login service below that level may
@@ -30,7 +30,7 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
     server is at that level too, the release tag envoy-infra-v<version> of --render-release, the
     envoy-infra release that rendered --expected-render, names --render-floor or a later commit, and
     --expected-render, the auth.conf the apply writes, sets that level or a higher one and holds
-    only users that refuse the same four subjects.
+    only users that refuse the same subjects.
   --deny and --rule name a further deny or sign-in rule that the caller rests on, as a login level's
   record names it. --hold-id is the id of the caller's own writer hold, which must stand.
   Each command finds the hub's auth.conf by --statefulset, in the ConfigMap that its pod template

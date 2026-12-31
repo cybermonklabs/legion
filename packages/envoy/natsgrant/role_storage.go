@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // RoleStorageInbox is the inbox prefix (nats.CustomInboxPrefix) of the role service's storage
@@ -27,10 +28,11 @@ const PrivateRoleWakes = "private.*." + bus.LegionWakeTopic
 // It names every stream, and every read is one that the stream's leader answers. It names nothing of
 // fan-out's state bucket: a stored-message get there would also read the key of the wakes.
 //
-// The one consumer is the watch on the leases. Role mail is the prefix without the hold's barrier,
-// which the held operator alone stores. The last two entries reach no stream: the push to a session,
-// and LoginSubject, since the role service serves nothing on a login whose end it does not know.
-// nats-server answers LoginSubject in every account, so no crossing carries it.
+// The one consumer is the watch on the leases. Role mail is the prefix without the hold's barrier
+// in each of its streams, which the held operator alone stores. The last two entries reach no
+// stream: the push to a session, and LoginSubject, since the role service serves nothing on a login
+// whose end it does not know. nats-server answers LoginSubject in every account, so no crossing
+// carries it.
 func RoleStorage() Permissions {
 	var publish []string
 	for _, bucket := range []string{
@@ -42,11 +44,11 @@ func RoleStorage() Permissions {
 	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket} {
 		publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bucket)
 	}
+	for n := range topology.RoleMailStreams {
+		publish = append(publish, jsAPI+"STREAM.INFO."+n.Name(), jsAPI+"STREAM.MSG.GET."+n.Name(), jsAPI+"STREAM.PURGE."+n.Name())
+	}
 	const leases = kvStream + bus.RoleLeasesBucket
 	publish = append(publish,
-		jsAPI+"STREAM.INFO."+native.RoleMailboxStream,
-		jsAPI+"STREAM.MSG.GET."+native.RoleMailboxStream,
-		jsAPI+"STREAM.PURGE."+native.RoleMailboxStream,
 		jsAPI+"STREAM.INFO."+bus.Stream,
 		jsAPI+"CONSUMER.CREATE."+leases+".>",
 		jsAPI+"CONSUMER.DELETE."+leases+".>",
@@ -70,7 +72,7 @@ func RoleStorage() Permissions {
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{RoleStorageInbox + ".>"},
-		PublishDeny: []string{bus.RoleMailboxHoldBarrier},
+		PublishDeny: RoleMailBarriers(),
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 	"golang.org/x/sync/errgroup"
@@ -38,8 +39,8 @@ func (e *Engine) Run(ctx context.Context) {
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
 // are 72 hours old, tells whoever can take the others, tells a holder of messages that ended unread, and
-// cleans up once an hour. An error at one role stops nothing at another, and is returned at the end: the pass
-// was not whole then. An engine runs one pass at a time.
+// cleans up if no engine of the process did so within the hour. An error at one role stops nothing at another,
+// and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
 	groups, err := e.passGroups(ctx)
 	if err != nil {
@@ -48,8 +49,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 	mailErr := e.passMail(ctx)
 	held, heldErr := e.heldLeases(ctx)
 	err = errors.Join(mailErr, heldErr, e.passGaps(ctx, groups, held))
-	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
-		e.tidied = now
+	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))
 	}
 	if err == nil {
@@ -84,27 +84,31 @@ type mailSight struct {
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
-	boxes, err := twice(func() ([]rolemailbox.Mailbox, error) { return e.mail.Waiting(ctx, "") })
-	if err != nil {
-		return fmt.Errorf("list the waiting mail: %w", err)
-	}
-	for _, box := range boxes {
-		if box.Foreign > 0 {
-			e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
+	var strays rolemailbox.Strays
+	boxes, listErr := twice(func() (boxes []rolemailbox.Mailbox, err error) {
+		boxes, strays, err = e.mail.All(ctx)
+		if strays.Foreign > 0 {
+			e.logger.ErrorContext(ctx, "messages that lie outside every mailbox are deleted", "messages", strays.Foreign)
 		}
-		for range box.Foreign {
+		for range strays.Foreign {
 			e.signals.Foreign()
 		}
-	}
-	unreadable := 0
-	boxes = slices.DeleteFunc(boxes, func(box rolemailbox.Mailbox) bool {
-		if box.Name == "" {
-			unreadable = box.Unreadable
+		for _, box := range boxes {
+			if box.Foreign > 0 {
+				e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
+			}
+			for range box.Foreign {
+				e.signals.Foreign()
+			}
 		}
-		return box.Name == ""
+		return boxes, err
 	})
+	unreadable := strays.Unreadable
+	if unreadable > 0 {
+		e.logger.ErrorContext(ctx, "messages that lie outside every mailbox cannot be read, or are copies of another release", "messages", unreadable)
+	}
 	sights := make([]mailSight, len(boxes))
-	err = e.each(ctx, len(boxes), func(i int) error {
+	err := e.each(ctx, len(boxes), func(i int) error {
 		role, err := rolelease.RoleOfMailbox(string(boxes[i].Name))
 		if err != nil {
 			e.logger.ErrorContext(ctx, "a mailbox belongs to no role", "mailbox", boxes[i].Name, "error", err)
@@ -127,10 +131,15 @@ func (e *Engine) passMail(ctx context.Context) error {
 			oldest = max(oldest, now.Sub(sight.first))
 		}
 	}
-	e.signals.unreadable.Set(float64(unreadable))
-	e.signals.oldest.Set(oldest.Seconds())
-	e.signals.live.Set(live.Seconds())
-	return err
+	set := (*metrics.FloatGauge).Set
+	if listErr != nil {
+		listErr = fmt.Errorf("list the waiting mail: %w", listErr)
+		set = (*metrics.FloatGauge).Raise
+	}
+	set(e.signals.unreadable, float64(unreadable))
+	set(e.signals.oldest, oldest.Seconds())
+	set(e.signals.live, live.Seconds())
+	return errors.Join(listErr, err)
 }
 
 func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox) (mailSight, error) {
