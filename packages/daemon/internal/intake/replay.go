@@ -131,9 +131,6 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if decoded.IssueKey != "" && g.held != nil && g.held(decoded.IssueKey) {
 		return g.failed(ctx, replayed, &ReplayHeldError{Issue: decoded.IssueKey})
 	}
-	if issue, ok := decoded.Fact.(DispatchIssue); ok && g.reconcilesIssue(issue.Key) {
-		return g.reconcile(ctx, replayed, issue.Key, caller)
-	}
 	log := func(level slog.Level, line string, attributes ...any) {
 		g.spec.Logger.Log(context.Background(), level, line,
 			append(attributes, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
