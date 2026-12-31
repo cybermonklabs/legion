@@ -880,7 +880,7 @@ func readLattice(value *yaml.Node, virtual *VirtualConfig) (*LatticeConfig, erro
 		return nil, err
 	}
 	block := &LatticeConfig{}
-	if ca := fields["ca"]; ca != nil {
+	if ca := fields["ca"]; ca != nil && !(ca.Kind == yaml.ScalarNode && ca.Value == "") {
 		if ca.Kind != yaml.ScalarNode || ca.Tag != "!!str" || ca.Value != "system" {
 			return nil, fmt.Errorf("%s.ca must be system", latticeKey)
 		}
