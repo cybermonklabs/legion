@@ -132,7 +132,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		epoch = r.roleViewEpoch()
 		var answered bool
 		revision, answered, err = bus.BoundedOn(tries, roles, func() (uint64, error) {
-			return roles.UpdateWithin(tries, req.Role, data, writeRev)
+			return r.takeRoleClaim(tries, roles, req.Role, oldClaim, req.SessionID, writeRev, data)
 		})
 		if !answered {
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)

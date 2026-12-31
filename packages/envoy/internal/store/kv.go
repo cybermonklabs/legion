@@ -114,6 +114,8 @@ type Registry struct {
 	requestWait           time.Duration
 	kvMu                  sync.RWMutex
 	roleKV                bus.KeyValue
+	controllerDelivery    *bus.Client
+	controllerClaimMachine string
 	log                   *slog.Logger
 	now                   func() time.Time
 	epochNow              func() time.Time
@@ -148,6 +150,8 @@ type openOpts struct {
 	bucketWrap     func(bus.KeyValue) bus.KeyValue
 	roleScan       roleScanSeams
 	requestWait    time.Duration
+	controllerDelivery *bus.Client
+	controllerClaimMachine string
 	staleBound     time.Duration
 	scanIdle       time.Duration
 }
@@ -254,6 +258,8 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r := &Registry{
 		requestWait:           opts.requestWait,
 		roleKV:                roleKV,
+		controllerDelivery:    opts.controllerDelivery,
+		controllerClaimMachine: opts.controllerClaimMachine,
 		log:                   opts.log,
 		index:                 newSubjectIndex(),
 		now:                   opts.now,

@@ -286,6 +286,7 @@ type KeptCopyExpiry struct {
 	KeepFor            string `json:"keep_for,omitempty"`
 
 	DeferredForOrdinaryHolder bool `json:"deferred_for_ordinary_holder,omitempty"`
+	SourceStreamID            string `json:"source_stream_id,omitempty"`
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
@@ -297,14 +298,14 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 }
 
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
+	if notice.DeferredForOrdinaryHolder {
+		return c.publishMarkedExpiry(ctx, notice)
+	}
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
-	if notice.DeferredForOrdinaryHolder {
-		msgID += ".deferred"
-	}
 	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
 	return err
 }

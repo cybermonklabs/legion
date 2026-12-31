@@ -128,6 +128,7 @@ var errBrokerTokensStarting = errors.New("the listener is still opening the stor
 type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
+	feedVerifier *ciphertoken.Verifier
 	logger   *slog.Logger
 }
 
@@ -191,7 +192,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	if kv, err = spentProofHandle(kv, opts.givesBack); err != nil {
 		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
-	verifier, err := ciphertoken.New(ciphertoken.Options{
+	optionsForBroker := ciphertoken.Options{
 		BrokerURL:        b.config.BrokerURL,
 		Account:          b.config.account(),
 		Origins:          b.config.origins(),
@@ -199,10 +200,18 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		ServesDelegation: true,
 		Address:          listenerSourceAddress,
 		Logger:           b.logger,
-	})
+	}
+	verifier, err := ciphertoken.New(optionsForBroker)
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
 	}
+	optionsForBroker.Origins = []string{controllerFeedProofOrigin}
+	optionsForBroker.ServesDelegation = false
+	feedVerifier, err := ciphertoken.New(optionsForBroker)
+	if err != nil {
+		return fmt.Errorf("controller feed intake verifier: %w", err)
+	}
+	b.feedVerifier = feedVerifier
 	b.verifier.Store(verifier)
 	return nil
 }

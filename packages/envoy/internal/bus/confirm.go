@@ -37,7 +37,7 @@ var errHeldStateUnread = errors.New("bus: the read of the connection's state bef
 func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
-		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+		return windowEndedBeforePublish{fmt.Errorf("%w: %w (now=%s deadline=%s ctx=%v cause=%v)", errWindowElapsed(msg.Subject), err, time.Now(), deadline, ctx.Err(), context.Cause(ctx))}
 	}
 	before, answered := readHeldWithin(ctx, held, conn, func() connState { return observe(conn) })
 	if !answered {
@@ -52,7 +52,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
 	if err := windowSpent(ctx, deadline); err != nil {
-		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+		return windowEndedBeforePublish{fmt.Errorf("%w: %w (now=%s deadline=%s ctx=%v cause=%v)", errWindowElapsed(msg.Subject), err, time.Now(), deadline, ctx.Err(), context.Cause(ctx))}
 	}
 	if err := publish(msg); err != nil {
 		if c == nil {

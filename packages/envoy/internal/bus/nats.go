@@ -348,6 +348,7 @@ type Client struct {
 	Conn                        *nats.Conn
 	severable                   atomic.Pointer[severableConnection]
 	js                          nats.JetStreamContext
+	controllerDeliveryAtomic    bool
 	urls                        []string
 	name                        string
 	logger                      *slog.Logger
@@ -655,6 +656,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		operatorMade:                operatorMade,
+		controllerDeliveryAtomic:    controllerDeliveryEnabled(opts.environment),
 		logger:                      opts.logger,
 	}
 	if opts.publishRefusalsUnlogged {
@@ -827,6 +829,11 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 	})
 	if err := c.ensureStream(ctx, js, consumerNamesOn(c, conn), defaultsAnUnsetCap, at); err != nil {
 		return err
+	}
+	if c.controllerDeliveryAtomic {
+		if err := c.ensureControllerDeliveryStream(ctx, conn); err != nil {
+			return err
+		}
 	}
 	if at == atStart {
 		c.retentionStepLogged(ctx, "envoy nats stream retention not switched; the keeper tries again", func(ctx context.Context) error {
@@ -2360,7 +2367,11 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
+	ctx, cancel := clock.WithShownTimeout(c.publishAcknowledgementClock, ctx, PublishBound)
+	if strings.HasPrefix(subject, ControllerDeliveryPermits) {
+		deadline, has := ctx.Deadline()
+		c.log().Info("diagnostic permit publish bound", "now", time.Now(), "deadline", deadline, "has", has, "err", ctx.Err(), "type", fmt.Sprintf("%T", ctx))
+	}
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err

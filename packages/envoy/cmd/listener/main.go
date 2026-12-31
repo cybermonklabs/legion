@@ -930,6 +930,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var controllerDeliveryGate bool
+	switch value := os.Getenv(bus.ControllerDeliveryGateEnvVar); value {
+	case "", "off":
+	case "on":
+		controllerDeliveryGate = true
+	default:
+		log.Fatalf("%s=%q (expected on or off)", bus.ControllerDeliveryGateEnvVar, value)
+	}
 	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
 		log.Fatal(err)
 	}
@@ -1252,9 +1260,17 @@ func main() {
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
+	var controllerClaims []store.OpenOption
+	if controllerDeliveryGate {
+		controllerClaims = append(controllerClaims, store.WithControllerDeliveryClaims(client))
+		if edge != nil {
+			controllerClaims = append(controllerClaims, store.WithEdgeControllerClaimAuthority(cfg.MachineID))
+		}
+	}
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
-		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
+		options := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle)}
+		return store.Open(starting, client.Conn, append(options, controllerClaims...)...)
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1312,6 +1328,15 @@ func main() {
 	})
 	if err != nil {
 		log.Fatal(err)
+	}
+	if controllerDeliveryGate && edge == nil {
+		authorityCtx, stopAuthority := context.WithCancel(starting)
+		defer stopAuthority()
+		subscription, err := serveEdgeControllerClaims(authorityCtx, client, registry, sessions, logger.Slog())
+		if err != nil {
+			log.Fatalf("serve edge controller claims: %v", err)
+		}
+		defer subscription.Unsubscribe()
 	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
@@ -1390,6 +1415,7 @@ func main() {
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
+		controllerDeliveryGate: controllerDeliveryGate,
 		edge:                  edge,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
@@ -1484,6 +1510,15 @@ func main() {
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
+	}
+	if edge == nil && !cfg.HostListener && !cfg.NoSessionConsumerGrant && brokerTokenAuth != nil {
+		if _, err := serveControllerFeedIntake(wakesCtx, client, brokerTokenAuth.feedVerifier, registry, sessions); err != nil {
+			logger.Error("controller feed intake subscription failed", slog.Any("error", err))
+			relays.stop(context.Background())
+			delivery.close()
+			client.Conn.Close()
+			os.Exit(1)
+		}
 	}
 	relays.setLog(relayLog)
 	var sockets *relaySockets
@@ -1656,6 +1691,9 @@ func main() {
 				delivery.deleteConsumer(ctx, ready, sessionID, nil)
 			},
 		}),
+	}
+	if controllerDeliveryGate && edge == nil {
+		kvLoopsDone = append(kvLoopsDone, startControllerClaimRecovery(kvLoopsCtx, registry, logger.Slog()))
 	}
 
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
