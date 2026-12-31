@@ -6,7 +6,7 @@
 @@ -77,7 +77,7 @@
  func (s Store) PathIsCut(session, number string) string {
  	cuts := s.table("nats_cuts")
- 	return `(exists (select from ` + cuts + ` cut where cut.number = ` + number + ` and cut.finished_at is not null)
+ 	return `(coalesce((select cut.finished_at is not null from ` + cuts + ` cut where cut.number = ` + number + `), false)
 -		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null))`
 +		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null and false))`
  }

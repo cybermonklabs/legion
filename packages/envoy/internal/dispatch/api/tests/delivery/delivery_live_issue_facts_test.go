@@ -161,11 +161,13 @@ func writeIssueFacts(t *testing.T, database *store.Store, project, issue, root s
 	}
 }
 
-func recomputeOfView(t *testing.T, frame core.DeliveryLiveView) func(core.DeliveryHubNoteForTest) bool {
+func recomputeOfView(t *testing.T, frame core.DeliveryLiveView, othersSeen ...string) func(core.DeliveryHubNoteForTest) bool {
 	t.Helper()
 	spec, refusal := core.ParseDeliveryLiveViewForTest(frame)
 	if refusal == nil && core.DeliveryLiveSpecKindForTest(&spec) == core.LegionBoardViewForTest {
-		refusal = core.DeliveryLiveSpecSeenByForTest(&spec, []string{core.DeliveryLiveSpecProjectForTest(&spec)})
+		seen := append([]string{core.DeliveryLiveSpecProjectForTest(&spec)}, othersSeen...)
+		slices.Sort(seen)
+		refusal = core.DeliveryLiveSpecSeenByForTest(&spec, seen)
 	}
 	if refusal != nil {
 		t.Fatalf("read the %s view: %+v", frame.Kind, refusal)

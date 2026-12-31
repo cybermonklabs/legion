@@ -83,7 +83,7 @@ func (u *leaderUnread) advance(d time.Duration) {
 }
 
 func (u *leaderUnread) options() []kvwatch.Option {
-	return []kvwatch.Option{kvwatch.WithNow(u.clock), kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(u.waits.After)}
+	return []kvwatch.Option{kvwatch.WithNow(u.clock), kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(u.waits.After)}
 }
 
 func (u *leaderUnread) failed(t *testing.T, kv bus.KeyValue, key string, value []byte) {

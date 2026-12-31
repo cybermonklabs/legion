@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -63,34 +65,6 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	testnats.AwaitSent(t, relay, 1, "a consumer info", answers)
 	awaitFlushedSinceDrop(t, relay)
 	relay.RequireLostAtTheDrop(t, "a consumer info", conn, answers, ErrRequestLostWithConnection)
-}
-
-func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, options ...ConnectOption) (*Client, nats.JetStreamContext) {
-	t.Helper()
-	client, err := Connect([]string{relay.URL()}, options...)
-	if err != nil {
-		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open JetStream through the relay: %v", err)
-	}
-	return client, js
-}
-
-func requireCallbacksPastAHeldLine(t *testing.T, relay *testnats.UnansweredRelay, client *Client) {
-	t.Helper()
-	relay.Cut()
-	testwait.Until(t, "the client's disconnect callback to mark it down while its held line is not yet written", func() (bool, bool) {
-		up := client.Connected()
-		return up, !up
-	})
-	relay.Restore()
-	testwait.Until(t, "the client's reconnect callback to mark it up again while its held line is not yet written", func() (bool, bool) {
-		up := client.Connected()
-		return up, up
-	})
 }
 
 type heldReconnectLine struct {

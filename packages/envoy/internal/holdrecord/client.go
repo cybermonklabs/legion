@@ -370,7 +370,7 @@ var routeCodes = struct{ hold, broker map[string]bool }{
 	hold: map[string]bool{"bad_request": true, "too_large": true, "bad_signature": true, "bad_transition": true,
 		"not_operator": true, "service_ended": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, "row_exists": true, codeBelowFloor: true,
 		"clock_skew": true, "issuer_unavailable": true},
-	broker: map[string]bool{"DATABASE_UNAVAILABLE": true, "INTERNAL": true},
+	broker: map[string]bool{"DATABASE_UNAVAILABLE": true, "INTERNAL": true, "RATE_LIMITED": true},
 }
 
 var errNoSigningKey = errors.New("holdrecord: the configuration holds no signing key, so this client only reads")

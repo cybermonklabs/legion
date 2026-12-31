@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -114,50 +113,53 @@ func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
 	}
 	end := func(pod string) map[string]any { return map[string]any{"pod_uid": pod, "reason": "its token leaked"} }
 	const good = "0f7c1c0e-1111-4222-8333-000000000001"
+	type refusal struct{ field, word, retryAfter string }
+	type operation struct {
+		ask         func(token string) holdAnswer
+		whileUnread refusal
+	}
+	path := operation{func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) }, refusal{"error", "try_again", "5"}}
 	callers := map[string]struct {
 		pod   string
-		calls map[string]func(token string) holdAnswer
+		calls map[string]operation
 	}{
-		holdOperatorAccount: {"0f7c1c0e-1111-4222-8333-00000000000a", map[string]func(string) holdAnswer{
-			"the hold row":     func(token string) holdAnswer { return rig.do(http.MethodGet, "/v1/nats-hold", token, nil) },
-			"the end of a pod": func(token string) holdAnswer { return rig.do(http.MethodPost, natsEndsRoute, token, end(endedPodUID)) },
-			"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
+		holdOperatorAccount: {"0f7c1c0e-1111-4222-8333-00000000000a", map[string]operation{
+			"the hold row": {func(token string) holdAnswer { return rig.do(http.MethodGet, "/v1/nats-hold", token, nil) },
+				refusal{"code", "DATABASE_UNAVAILABLE", ""}},
+			"the end of a pod": {func(token string) holdAnswer { return rig.do(http.MethodPost, natsEndsRoute, token, end(endedPodUID)) },
+				refusal{"code", "DATABASE_UNAVAILABLE", ""}},
+			"a session's path": path,
 		}},
-		pathMoverAccount: {"0f7c1c0e-1111-4222-8333-00000000000b", map[string]func(string) holdAnswer{
-			"a session's path": func(token string) holdAnswer { return rig.do(http.MethodGet, pathRoute, token, nil) },
-		}},
+		pathMoverAccount: {"0f7c1c0e-1111-4222-8333-00000000000b", map[string]operation{"a session's path": path}},
 	}
 	for account, caller := range callers {
 		rig.do(http.MethodPost, natsEndsRoute, of(holdOperatorAccount, good), end(caller.pod)).require(t, "the end of a pod of "+account, http.StatusOK, "")
 	}
 	ended := rig.count(`select count(*) from nats_ended`)
-	each := func(t *testing.T, check func(t *testing.T, what, account, pod string, call func(string) holdAnswer)) {
+	each := func(t *testing.T, check func(t *testing.T, what, account, pod string, op operation)) {
 		t.Helper()
 		for account, caller := range callers {
-			for what, call := range caller.calls {
-				check(t, what+" by "+account, account, caller.pod, call)
+			for what, op := range caller.calls {
+				check(t, what+" by "+account, account, caller.pod, op)
 			}
 		}
 	}
-	each(t, func(t *testing.T, what, account, pod string, call func(string) holdAnswer) {
-		call(of(account, pod)).require(t, what+" from the ended pod", http.StatusForbidden, "service_ended")
+	each(t, func(t *testing.T, what, account, pod string, op operation) {
+		op.ask(of(account, pod)).require(t, what+" from the ended pod", http.StatusForbidden, "service_ended")
 	})
 	if after := rig.count(`select count(*) from nats_ended`); after != ended {
 		t.Errorf("%d ends are stored after the refusals, want the %d from before", after, ended)
 	}
-	each(t, func(t *testing.T, what, account, _ string, call func(string) holdAnswer) {
-		call(of(account, good)).require(t, what+" from another pod", http.StatusOK, "")
+	each(t, func(t *testing.T, what, account, _ string, op operation) {
+		op.ask(of(account, good)).require(t, what+" from another pod", http.StatusOK, "")
 	})
 	if _, err := rig.pool.Exec(t.Context(), `alter table nats_ended rename to away_nats_ended`); err != nil {
 		t.Fatal(err)
 	}
-	each(t, func(t *testing.T, what, account, _ string, call func(string) holdAnswer) {
-		got, field, word, again := call(of(account, good)), "code", "DATABASE_UNAVAILABLE", ""
-		if strings.HasPrefix(what, "a session's path") {
-			field, word, again = "error", "try_again", "5"
-		}
-		if got.status != http.StatusServiceUnavailable || got.str(field) != word || got.header.Get("Retry-After") != again {
-			t.Errorf("%s while the ends cannot be read = %d %s with Retry-After %q, want 503 %s and %q", what, got.status, got.body, got.header.Get("Retry-After"), word, again)
+	each(t, func(t *testing.T, what, account, _ string, op operation) {
+		got, want := op.ask(of(account, good)), op.whileUnread
+		if got.status != http.StatusServiceUnavailable || got.str(want.field) != want.word || got.header.Get("Retry-After") != want.retryAfter {
+			t.Errorf("%s while the ends cannot be read = %d %s with Retry-After %q, want 503 %s and %q", what, got.status, got.body, got.header.Get("Retry-After"), want.word, want.retryAfter)
 		}
 	})
 }

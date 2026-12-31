@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +66,7 @@ func (page *feedPage) step(t *testing.T) {
 	}
 	page.frames = append(page.frames, arrived.Data)
 	switch frame := testserver.DecodeSocketFrame(t, arrived.Data).(type) {
-	case api.LiveEventsStart:
+	case apiMoveAccess.LiveEventsStart:
 		if !frame.ReplayComplete {
 			page.rereads++
 		}
@@ -81,9 +84,9 @@ func (page *feedPage) step(t *testing.T) {
 		}
 		page.events = append(page.events, event)
 		page.cursor = event.ID
-	case api.LiveEnded:
-		if frame.Reason != api.LiveEndedBehindForTest {
-			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, api.LiveEndedBehindForTest)
+	case apiMoveAccess.LiveEnded:
+		if frame.Reason != apiMoveAccess.LiveEndedBehindForTest {
+			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, apiMoveAccess.LiveEndedBehindForTest)
 		}
 		page.ends++
 		page.subscribe(t, &page.cursor)
@@ -415,6 +418,36 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		page.through(t, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
 		if page.ends != 1 || page.names("VAULT") {
 			t.Errorf("the subscription ended %d times and named VAULT: %t, want once and never: %s", page.ends, page.names("VAULT"), page.frames)
+		}
+	})
+	t.Run("a change whose payload does not decode", func(t *testing.T) {
+		t.Parallel()
+		logs := &logtest.Recorder{}
+		rig := newLostProjectRigOn(t, storetest.Open(t), false, testserver.TestServerOptions{Logger: slog.New(logs)}, nil)
+		rig.hideVault(t)
+		hold, resume := rig.holdRelay(t)
+		page := rig.open(t, bob)
+		page.subscribe(t, nil)
+		hold()
+		listed(access.PrincipalPerson, carol)(t, rig)
+		change := apitest.EventHead(t, rig.Database)
+		apitest.SeedExec(t, rig.Database, "the access change of VAULT does not decode",
+			`update events set payload = '{"project":"OPEN","change":7,"visibility":"private"}' where id = $1 and type = 'project.access_changed'`, change)
+		resume()
+		last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+		if got := page.through(t, last); slices.Contains(got, change) || page.ends != 0 {
+			t.Errorf("the page got the events %v and %d ends, want no event %d and no end", got, page.ends, change)
+		}
+		logged := 0
+		for _, record := range logs.Records() {
+			fields := map[string]any{}
+			record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+			if record.Message == "dispatch: decode event payload" && fields["event_id"] == change && fields["event_type"] == "project.access_changed" {
+				logged++
+			}
+		}
+		if logged == 0 {
+			t.Errorf("no line of the log names the change %d that does not decode", change)
 		}
 	})
 	t.Run("a page opened before the relay reaches the loss", func(t *testing.T) {

@@ -3,12 +3,12 @@
 # must fail: TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished
 --- a/packages/envoy/internal/cipher/ends/ends.go
 +++ b/packages/envoy/internal/cipher/ends/ends.go
-@@ -127,7 +127,7 @@
- // credential that has ended, and the row still names it.
+@@ -142,7 +142,7 @@
  func (s Store) Sweep(ctx context.Context) error {
- 	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
--		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update skip locked)
-+		where finished_at <= clock_timestamp() - interval '1 day' order by finished_at limit $1 for update skip locked)
- 		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
+ 	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+ 		Table: s.table("nats_cuts"), Key: "number", Order: "finished_at",
+-		Condition: "p.finished_at <= clock_timestamp() - interval '1 day' and p.kind in ('token', 'path')",
++		Condition: "p.finished_at <= clock_timestamp() - interval '1 day'",
+ 	})
  	if err != nil {
  		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)

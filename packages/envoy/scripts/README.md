@@ -1446,7 +1446,7 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
-`internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
+`internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/logindb`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
 `internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`,
 `scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
@@ -3198,7 +3198,8 @@ which the script builds from this checkout. Dispatch has a database of its own a
 broker, and tells it of each loss. The listener asks the second broker. The brokers ask that Dispatch
 who sees a project. The NATS server runs in the probe.
 The full check has 21,700 tokens, each validated once every 6 s. `REVOCATION_CHECK_TOKENS=200` takes
-the same way in minutes, and `tenfold.report` then holds the run to 200 tokens and to their part of the rate.
+the same way in minutes, and `tenfold.report` then holds the run to 200 tokens and to their part of the
+validations, 2,133.3 in a phase, which 2,133 and 2,134 both meet.
 
 ```sh
 CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" REVOCATION_CHECK_TOKENS=200 \
