@@ -25,7 +25,7 @@ const TWELVE = Array.from({ length: 12 }, (_unused, index) => index);
 const MORE = "button[data-layout-more], [data-layout-more] > button";
 const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
-const LEFT_BESIDE_THE_PINNED = { height: 44, width: 51 };
+const LEFT_BESIDE_THE_PINNED = { height: 44, width: 46 };
 const WIDTHS = [390, 1280];
 const CHILD_TITLE =
   "A child whose title is so long that on a wide screen it stands right over the button that shows its other links";
