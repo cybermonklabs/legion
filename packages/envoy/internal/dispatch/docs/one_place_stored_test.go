@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1468,5 +1469,39 @@ func TestOnlyTextThatIsTheQuoteIsACopy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it counts the bytes the process allocates (runtime.ReadMemStats), which a test beside it would add to.
+func TestManyCommentsOnOneMarkAreSearchedOnce(t *testing.T) {
+	const paragraphs, comments = 2_000, 100
+	mark := pmdoc.Mark{Type: string(MarkComment), Attrs: testRecordMarkAttrs("c1", "user:alice")}
+	tree := &pmdoc.Node{Type: "doc"}
+	for range paragraphs {
+		tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "blue", Marks: []pmdoc.Mark{mark}}, {Type: "text", Text: " sky"}}})
+	}
+	allocated := func(comments int, quoteOf func(index int) string) uint64 {
+		rows := make([]anchoredMark, comments)
+		for index := range rows {
+			rows[index] = anchoredMark{id: uploadCommentID(index), markType: mark.Type, anchor: model.Anchor{MarkID: "c1", Quote: quoteOf(index)}}
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		decision, err := decidePlaces(tree, rows)
+		runtime.ReadMemStats(&after)
+		if err != nil || decision.outside || len(decision.doubtful) > 0 {
+			t.Fatalf("%d comments on one mark: %v, marks taken off: %t, %d rows in doubt; want each to keep every mark", comments, err, decision.outside, len(decision.doubtful))
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	equal := func(int) string { return "blue" }
+	one, many := allocated(1, equal), allocated(comments, equal)
+	apart := allocated(comments, func(index int) string { return strings.Repeat("blue ", index) + "blue" })
+	t.Logf("%d marked paragraphs: 1 comment %d bytes, %d comments %d bytes, with quotes of their own %d", paragraphs, one, comments, many, apart)
+	if many > 2*one {
+		t.Errorf("%d comments on one mark allocated %d bytes, more than 2 times the %d of one comment", comments, many, one)
+	}
+	if apart < 10*one {
+		t.Errorf("%d comments with quotes of their own allocated %d bytes, less than 10 times the %d of one comment: the test does not count the searches", comments, apart, one)
 	}
 }

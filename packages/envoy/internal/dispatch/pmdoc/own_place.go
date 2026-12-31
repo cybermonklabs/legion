@@ -94,8 +94,15 @@ type PlaceFinder struct {
 	cells  []Range
 	worded []Range
 	breaks []int
+	last   map[MarkRef]foundPlace
 
 	textblocks []string
+}
+
+type foundPlace struct {
+	row   PlaceRow
+	place OwnPlace
+	found bool
 }
 
 // NewPlaceFinder reads the marks of rows in the document of text.
@@ -110,7 +117,7 @@ func NewPlaceFinder(text *QuoteFinder, rows []PlaceRow) *PlaceFinder {
 			named[row.BlockID] = struct{}{}
 		}
 	}
-	f := &PlaceFinder{text: text, rows: byMark, named: named, spans: make(map[string][]BlockSpan, len(named))}
+	f := &PlaceFinder{text: text, rows: byMark, named: named, spans: make(map[string][]BlockSpan, len(named)), last: map[MarkRef]foundPlace{}}
 	f.marks = findMarkPlaces(text.doc, refs, false, f.note)
 	return f
 }
@@ -232,6 +239,17 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // text is a copy. All other marked text stands beside the place, also where it touches it.
 // Where two blocks have the named id and both hold marked text, the row names none.
 func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
+	if last, known := f.last[row.Mark]; known && last.row == row {
+		return last.place, last.found, nil
+	}
+	place, found, err := f.find(row)
+	if err == nil {
+		f.last[row.Mark] = foundPlace{row, place, found}
+	}
+	return place, found, err
+}
+
+func (f *PlaceFinder) find(row PlaceRow) (OwnPlace, bool, error) {
 	runs := f.marks[row.Mark]
 	if len(runs) == 0 {
 		return OwnPlace{}, false, nil

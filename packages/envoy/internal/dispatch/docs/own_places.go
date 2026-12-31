@@ -98,6 +98,7 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		rows[index] = placeRowOf(mark, mark.anchor.BlockID)
 	}
 	finder := pmdoc.NewPlaceFinder(pmdoc.NewQuoteFinder(tree), rows)
+	joined := map[pmdoc.PlaceRow]bool{}
 	for index, mark := range marks {
 		row, key := rows[index], mark.rowKey()
 		attrs, marked := finder.Marked(row.Mark)
@@ -123,14 +124,18 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 				decision.repaired, decision.places = append(decision.repaired, key), append(decision.places, place.Range)
 			}
 		}
-		kept := decision.kept[row.Mark]
-		switch {
-		case inserted:
-			kept = append(kept, pmdoc.Range{To: math.MaxInt})
-		case found:
-			kept = append(kept, place.Marked()...)
-		default:
+		if !found && !inserted {
 			decision.doubtful[key] = true
+		}
+		if joined[row] {
+			continue
+		}
+		joined[row] = true
+		kept := decision.kept[row.Mark]
+		if inserted {
+			kept = append(kept, pmdoc.Range{To: math.MaxInt})
+		} else if found {
+			kept = append(kept, place.Marked()...)
 		}
 		decision.kept[row.Mark] = pmdoc.JoinRanges(kept)
 	}
