@@ -119,7 +119,7 @@ func TestCapOrderKeepsTheOrderOfAScanOfEveryPair(t *testing.T) {
 			}
 			var ranks []string
 			for _, p := range prs {
-				ranks = append(ranks, p.Rank.IssueKey)
+				ranks = append(ranks, fmt.Sprintf("%s(known %t, issue %t)", p.Rank.IssueKey, p.Rank.Known, p.Rank.HasIssue))
 			}
 			t.Fatalf("trial %d: capOrder heads %v (panic %t), a scan of every pair %v (panic %t)\nranks %v\n%s",
 				trial, heads(got), gotPanic, heads(want), wantPanic, ranks, strings.Join(lines, "\n"))
