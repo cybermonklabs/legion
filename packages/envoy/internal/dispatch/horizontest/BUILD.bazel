@@ -24,6 +24,5 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/testwait",
     ],
 )
