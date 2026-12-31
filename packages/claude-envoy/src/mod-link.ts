@@ -48,7 +48,7 @@ const MOD_REQUEST_TIMEOUT_MS = 30_000
 
 const MOD_LEAVE_TIMEOUT_MS = 1_000
 
-export const MOD_APART_READ_MS = 250
+export const MOD_APART_READ_MS = 700
 
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
