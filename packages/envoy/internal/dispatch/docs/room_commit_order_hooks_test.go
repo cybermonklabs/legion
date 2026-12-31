@@ -161,10 +161,11 @@ func TestARequestQueuedBehindAFailedCommitFindsItsRoomFailed(t *testing.T) {
 				return Anchored{}, err
 			}},
 			{name: "an anchor to a mark the document holds", make: func(ctx context.Context, service *Service, artifactID string) (Anchored, error) {
-				if _, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark); err != nil {
+				verified, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark)
+				if err != nil {
 					return Anchored{}, err
 				}
-				anchored, err := service.JoinMark(ctx, artifactID, MarkComment, queuedMark)
+				anchored, err := service.JoinMark(ctx, artifactID, MarkComment, queuedMark, verified)
 				if err != nil {
 					return Anchored{}, err
 				}
@@ -249,11 +250,12 @@ func TestARequestThatReadItsRoomBeforeTheRoomFailedIsRefused(t *testing.T) {
 			return Anchored{}, err
 		}},
 		{name: "an anchor to a mark the document holds", make: func(ctx context.Context, service *Service, artifactID string, lastRead func()) (Anchored, error) {
-			if _, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark); err != nil {
+			verified, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark)
+			if err != nil {
 				return Anchored{}, err
 			}
 			lastRead()
-			anchored, err := service.JoinMark(ctx, artifactID, MarkComment, queuedMark)
+			anchored, err := service.JoinMark(ctx, artifactID, MarkComment, queuedMark, verified)
 			if err != nil {
 				return Anchored{}, err
 			}

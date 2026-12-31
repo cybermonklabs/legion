@@ -49,6 +49,8 @@ var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
 
 type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
+var BrokerUnconfiguredRefusalForTest = BrokerUnconfiguredRefusal
+
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
 const CredentialBrokerTokenForTest = CredentialBrokerToken
@@ -148,6 +150,8 @@ type RefusedBatchFieldsForTest struct {
 
 const RelationParentForTest = relationParent
 
+var ReplayedBodyForTest = ReplayedBody
+
 type RouteAnswerForTest = RouteAnswer
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
@@ -171,6 +175,14 @@ var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 
 const SessionRecordsLimitForTest = sessionRecordsLimit
+
+var SessionRecordsMissForTest = (*sessionRecords).miss
+
+const SessionUseTimeoutForTest = sessionUseTimeout
+
+var MissedRecordReasonForTest = missedRecordReason
+
+var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
 
 func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
 
@@ -207,3 +219,8 @@ var WithoutAuthTimeForTest = WithoutAuthTime
 var WriteBlockedByForTest = writeBlockedBy
 
 type WriteScopeForTest = writeScope
+
+// What the tests of access alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type DefineInputForTest = DefineInput

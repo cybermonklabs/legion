@@ -18,9 +18,9 @@ const session = "Example-Session"
 
 var held = List{Access: "person", Projects: []string{"ACME", "PRIV"}, Identity: "person:example-owner"}
 
-func fixture(t *testing.T) Store {
+func fixture(t *testing.T, params ...string) Store {
 	t.Helper()
-	dsn := storetest.URL(t)
+	dsn := storetest.URL(t, params...)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("the test database's URL does not parse")
@@ -229,13 +229,10 @@ func TestTheSweepDeletesTheListsThatAreOverAlone(t *testing.T) {
 	pass(t, s, time.Hour)
 
 	login := lock(t, s, `update session_lists set ends_at = now() + interval '1 hour'`)
-	swept := make(chan error, 1)
-	go func() { swept <- s.Sweep(t.Context()) }()
-	storetest.AwaitLockWaiters(t, s.Pool, login, 1)
-	if err := login.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatalf("a sweep while a login renews its list: %v, want it to wait for nothing", err)
 	}
-	if err := testwait.Receive(t, "the sweep", swept); err != nil {
+	if err := login.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	refused(t, s, List{Access: held.Access, Identity: held.Identity}, DiffersInProjects)
@@ -246,6 +243,20 @@ func TestTheSweepDeletesTheListsThatAreOverAlone(t *testing.T) {
 	}
 	if rows := stored(t, s); rows != "" {
 		t.Fatalf("after the sweep the table holds %s, want nothing", rows)
+	}
+}
+
+func TestTheSweepDeletesNoMoreAtATimeThanItAsksFor(t *testing.T) {
+	t.Parallel()
+	s := fixture(t, storetest.SubqueryAgainForEachRow...)
+	exec(t, s, `insert into session_lists (session, id, access, projects, identity, ends_at)
+		select 'ses_' || n, n::text, 'person', '{ACME}', 'person:example-owner', now() - interval '1 hour' from generate_series(1, 1500) n`)
+	deleted := storetest.CountDeletes(t, s.Pool, "session_lists")
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if each, want := deleted(), []int{1000, 500}; !reflect.DeepEqual(each, want) {
+		t.Fatalf("of 1500 lists that are over the sweep deleted %v at a time, want %v", each, want)
 	}
 }
 

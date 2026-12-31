@@ -49,10 +49,11 @@ The Legion daemon does neither yet, so the fence of its project stays 0.
 While the fence is 0, a write with no header passes, so that a daemon from before the fence keeps working until a leader raises it.
 Dispatch ignores the header on a write of any other credential, and only counts it, because no other credential proves whose epoch it is.
 
-A write with a borrowed token also records whose session the token proves, which can change who may read that session.
-Dispatch stores that record after the first check, in a transaction that checks the fence again, so a refused write leaves none.
-A raise that lands after that record has committed leaves it, and refuses the rest of the write.
-A read, and a write with the session's own token, store the record whatever the fence is.
+A write with a borrowed token also records the session's use, and then whose session the token proves, which can change who may read that session.
+Dispatch stores the two after the first check, each in a transaction that checks the fence again, so a write that the first check refuses leaves neither.
+A raise that lands after one of them has committed leaves that one, and refuses the rest of the write.
+A read, and a write with the session's own token, store both whatever the fence is.
+A write with the daemon's own token stores the use of the daemon's session whatever the fence is.
 
 Open each transaction of a daemon's write through the store's pool, at read committed.
 The check in front of the handler cannot see a raise that lands while the write runs, so only the check before each `COMMIT` refuses the rest of that write; what committed before the raise stays.

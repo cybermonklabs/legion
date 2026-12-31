@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -74,7 +76,7 @@ type repairRig struct {
 func newRepairRig(t *testing.T) repairRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := newRuleRig(t, false)
+	rig := testserver.NewRuleRig(t, false)
 	apitest.CreateTestProject(t, rig.Handler, "ZETA")
 	data, err := os.ReadFile(filepath.Join("../../testdata", "parent-status-repair", "chains.jsonl"))
 	if err != nil {
@@ -126,7 +128,7 @@ func newRepairRig(t *testing.T) repairRig {
 }
 
 func repairAtBoot(ctx context.Context, deps core.Deps, projects []string) error {
-	rule, err := api.NewParentStatusRule(ctx, deps.Store.Pool, projects)
+	rule, err := apiMoveIssues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
 		return err
 	}
@@ -481,16 +483,16 @@ func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
-	rule, err := api.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
+	rule, err := apiMoveIssues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
 	if err != nil {
 		t.Fatalf("make the rule: %v", err)
 	}
-	repairs, err := api.ReadParentStatusRepairsForTest(t.Context(), rig.Database.Pool, rule)
+	repairs, err := usecases.ReadParentStatusRepairsForTest(t.Context(), rig.Database.Pool, rule)
 	if err != nil {
 		t.Fatalf("read the repair's candidates: %v", err)
 	}
-	index := slices.IndexFunc(repairs, func(repair api.ParentStatusRepairForTest) bool {
-		return api.ParentStatusRepairKeyForTest(&repair) == "ACME-921"
+	index := slices.IndexFunc(repairs, func(repair usecases.ParentStatusRepairForTest) bool {
+		return usecases.ParentStatusRepairKeyForTest(&repair) == "ACME-921"
 	})
 	if index < 0 {
 		t.Fatalf("the repair's candidates %+v hold no ACME-921", repairs)
@@ -502,7 +504,7 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	deps := rig.Deps
 	deps.ParentStatusRule = rule
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
-	written, err := api.ServerWriteIssueForTest(s, t.Context(), api.ParentStatusRepairCallForTest(repairs[index], t.Context()))
+	written, err := api.ServerWriteIssueForTest(s, t.Context(), usecases.ParentStatusRepairCallForTest(repairs[index], t.Context()))
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}

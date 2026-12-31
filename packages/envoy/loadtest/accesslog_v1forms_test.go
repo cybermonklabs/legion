@@ -305,10 +305,11 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 		at := from.Add(time.Duration(i)*200*time.Millisecond + 5*time.Second)
 		log.WriteString(withFields(line, map[string]string{"time": lineTime(at), "elapsed_ms": "5000", "first_byte_ms": "90", "user_agent": strconv.Quote(taggedAgent("loadgen/1 v1 7", formAgent("v1-one-priority-1")))}) + "\n")
 	}
-	const row = "v1-one-priority-1 token GET /api/v1/issues?advances={il_largest_priority} identity"
+	const caller = "v1-one-priority-1"
+	const priorityRoute = "/api/v1/issues?advances={il_largest_priority}"
+	const row = caller + " token GET " + priorityRoute + " identity"
 	write("dispatch.log", log.String())
 	write("mix.txt", "1 "+row+" whole\n")
-	write("other.txt", "1 "+row+"\n")
 	write("summary.json", `{"requests":{"routes":{"v1-one-priority-1 GET /api/v1/issues?advances={il_largest_priority}":{"count":40,"whole":{"counts":{"36152":40}}}}}}`)
 	write("counts.tsv", "check:x\t0\nv1-one-priority-1\t36152\n")
 	write("missing.tsv", "check:x\t0\n")
@@ -335,11 +336,28 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 		t.Errorf("a step with a read that did not end whole answers %v", err)
 	}
 	for _, c := range []struct {
+		name, route, encoding string
+	}{
+		{"missing whole", priorityRoute, " identity"},
+		{"missing encoding", priorityRoute, ""},
+		{"wrong route", "/api/v2/issues?limit=50", " identity"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			write("other.txt", "1 "+caller+" token GET "+c.route+c.encoding+"\n")
+			_, err := accessLogOutput(t, args("other.txt", "counts.tsv"))
+			want := "route mix " + path("other.txt") + ": " + caller + " GET " + c.route +
+				" names no whole. -v1-forms requires GET /api/v1/issues rows with identity or gzip before whole." +
+				" The load test checks response keys and records the issue count"
+			if err == nil || err.Error() != want {
+				t.Fatalf("invalid mix diagnostic = %v, want %q", err, want)
+			}
+		})
+	}
+	for _, c := range []struct {
 		args []string
 		want string
 	}{
 		{args("mix.txt", "missing.tsv"), "no count of the form v1-one-priority-1"},
-		{args("other.txt", "counts.tsv"), "names no whole"},
 		{args("mix.txt", "counts.tsv")[2:], "-log is required"},
 		{append(args("mix.txt", "counts.tsv"), "-counts", ""), "-v1-forms needs"},
 		{[]string{"-log", path("dispatch.log"), "-counts", path("counts.tsv")}, "give -v1-forms"},
