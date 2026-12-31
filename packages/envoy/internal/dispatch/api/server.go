@@ -1298,10 +1298,11 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
 // it still reads the project of the room's document (documentSocketStillReadsRoom), on a timer of
-// its own (whileCallerResolves). A read ends within defaultSocketCheckBound, so the socket closes
-// within nine seconds of the change that hides the project, which leaves a second of the ten for the
-// close to reach the page. The project read is a statement, so it keeps that pace beside the checks,
-// which judge the credential every CredentialCheck from memory.
+// its own (whileCallerResolves). A read ends within defaultSocketCheckBound, so a change that hides
+// the project while the socket is open closes it within nine seconds, which leaves the close one
+// second to reach the page within the ten seconds that a reader who lost the project may still read.
+// The project read is a statement, so it keeps that pace beside the checks, which judge the
+// credential every CredentialCheck from memory.
 const roomReadInterval = 6 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {

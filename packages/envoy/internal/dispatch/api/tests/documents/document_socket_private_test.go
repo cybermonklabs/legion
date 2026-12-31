@@ -378,9 +378,16 @@ func TestADocumentSocketsProjectRefusalClosesItWhileItsCheckIsHeld(t *testing.T)
 	}
 }
 
+func TestAnOpenDocumentClosesWithinARevocationsTime(t *testing.T) {
+	t.Parallel()
+	if latest := api.RoomReadIntervalForTest + api.DefaultSocketCheckBoundForTest; latest >= apitest.RevokedWithin {
+		t.Errorf("an open document closes up to %s after its reader lost the project, want less than %s", latest, apitest.RevokedWithin)
+	}
+}
+
 // A document socket's project read starts on time while a check of its credential is held, so a
-// person who loses the project is closed within roomReadInterval and socketCheckBound, less than ten
-// seconds, whatever check is held. The listed person's token's socket checks each second; the check just before
+// person who loses the project is closed within roomReadInterval and socketCheckBound whatever
+// check is held. The listed person's token's socket checks each second; the check just before
 // the read is due, a roomReadInterval after the upgrade, is held, and the server's clock moves to
 // the read's time while it holds: the read starts (server.roomReadsStarted).
 //
@@ -392,9 +399,6 @@ func TestADocumentSocketsProjectReadStartsOnTimeWhileACheckIsHeld(t *testing.T) 
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig, held, byListed := newHeldCheckRig(t, fake)
-	if latest := api.RoomReadIntervalForTest + api.DefaultSocketCheckBoundForTest; latest >= 10*time.Second {
-		t.Errorf("a person who loses the project just after a read is closed up to %s later, want less than 10s", latest)
-	}
 	read := opened.Add(api.RoomReadIntervalForTest)
 	before := testserver.CheckedThrough(t, rig.Served, fake, opened.Add(check), int(api.RoomReadIntervalForTest/check)-2, check, 1)
 	held.armed.Store(true)

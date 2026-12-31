@@ -4,8 +4,8 @@ package legion_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
-	"strings"
 	"sync"
 	"testing"
 
@@ -244,10 +244,15 @@ func TestAPrivateProjectsBoardOpensForAMemberItListsAndNotForAnother(t *testing.
 
 	listed := world.rig.DialBuild(t, "dev", apitest.AsUser(carol))
 	listed.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
-	if body := listed.Snapshot(t, "board").Body; !strings.Contains(string(body), issueViewBlockerTitle) {
-		t.Errorf("carol's snapshot of VAULT's board is %s, want the card %q", body, issueViewBlockerTitle)
+	var board core.LegionBoardResponseForTest
+	if body := listed.Snapshot(t, "board").Body; json.Unmarshal(body, &board) != nil {
+		t.Fatalf("carol's snapshot of VAULT's board is %s, want a board", body)
 	}
-	bob.SentNothingUnread(t, "VAULT's board was opened by a member whom it lists")
+	if card := testserver.LegionCard(t, board, "VAULT-1"); card.Title != issueViewBlockerTitle {
+		t.Errorf("carol's card for VAULT-1 has the title %q, want %q", card.Title, issueViewBlockerTitle)
+	}
+	bob.Send(t, testserver.DeliverySubscribe("next", testserver.LegionView("NOWHERE")))
+	bob.Refusal(t, "next", "PROJECT_NOT_FOUND")
 }
 
 // TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach: VAULT is private and hidden from bob, so his
