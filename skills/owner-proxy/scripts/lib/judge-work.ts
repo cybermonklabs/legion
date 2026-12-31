@@ -16,6 +16,7 @@ export interface JudgeWork {
   entry_id: string | null;
   revision: Revision;
   arrived: string;
+  request_seq?: number;
   free_at: string | null;
   project: string;
   mode: Exclude<Mode, "off">;
@@ -46,6 +47,7 @@ export function readWork(value: unknown): JudgeWork {
     throw new Error("The item has no supported judge kind");
   }
   const { kind, item, entry_id, revision, arrived, free_at, project, mode, slot, packetDir } = raw;
+  const requestSeq = raw.request_seq;
   if (
     typeof item !== "string" ||
     typeof project !== "string" ||
@@ -56,6 +58,8 @@ export function readWork(value: unknown): JudgeWork {
       typeof revision !== "number" &&
       !asObject(revision)) ||
     (mode !== "shadow" && mode !== "decide") ||
+    (requestSeq !== undefined &&
+      (typeof requestSeq !== "number" || !Number.isSafeInteger(requestSeq) || requestSeq < 1)) ||
     (packetDir !== undefined && (typeof packetDir !== "string" || !packetDir)) ||
     (slot !== undefined && (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 0))
   ) {
@@ -79,6 +83,7 @@ export function readWork(value: unknown): JudgeWork {
     project,
     mode,
     arrived: utcTime(arrived, "arrived"),
+    ...(typeof requestSeq === "number" ? { request_seq: requestSeq } : {}),
     free_at: free_at === null ? null : utcTime(free_at, "free_at"),
     ...(slot === undefined ? {} : { slot }),
     ...(typeof packetDir === "string" ? { packetDir } : {}),
@@ -102,6 +107,7 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     project,
     mode,
     arrived,
+    request_seq: job.work.request_seq,
     free_at,
     slot,
     session: job.session,

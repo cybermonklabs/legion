@@ -2,13 +2,31 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
+const cli = join(lib, "../owner-proxy.ts");
 const askId = "01222222-1111-4222-8333-444444444444";
 const issue = "dispatch://TEST-42";
 const item = `${issue}/ask/${askId}`;
 const arrived = "2026-01-02T00:00:00.000Z";
-const cut = "2026-01-01T23:59:59.999Z";
+const cut = "2026-01-01T23:59:59.999999Z";
+const movedAt = "2026-01-02T01:00:00.000Z";
+const movedCut = "2026-01-02T00:59:59.999999Z";
+const newEvidenceAt = "2026-01-02T00:30:00.000Z";
+const newEvidence = {
+  id: "01222222-1111-4222-8333-999999999999",
+  author: { id: "owner@example.test" },
+  body: "The queue has capacity after the review.",
+  created_at: newEvidenceAt,
+};
+const approvalDocument = {
+  artifact_id: "01222222-1111-4222-8333-aaaaaaaaaaaa",
+  name: "queue.md",
+  version: 2,
+  requested_version: 2,
+};
+const revisedQuestion = "Can we keep the existing queue after the capacity review?";
 const sensitive = "The proposed step opens an outside account.";
 const title = "Build queue selection";
 const currentPrinciple = "Prefer the existing build queue while it has capacity.";
@@ -33,6 +51,7 @@ const fixtures: {
   holdQuote?: string;
   holdReason?: string;
   lateFailureReason?: string;
+  changeDuringFacts?: "edit" | "hand-back";
 }[] = [
   {
     name: "ordinary question",
@@ -46,6 +65,22 @@ const fixtures: {
     currentTitle: sensitive,
     label: "Keep the existing queue",
     lateHold: false,
+  },
+  {
+    name: "an edit during packet assembly",
+    currentTitle: title,
+    createdAt: "2026-01-01T23:00:00.000Z",
+    label: "Keep the existing queue",
+    lateHold: false,
+    changeDuringFacts: "edit",
+  },
+  {
+    name: "an approval hand-back during packet assembly",
+    currentTitle: title,
+    createdAt: "2026-01-01T23:00:00.000Z",
+    label: "Keep the existing queue",
+    lateHold: false,
+    changeDuringFacts: "hand-back",
   },
   { name: "option label", currentTitle: title, label: sensitive, lateHold: false },
   { name: "mandatory hold", currentTitle: title, label: "Keep the existing queue", lateHold: true },
@@ -97,8 +132,13 @@ test.each(fixtures)(
       const ledger = join(directory, "ledger.md");
       const marker = join(directory, "verifier-launched");
       const launcher = join(directory, "omp");
-      const modelAnswer =
-        fixture.name === "ordinary question"
+      const change = fixture.changeDuringFacts;
+      const transition = join(directory, "dispatch-updated");
+      const approval = change === "hand-back";
+      const lateQuestion = change === "edit" ? revisedQuestion : sensitive;
+      const modelAnswer = approval
+        ? { ...answer, action: "approve" }
+        : fixture.name === "ordinary question"
           ? { ...answer, act_text: "Keep the existing build queue. The owner's proxy wrote this." }
           : answer;
       await writeFile(
@@ -108,7 +148,7 @@ test.each(fixtures)(
           model: "fixture/model",
           principles: { document: "dispatch://TEST-43/artifact/principles" },
           kinds: {
-            approvals: "off",
+            approvals: approval ? "shadow" : "off",
             questions: "shadow",
             code_owner_reviews: "off",
             deployments: "off",
@@ -117,15 +157,16 @@ test.each(fixtures)(
         })
       );
       const ask = {
-        ask: {
-          id: askId,
-          issue_key: "TEST-42",
-          kind: "question",
-          created_at: fixture.createdAt ?? arrived,
-          edited_at: fixture.createdAt ? arrived : null,
-          question: sensitive,
-          options: [{ label: fixture.label }, { label: "Use a new queue" }],
-        },
+        id: askId,
+        issue_key: "TEST-42",
+        kind: approval ? "approval" : "question",
+        state: "open",
+        created_at: fixture.createdAt ?? arrived,
+        edited_at: fixture.createdAt ? arrived : null,
+        question: sensitive,
+        ...(approval
+          ? { approval: { ...approvalDocument, documents: [approvalDocument] } }
+          : { options: [{ label: fixture.label }, { label: "Use a new queue" }] }),
       };
       await writeFile(
         join(directory, "dispatch"),
@@ -135,16 +176,43 @@ if (Bun.argv[2] === "doc-read") {
   process.exit(0);
 }
 const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
+const asOf = url.searchParams.get("as_of");
+const beforeOpening = asOf !== null && Date.parse(asOf) < Date.parse(${JSON.stringify(arrived)});
+const change = ${JSON.stringify(change)};
+const transition = Bun.file(${JSON.stringify(transition)});
+const moved = change !== undefined && await transition.exists();
+const ask = ${JSON.stringify(ask)};
 let result;
-if (url.pathname === "/api/v1/asks/${askId}") result = ${JSON.stringify(ask)};
+if (url.pathname === "/api/v1/asks/${askId}") {
+  const atChangedRequest = asOf === null || Date.parse(asOf) >= Date.parse(${JSON.stringify(movedAt)});
+  result = { ask: moved && change === "edit" && atChangedRequest
+    ? { ...ask, edited_at: ${JSON.stringify(movedAt)}, question: ${JSON.stringify(revisedQuestion)} }
+    : ask };
+}
+else if (url.pathname === "/api/v2/issues/TEST-42/events" && ask.kind === "approval") {
+  const items = [
+    { seq: 2, type: "ask.edited", created_at: ask.edited_at, payload: ask },
+    { seq: 1, type: "ask.opened", created_at: ask.created_at, payload: ask },
+  ];
+  if (moved)
+    items.unshift({ seq: 3, type: "ask.handed_back", created_at: ${JSON.stringify(movedAt)}, payload: ask });
+  result = { items, total: items.length, limit: 200, offset: 0 };
+}
+else if (url.pathname === "/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2" &&
+  ask.kind === "approval") result = { number: 2, markdown: "The build queue policy." };
 else if (url.pathname === "/api/v1/issues/TEST-42") result = {
-  title: url.searchParams.get("as_of") === ${JSON.stringify(cut)} ? ${JSON.stringify(title)} : ${JSON.stringify(fixture.currentTitle)},
+  title: beforeOpening ? ${JSON.stringify(title)} : ${JSON.stringify(fixture.currentTitle)},
 };
 else if (url.pathname === "/api/v1/issues/TEST-42/asks") result = [
-  ${JSON.stringify(ask.ask)},
+  ask,
   { id: "01222222-1111-4222-8333-555555555555", question: "Which prior build queue worked?" }
 ];
-else if (url.pathname === "/api/v1/issues/TEST-42/comments") result = [];
+else if (url.pathname === "/api/v1/issues/TEST-42/comments") {
+  const comment = ${JSON.stringify(newEvidence)};
+  result = change && (asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at))
+    ? [comment] : [];
+  if (change && !moved) await Bun.write(transition, "updated");
+}
 else if (url.pathname === "/api/v1/search" && url.searchParams.get("q") === "prior build queue") result = {
   results: [
     { kind: "comment", id: "01222222-1111-4222-8333-666666666666", snippet: ${JSON.stringify(sensitive)} },
@@ -153,11 +221,11 @@ else if (url.pathname === "/api/v1/search" && url.searchParams.get("q") === "pri
   ], total: 3, offset: 0, limit: 20,
 };
 else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-666666666666" &&
-  url.searchParams.get("as_of") === ${JSON.stringify(cut)}) result = {
+  beforeOpening) result = {
   comment: { id: "01222222-1111-4222-8333-666666666666", ask_id: ${JSON.stringify(askId)} }
 };
 else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-777777777777" &&
-  url.searchParams.get("as_of") === ${JSON.stringify(cut)}) result = {
+  beforeOpening) result = {
   comment: { id: "01222222-1111-4222-8333-777777777777", ask_id: null }
 };
 else if (url.pathname === "/api/v1/search") result = { results: [] };
@@ -216,7 +284,7 @@ for await (const line of console) {
       console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
       continue;
     }
-    if (!request.message.includes(${JSON.stringify(sensitive)})) throw new Error("Missing late argument");
+    if (!request.message.includes(${JSON.stringify(lateQuestion)})) throw new Error("Missing late argument");
     if (scenario === "malformed late response") {
       console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:'{"verdict":'}]}}));
       console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
@@ -265,7 +333,10 @@ try {
   clearTimeout(keepAlive);
 }
 `;
-      const child = Bun.spawnSync([process.execPath, "--eval", code], {
+      const command = change
+        ? [process.execPath, cli, "judge", "--config", config, "--item", item, "--ledger", ledger]
+        : [process.execPath, "--eval", code];
+      const child = Bun.spawnSync(command, {
         env: {
           ...process.env,
           PATH: `${directory}:${process.env.PATH}`,
@@ -276,7 +347,43 @@ try {
         stderr: "pipe",
         timeout: 24_000,
       });
-      expect(child.exitCode, child.stderr.toString()).toBe(0);
+      expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
+      if (change) {
+        const { entry } = JSON.parse(child.stdout.toString());
+        const root = join(directory, "legion", "owner-proxy", "judges", entry.judge_session);
+        const { item: packet, facts } = await Bun.file(join(root, "packet", "facts.json")).json();
+        const argument = await Bun.file(join(root, "packet", "argument.json")).json();
+        const revision = approval
+          ? { documents: [{ artifact_id: approvalDocument.artifact_id, version: 2 }] }
+          : movedAt;
+        expect({
+          item: packet,
+          ledger: entry,
+          evidence: facts.evidence.map(({ link }: { link: string }) => link),
+          argument: argument.argument,
+        }).toMatchObject({
+          item: { revision, arrived: movedAt, evidence_at: approval ? movedAt : movedCut },
+          ledger: { revision, arrived: movedAt },
+          evidence: expect.arrayContaining([`${issue}/comment/${newEvidence.id}`]),
+          argument: expect.stringContaining(lateQuestion),
+        });
+        const rows = await openLedger(ledger).readDays();
+        expect(rows.map((row) => row.type)).toEqual(["judging", "verdict_before", "verdict"]);
+        const [, before, final] = rows;
+        expect(before).toMatchObject({ revision, arrived: movedAt, verdict_before: modelAnswer });
+        expect(final.verdict_before_hash).toBe(before.verdict_before_hash);
+        expect(before.initial_reads).toContain(newEvidence.body);
+        expect(before.initial_reads).not.toContain(lateQuestion);
+        expect(before.initial_reads).not.toContain(sensitive);
+        const reads = (await Bun.file(join(root, "reads.jsonl")).text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const late = reads.find((read) => read.name === "owner_proxy_argument");
+        expect(late?.value.argument).toBe(argument.argument);
+        expect(late?.at >= String(before.verdict_before_at)).toBe(true);
+        return;
+      }
       const { result, facts, reads, rows } = JSON.parse(child.stdout.toString());
       expect(result.exitCode).toBe(0);
       expect(rows.map((row: { type: string }) => row.type)).toEqual([

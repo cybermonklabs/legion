@@ -17,7 +17,7 @@ const question = "Approve spec.md and verification.md? The author recommends the
 const opened = "2026-04-01T01:00:00Z";
 const edited = "2026-04-01T02:00:00Z";
 const earlierHandBack = "2026-04-01T03:00:00Z";
-const handedBack = "2026-04-01T05:00:00Z";
+const handedBack = "2026-04-01T05:00:00.123456Z";
 const later = "2026-04-01T07:00:00Z";
 const spec = { artifact_id: specId, name: "spec.md", version: 2, requested_version: 2 };
 const verification = {
@@ -43,7 +43,7 @@ test.each([
   { state: "answered", handOn: false },
   { state: "open", handOn: true },
 ])(
-  "a $state approval uses its last request for the versions judged after a hand-back, hand-on=$handOn",
+  "a $state approval uses its last request and a microsecond cutoff after a hand-back, hand-on=$handOn",
   async ({ state, handOn }) => {
     const owner = { issue_key: issue, artifact_id: null };
     const ask = {
@@ -112,7 +112,7 @@ test.each([
     const comments = [
       {
         id: "eligible",
-        created_at: "2026-04-01T04:00:00Z",
+        created_at: "2026-04-01T05:00:00.123455Z",
         author: { id: "owner" },
         body: "Use the existing queue.",
       },
@@ -124,37 +124,44 @@ test.each([
       },
       {
         id: "subsequent",
-        created_at: "2026-04-01T06:00:00Z",
+        created_at: "2026-04-01T05:00:00.123457Z",
         author: { id: "owner" },
         body: "Change the queue.",
       },
     ];
+    let commentsCut: string | undefined;
     const get = async (path: string, cut?: string) => {
       const url = new URL(path, "http://dispatch.test");
       if (url.pathname === `/api/v2/issues/${issue}/events`) return eventPage(url, log);
       if (path === askPath) return { ask };
-      const atRequest = cut === undefined || Date.parse(cut) >= Date.parse(handedBack);
       if (path === `/api/v1/issues/${issue}`)
-        return { title: atRequest ? "Later issue title" : "Approve the queue policy" };
-      if (path === `/api/v1/issues/${issue}/comments`)
-        return comments.filter(
-          (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
-        );
-      if (path === `/api/v1/artifacts/${specId}/versions/2`)
-        return { number: 2, markdown: "The proposed queue policy." };
-      if (path === `/api/v1/artifacts/${verificationId}/versions/3` && atRequest)
-        return { number: 3, markdown: "The verification for the queue policy." };
+        return {
+          title: cut && cut < handedBack ? "Approve the queue policy" : "Later issue title",
+        };
+      if (path === `/api/v1/issues/${issue}/comments`) {
+        commentsCut = cut;
+        return comments.filter((comment) => cut === undefined || comment.created_at <= cut);
+      }
+      if (cut === handedBack) {
+        if (path === `/api/v1/artifacts/${specId}/versions/2`)
+          return { number: 2, markdown: "The proposed queue policy." };
+        if (path === `/api/v1/artifacts/${verificationId}/versions/3`)
+          return { number: 3, markdown: "The verification for the queue policy." };
+      }
       throw new Error(`Unexpected read ${path}`);
     };
     const work = await describeDispatchItem(`dispatch://${issue}/ask/${askId}`, get);
     const facts = await dispatchFacts(work, "owner", get);
     expect(facts.cannotRead).toBeUndefined();
-    expect(facts.evidence.map(({ link }) => link)).toEqual([
-      `dispatch://${issue}`,
-      `dispatch://${issue}/artifact/${specId}@v2`,
-      `dispatch://${issue}/artifact/${verificationId}@v3`,
-      `dispatch://${issue}/comment/eligible`,
-    ]);
+    expect({ commentsCut, links: facts.evidence.map(({ link }) => link) }).toEqual({
+      commentsCut: "2026-04-01T05:00:00.123455Z",
+      links: [
+        `dispatch://${issue}`,
+        `dispatch://${issue}/artifact/${specId}@v2`,
+        `dispatch://${issue}/artifact/${verificationId}@v3`,
+        `dispatch://${issue}/comment/eligible`,
+      ],
+    });
     expect(facts.evidence[0]?.text).toContain("Approve the queue policy");
     expect(work.arrived).toBe(handedBack);
     expect(JSON.stringify(facts)).not.toContain("The author recommends the new queue.");
@@ -194,7 +201,17 @@ test("a project document uses its original request from a legacy single-document
     const url = new URL(path, "http://dispatch.test");
     const documentPath = `/api/v1/artifacts/${specId}`;
     if (url.pathname === `/api/v2/artifacts/${specId}/events`) return eventPage(url, [event]);
-    if (path === askPath) return { ask };
+    if (path === askPath) {
+      return {
+        ask:
+          cut === opened
+            ? {
+                ...event.payload,
+                approval: { ...event.payload.approval, requested_version: 0, documents: null },
+              }
+            : ask,
+      };
+    }
     if (path === documentPath)
       return { id: specId, issue_key: null, project, name: "spec.md", slug: "spec-md" };
     if (path === `${documentPath}/versions/2` && cut === opened)
@@ -213,4 +230,5 @@ test("a project document uses its original request from a legacy single-document
       { link: `dispatch://${project}/artifact/${specId}@v2`, text: "The project queue policy." },
     ],
   });
+  expect(await dispatchArgument(work, get)).toBe("Approve spec.md?");
 });

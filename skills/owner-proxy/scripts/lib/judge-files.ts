@@ -13,8 +13,10 @@ import {
   dispatchArgument,
   dispatchFacts,
   type JudgeFacts,
+  sameDispatchRevision,
 } from "./judge-packet.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 interface WithheldField {
   source: string;
@@ -43,13 +45,17 @@ interface ArgumentFile {
   entries: (WithheldField & { text: string })[];
 }
 
+export class DispatchRevisionMoved extends Error {}
+
 function validateQuestionFacts(facts: unknown, arrived: string, cut: unknown): void {
   const packet = asObject(facts);
   if (packet?.subject !== DISPATCH_QUESTION_SUBJECT)
     throw new Error("The question facts packet contains an unsealed subject");
   if ("options" in packet || "multiple" in packet)
     throw new Error("The question facts packet contains withheld options");
-  if (typeof cut !== "string" || !(Date.parse(cut) < Date.parse(arrived)))
+  const arrival = timestampMicros(arrived);
+  const cutoff = typeof cut === "string" ? timestampMicros(cut) : undefined;
+  if (arrival === undefined || cutoff === undefined || cutoff >= arrival)
     throw new Error("The question facts packet does not use the decision evidence cutoff");
 }
 
@@ -74,10 +80,22 @@ export function requireSavedQuestionFacts(reads: string, arrived: string): void 
 export async function prepareJudgePacket(
   job: JudgeJob,
   owner: string,
-  directory: string
+  directory: string,
+  { boundArrival = false } = {}
 ): Promise<void> {
   const packetDir = join(directory, "packet");
   if (job.work.packetDir) {
+    if (boundArrival && (job.work.kind === "questions" || job.work.kind === "approvals")) {
+      const { item } = await readJudgeFacts(job);
+      if (
+        (item.kind !== "questions" && item.kind !== "approvals") ||
+        !sameDispatchRevision(job.work, item)
+      ) {
+        throw new DispatchRevisionMoved(
+          "The replacement packet does not match the claimed arrival"
+        );
+      }
+    }
     const source = resolve(job.work.packetDir);
     if (source !== packetDir) {
       await mkdir(packetDir, { recursive: true, mode: 0o700 });
@@ -96,13 +114,23 @@ export async function prepareJudgePacket(
     throw new Error("A GitHub judge needs version-bound packets from its parent");
   }
   const item = await describeDispatchItem(job.work.item);
-  if (item.kind !== job.work.kind || !isDeepStrictEqual(item.revision, job.work.revision)) {
-    throw new Error("The Dispatch item revision moved before judgement");
+  const expected = boundArrival ? job.work : { ...job.work, arrived: item.arrived };
+  if (!sameDispatchRevision(expected, item)) {
+    throw new DispatchRevisionMoved("The Dispatch item revision moved before judgement");
   }
   if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
-  job.work.arrived = item.arrived;
   const facts = await dispatchFacts(item, owner);
-  const argument = await dispatchArgument(item);
+  let argument: string;
+  try {
+    argument = await dispatchArgument(item);
+  } finally {
+    const latest = await describeDispatchItem(item.item);
+    if (!sameDispatchRevision(item, latest)) {
+      throw new DispatchRevisionMoved(
+        "The Dispatch item revision moved while preparing judgement packets"
+      );
+    }
+  }
   const binding = { source: item.item, id: item.id, field: "argument" };
   const packet: FactsFile = { item, facts, withheld: argument ? [binding] : [] };
   const late: ArgumentFile = {
@@ -114,6 +142,8 @@ export async function prepareJudgePacket(
     writeFile(join(packetDir, "facts.json"), JSON.stringify(packet), { mode: 0o600 }),
     writeFile(join(packetDir, "argument.json"), JSON.stringify(late), { mode: 0o600 }),
   ]);
+  if (!boundArrival) job.work.arrived = item.arrived;
+  if (item.request_seq !== undefined) job.work.request_seq = item.request_seq;
   job.work.packetDir = packetDir;
 }
 
@@ -148,7 +178,9 @@ export async function prepareJudgeInputs(
   const instructionsAsOf =
     !job.standalone && (item.kind === "questions" || item.kind === "approvals")
       ? undefined
-      : item.evidence_at;
+      : item.kind === "approvals"
+        ? decisionEvidenceCut(item)
+        : item.evidence_at;
   await Promise.all([
     writeFile(
       join(directory, "facts.json"),

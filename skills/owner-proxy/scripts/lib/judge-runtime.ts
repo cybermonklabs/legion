@@ -215,7 +215,9 @@ export async function resumeJudge(
     ) {
       try {
         work.packetDir = await preparePackets?.();
-        await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
+        await prepareJudgePacket(job, current.owner.email, judgeDirectory(session), {
+          boundArrival: true,
+        });
       } catch (error) {
         if (latest.type !== "verdict_before") throw error;
         delete work.packetDir;

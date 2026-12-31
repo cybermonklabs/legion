@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
+import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import {
   describeDispatchItem,
   dispatchArgument,
@@ -199,6 +202,139 @@ test.each([
     expect(links).not.toContain(`dispatch://${issue}/comment/after-request`);
   }
 );
+
+const microsecondCreation = "2026-04-01T01:00:00.123450Z";
+const microsecondEdit = "2026-04-01T01:00:00.123453Z";
+const microsecondReask = "2026-04-01T01:00:00.123456Z";
+const creationWithoutTrailingZero = "2026-04-01T01:00:00.12345Z";
+const creationWithExtraZero = "2026-04-01T01:00:00.1234500Z";
+
+test.each([
+  {
+    name: "a later re-ask",
+    editedAt: microsecondEdit,
+    askedOfAt: microsecondReask,
+    arrived: microsecondReask,
+    requestTime: microsecondReask,
+    evidenceCut: "2026-04-01T01:00:00.123455Z",
+  },
+  {
+    name: "an edit later than the re-ask",
+    editedAt: microsecondReask,
+    askedOfAt: microsecondEdit,
+    arrived: microsecondReask,
+    requestTime: microsecondReask,
+    evidenceCut: "2026-04-01T01:00:00.123455Z",
+  },
+  {
+    name: "an edit tied with creation",
+    editedAt: creationWithoutTrailingZero,
+    askedOfAt: null,
+    arrived: creationWithoutTrailingZero,
+    requestTime: microsecondCreation,
+    evidenceCut: "2026-04-01T01:00:00.123449Z",
+  },
+  {
+    name: "a re-ask tied with the edit and creation",
+    editedAt: creationWithoutTrailingZero,
+    askedOfAt: creationWithExtraZero,
+    arrived: creationWithExtraZero,
+    requestTime: microsecondCreation,
+    evidenceCut: "2026-04-01T01:00:00.123449Z",
+  },
+])(
+  "a question selects $name at microsecond precision",
+  async ({ editedAt, askedOfAt, arrived, requestTime, evidenceCut }) => {
+    const comments = [
+      { id: "latest-sibling", created_at: evidenceCut, body: "Keep the existing queue." },
+      { id: "at-request", created_at: requestTime, body: "The request just changed." },
+      { id: "after-request", created_at: "2026-04-01T01:00:00.123457Z", body: "Use a new queue." },
+    ];
+    let commentsCut: string | undefined;
+    const get = async (path: string, cut?: string) => {
+      if (path === askPath)
+        return {
+          ask: {
+            ...ask,
+            issue_key: issue,
+            created_at: microsecondCreation,
+            edited_at: editedAt,
+            asked_of_at: askedOfAt,
+          },
+        };
+      if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
+      if (path === `/api/v1/issues/${issue}/comments`) {
+        commentsCut = cut;
+        return comments
+          .filter((comment) => cut === undefined || comment.created_at <= cut)
+          .map((comment) => ({ ...comment, author: { id: "owner" } }));
+      }
+      throw new Error(`Unexpected read ${path}`);
+    };
+    const work = await describeDispatchItem(`dispatch://${issue}/ask/${askId}`, get);
+    const facts = await dispatchFacts(work, "owner", get);
+    expect(facts.cannotRead).toBeUndefined();
+    expect(work.revision).toBe(editedAt);
+    expect({
+      arrived: work.arrived,
+      commentsCut,
+      links: facts.evidence.map(({ link }) => link),
+    }).toEqual({
+      arrived,
+      commentsCut: evidenceCut,
+      links: [`dispatch://${issue}`, `dispatch://${issue}/comment/latest-sibling`],
+    });
+  }
+);
+
+test("dated instructions exclude a principle learned one microsecond after the cutoff", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-dated-instructions-"));
+  try {
+    const configPath = join(directory, "config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: "owner@example.test", github: "fixture-owner" },
+        model: "fixture/model",
+        ledger: join(directory, "ledger.md"),
+        kinds: {
+          approvals: "off",
+          questions: "shadow",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
+    const fields = {
+      type: "principle_line",
+      kind: "proxy",
+      session: "learning-session",
+      actor: "learning-session",
+      project,
+    };
+    const prior = newEntry({
+      ...fields,
+      at: "2026-04-01T01:00:00.123455Z",
+      line: "Use the existing queue.",
+    });
+    const later = newEntry({
+      ...fields,
+      at: "2026-04-01T01:00:00.123456Z",
+      line: "Move to the new queue.",
+    });
+    await writeJudgeInstructions(
+      directory,
+      loadConfig(configPath),
+      project,
+      [prior, later],
+      prior.at
+    );
+    const { learned } = await Bun.file(join(directory, "instructions.json")).json();
+    expect(learned).toEqual([prior]);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
 
 test("a saved question packet cannot expose the asker's prose to the early reader", async () => {
   const packetDir = await mkdtemp(join(tmpdir(), "owner-proxy-old-question-"));

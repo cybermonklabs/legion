@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { captureCommand } from "./commands.ts";
 import type { Principles, ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 async function principleText(value: Principles, path: string, cut?: string) {
   if (value.text !== undefined) return { source: `${path}#principles.text`, text: value.text };
@@ -26,17 +27,22 @@ export async function writeJudgeInstructions(
 ): Promise<void> {
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
-  const cut = asOf ? Date.parse(asOf) : Infinity;
+  const cut = timestampMicros(asOf);
+  const atCut = (entry: ProxyEntry) => {
+    if (!asOf) return true;
+    const time = timestampMicros(entry.at);
+    return time !== undefined && cut !== undefined && time <= cut;
+  };
   const retired = new Set(
     records
-      .filter((entry) => entry.type === "principle_retired" && Date.parse(entry.at) <= cut)
+      .filter((entry) => entry.type === "principle_retired" && atCut(entry))
       .map((entry) => entry.principle_id)
   );
   const learned = records.filter(
     (entry) =>
       entry.type === "principle_line" &&
       (entry.project === undefined || entry.project === project) &&
-      Date.parse(entry.at) <= cut &&
+      atCut(entry) &&
       !retired.has(entry.id)
   );
   const instructions = {
