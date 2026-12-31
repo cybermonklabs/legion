@@ -86,7 +86,7 @@ func (r *runner) admission(change func()) Admission {
 		Closed:          r.gate.closed,
 		TurnOpen:        !r.free(),
 		JobsRunning:     len(r.running) > 0,
-		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
+		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !it.read }),
 		WorkOwed:        r.owes() || r.triesAgain(),
 		InputSinceClose: r.gate.input,
 	}

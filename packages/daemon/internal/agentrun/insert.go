@@ -456,9 +456,7 @@ func (r *runner) readItems(ending journal.Ending) {
 		return
 	}
 	for _, it := range r.items {
-		if it.told || r.journal.Message(it.id).State == journal.MessageStarted {
-			it.read = true
-		}
+		it.read = true
 	}
 }
 
