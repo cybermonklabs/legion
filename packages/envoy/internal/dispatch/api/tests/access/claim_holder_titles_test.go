@@ -111,8 +111,8 @@ func TestARefusedClaimsSentenceGivesTheHoldersTitleOnlyToWhoMaySeeIt(t *testing.
 			t.Errorf("%s: %q, want %q", what, sentence, want)
 		}
 	})
-	if count := judged(w, w.outsider); count != 1 {
-		t.Errorf("a refused claim reads which agents its caller sees %d times, want once", count)
+	if count := judged(w, w.outsider); count != 2 {
+		t.Errorf("a refused claim reads which agents its caller sees %d times, want once for its sentence and once for the claim it holds", count)
 	}
 }
 

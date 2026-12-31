@@ -859,7 +859,6 @@ func routeLayerTable() []routeLayer {
 		{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
 		{applies: routeWrites, wrap: (*server).fenceDaemonWrites, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
-		{applies: answersDeliveries, wrap: (*server).hideFailureReasons, judge: (*server).judgesNothing},
 		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
 		// handler reads (sight.go).
 		{applies: everyRoute, wrap: (*server).holdToSight, judge: (*server).judgeSight},

@@ -3,11 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -34,140 +32,39 @@ func answersDeliveries(route core.ApiRoute) bool {
 		reached[reflect.TypeFor[core.AcceptedDelivery]()]
 }
 
-func (s *server) hideFailureReasons(_ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if viewer, held := core.ViewerFrom(r.Context()); held && access.SeesEveryRow(viewer) {
-			next(w, r)
-			return
-		}
-		asked := r.WithContext(r.Context())
-		asked.Header = r.Header.Clone()
-		asked.Header.Del("Accept-Encoding")
-		asked.Header.Del("If-None-Match")
-		if tags := tagsWithoutReasons(r.Header.Values("If-None-Match")); len(tags) != 0 {
-			asked.Header.Set("If-None-Match", strings.Join(tags, ", "))
-		}
-		answer := &reasonedAnswer{ResponseWriter: w}
-		next(answer, asked)
-		answer.finish(s, r)
-	}
-}
-
-const noReasonTagEnd = `.no-reasons"`
-
-func tagsWithoutReasons(values []string) []string {
-	var tags []string
-	for _, value := range values {
-		for tag := range strings.SplitSeq(value, ",") {
-			tag = strings.TrimSpace(tag)
-			if inner, marked := strings.CutSuffix(tag, noReasonTagEnd); marked {
-				tag = inner + `"`
-			} else if tag != "*" {
-				continue
-			}
-			tags = append(tags, tag)
-		}
-	}
-	return tags
-}
-
-func markTagWithoutReasons(header http.Header) {
-	if tag := header.Get("ETag"); tag != "" {
-		header.Set("ETag", strings.TrimSuffix(tag, `"`)+noReasonTagEnd)
-	}
-}
-
-type reasonedAnswer struct {
-	http.ResponseWriter
-	status  int
-	holding bool
-	held    bytes.Buffer
-}
-
-func (a *reasonedAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
-
-func (a *reasonedAnswer) WriteHeader(status int) {
-	if a.holding {
-		return
-	}
-	if status >= http.StatusOK && a.status == 0 {
-		a.status = status
-		if a.holding = status < http.StatusMultipleChoices && answersJSON(a.Header()); a.holding {
-			return
-		}
-		markTagWithoutReasons(a.Header())
-	}
-	a.ResponseWriter.WriteHeader(status)
-}
-
-func (a *reasonedAnswer) Write(body []byte) (int, error) {
-	if a.status == 0 {
-		a.WriteHeader(http.StatusOK)
-	}
-	if a.holding {
-		return a.held.Write(body)
-	}
-	return a.ResponseWriter.Write(body)
-}
-
-func (a *reasonedAnswer) finish(s *server, r *http.Request) {
-	if !a.holding {
-		return
-	}
-	header := a.Header()
-	body, judged, err := s.judgeFailureReasons(r, a.held.Bytes())
+// withoutHiddenReasons is body without the reason of each failed delivery to an agent that its caller does not see.
+func (s *server) withoutHiddenReasons(ctx context.Context, header http.Header, body []byte) ([]byte, error) {
+	reasons, err := failureReasonsOf(body)
 	if err != nil {
-		header.Del("ETag")
-		header.Del("Content-Length")
-		s.WriteHandlerError(a.ResponseWriter, r, err)
-		return
-	}
-	if !judged {
-		markTagWithoutReasons(header)
-	} else {
-		header.Del("Content-Length")
-		if header.Get("ETag") != "" {
-			sum := sha256.Sum256(body)
-			if core.AnswerNotModified(a.ResponseWriter, r, core.QuotedTag(sum[:])) {
-				return
-			}
-		}
-	}
-	a.ResponseWriter.WriteHeader(a.status)
-	if _, err := a.ResponseWriter.Write(body); err != nil {
-		slog.Warn("dispatch: write json failed", "error", err)
-	}
-}
-
-func (s *server) judgeFailureReasons(r *http.Request, answer []byte) (shown []byte, judged bool, err error) {
-	reasons, err := failureReasonsOf(answer)
-	if err != nil {
-		return nil, false, fmt.Errorf("read the failed deliveries of an answer: %w", err)
+		return nil, fmt.Errorf("read the failed deliveries of an answer: %w", err)
 	}
 	if len(reasons) == 0 {
-		return answer, false, nil
+		return body, nil
 	}
-	r, viewer, resolved, unread := s.RequestViewerOf(r)
-	if unread == nil && (!resolved || access.SeesEveryRow(viewer)) {
-		return answer, false, nil
+	viewer, unread := s.RequestViewer(ctx)
+	if access.SeesEveryRow(viewer) {
+		return body, nil
 	}
-	ctx := asof.WithoutCut(r.Context())
+	ctx = asof.WithoutCut(ctx)
 	hides, unasked := s.hiddenReasons(ctx, viewer, reasons)
 	if err := errors.Join(unread, unasked); err != nil {
 		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the reasons of failed deliveries, since it could not be read which agents its caller sees",
 			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+		header.Del("ETag")
 	}
+	header.Del("Content-Length")
+	var shown []byte
 	kept := 0
 	for _, reason := range reasons {
 		if !hides(reason) {
 			continue
 		}
 		for _, text := range reason.texts {
-			shown = append(append(shown, answer[kept:text.start]...), hiddenReasonJSON...)
+			shown = append(append(shown, body[kept:text.start]...), hiddenReasonJSON...)
 			kept = text.end
 		}
 	}
-	return append(shown, answer[kept:]...), true, nil
+	return append(shown, body[kept:]...), nil
 }
 
 func (s *server) hiddenReasons(ctx context.Context, viewer model.Viewer, reasons []failureReason) (func(failureReason) bool, error) {
