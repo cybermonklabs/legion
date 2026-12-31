@@ -12,7 +12,7 @@ import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
-  architectureSourcesQuery,
+  artifactReviewsQuery,
   inboxKey,
   inboxThreadsKey,
   myAsksKey,
@@ -864,7 +864,16 @@ function issueWriteTargets(
   if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
   }
-  if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
+  if (
+    !created &&
+    (closed ||
+      moved("title") ||
+      moved("status") ||
+      moved("closed_at") ||
+      priorityMoved ||
+      moved("assignee") ||
+      moved("parent"))
+  ) {
     targets.push(inboxThreadRowsOf(key));
   }
 
@@ -1245,6 +1254,9 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) targets.push(inboxRowOfAsk(askId), ASK_COUNTS);
   }
+  if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
+    targets.push({ queryKey: artifactReviewsQuery(id).queryKey });
+  }
   if (movesDocumentInboxRows(event)) {
     targets.push(...INBOX_AND_ASK_COUNTS);
   }
@@ -1329,7 +1341,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       throw new Error("project event is missing its project");
     }
     return [
-      { queryKey: architectureSourcesQuery().queryKey },
       { queryKey: projectArchitectureSourcesQuery(event.project).queryKey },
       { queryKey: ["components", event.project] },
       { queryKey: ["architecture", event.project] },
@@ -1543,6 +1554,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
+      { queryKey: artifactReviewsQuery(event.payload.artifact_id).queryKey },
       { queryKey: ["asks", key] },
       inboxRowsOf(key),
       ASK_COUNTS

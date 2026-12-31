@@ -301,8 +301,8 @@ type cutStand struct {
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
 const (
-	frozenLogin         = 20 * time.Second
-	frozenLoginAndSpare = 25 * time.Second
+	frozenLogin         = 14 * time.Second
+	frozenLoginAndSpare = 18 * time.Second
 )
 
 func frozenBuild() cmdtest.Command {

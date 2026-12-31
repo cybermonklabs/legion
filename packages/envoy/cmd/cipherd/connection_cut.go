@@ -45,6 +45,7 @@ const (
 	endsPoolSize = 3
 
 	cutSignedIn = "broker: the login that cuts NATS connections signed in"
+	cutUnnamed  = "broker: BROKER_NATS_SERVER_NAMES lacks a server of the hub, so no connection is cut there and no end counts as done"
 	cutOfOne    = "broker: cut a NATS connection"
 )
 
@@ -150,8 +151,7 @@ func (l *cutLooks) writeLost(ctx context.Context) error {
 		}
 	}
 	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
-		_, err := l.ends.WriteAll(ctx, tx, ended)
-		return err == nil, err
+		return true, l.ends.WriteAll(ctx, tx, ended)
 	})
 	if err != nil {
 		return err
@@ -335,6 +335,7 @@ func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpoo
 		URL: strings.Join(cfg.URLs, ","), Login: []nats.Option{signIn, nats.CustomInboxPrefix(natsgrant.ConnectionCutInbox), nats.Name("envoy-broker-connection-cut")},
 		Servers: cfg.ServerNames, Services: services, Clock: clock.Real(),
 		SignedIn: func(server string) { slog.Info(cutSignedIn, "server", server) },
+		Unnamed:  func(server string) { slog.Warn(cutUnnamed, "server", server) },
 		Cut:      looks.tell,
 	})
 	if err != nil {

@@ -126,10 +126,6 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 	}
 }
 
-// admitTaskPlanWriter admits the writer of a task plan, a task disposition or an imported plan's text
-// edit. The issue's proven daemon passes; the handler then checks the plan custody it holds. Any other
-// writer passes only as the issue's current plan holder: another project's daemon that relays its
-// team's plan for the current plan attempt and architect, or that architect's own proven session.
 func (s *Server) admitTaskPlanWriter(r *http.Request, key string, input PlanRecordInput) error {
 	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
 	if err != nil {
@@ -164,7 +160,7 @@ func (input PlanRecordInput) HasDisposition() bool {
 	return len(input.Cancellations) != 0 || len(input.Transfers) != 0
 }
 
-// planForm classifies a plan write the same way for the route's caller gate and for the handler.
+// PlanForm classifies a plan write the same way for the route's caller gate and for the handler.
 // A text edit names previous_version. A task plan defines a task with a task-form field, or names
 // only dispositions with an empty task list. Any other write is a positional plan.
 func (input PlanRecordInput) PlanForm(tasks []workflowstore.PlanTask) (textEdit, taskForm bool) {

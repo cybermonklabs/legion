@@ -397,9 +397,9 @@ func (t *SearchTrace) fail(ctx context.Context, err error) {
 
 func searchOutcome(ctx context.Context, err error) string {
 	switch {
-	case err == nil:
+	case err == nil, errors.As(err, new(*searchProjectShown)):
 		return SearchOutcomeOK
-	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
+	case errors.Is(err, ErrSearchDeadlinePassed), errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled
@@ -438,9 +438,9 @@ const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut, degraded, degraded_cause)
+		words_cut, degraded, degraded_cause, acting_session)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28, nullif($29, ''))`
 
 func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	if !trace.origin.Valid() {
@@ -489,5 +489,6 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 		trace.id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.Shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
-		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
+		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause,
+		origin.ActingSession())
 }

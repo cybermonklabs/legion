@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -51,7 +53,7 @@ func TestImplicitProducerKeepsItsOwnMergeWithAnExplicitNonmergingReview(t *testi
 		})
 		attempts[pull.task] = attempt
 	}
-	gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := delivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	assertProducer := func(number int, attempt string) {
 		t.Helper()
 		w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
@@ -101,6 +103,7 @@ func TestImplicitProducerKeepsItsOwnMergeWithAnExplicitNonmergingReview(t *testi
 }
 
 func TestCustomPlanWithoutReviewStillNeedsAnIndependentPassToMerge(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	f := testserver.NewTaskSettlementFixture(t)
 	const planText = ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n"
 	doc := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", planText)
@@ -119,7 +122,7 @@ func TestCustomPlanWithoutReviewStillNeedsAnIndependentPassToMerge(t *testing.T)
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
 	})
 
-	gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := delivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	result, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil {
 		t.Fatal(err)

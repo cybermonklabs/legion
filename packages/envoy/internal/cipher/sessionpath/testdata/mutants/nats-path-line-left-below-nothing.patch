@@ -1,0 +1,14 @@
+# nats-path-line-left-below-nothing: a read whose time was over had less than none.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAReadThatFailsSaysHowMuchTimeItHadAndWhatItsPoolDid
+--- a/packages/envoy/internal/cipher/sessionpath/unread.go
++++ b/packages/envoy/internal/cipher/sessionpath/unread.go
+@@ -30,7 +30,7 @@
+ func Reading(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool) (ended func(error) error) {
+ 	unread := Unread{began: clk.Now(), first: connectionsOf(pool)}
+ 	if ends, limited := ctx.Deadline(); limited {
+-		unread.left = max(0, ends.Sub(unread.began))
++		unread.left = ends.Sub(unread.began)
+ 	}
+ 	return func(err error) error {
+ 		if err == nil {

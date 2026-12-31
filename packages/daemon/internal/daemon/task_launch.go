@@ -230,7 +230,7 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 		return err
 	}
 	w.deferTaskLaunch(launch, revision, errors.Join(refusal, err))
-	return nil
+	return w.custodyRefusals.refused(ctx, launch.Claim, launch, refusal)
 }
 
 func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision int64, reason error) {
@@ -799,7 +799,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if err != nil {
-		return err
+		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if confirmed.Placement == nil {
 		return errors.New("Dispatch returned no task launch placement")
@@ -843,12 +843,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
 			var refused *dispatch.Error
 			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
-				return fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err)
+				return errors.Join(fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err),
+					w.custodyRefusals.refused(ctx, worker, launch, err))
 			}
-			return nil
+			return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 		}
 		if err != nil {
-			return err
+			return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 		}
 		if bound.Placement == nil || *bound.Placement != *confirmed.Placement {
 			return store.ErrTaskCustodyChanged
@@ -1025,7 +1026,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
 		confirmed.Placement.Revision == "" && (tmuxRuntime == nil || launchSpec.ImportedWorktree == "") {
-		return err
+		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {
 		return err
