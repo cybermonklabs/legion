@@ -131,7 +131,6 @@ const (
 	replayQueuedPR    = 43
 	replayOwedPR      = 44
 	replayCancelAppID = 4242
-	replaySentinelMsg = "dispatch delivery: job event with a malformed run_id"
 )
 
 // replayJobStarted and replayJobDone are when attempt 1 of the replay test's final runs started
@@ -583,8 +582,8 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	}
 	// The in-progress deliveries of the two final runs hold run receipts only.
 	var runReceipts, jobsReceipts int
-	if err := pool.QueryRow(ctx, `select count(*) filter (where effect in ($1, 'run deploy')),
-		count(*) filter (where effect in ($2, 'run_jobs deploy'))
+	if err := pool.QueryRow(ctx, `select count(*) filter (where effect = $1),
+		count(*) filter (where effect = $2)
 		from applied_deliveries where delivery_id in ('replay-deploy-final', 'replay-final-moved')`,
 		effectRun, effectRunJobs).Scan(&runReceipts, &jobsReceipts); err != nil || runReceipts != 2 || jobsReceipts != 0 {
 		t.Fatalf("control: the in-progress deliveries of the final runs hold %d run and %d jobs receipts (%v); want 2 and none, so their replay rests on the final jobs",
