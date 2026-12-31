@@ -182,6 +182,31 @@ func TestAWriteGoesBeforeAStepWhoseRowIsBusy(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestARefusalNamesNoIssueThatAStepInLineOnlyClaims(t *testing.T) {
+	t.Parallel()
+	queue, lock := newTurnQueue(TurnLimits{Places: 8}), playLock
+	kept, claimed, busy := lock('p'), lock('x'), lock('y')
+	worker := queue.join(nil, nil)
+	queue.claim(worker, []turnLock{busy}, turnExclusive, true, 0)
+	queue.grant(worker)
+	step := queue.join(nil, nil)
+	step.step = true
+	queue.claim(step, []turnLock{claimed, kept}, turnExclusive, true, 0)
+	queue.noteFound(step, kept)
+	queue.giveBack(step)
+	if !queue.claimKnown(step, true) {
+		t.Fatal("the step does not go into line for the lock that it found busy, so nothing here is tested")
+	}
+	write := queue.join(nil, nil)
+	if queue.claim(write, []turnLock{claimed, busy}, turnExclusive, true, 0) {
+		t.Fatal("the write got both locks beside a step in line and a turn at work, so nothing here is tested")
+	}
+	queue.giveBack(write)
+	if named := queue.busiest(write); named != busy {
+		t.Errorf("the wait of the write names %s, want %s, which a turn at work keeps", named.name(), busy.name())
+	}
+}
+
 func TestARefusalNamesTheIssueThatIsBusyAtTheEnd(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(2)

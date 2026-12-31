@@ -412,33 +412,58 @@ func TestAStepBehindAWriteOfItsProcessHoldsUpNoOtherWrite(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
 	limits := quickTurns
-	limits.GiveWay = -1
+	limits.GiveWay, limits.Round = -1, time.Hour
 	process := newTurnProcess(t, database, "step-behind", limits)
 	holder := process.begin(turnRequestContext(t), "the write that keeps the issue", issues[0])
 	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
-	asked := make(chan int, 1000)
-	done := process.startStep(turnBackground(t), BackgroundStep{
-		Name: "pull-request-heads",
-		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
-			asked <- most
-			if err := LockAdvisory(ctx, tx, pull); err != nil {
-				return err
-			}
-			return LockOwner(ctx, tx, issues[0])
-		},
-		Work: noWork,
-	})
-	for testwait.Receive(t, "the step to have one owner left", asked) != 1 {
-	}
+	done := process.startStep(turnBackground(t), stepOfPullRequest(pull, issues[0]))
 	process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
 	for range 2 {
-		free := process.start(turnBackground(t), "a write that needs the pull request's lock alone", func(ctx context.Context, tx pgx.Tx) error {
-			return LockAdvisory(ctx, tx, pull)
-		})
-		requireTurnCommit(t, process.granted(free, "a write that needs the pull request's lock alone"))
+		requireTurnCommit(t, process.granted(process.startLocking(t, pull), "a write that needs the pull request's lock alone"))
 	}
 	requireTurnCommit(t, holder)
 	requireStep(t, "the step of a pull request and its issue", done)
+	process.requireNobodyLeft()
+}
+
+func stepOfPullRequest(pull AdvisoryLock, issue Owner) BackgroundStep {
+	return BackgroundStep{
+		Name: "pull-request-heads",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := LockAdvisory(ctx, tx, pull); err != nil {
+				return err
+			}
+			return LockOwner(ctx, tx, issue)
+		},
+		Work: noWork,
+	}
+}
+
+func (p *turnProcess) startLocking(t *testing.T, lock AdvisoryLock) <-chan turnWriteResult {
+	return p.start(turnBackground(t), "a write that needs "+lock.Arg+" alone", func(ctx context.Context, tx pgx.Tx) error {
+		return LockAdvisory(ctx, tx, lock)
+	})
+}
+
+func TestAStepThatHasWaitedOneRoundGoesBeforeNewWritesOfItsFreeLock(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, 50*time.Millisecond
+	process := newTurnProcess(t, database, "step-old", limits)
+	holder := process.begin(turnRequestContext(t), "the write that keeps the issue", issues[0])
+	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7003"}
+	done := process.startStep(turnBackground(t), stepOfPullRequest(pull, issues[0]))
+	testwait.Eventually(t, "the step, with one owner left, to have waited a round", func() bool {
+		process.pool.turns.mu.Lock()
+		defer process.pool.turns.mu.Unlock()
+		return slices.ContainsFunc(process.pool.turns.turns, func(turn *turn) bool { return turn.step && turn.waitedRound })
+	})
+	free := process.startLocking(t, pull)
+	process.awaitCounts("the write behind the step", turnCounts{inMemory: 2, working: 1})
+	requireTurnCommit(t, holder)
+	requireStep(t, "the step of a pull request and its issue", done)
+	requireTurnCommit(t, process.granted(free, "the write of the pull request's lock"))
 	process.requireNobodyLeft()
 }
 

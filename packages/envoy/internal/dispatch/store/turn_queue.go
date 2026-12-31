@@ -206,7 +206,7 @@ func (q *turnQueue) giveBack(t *turn) (gave bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.leavePlace(t)
-	if t.step && t.state != turnWaiting {
+	if t.state != turnWaiting && (t.step || t.found[turnLock{rows: true}]) {
 		q.last++
 		t.gaveBack = q.last
 	}
@@ -362,6 +362,7 @@ func (q *turnQueue) busiest(t *turn) turnLock {
 	order := q.order()
 	for _, busy := range []func(turnLock) bool{
 		func(lock turnLock) bool { return t.found[lock] },
+		func(lock turnLock) bool { return slices.Contains(order.waits[t].locks, lock) },
 		func(lock turnLock) bool { return order.stopsAt(t, lock) },
 	} {
 		if at := slices.IndexFunc(t.order, busy); at >= 0 {
