@@ -78,7 +78,11 @@ fn scene(scratch: &Scratch) -> bool {
         return false;
     }
     let (b, now) = (format!("{:?}", ends["b"]), scratch.read("b_out"));
-    println!("test note: a {:?}; b {b}; b_out {now:?}; in begins with {:?}; reads of in {reads}", ends["a"], first(&input));
+    println!(
+        "test note: a {:?}; b {b}; b_out {now:?}; in begins with {:?}; reads of in {reads}",
+        ends["a"],
+        first(&input)
+    );
     armed.set(false);
     let next = scratch.drive(&mut plugin);
     println!("test note: the run after: a {:?}; b {:?}; b_out {:?}", next["a"], next["b"], scratch.read("b_out"));

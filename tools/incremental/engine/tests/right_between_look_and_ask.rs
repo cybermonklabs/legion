@@ -68,7 +68,15 @@ unsafe fn raw(n: c_long, a: [c_long; 6]) -> c_long {
 ///
 /// As `syscall`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn syscall(n: c_long, a1: c_long, a2: c_long, a3: c_long, a4: c_long, a5: c_long, a6: c_long) -> c_long {
+pub unsafe extern "C" fn syscall(
+    n: c_long,
+    a1: c_long,
+    a2: c_long,
+    a3: c_long,
+    a4: c_long,
+    a5: c_long,
+    a6: c_long,
+) -> c_long {
     if (n == libc::SYS_faccessat2 || n == libc::SYS_faccessat) && !IN_HOOK.get() {
         IN_HOOK.set(true);
         // SAFETY: the second argument of `faccessat` is a path that ends with a zero.
@@ -121,7 +129,11 @@ fn right_gone_between_look_and_ask(at: usize) {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
     let ends = scratch.drive(&mut plugin);
     let armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner).take().unwrap();
-    assert!(armed.fired, "ask {at}: UNKNOWN, the engine asked the kernel about `f` only {} times after the run", armed.asks);
+    assert!(
+        armed.fired,
+        "ask {at}: UNKNOWN, the engine asked the kernel about `f` only {} times after the run",
+        armed.asks
+    );
     assert!(matches!(ends["u"], End::Ran(..)), "ask {at}: {ends:?}");
     assert_eq!(scratch.read("out/u"), "yes", "ask {at}: the right went after the run");
     later();

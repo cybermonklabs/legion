@@ -113,7 +113,8 @@ fn at_call(hook: &Mutex<Option<Armed>>, asked: &CStr) {
     if IN_HOOK.get() {
         return;
     }
-    let is_watched = hook.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|one| one.path.as_c_str() == asked);
+    let is_watched =
+        hook.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|one| one.path.as_c_str() == asked);
     if !is_watched {
         return;
     }
@@ -334,10 +335,16 @@ fn object_written_after_its_rename(act: Act) {
     let control = Scratch::new();
     let (ends, _, is_noted) = copied_output(&control, None);
     assert!(matches!(ends["u"], End::Restored(_)), "the control: {ends:?}");
-    assert!(is_noted, "UNKNOWN: with nothing written, the first run kept no stamp of the new object for the next run here");
+    assert!(
+        is_noted,
+        "UNKNOWN: with nothing written, the first run kept no stamp of the new object for the next run here"
+    );
     let scratch = Scratch::new();
     let (ends, seen, _) = copied_output(&scratch, Some(act));
-    assert!(matches!(seen[..], [(_, done, _)] if done == act), "UNKNOWN: the rename to the object was not seen: {seen:?}");
+    assert!(
+        matches!(seen[..], [(_, done, _)] if done == act),
+        "UNKNOWN: the rename to the object was not seen: {seen:?}"
+    );
     let out = scratch.read("out");
     assert!(
         !matches!(ends["u"], End::Restored(_)) && !out.starts_with('A'),
@@ -389,7 +396,8 @@ fn handed_out_by_file(act: Act) {
         let stamps = store.stamps().unwrap();
         let is_noted = stamp_of(&object).is_some_and(|stamp| notes(&stamps, &stamp));
         store.know_checked(&stamps);
-        let Some(Kept::Path(_, content)) = store.records("u").first().and_then(|record| record.outputs.get("out")).cloned()
+        let Some(Kept::Path(_, content)) =
+            store.records("u").first().and_then(|record| record.outputs.get("out")).cloned()
         else {
             panic!("UNKNOWN: `u` has no record with its output `out`");
         };
@@ -408,7 +416,10 @@ fn handed_out_by_file(act: Act) {
     );
     let scratch = Scratch::new();
     let (seen, _, file, opens) = given(&scratch, Some(act));
-    assert!(matches!(seen[..], [(_, done, _)] if done == act), "UNKNOWN: the rename to the object was not seen: {seen:?}");
+    assert!(
+        matches!(seen[..], [(_, done, _)] if done == act),
+        "UNKNOWN: the rename to the object was not seen: {seen:?}"
+    );
     assert!(
         file.as_deref().is_none_or(|bytes| bytes == "a".repeat(1024).as_bytes()),
         "WRONG BYTES OUT: the store gave out its object with the bytes written right after its rename ({act:?}), read {opens} \
