@@ -5,7 +5,7 @@ title: Server metrics
 
 Each Dispatch server process exports the instruments it registers on `/metrics`.
 Use that build's `/metrics` output for its registered names, types and help text, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
-A counter or a histogram can show its labels and bucket bounds only from its first observation on; before that, the output holds only its help and type.
+A dynamic counter or histogram can show its labels and bucket bounds only from its first observation on; before that, the output holds only its help and type.
 So a series with no sample can be idle, not missing: a process that has taken no GitHub webhook shows no sample of `envoy_dispatch_webhook_projection_seconds`.
 No label holds an issue key, a session id or a person.
 The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
@@ -14,6 +14,73 @@ Its fixed outcome series start at zero and restart with the process.
 It includes GitHub receipt records, so a lost diagnostic can also make a native-cost interval incomplete.
 A search coverage report enters its queue in one write, so all its lines count as one.
 The GitHub rate reading and the event log write to standard error by themselves, so neither count holds their lines.
+
+### Snippet GitHub waits and access time
+
+`envoy_dispatch_github_snippet_wait_seconds{operation}` observes each snippet request's wait for a linked account's token refresh (`refresh_token`) or repository authority recheck (`recheck_authority`).
+It includes the call's database statements and time waiting for shared work, once per invocation, whether it succeeds or fails.
+Two requests waiting on one recheck each add their own observation.
+A request that rechecks visibility and then its reader's proof adds two observations, so p99 describes one wait rather than the request's total wait.
+A canceled request is observed when its call returns; shared work can continue after that return.
+Both waits, including the database statements of both refresh and authority recheck, stay outside `envoy_dispatch_auth_duration_seconds`.
+`envoy_dispatch_github_request_seconds` instead ends at the headers of each outbound call.
+
+The only label is the fixed `operation`, with `other` for an unknown value.
+All three operation series start at zero.
+The buckets are `metrics.LimitBuckets`, from 5 ms to 60 s, plus `+Inf`.
+These cover whole waits that can span several upstream calls and shared database claims.
+
+For one deployment and the same ten-minute measurement window, report these three results together.
+Apply the deployment's scrape-target selector to each expression.
+Before the window, send one warm-up request for each credential being measured to every selected process.
+Wait for those requests to finish so each process has created the credentials' access series.
+Start the ten-minute window and take the first scrape from every selected process inside it.
+Only then issue the measured requests, and wait for all of them to return before taking the last scrape from those same processes, before the window ends.
+The first and last scrapes must bracket all measured observations; keep the warm-up requests outside the window.
+The estimated access sum, in seconds, is:
+
+```promql
+sum(increase(envoy_dispatch_auth_duration_seconds_sum[10m]))
+```
+
+The estimated number of excluded waits, by operation, is:
+
+```promql
+sum by (operation) (
+  increase(envoy_dispatch_github_snippet_wait_seconds_count[10m])
+)
+```
+
+Their estimated p99, in seconds, by operation, is:
+
+```promql
+histogram_quantile(0.99,
+  sum by (operation, le) (
+    rate(envoy_dispatch_github_snippet_wait_seconds_bucket[10m])
+  )
+)
+```
+
+Take each process's increase or rate before combining replicas so a restart is handled first.
+Use the same window and targets as the access sum.
+Prometheus extrapolates `increase` for each count and bucket series independently, so a window's reported count can be fractional.
+The p99 is a bucket estimate; with no observations it is `NaN`, not zero.
+Also report the estimated count above `60` seconds, since the `+Inf` bucket gives no finite estimate above that bound.
+
+```promql
+sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_count[10m]))
+-
+sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_bucket{le=~"60([.]0)?"}[10m]))
+```
+
+The selector accepts Prometheus 2's `le="60"` and Prometheus 3's normalized `le="60.0"`.
+Independent extrapolation can make this estimated difference nonzero even when no observed wait exceeded 60 seconds.
+It does not establish that a long wait occurred.
+For an isolated run without process restarts or unrelated observations, use the first and last scrapes that bracket the measured requests for exact access time and counts.
+For each process and measured credential, subtract the first `envoy_dispatch_auth_duration_seconds_sum` from its last value, then sum those differences for the access time.
+For each process and operation, subtract the first `_count` from the last `_count` for the invocation count.
+Separately subtract the first finite `_bucket` with the 60-second bound from its last value, accepting either `le="60"` or `le="60.0"`.
+Subtract that finite-bucket difference from the count difference for the exact number of waits above 60 seconds, then sum the results across the same selected processes.
 
 ### Combining replicas
 

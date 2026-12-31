@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func quotaAPI(path string) string {
@@ -899,4 +901,65 @@ func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wai
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
+}
+
+// TestGitHubSnippetWaitMetricsExportCountsAndFiniteBuckets checks the scrape from registration
+// through its first observations, including an operation outside the fixed list.
+func TestGitHubSnippetWaitMetricsExportCountsAndFiniteBuckets(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	served := testserver.DirectServer(core.Deps{})
+	(*dispatchapi.ServerGitHubSnippetWaitSecondsForTest(served)) = dispatchapi.RegisterGitHubSnippetWaitSecondsForTest(registry)
+	for _, operation := range []string{"refresh_token", "recheck_authority", "other"} {
+		if count := apitest.GitHubSnippetWaitValue(t, registry, "_count", `operation="`+operation+`"`); count != 0 {
+			t.Errorf("operation %s starts with %v observations, want zero", operation, count)
+		}
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		for _, row := range []struct {
+			operation string
+			wait      time.Duration
+		}{
+			{"refresh_token", 2 * time.Second},
+			{"recheck_authority", 12 * time.Second},
+			{"acme/widgets/alice/ghu_private", 31 * time.Second},
+		} {
+			stop := dispatchapi.ServerTimeGitHubSnippetWaitForTest(served, row.operation)
+			apitest.PassTime(t, row.wait)
+			stop()
+		}
+		disabled := testserver.DirectServer(core.Deps{})
+		stop := dispatchapi.ServerTimeGitHubSnippetWaitForTest(disabled, "refresh_token")
+		apitest.PassTime(t, time.Second)
+		stop()
+	})
+	for _, row := range []struct {
+		operation    string
+		sum          float64
+		lower, upper string
+	}{
+		{"refresh_token", 2, "1.5", "2"},
+		{"recheck_authority", 12, "10", "15"},
+		{"other", 31, "30", "60"},
+	} {
+		labels := `operation="` + row.operation + `"`
+		for _, sample := range []struct {
+			suffix, labels string
+			want           float64
+		}{
+			{"_count", labels, 1},
+			{"_sum", labels, row.sum},
+			{"_bucket", labels + `,le="` + row.lower + `"`, 0},
+			{"_bucket", labels + `,le="` + row.upper + `"`, 1},
+			{"_bucket", labels + `,le="+Inf"`, 1},
+		} {
+			if got := apitest.GitHubSnippetWaitValue(t, registry, sample.suffix, sample.labels); got != sample.want {
+				t.Errorf("%s{%s} = %v, want %v", sample.suffix, sample.labels, got, sample.want)
+			}
+		}
+	}
+	text := apitest.Scrape(t, registry)
+	if strings.Contains(text, "acme") || strings.Contains(text, "widgets") || strings.Contains(text, "alice") || strings.Contains(text, "ghu_private") {
+		t.Errorf("the wait metric carries an unbounded operation:\n%s", text)
+	}
 }

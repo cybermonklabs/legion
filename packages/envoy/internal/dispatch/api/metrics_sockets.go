@@ -10,6 +10,7 @@ func (s *server) registerInstruments(registry *metrics.Registry) {
 	if registry == nil {
 		return
 	}
+	s.GitHubSnippetWaitSeconds = registerGitHubSnippetWaitSeconds(registry)
 	registry.NewGaugeSetFunc(socketsGauge,
 		"Open WebSocket connections by kind: live, the GET /ws/live sockets from their upgrade to their close, a refused one waiting for its page's close reply included; document, the document sockets from their upgrade to their close, a refused one included",
 		s.openSockets)

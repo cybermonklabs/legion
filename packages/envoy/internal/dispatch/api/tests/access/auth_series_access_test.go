@@ -49,7 +49,7 @@ var errGrantsRefused = errors.New("the store refused the grants' read")
 func (q refusingGrants) QueryRow(context.Context, string, ...any) pgx.Row { return refusedGrants{q.t} }
 
 func (r refusedGrants) Scan(...any) error {
-	passTime(r.t, 2*time.Second)
+	apitest.PassTime(r.t, 2*time.Second)
 	return errGrantsRefused
 }
 
@@ -78,11 +78,6 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 	if spent := testserver.AuthSum(t, registry, core.AuthSharedTokenForTest); spent != 2 {
 		t.Errorf("the request was observed with %v s, want 2, its own read's", spent)
 	}
-}
-
-func inARequest(ctx context.Context, _ *pgx.Conn) bool {
-	_, taken := ctx.Value(core.AuthTimeKeyForTest{}).(*core.AuthTimeForTest)
-	return taken
 }
 
 // The one observation of a request, and of each socket's upgrade, holds the reads that decide what
@@ -145,7 +140,7 @@ func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
 			t.Parallel()
 			registry := metrics.New()
 			held := apitest.NewHeldStatement(t, row.statement)
-			held.When = inARequest
+			held.When = testserver.InARequest
 			rig := newAuthSocketRig(t, time.Hour, clocktest.New(time.Now()), registry, held)
 			rig.CreateSpec(t)
 			apitest.PublishBuild(t, api.ServerDepsForTest(rig.Served).Store, "build-live", entry)

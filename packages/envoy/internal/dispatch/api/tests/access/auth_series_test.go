@@ -255,12 +255,6 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	testserver.RequireAuthMoved(t, "TimeSignIn without TimeAuth", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{})
 }
 
-func authSpent(timed *core.AuthTimeForTest) (time.Duration, int, core.AuthCredentialForTest) {
-	core.AuthTimeMuForTest(timed).Lock()
-	defer core.AuthTimeMuForTest(timed).Unlock()
-	return core.AuthTimeSpentForTest(timed), core.AuthTimeOpenForTest(timed), core.AuthTimeCredentialForTest(timed)
-}
-
 func sessionCookie(t testing.TB, person string) *http.Cookie {
 	t.Helper()
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, 1, apitest.TestSigningKey, false))
@@ -268,11 +262,6 @@ func sessionCookie(t testing.TB, person string) *http.Cookie {
 		t.Fatalf("parse the session cookie: %v", err)
 	}
 	return cookie
-}
-
-func passTime(t testing.TB, d time.Duration) {
-	t.Helper()
-	testwait.Idle(t, d, "authTime's spans read time.Now and arm no timer of their own, so this span is the only time that passes")
 }
 
 // A span of authentication work that starts while another is open adds nothing of its own: the
@@ -286,22 +275,22 @@ func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		timed := &core.AuthTimeForTest{}
 		core.AuthTimeStartForTest(timed)
-		passTime(t, time.Second)
+		apitest.PassTime(t, time.Second)
 		core.AuthTimeStartForTest(timed)
-		passTime(t, 2*time.Second)
+		apitest.PassTime(t, 2*time.Second)
 		core.AuthTimeStopForTest(timed)
-		if spent, open, _ := authSpent(timed); spent != 0 || open != 1 {
+		if spent, open, _ := testserver.AuthSpent(timed); spent != 0 || open != 1 {
 			t.Fatalf("after the inner span's stop the request had spent %s with %d spans open, want nothing until the outer span stops, and that one open", spent, open)
 		}
-		passTime(t, 4*time.Second)
+		apitest.PassTime(t, 4*time.Second)
 		core.AuthTimeStopForTest(timed)
-		if spent, open, _ := authSpent(timed); spent != 7*time.Second || open != 0 {
+		if spent, open, _ := testserver.AuthSpent(timed); spent != 7*time.Second || open != 0 {
 			t.Fatalf("after the outer span's stop the request had spent %s with %d spans open, want 7s, the outer span's whole time, and none open", spent, open)
 		}
 		core.AuthTimeStartForTest(timed)
-		passTime(t, time.Second)
+		apitest.PassTime(t, time.Second)
 		core.AuthTimeStopForTest(timed)
-		if spent, _, _ := authSpent(timed); spent != 8*time.Second {
+		if spent, _, _ := testserver.AuthSpent(timed); spent != 8*time.Second {
 			t.Fatalf("after a later span of 1s the request had spent %s, want 8s", spent)
 		}
 	})
@@ -345,7 +334,7 @@ type sleepingSignIn struct {
 }
 
 func (s *sleepingSignIn) Login(*http.Request) (string, error) {
-	passTime(s.t, 2*time.Second)
+	apitest.PassTime(s.t, 2*time.Second)
 	return s.person, nil
 }
 
@@ -377,7 +366,7 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 		if login, err := api.ServerSignInLoginForTest(served, signedIn(alone)); err != nil || login != person {
 			t.Fatalf("signInLogin of a request with a fresh authTime = %q, %v; want %q", login, err, person)
 		}
-		if spent, open, credential := authSpent(alone); spent != 2*time.Second || open != 0 || credential != core.AuthCookieForTest {
+		if spent, open, credential := testserver.AuthSpent(alone); spent != 2*time.Second || open != 0 || credential != core.AuthCookieForTest {
 			t.Fatalf("(a) a sign-in read alone spent %s with %d spans open, labelled %q, want 2s, none open, labelled %q", spent, open, credential, core.AuthCookieForTest)
 		}
 
@@ -385,13 +374,13 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 		r := signedIn(nested)
 		core.AuthTimeStartForTest(nested)
 		core.AuthTimeNameForTest(nested, core.CredentialSharedTokenForTest, nil, r)
-		passTime(t, time.Second)
+		apitest.PassTime(t, time.Second)
 		if login, err := api.ServerSignInLoginForTest(served, r); err != nil || login != person {
 			t.Fatalf("signInLogin inside an outer span = %q, %v; want %q", login, err, person)
 		}
-		passTime(t, time.Second)
+		apitest.PassTime(t, time.Second)
 		core.AuthTimeStopForTest(nested)
-		if spent, open, credential := authSpent(nested); spent != 4*time.Second || open != 0 || credential != core.AuthSharedTokenForTest {
+		if spent, open, credential := testserver.AuthSpent(nested); spent != 4*time.Second || open != 0 || credential != core.AuthSharedTokenForTest {
 			t.Fatalf("(b) an outer span around a sign-in read spent %s with %d spans open, labelled %q, want 4s, none open, labelled %q", spent, open, credential, core.AuthSharedTokenForTest)
 		}
 
@@ -403,7 +392,7 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 		if login, err := api.TimeSignIn(signIn, signedIn(mounted)); err != nil || login != person {
 			t.Fatalf("TimeSignIn of a request with a fresh authTime = %q, %v; want %q", login, err, person)
 		}
-		if spent, open, credential := authSpent(mounted); spent != 2*time.Second || open != 0 || credential != core.AuthCookieForTest {
+		if spent, open, credential := testserver.AuthSpent(mounted); spent != 2*time.Second || open != 0 || credential != core.AuthCookieForTest {
 			t.Fatalf("(d) a mount's sign-in read spent %s with %d spans open, labelled %q, want 2s, none open, labelled %q", spent, open, credential, core.AuthCookieForTest)
 		}
 	})
@@ -431,18 +420,18 @@ func TestARequestsObservationWaitsForItsAccessWorkAndNoDetachedWork(t *testing.T
 		api.ServerTimeAuthForTest(served, func(_ http.ResponseWriter, r *http.Request) {
 			timed = core.AuthTimeOfForTest(r.Context())
 			core.AuthTimeNameForTest(timed, core.CredentialSharedTokenForTest, nil, r)
-			passTime(t, 4*time.Second)
+			apitest.PassTime(t, 4*time.Second)
 			endRead, endOther := core.AuthTimeSpanForTest(timed), core.AuthTimeSpanForTest(core.AuthTimeOfForTest(core.DetachedFromForTest(r.Context())))
 			workers.Go(func() {
 				<-r.Context().Done()
-				passTime(t, time.Second)
+				apitest.PassTime(t, time.Second)
 				endRead()
 			})
 			workers.Go(func() {
 				<-endDetached
 				endOther()
 			})
-			passTime(t, 2*time.Second)
+			apitest.PassTime(t, 2*time.Second)
 		})(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, apitest.WhoamiTarget, nil))
 		if answered := time.Since(began); answered != 7*time.Second {
 			t.Errorf("the request was answered after %s, want 7s: its handler's 6s and the second its read took to end", answered)
@@ -450,9 +439,9 @@ func TestARequestsObservationWaitsForItsAccessWorkAndNoDetachedWork(t *testing.T
 		close(endDetached)
 		workers.Wait()
 		endLate := core.AuthTimeSpanForTest(timed)
-		passTime(t, 8*time.Second)
+		apitest.PassTime(t, 8*time.Second)
 		endLate()
-		if spent, open, _ := authSpent(timed); spent != 3*time.Second || open != 0 {
+		if spent, open, _ := testserver.AuthSpent(timed); spent != 3*time.Second || open != 0 {
 			t.Errorf("a span after the observation left the timer at %s with %d open, want the observed 3s and none", spent, open)
 		}
 	})
