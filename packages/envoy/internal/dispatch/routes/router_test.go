@@ -1583,7 +1583,7 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 
 	for _, tc := range []struct {
 		path string
-		want string // "404" | "shell"
+		want string // "404" | "410" | "shell"
 	}{
 		// Exact reserved roots: no static asset or SPA route lives here.
 		{path: "/api", want: "404"},
@@ -1591,7 +1591,7 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 		{path: "/ws", want: "404"},
 		{path: "/assets", want: "404"},
 		// Reserved subpaths.
-		{path: "/api/v1/does-not-exist", want: "404"},
+		{path: "/api/v1/does-not-exist", want: "410"},
 		{path: "/auth/does-not-exist", want: "404"},
 		{path: "/ws/does-not-exist", want: "404"},
 		{path: "/assets/missing.js", want: "404"},
@@ -1617,6 +1617,10 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
 
 			switch tc.want {
+			case "410":
+				if response.Code != http.StatusGone {
+					t.Fatalf("status for %s: got %d, want %d; body=%s", tc.path, response.Code, http.StatusGone, response.Body.String())
+				}
 			case "404":
 				if response.Code != http.StatusNotFound {
 					t.Fatalf("status for %s: got %d, want %d; body=%s", tc.path, response.Code, http.StatusNotFound, response.Body.String())
@@ -2701,7 +2705,7 @@ func TestUnknownReservedPathIsJSONNotFoundWithHint(t *testing.T) {
 			handler, context := newTestRouter(t)
 			context.WebDistDir = webDist
 
-			for _, path := range []string{"/api/v1/does-not-exist", "/v1/issues"} {
+			for _, path := range []string{"/api/does-not-exist", "/v1/issues"} {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 				if response.Code != http.StatusNotFound {
@@ -2717,7 +2721,7 @@ func TestUnknownReservedPathIsJSONNotFoundWithHint(t *testing.T) {
 				want := map[string]string{
 					"code":  "NOT_FOUND",
 					"error": "no route for GET " + path,
-					"hint":  "GET /api/v1 lists every route",
+					"hint":  "GET /api/v2 lists every route",
 				}
 				if !reflect.DeepEqual(body, want) {
 					t.Fatalf("%s body = %v, want %v", path, body, want)
@@ -2736,7 +2740,7 @@ func TestUnknownReservedPathIsJSONNotFoundWithHint(t *testing.T) {
 	}
 }
 
-// A method a known /api path does not serve gets the same JSON 404 as an unknown path. While a
+// A method a known /api/v2 path does not serve gets the same JSON 404 as an unknown path. While a
 // release rolls out, an older process answers a route a newer one added this way, whether the path
 // is new or only the method is, and the page and the CLI detect this answer to retry on another
 // process.
@@ -2744,7 +2748,7 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
 	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		path := "/api/v1/projects/ACME/legion/board"
+		path := "/api/v2/projects/ACME/legion/board"
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(`{}`)))
 		if response.Code != http.StatusNotFound {
@@ -2758,9 +2762,9 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 			t.Fatalf("%s %s body %q: %v", method, path, response.Body.String(), err)
 		}
 		want := map[string]string{
-			"code":  "NOT_FOUND",
+			"code":  "NO_ROUTE",
 			"error": "no route for " + method + " " + path,
-			"hint":  "GET /api/v1 lists every route",
+			"hint":  "GET /api/v2 lists every route",
 		}
 		if !reflect.DeepEqual(body, want) {
 			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
@@ -2768,12 +2772,11 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	}
 }
 
-// The 404 of a path no route serves, and of a method a known /api path does not serve, closes its
-// connection, under /api/v1 and /api/v2 alike, with its status, code and body as they were, under
-// Connection: close: the client's next request opens a new connection. While a release rolls out,
-// a client that meets a process of the older build sends again on its schedule, and on a new
-// connection, which a load balancer can hand to a process of the newer build. A route the process
-// serves keeps its connection, so the next request reuses it.
+// The answer to a path no route serves, and to a method a known /api path does not serve, closes its
+// connection, a 410 or 404 under /api/v1 and a 404 under /api/v2: the client's next request opens a new
+// connection. While a release rolls out, a client that meets a process of the older build sends again
+// on its schedule, and on a new connection, which a load balancer can hand to a process of the newer
+// build. A route the process serves keeps its connection, so the next request reuses it.
 func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
@@ -2799,36 +2802,42 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		}
 		return response, string(body), connection.Reused
 	}
-	type noRoute struct{ method, path, code, hint string }
-	v1Hint, v2Hint := "GET /api/v1 lists every route", "GET /api/v2 lists every route"
+	type noRoute struct {
+		method, path string
+		status       int
+		code         string
+	}
 	cases := []noRoute{
-		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND", v1Hint},
-		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE", v2Hint},
-		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
+		{http.MethodGet, "/api/v1/does-not-exist", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v2/does-not-exist", http.StatusNotFound, "NO_ROUTE"},
+		{http.MethodPost, "/api/v1/delivery/runs/7", http.StatusGone, "API_V1_ENDED"},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	cases = append(cases,
+		noRoute{http.MethodGet, "/api/v1/comments/" + post + "/direct-replies", http.StatusGone, "API_V1_ENDED"},
+		noRoute{http.MethodPost, "/api/v1/comments/" + post + "/direct-replies", http.StatusNotFound, "NOT_FOUND"},
+	)
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		cases = append(cases,
-			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND", v1Hint},
-			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", "NO_ROUTE", v2Hint})
+		cases = append(cases, noRoute{method, "/api/v2/comments/" + post + "/direct-replies", http.StatusNotFound, "NO_ROUTE"})
 	}
 	for _, test := range cases {
 		response, body, _ := send(test.method, test.path)
-		var answer map[string]any
-		want := map[string]any{"code": test.code, "error": "no route for " + test.method + " " + test.path, "hint": test.hint}
-		if response.StatusCode != http.StatusNotFound || json.Unmarshal([]byte(body), &answer) != nil || !reflect.DeepEqual(answer, want) {
-			t.Errorf("%s %s: status %d, body %s; want 404 %v", test.method, test.path, response.StatusCode, body, want)
+		var answer struct {
+			Code string `json:"code"`
+		}
+		if response.StatusCode != test.status || json.Unmarshal([]byte(body), &answer) != nil || answer.Code != test.code {
+			t.Errorf("%s %s: status %d, body %s; want %d %s", test.method, test.path, response.StatusCode, body, test.status, test.code)
 		}
 		if !response.Close {
 			t.Errorf("%s %s: the answer carried no Connection: close (header %v)", test.method, test.path, response.Header)
 		}
-		if _, _, reused := send(http.MethodGet, "/api/v1"); reused {
+		if _, _, reused := send(http.MethodGet, "/api/v2"); reused {
 			t.Errorf("the request after %s %s went on the connection that answered it", test.method, test.path)
 		}
 	}
-	send(http.MethodGet, "/api/v1")
-	if response, body, reused := send(http.MethodGet, "/api/v1"); response.StatusCode != http.StatusOK || !reused {
-		t.Errorf("GET /api/v1 after GET /api/v1: status %d, reused its connection %v, body %.200s; want 200 on the same connection", response.StatusCode, reused, body)
+	send(http.MethodGet, "/api/v2")
+	if response, body, reused := send(http.MethodGet, "/api/v2"); response.StatusCode != http.StatusOK || !reused {
+		t.Errorf("GET /api/v2 after GET /api/v2: status %d, reused its connection %v, body %.200s; want 200 on the same connection", response.StatusCode, reused, body)
 	}
 }
 

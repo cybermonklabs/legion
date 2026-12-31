@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -107,12 +108,12 @@ func roleHolderCreateProofFixtures() []createProofFixture {
 		for _, held := range []struct {
 			variant, noCreation string
 			stores              map[string]int
-			previous            []api.IssueRoleHolderForTest
+			previous            []apiissues.IssueRoleHolderForTest
 		}{
-			{variant: "first-holders", stores: map[string]int{"issue_role_holders": 2, "issue_role_session_holders": set.sessions}, previous: []api.IssueRoleHolderForTest{}},
+			{variant: "first-holders", stores: map[string]int{"issue_role_holders": 2, "issue_role_session_holders": set.sessions}, previous: []apiissues.IssueRoleHolderForTest{}},
 			{variant: "holder-replaced", stores: map[string]int{"issue_role_holders": 0, "issue_role_session_holders": set.replaced},
 				noCreation: "a role that the issue has gets another session; no role gains its first holder",
-				previous:   []api.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-keyed-earlier"}, testserver.TourHolders[1]}},
+				previous:   []apiissues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-keyed-earlier"}, testserver.TourHolders[1]}},
 			{variant: "holders-unchanged", stores: map[string]int{"issue_role_holders": 0, "issue_role_session_holders": 0},
 				noCreation: "the issue holds this set already, so the write stores nothing"},
 		} {
@@ -388,5 +389,5 @@ func createProofRequirementAndConstraint(t *testing.T, tour *testserver.RouteTou
 	}
 	made := apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
 		map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}, http.StatusCreated)
-	return issue, requirement, apitest.DecodeBody[api.LensInvokedForTest](t, made).Address
+	return issue, requirement, apitest.DecodeBody[apiissues.LensInvokedForTest](t, made).Address
 }

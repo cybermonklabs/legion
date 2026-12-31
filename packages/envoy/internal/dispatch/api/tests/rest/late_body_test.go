@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -342,7 +344,7 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 			{name: "a comment while the broker is down", late: func(_ *testing.T, _ *testserver.BrokerTokenRig, transport *lateBroker) { transport.down = true }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
 			{name: "an upload while the broker is slow", upload: true, late: func(_ *testing.T, _ *testserver.BrokerTokenRig, transport *lateBroker) {
-				transport.takes = 2 * api.DefaultCredentialCheckForTest
+				transport.takes = 2 * access.DefaultCredentialCheckForTest
 			}, status: http.StatusCreated},
 		} {
 			t.Run(row.name+" on "+version, func(t *testing.T) {
@@ -687,7 +689,7 @@ func TestAnApprovedCommandChangeWhoseGateIsHeldIsWritten(t *testing.T) {
 	held.When = func(ctx context.Context, _ *pgx.Conn) bool {
 		if core.GoingMutationForTest(ctx) != nil && !moved {
 			moved = true
-			fake.Advance(2 * api.DefaultCredentialCheckForTest)
+			fake.Advance(2 * access.DefaultCredentialCheckForTest)
 		}
 		return false
 	}
@@ -1166,7 +1168,7 @@ func TestACapabilityCheckResolvesAnOldCredentialOnce(t *testing.T) {
 }
 
 // TestAWriteThatStoresNothingLeavesItsCredentialCheckDue catches a check spent by a transaction
-// that rolled back, never opened, or whose commit failed: the credential can end before the retry.
+// that rolled back, never opened, only read, or whose commit failed: the credential can end before the retry.
 func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1190,6 +1192,19 @@ func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
 					_ = tx.Rollback(ctx)
 				}
 				t.Fatalf("begin under an ended context answered %v, want its cancellation", err)
+			}
+		}},
+		{name: "a commit of a transaction that only read", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
+			tx, err := api.ServerBeginForTest(served, ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the transaction that only read: %v", err)
 			}
 		}},
 		{name: "a commit that fails", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {

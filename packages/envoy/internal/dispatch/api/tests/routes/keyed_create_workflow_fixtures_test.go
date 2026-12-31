@@ -11,9 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -111,7 +112,7 @@ func workflowCreateProofFixtures() []createProofFixture {
 						if opened.Code != http.StatusCreated {
 							t.Fatalf("open approval request: %d %s", opened.Code, opened.Body.String())
 						}
-						approval := apitest.DecodeBody[api.ApprovalRequestResponseForTest](t, opened)
+						approval := apitest.DecodeBody[apidocuments.ApprovalRequestResponseForTest](t, opened)
 						if approval.Ask == nil || approval.Ask.ID == "" {
 							t.Fatalf("approval request names no ask: %s", opened.Body.String())
 						}
@@ -188,7 +189,7 @@ func workflowCreateProofFixtures() []createProofFixture {
 			Variant: "reject-decision-step",
 			Setup: func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 				tour, request := testserver.CommandTourRun(false)(t)
-				review := request.Body.(api.GoingReviewInputForTest)
+				review := request.Body.(apigoing.GoingReviewInputForTest)
 				review.Decision = "reject"
 				review.Rows = nil
 				request.Body = review

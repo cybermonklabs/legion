@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func sqlstateSiteError(code string) error {
@@ -76,13 +76,13 @@ func TestClosureBoundHitReadsTheBound(t *testing.T) {
 	}{
 		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), true},
 		{"query canceled once the request ended", ended, sqlstateSiteError(pgerrcode.QueryCanceled), false},
-		{"closure budget spent", live, fmt.Errorf("closure: %w", api.ErrClosureBudgetSpentForTest), true},
+		{"closure budget spent", live, fmt.Errorf("closure: %w", issues.ErrClosureBudgetSpentForTest), true},
 		{"context deadline", live, context.DeadlineExceeded, true},
 		{"context canceled", ended, context.Canceled, false},
 		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.ClosureBoundHitForTest(tt.ctx, tt.err); got != tt.want {
+			if got := issues.ClosureBoundHitForTest(tt.ctx, tt.err); got != tt.want {
 				t.Errorf("closureBoundHit(%v, %v) = %v, want %v", tt.ctx.Err(), tt.err, got, tt.want)
 			}
 		})

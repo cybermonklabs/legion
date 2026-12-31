@@ -21,7 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -595,7 +596,7 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 						response := world.Rig.Serve(request)
 						checkV1AnswerStatus(t, route, drive, credential, path, cut, response)
 						if route.Pattern == "/api/v1/deploys" && !cut && !trees && response.Code == http.StatusOK {
-							got := apitest.DecodeBody[api.DeploysResponseForTest](t, response)
+							got := apitest.DecodeBody[delivery.DeploysResponseForTest](t, response)
 							if got.Repo != request.URL.Query().Get("repo") || len(got.Deploys) == 0 {
 								t.Errorf("%s %s: answer has repo %q and %d deploys", row, path, got.Repo, len(got.Deploys))
 							}

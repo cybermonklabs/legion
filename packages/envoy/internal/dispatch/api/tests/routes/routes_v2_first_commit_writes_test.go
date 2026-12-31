@@ -9,10 +9,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -47,7 +47,7 @@ func firstCommitsBesideTheTour() map[string]prepareFirstCommit {
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answered := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return f.Tour, firstCommitSend(callerSend{method: http.MethodPut, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answered.ID, Disposition: "received"}}, f.Architect)
+				body: apilegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answered.ID, Disposition: "received"}}, f.Architect)
 		},
 		"POST /api/v2/session-moves": func(t *testing.T, _ *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			move := newSessionMoveRig(t)

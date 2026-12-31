@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -314,7 +315,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				case "keyed":
 					api.ServerRefuseKeyedForTest(served, w, r, core.KeyedRouteForTest{}, failure, nil)
 				case "keyed status":
-					statusChange := api.V1RouteForTest(served, core.PackageRegistriesForTest().Declaration(api.RoutePostV1IssuesKeyStatusChangeForTest))
+					statusChange := api.V1RouteForTest(served, core.PackageRegistriesForTest().Declaration(apiissues.RoutePostV1IssuesKeyStatusChange))
 					api.ServerRefuseKeyedForTest(served, w, r, core.ApiRouteKeyedForTest(statusChange), failure, nil)
 				}
 				_, _, lastLine, _ = runtime.Caller(0)

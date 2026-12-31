@@ -535,7 +535,7 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	s := &api.ServerForTest{Server: &core.Server{}}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
-	route := api.RecoverableWriteOnForTest((*core.NewRecoverableWriteForTest(core.RecoverableWriteFieldsForTest{Replay: api.ServerReplayStatusChangeFuncForTest(s)})), s.Server)
+	route := core.NewRecoverableWriteForTest(core.RecoverableWriteFieldsForTest{Replay: api.ServerReplayStatusChangeFuncForTest(s)}).On(s.Server)
 	core.KeyedRouteReplayForTest(core.RecoveryRouteKeyedForTest(&route))(response, request, *core.NewHeldRequestKeyForTest(core.HeldRequestKeyFieldsForTest{Recovery: point}), nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
@@ -640,7 +640,7 @@ func TestRecoveryDependencyCopiesFollowStoredBlockedBy(t *testing.T) {
 		{`{"blocked_by":["STORED-1"],"needs":["IGNORED-1"]}`, []string{"STORED-1"}},
 	} {
 		body := `{"issue":` + row.issue + `,"changed":[{"issue":` + row.issue + `}]}`
-		point, err := core.RecoveryHandleDecodeForTest(api.RecoveryHandleForTest[core.StatusChangeRecoveryForTest]{}, json.RawMessage(body))
+		point, err := core.RecoveryHandleDecodeForTest(core.RecoveryHandle[core.StatusChangeRecoveryForTest]{}, json.RawMessage(body))
 		if err != nil {
 			t.Fatal(err)
 		}

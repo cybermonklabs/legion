@@ -15,7 +15,6 @@ const (
 	recoveryPointAbsent   = `recovery is null`
 	recoveryPointStored   = `recovery is not null`
 	recoveryPointFinished = `coalesce((recovery->>'` + core.PointFinished + `')::boolean, false)`
-	recoveryPointAdmits   = `request_keys.recovery->>'admission_issue'`
 )
 
 func (s *server) keptRecovery(ctx context.Context, route core.KeyedRoute, login, key string) (json.RawMessage, error) {

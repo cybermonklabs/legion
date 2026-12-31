@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -206,11 +207,11 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
-	targets := make([]api.BroadcastTargetForTest, 0, len(requested))
+	targets := make([]conversations.BroadcastTargetForTest, 0, len(requested))
 	for _, sessionID := range requested {
-		targets = append(targets, *api.NewBroadcastTargetForTest(api.BroadcastTargetFieldsForTest{SessionID: sessionID, Title: sessionID}))
+		targets = append(targets, *conversations.NewBroadcastTargetForTest(conversations.BroadcastTargetFieldsForTest{SessionID: sessionID, Title: sessionID}))
 	}
-	written, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []core.BroadcastExclusionForTest{}, api.RecoveryHandleForTest[core.BroadcastRecoveryForTest]{})
+	written, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []core.BroadcastExclusionForTest{}, core.RecoveryHandle[core.BroadcastRecoveryForTest]{})
 	if err != nil {
 		t.Fatalf("write the broadcast whose process stopped mid-delivery: %v", err)
 	}

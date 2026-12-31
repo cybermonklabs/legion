@@ -5,23 +5,15 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"os"
-	"time"
-
-	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-const (
-	maxWriteAttempts    = 3
-	maxWriteAttemptWait = 10 * time.Millisecond
 )
 
 func registerWriteAttempts(s *server, deps core.Deps) {
@@ -51,13 +43,6 @@ func requestClientOf(ctx context.Context) context.Context {
 // SendAgain is what a person does after a WRITE_CONFLICT that left the request as good as before.
 const SendAgain = "send it again"
 
-func conflictCause(err error) string {
-	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
-		return "PostgreSQL ended it as a deadlock"
-	}
-	return "PostgreSQL ended it as a serialization failure"
-}
-
 func (s *server) wrapWriteMount(method, pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
 	return s.writeAttempts(method, pattern, remedy, nil, handler)
 }
@@ -69,7 +54,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		client := requestClientOf(ctx)
-		until := s.Clock().Now().Add(s.keyedRunLimit())
+		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *keyedAttempts
 		prepared := preparedKeyedRequestOf(r)
 		if prepared != nil {
@@ -118,7 +103,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 			if lost != nil {
 				s.Log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)
 			}
-			again := number < maxWriteAttempts && lost == nil && s.awaitNextWriteAttempt(ctx, client, until, attempt)
+			again := number < core.MaxWriteAttempts && lost == nil && s.AwaitNextWriteAttempt(ctx, client, until, attempt)
 			traces.Recovered(attempt)
 			if again {
 				s.WriteAttemptsRetried.Inc(route)
@@ -129,7 +114,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 				accesslog.MarkClosedByClient(answer.W)
 			} else {
 				s.LogHandlerError(r, slog.LevelError, "dispatch: a write's attempts ended in a conflict", answered.Err,
-					"code", apicode.WriteConflict.Name(), "cause", conflictCause(answered.Err), "attempt", number)
+					"code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(answered.Err), "attempt", number)
 			}
 			answer.Reset()
 			answer.Header().Set("Cache-Control", "no-store")
@@ -161,44 +146,6 @@ func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number 
 		r = decoded
 	}
 	handler(w, r)
-}
-
-func (s *server) repeatAfterConflict(ctx context.Context, write func(context.Context) error) error {
-	route := [2]string{"route"}
-	if mounted, ok := core.MountedRoute(ctx); ok {
-		route[1] = mounted.Method + " " + mounted.Pattern
-	}
-	until := s.Clock().Now().Add(s.keyedRunLimit())
-	for number := 1; ; number++ {
-		attemptCtx, attempt := store.WithAttempt(ctx)
-		err := write(attemptCtx)
-		if !attempt.RefusedWith(err) || len(attempt.Durable()) != 0 {
-			return err
-		}
-		s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(err))
-		if s.WriteConflicted != nil {
-			s.WriteConflicted(route[1], err)
-		}
-		if number == maxWriteAttempts || !s.awaitNextWriteAttempt(ctx, ctx, until, attempt) {
-			s.WriteConflicts.Inc(route)
-			return err
-		}
-		s.WriteAttemptsRetried.Inc(route)
-	}
-}
-
-func (s *server) awaitNextWriteAttempt(ctx, client context.Context, until time.Time, attempt *store.Attempt) bool {
-	ctx, cancel := s.Clock().WithDeadline(ctx, until)
-	defer cancel()
-	defer context.AfterFunc(client, cancel)()
-	if err := attempt.RoomsRecovered(ctx); err != nil {
-		return false
-	}
-	wait := rand.N(maxWriteAttemptWait + 1)
-	if s.WriteAttemptWait != nil {
-		wait = s.WriteAttemptWait()
-	}
-	return s.Clock().Sleep(ctx, wait) == nil && ctx.Err() == nil && client.Err() == nil
 }
 
 type attemptBody struct {

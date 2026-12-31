@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -208,7 +210,7 @@ func createProofUntouredCalls() []createProofFixture {
 				f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 				answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 				return f.Tour, testserver.TourRequest{Path: map[string]string{"key": f.Issue.Key, "id": wait}, As: f.Architect,
-					Body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+					Body: apilegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 			},
 		},
 	}
@@ -298,5 +300,5 @@ func createProofLens(t *testing.T, tour *testserver.RouteTour) (issue apitest.To
 	issue = tour.Issue(t)
 	created := apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses",
 		map[string]any{"on": "dispatch://" + issue.Key + "/spec", "kind": "botec"}, http.StatusCreated)
-	return issue, "lens/" + apitest.DecodeBody[api.LensInvokedForTest](t, created).ID
+	return issue, "lens/" + apitest.DecodeBody[apiissues.LensInvokedForTest](t, created).ID
 }

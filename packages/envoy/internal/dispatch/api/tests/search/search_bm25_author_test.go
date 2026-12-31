@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -129,7 +130,7 @@ func TestAnAuthorsMatchesAreReadFromTheAuthorsItemsUpToTheCutoff(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnAuthorsItemsAreReadOnlyWhereTheCountSaysTheyCanAnswer(t *testing.T) {
 	t.Parallel()
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, row := range []struct {
 		name    string
 		kinds   core.SearchKindsForTest
@@ -164,7 +165,7 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 		w.Message(t, conditionMatch(times+1))
 	}
 	writeConditionDecoys(t, w, 10)
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, author := range []string{"", "alice", "bob", "nobody"} {
 		for _, text := range []string{"lantern keeper", "lantern", conditionPhrase, "keeper -lit", "the -ferry", "the"} {
 			for _, kinds := range []core.SearchKindsForTest{0, comments} {
@@ -225,7 +226,7 @@ func TestAnAuthorsHiddenMatchesMoveNoReadAndNoScore(t *testing.T) {
 	}
 	apitest.DrainSearchItems(t, ctx, f.Database)
 	(*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersAuthorForTest(&parameters)) = "lantern keeper", "alice"
-	(*core.SearchParametersKindsForTest(&parameters)), _ = api.ParseSearchKindsForTest([]string{"comment"})
+	(*core.SearchParametersKindsForTest(&parameters)), _ = search.ParseSearchKindsForTest([]string{"comment"})
 	everything := parameters
 	(*core.SearchParametersViewerForTest(&everything)) = apitest.EveryProjectViewer
 	if path := testserver.SearchPathOf(t, f.Database, everything); path != core.SearchBM25NarrowForTest {

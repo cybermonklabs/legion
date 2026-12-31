@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -99,7 +101,7 @@ func (r *StoreWriterRig) BroadcastCopy() apitest.StoreWriter {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return apitest.StoreWriterRun{Write: func() error {
 				_, _, err := api.ServerWriteBroadcastForTest(r.Direct, ctx, actor, "A broadcast the lock steps hold.", "btw",
-					[]api.BroadcastTargetForTest{*api.NewBroadcastTargetForTest(api.BroadcastTargetFieldsForTest{SessionID: "s1", Title: "planner"})}, []core.BroadcastExclusionForTest{}, api.RecoveryHandleForTest[core.BroadcastRecoveryForTest]{})
+					[]conversations.BroadcastTargetForTest{*conversations.NewBroadcastTargetForTest(conversations.BroadcastTargetFieldsForTest{SessionID: "s1", Title: "planner"})}, []core.BroadcastExclusionForTest{}, core.RecoveryHandle[core.BroadcastRecoveryForTest]{})
 				return err
 			}}
 		},
@@ -181,7 +183,7 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 		},
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			document := apitest.EmptyDocument(t, r.Handler, r.Issue, r.fresh("Lock steps lensed removal")+".md")
-			invoked := apitest.DecodeBody[api.LensInvokedForTest](t, apitest.Created(t, "invoke a lens with a finding on "+document.RefKey,
+			invoked := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.Created(t, "invoke a lens with a finding on "+document.RefKey,
 				apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/lenses", map[string]any{
 					"on": "dispatch://" + r.Issue + "/artifact/" + document.Slug, "kind": "trade-off",
 					"findings": []string{"A finding the removal takes gone with its lens."},

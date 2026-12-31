@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -169,7 +169,9 @@ var priorityListV2PageShape = func() map[string]relationShape {
 	return shape
 }()
 
-func readsFacts(read apitest.SpeedStatement) bool { return read.Sql == api.IssueFactsQueryForTest }
+func readsFacts(read apitest.SpeedStatement) bool {
+	return read.Sql == apiMoveIssues.IssueFactsQueryForTest
+}
 
 func (request priorityListRequest) runViolations(t *testing.T, corpus listCorpus, reads []apitest.SpeedStatement, readings []forcedPlanReading, listed []displaymodel.IssueSummary) []string {
 	t.Helper()

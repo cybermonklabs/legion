@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -303,7 +304,7 @@ func TestAnUndoNamesWhatItsLastAttemptDidToASuggestion(t *testing.T) {
 	if suggestion := f.ReadSuggestion(t, id).Suggestion; suggestion == nil || suggestion.Accepted == nil || *suggestion.Accepted {
 		t.Fatalf("the undo left the reopened suggestion %+v, want it rejected", suggestion)
 	}
-	want := []goingplan.UndoField{api.UndoneGoingFieldForTest("suggestion")}
+	want := []goingplan.UndoField{apigoing.UndoneGoingFieldForTest("suggestion")}
 	if undo := apitest.DecodeBody[goingplan.Undo](t, res); len(undo.Lines) != 1 || !slices.Equal(undo.Lines[0].Fields, want) {
 		t.Errorf("the undo names %+v, want the suggestion reversed: %s", undo.Lines, res.Body)
 	}

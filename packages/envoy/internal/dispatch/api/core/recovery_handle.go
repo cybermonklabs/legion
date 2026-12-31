@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// RecoveryPointAdmits is the SQL of the issue whose admission a stored recovery point holds.
+const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
+
 type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
 }

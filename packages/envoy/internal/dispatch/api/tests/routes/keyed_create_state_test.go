@@ -18,7 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -182,7 +186,7 @@ func createProofCommentReplay(t *testing.T, database *store.Store, first, replay
 
 func createProofBroadcastReplay(t *testing.T, database *store.Store, first, replay *httptest.ResponseRecorder) {
 	t.Helper()
-	var original api.BroadcastCreatedForTest
+	var original apiconversations.BroadcastCreatedForTest
 	var repeated struct {
 		ID         string `json:"id"`
 		Recipients []struct {
@@ -475,13 +479,13 @@ func createProofBeforeLens(t *testing.T, _ *testserver.RouteTour, request testse
 	if err != nil {
 		t.Fatal(err)
 	}
-	var input api.LensInvocationInputForTest
+	var input apiissues.LensInvocationInput
 	if err := json.Unmarshal(encoded, &input); err != nil {
 		t.Fatal(err)
 	}
 	return func(t *testing.T, first *httptest.ResponseRecorder, created []createProofRow, _ []createProofEvent) {
 		t.Helper()
-		var answer api.LensInvokedForTest
+		var answer apiissues.LensInvokedForTest
 		if err := json.Unmarshal(first.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
 		}
@@ -503,14 +507,14 @@ func createProofBeforeConversion(t *testing.T, _ *testserver.RouteTour, request 
 		t.Fatal(err)
 	}
 	var input struct {
-		PreventedBy []api.PremortemEntry `json:"prevented_by"`
+		PreventedBy []apidocuments.PremortemEntry `json:"prevented_by"`
 	}
 	if err := json.Unmarshal(encoded, &input); err != nil {
 		t.Fatal(err)
 	}
 	return func(t *testing.T, first *httptest.ResponseRecorder, created []createProofRow, _ []createProofEvent) {
 		t.Helper()
-		var answer api.PremortemReport
+		var answer apidocuments.PremortemReport
 		if err := json.Unmarshal(first.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
 		}
@@ -557,7 +561,7 @@ func createProofGraphCreations(t *testing.T, created []createProofRow, expected 
 
 func createProofBeforePlanReview(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) func(*testing.T, *httptest.ResponseRecorder, []createProofRow, []createProofEvent) {
 	t.Helper()
-	input := request.Body.(api.GoingReviewInputForTest)
+	input := request.Body.(apigoing.GoingReviewInputForTest)
 	run := request.Path["id"]
 	var step int
 	if err := tour.Database.Pool.QueryRow(t.Context(), `

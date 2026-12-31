@@ -68,7 +68,7 @@ func TestAConflictingWriteRunsAgainAndOnlyItsLastAnswerIsKept(t *testing.T) {
 		w.Header().Set("Location", fmt.Sprintf("/item/%d", run))
 		if run == 1 {
 			w.Header().Set("X-First-Attempt", "lost")
-			api.DropKeyedAnswerForTest(r.Context())
+			core.DropKeyedAnswer(r.Context())
 			if err := store.AttemptFrom(r.Context()).ArmConflict(store.ConflictFault{SQLState: "40P01", Place: store.CommitConflict}); err != nil {
 				t.Fatal(err)
 			}
@@ -341,7 +341,7 @@ func TestAWriteConflictNamesNothingOfALaterHolderOfTheKey(t *testing.T) {
 	apitest.ArmConflict(t, handler, http.MethodPost, path, "every", store.BeforeFirstWrite, "")
 	waits := 0
 	(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration {
-		if waits++; waits == api.MaxWriteAttemptsForTest-1 {
+		if waits++; waits == core.MaxWriteAttempts-1 {
 			if _, err := database.Pool.Exec(t.Context(), `update request_keys set attempt = attempt + 1, recovery = $2 where idempotency_key = $1`,
 				"taken-over", core.StatusChangeRecoveryForTest{Changed: []core.StatusChangeEntryForTest{{Key: "LATER-1", Status: "done"}}}); err != nil {
 				t.Error(err)
@@ -351,7 +351,7 @@ func TestAWriteConflictNamesNothingOfALaterHolderOfTheKey(t *testing.T) {
 	}
 	response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{"status": "in_progress"}, "alice", "taken-over")
 	testserver.RequireWriteConflict(t, response, "taken-over")
-	if changed := apitest.DecodeBody[core.StatusChangeRefusalForTest](t, response).Changed; waits != api.MaxWriteAttemptsForTest-1 || len(changed) != 0 {
+	if changed := apitest.DecodeBody[core.StatusChangeRefusalForTest](t, response).Changed; waits != core.MaxWriteAttempts-1 || len(changed) != 0 {
 		t.Errorf("after %d waits the refusal names the changes %+v, want none of the later holder's", waits, changed)
 	}
 }

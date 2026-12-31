@@ -172,7 +172,11 @@ func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
+var ServerSendSystemFrameForTest = (*Server).sendSystemFrame
+
 type ShapedMessageForTest = ShapedMessage
+
+var SideQuestionFrameForTest = sideQuestionFrame
 
 type SubscriberForTest = Subscriber
 

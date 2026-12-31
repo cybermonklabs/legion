@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -124,21 +125,21 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 		}
 		return res
 	}
-	alice := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "alice"))
+	alice := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "alice"))
 	if len(alice) != 1 || alice[0].Message.ID != id ||
 		alice[0].Message.SendRequestKey == nil || *alice[0].Message.SendRequestKey != "press-1" {
 		t.Fatalf("the author's v1 read before POST answers: %#v, want one correlated message", alice)
 	}
-	bob := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "bob"))
+	bob := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "bob"))
 	if len(bob) != 1 || bob[0].Message.ID != id || bob[0].Message.SendRequestKey != nil {
 		t.Fatalf("another person's v1 read: %#v, want message %s without a key", bob, id)
 	}
-	aliceV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
+	aliceV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
 	if len(aliceV2.Items) != 1 || aliceV2.Items[0].ID != id ||
 		aliceV2.Items[0].SendRequestKey == nil || *aliceV2.Items[0].SendRequestKey != "press-1" {
 		t.Fatalf("the author's v2 read before POST answers: %#v, want one correlated message", aliceV2)
 	}
-	bobV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
+	bobV2 := apitest.DecodeBody[core.PageForTest[conversations.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
 	if len(bobV2.Items) != 1 || bobV2.Items[0].ID != id || bobV2.Items[0].SendRequestKey != nil {
 		t.Fatalf("another person's v2 read: %#v, want message %s without a key", bobV2, id)
 	}
@@ -158,7 +159,7 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 		t.Fatalf("the second send reused the first message's id %s", id)
 	}
 	want := map[string]string{id: "press-1", id2: "press-2"}
-	alice = apitest.DecodeBody[[]api.AgentConversationReadForTest](t, read(v1Path, "alice"))
+	alice = apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, read(v1Path, "alice"))
 	if len(alice) != len(want) {
 		t.Fatalf("the author's read after both sends: %#v, want two messages", alice)
 	}
@@ -622,7 +623,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	delivery := "btw"
 	_, _, err := api.ServerCreateStoredMessageForTest(testserver.DirectServer(deps), slow, "", nil,
 		core.CreateMessageInputForTest{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
-		model.Actor{Kind: "user", ID: "alice"}, &api.RecoveryHandleForTest[core.MessageRecoveryForTest]{})
+		model.Actor{Kind: "user", ID: "alice"}, &core.RecoveryHandle[core.MessageRecoveryForTest]{})
 	if err != core.ErrRequestKeyTakenOverForTest {
 		t.Fatalf("the slow holder's write = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}

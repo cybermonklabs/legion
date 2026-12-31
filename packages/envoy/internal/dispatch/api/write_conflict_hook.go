@@ -64,7 +64,7 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var attempt int
-	if string(input.Attempts) != `"every"` && (json.Unmarshal(input.Attempts, &attempt) != nil || attempt < 1 || attempt > maxWriteAttempts) {
+	if string(input.Attempts) != `"every"` && (json.Unmarshal(input.Attempts, &attempt) != nil || attempt < 1 || attempt > core.MaxWriteAttempts) {
 		core.WriteError(w, r, apicode.InvalidBody, `attempts must be 1, 2, 3 or "every"`)
 		return
 	}

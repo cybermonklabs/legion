@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -1146,7 +1149,7 @@ func createProofCommentEvents(fixture createProofFixture) func(*testing.T, *test
 				})}
 			}
 			if strings.HasSuffix(fixture.Route, "/accept") || strings.HasSuffix(fixture.Route, "/state") {
-				summary := api.AcceptedVersionNameForTest(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
+				summary := apiconversations.AcceptedVersionNameForTest(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
 				version := createProofVersionEvent(document, true, summary)
 				return []createProofExpectedEvent{version, createProofEventFields("suggestion.accepted", owner, map[string]any{
 					"id": id, "resolved": true, "anchor.artifact_id": comment.Anchor.ArtifactID, "anchor.mark_id": comment.Anchor.MarkID,
@@ -1324,7 +1327,7 @@ func createProofRecordEvents(fixture createProofFixture) func(*testing.T, *tests
 		key, id := request.Path["key"], request.Path["id"]
 		owner := "issue:" + key
 		phase, version := "plan", 0
-		var check api.ResolvedCheckForTest
+		var check apiissues.ResolvedCheckForTest
 		var retracted struct {
 			Issue, CheckIssue, Block, Commit string
 		}
@@ -1342,7 +1345,8 @@ func createProofRecordEvents(fixture createProofFixture) func(*testing.T, *tests
 			}
 		case strings.Contains(fixture.Route, "/issues/{key}/results") || strings.Contains(fixture.Route, "/result-carries"):
 			var err error
-			check, err = api.ServerResolveCheckForTest(createProofEventServer(t, tour), t.Context(), tour.Database.Pool, key, "", createProofText(body["check"]))
+			issues := &apiissues.Server{Server: createProofEventServer(t, tour).Server}
+			check, err = apiissues.ServerResolveCheckForTest(issues, t.Context(), tour.Database.Pool, key, "", createProofText(body["check"]))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1395,7 +1399,7 @@ func createProofRecordEvents(fixture createProofFixture) func(*testing.T, *tests
 					"check_block_id": retracted.Block, "commit_sha": retracted.Commit, "reason": body["reason"],
 				})}
 			case strings.HasSuffix(fixture.Route, "/priorities"):
-				expectedID := api.PriorityIDFromTitleForTest(createProofText(body["title"]))
+				expectedID := apiissues.PriorityIDFromTitleForTest(createProofText(body["title"]))
 				if createProofAnswerID(t, answer, "id") != expectedID {
 					t.Errorf("priority ACK names another priority, want %s", expectedID)
 				}
@@ -1438,7 +1442,7 @@ func createProofRecordEvents(fixture createProofFixture) func(*testing.T, *tests
 				}
 				return []createProofExpectedEvent{createProofEventFields(kind, "record:"+key, fields)}
 			case strings.Contains(fixture.Route, "/premortem-convert"):
-				var report api.PremortemReport
+				var report apidocuments.PremortemReport
 				if err := json.Unmarshal(first.Body.Bytes(), &report); err != nil {
 					t.Fatal(err)
 				}
