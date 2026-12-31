@@ -386,11 +386,12 @@ func TestAutoReviewNeverChangesAClaimAnotherPersonHolds(t *testing.T) {
 			}
 			var took atomic.Bool
 			if tc.afterChecked {
-				w.Server.AfterGoingObserve = func(_ context.Context, item string) {
+				observe := func(_ context.Context, item string) {
 					if item == issue && took.CompareAndSwap(false, true) {
 						colleagueTakes(t, w, issue)
 					}
 				}
+				w.Server.AfterGoingObserve.Store(&observe)
 			} else {
 				colleagueTakes(t, w, issue)
 				took.Store(true)
