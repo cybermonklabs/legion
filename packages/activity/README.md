@@ -100,6 +100,8 @@ Ask counts sessions or reads a named session's transcript in the selected experi
 Other questions can explore their sessions and activity with SQL.
 An empty answer says whether the snapshot has none of the selected IDs or the selected experiments have no sessions in the window.
 If no experiment refresh has finished, Ask reports that the result is unknown.
+An experiment session that links to an issue of a project with a recorded withdrawal, or to an issue of no known project while any withdrawal is recorded, stays in the experiment's counts but shows neither its title nor its issue key, and its transcript is not read.
+Each count that includes such a session says how many of its sessions are withheld.
 
 Ask reads working and waiting time through `session_time`, which holds each session's measured time once over the selection. For issue selections, `issue_session_time` holds each session's measured time inside one issue's belonging periods. Both use the Timeline's measurements, including any measured portion of an open session and any earlier period kept during remeasurement. Ask opens with the Timeline's coverage notes for the sessions in the answer. If Ask cannot identify those sessions, it labels the notes as coverage for the entire selection. Ask reports an empty or zero time result as unknown when there are no work measurements, work coverage is incomplete, some time has unknown classification, or the snapshot cannot confirm how many sessions are unmeasured. `session_activity` records moments of activity. Ask requires a measured duration or recorded span endpoints for a duration query.
 
