@@ -53,12 +53,16 @@ func TestAnEventThatDoesNotDecodeConcealsAPrivateIssue(t *testing.T) {
 	testserver.SubscribeEvents(t, outside, "events", nil)
 
 	references := fmt.Sprintf(`[{"kind":"issue","id":%q,"project":%q}]`, private, apitest.PrivateTestProject)
-	broken := map[int64]string{}
-	for _, stored := range []struct{ kind, member, payload string }{
-		{"issue.updated", "title", fmt.Sprintf(`{"key":%q,"title":7,"parent":%q,"ancestors":[%[2]q],"blocked_by":[%[2]q],"needs":[%[2]q],"approval_followers":[%[2]q],"references_changed":%s}`, public, private, references)},
-		{"issue.role_holders_changed", "key", fmt.Sprintf(`{"key":7,"holders":{"of":%q},"previous_holders":[%[1]q]}`, private)},
-		{model.CheckStateChangedEventType, "state", fmt.Sprintf(`{"state":7,"results":{"of":%q},"roles":{"of":%[1]q}}`, private)},
-		{"comment.created", "body", fmt.Sprintf(`{"id":"7f9d2c1e-0b1a-4c3d-8e5f-6a7b8c9d0e1f","issue_key":%q,"author":{"kind":"system","id":%q},"body":7,"ask_sessions":{"of":%q},"suppressed_authors":{"of":%[3]q},"deliveries":{"of":%[3]q},"mentions":[%[3]q],"references_changed":%s}`, public, contracts.DispatchStatusCommentActor, private, references)},
+	type brokenEvent struct {
+		kind, member, payload string
+		namesItReadably       bool
+	}
+	broken := map[int64]brokenEvent{}
+	for _, stored := range []brokenEvent{
+		{"issue.updated", "title", fmt.Sprintf(`{"key":%q,"title":7,"parent":%q,"ancestors":[%[2]q],"blocked_by":[%[2]q],"needs":[%[2]q],"approval_followers":[%[2]q],"references_changed":%s}`, public, private, references), true},
+		{"issue.role_holders_changed", "key", fmt.Sprintf(`{"key":7,"holders":{"of":%q},"previous_holders":[%[1]q]}`, private), false},
+		{model.CheckStateChangedEventType, "state", fmt.Sprintf(`{"state":7,"results":{"of":%q},"roles":{"of":%[1]q}}`, private), false},
+		{"comment.created", "body", fmt.Sprintf(`{"id":"7f9d2c1e-0b1a-4c3d-8e5f-6a7b8c9d0e1f","issue_key":%q,"author":{"kind":"system","id":%q},"body":7,"ask_sessions":{"of":%q},"suppressed_authors":{"of":%[3]q},"deliveries":{"of":%[3]q},"mentions":[%[3]q],"references_changed":%s}`, public, contracts.DispatchStatusCommentActor, private, references), true},
 	} {
 		if _, err := model.DecodeEventPayload(stored.kind, []byte(stored.payload)); err == nil {
 			t.Fatalf("the payload of %s decodes: %s", stored.kind, stored.payload)
@@ -79,17 +83,18 @@ func TestAnEventThatDoesNotDecodeConcealsAPrivateIssue(t *testing.T) {
 			_ = tx.Rollback(context.WithoutCancel(t.Context()))
 			t.Fatal(err)
 		}
-		broken[written.ID] = stored.member
+		broken[written.ID] = stored
 	}
 
 	assert := func(t *testing.T, id int64, payload any, answered string, authorized bool) {
 		t.Helper()
 		members := model.StoredPayloadMembers(payload)
-		if string(members[broken[id]]) != "7" {
+		if string(members[broken[id].member]) != "7" {
 			t.Errorf("event %d lost the member that does not decode: %s", id, answered)
 		}
-		if named := strings.Contains(answered, private); named != authorized {
-			t.Errorf("event %d names the private issue: %t, want %t: %s", id, named, authorized, answered)
+		want := authorized && broken[id].namesItReadably
+		if named := strings.Contains(answered, private); named != want {
+			t.Errorf("event %d names the private issue: %t, want %t: %s", id, named, want, answered)
 		}
 	}
 	readSocket := func(t *testing.T, client *testserver.SocketClient, authorized bool) {
