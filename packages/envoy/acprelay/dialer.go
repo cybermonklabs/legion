@@ -16,13 +16,15 @@ const (
 	connectionsMost = 20
 )
 
-// ErrTooManyViewers: this process has 2,000 viewers. Nothing was sent.
+// ErrTooManyViewers: all 20 connections of this process are full, stalled or lost. Nothing was sent.
 var ErrTooManyViewers = errors.New("acprelay: this process has as many viewers as it can have")
 
 // Dialer dials agents for a process with many viewers. It opens a NATS connection for each hundred of them,
 // when they come, and keeps it. A viewer that reads nothing holds up to roomEach bytes of the process.
 type Dialer struct {
-	// Connect opens one more connection with the login of the process.
+	// Connect opens one more connection with the login of the process. Its pings may come every five seconds
+	// (nats.PingInterval), not every second: the answer to a ping waits behind what is on its way to the
+	// viewers, so under full load a healthy connection would be given up.
 	Connect func() (*nats.Conn, error)
 
 	// mu is never held for a call of nats.go, which can wait for a connection that stalls.
@@ -43,6 +45,8 @@ type link struct {
 	viewers int
 	// held is how many dials did not come back at the end of their time.
 	held int
+	// away is true while the connection is lost and nats.go connects again.
+	away bool
 }
 
 // Dial opens a connection to the agent of a session.
@@ -103,7 +107,7 @@ func (d *Dialer) take() (*link, error) {
 		d.life, d.end = context.WithCancelCause(context.Background())
 	}
 	for _, l := range d.links {
-		if l.viewers < viewersEach && l.held <= 0 {
+		if l.viewers < viewersEach && l.held <= 0 && !l.away {
 			l.viewers++
 			return l, nil
 		}
@@ -125,9 +129,11 @@ func (d *Dialer) connect(l *link) {
 		return
 	}
 	close(l.ready)
-	closed := l.nc.StatusChanged(nats.CLOSED)
-	if !l.nc.IsClosed() {
-		<-closed
+	changed := l.nc.StatusChanged()
+	for status := l.nc.Status(); status != nats.CLOSED; status = <-changed {
+		d.mu.Lock()
+		l.away = status != nats.CONNECTED
+		d.mu.Unlock()
 	}
 	d.forget(l)
 }

@@ -198,7 +198,8 @@ func TestTheEndOfADialerDoesNotWaitForAConnectionThatComes(t *testing.T) {
 	}
 	select {
 	case <-closed:
-		t.Error("the end of the dialer is told before its connections are closed")
+		close(may)
+		t.Fatal("the end of the dialer is told before its connections are closed")
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(may)
@@ -268,6 +269,41 @@ func TestAConnectionThatStallsHoldsNoOtherViewer(t *testing.T) {
 	_, err = d.Dial(t.Context(), session+"-0")
 	require.NoError(t, err)
 	require.Equal(t, 2, d.of(0).viewers)
+	require.EqualValues(t, 2, opened.Load())
+}
+
+// While one connection is lost, the next viewers get another one. Once it is back, it takes viewers again.
+func TestAConnectionThatIsAwayGetsNoViewer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agents(t, url, 1)
+	proxy := testnats.StartProxy(t, url)
+	var opened atomic.Int32
+	d := &Dialer{Connect: func() (*nats.Conn, error) {
+		if opened.Add(1) > 1 {
+			return nats.Connect(url)
+		}
+		return nats.Connect(proxy.URL(), nats.ReconnectWait(10*time.Millisecond), nats.MaxReconnects(-1))
+	}}
+	t.Cleanup(d.Close)
+	soon, end := context.WithTimeout(t.Context(), 20*time.Second)
+	defer end()
+	view := func() {
+		t.Helper()
+		_, err := d.Dial(soon, session+"-0")
+		require.NoError(t, err)
+	}
+	view()
+	proxy.Cut()
+	require.Eventually(t, func() bool { return d.of(0).away }, 10*time.Second, time.Millisecond, "nobody notices that the connection is lost")
+	view()
+	view()
+	require.Equal(t, 2, d.of(1).viewers)
+
+	proxy.Restore()
+	require.Eventually(t, func() bool { return !d.of(0).away }, 10*time.Second, time.Millisecond, "the connection that is back stays away")
+	view()
+	require.Equal(t, 2, d.of(1).viewers)
 	require.EqualValues(t, 2, opened.Load())
 }
 
