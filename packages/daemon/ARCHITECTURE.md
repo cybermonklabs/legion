@@ -121,6 +121,21 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
 
+- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy, the daemon's NATS grant and its `consumer_names`.
+  One wake can stand on two of them with one event id, and it acts once by that id.
+  The two readers of the project's own wakes keep their fixed names in both naming modes, and they start at the beginning of their subject when they are new or lost.
+  They never start at the daemon's recorded place, since a newer wake that was applied moves that place past an older one that waits for its retry.
+  So these readers read old wakes again.
+  Whether a wake still has work is read before the project barrier: a marked wake, one that a discarded give-up of this project holds, and one for a session that no claim of the project holds end there, so an old wake holds up no other fact.
+  That read writes nothing, and a run of wakes that end there writes its place at most once a second, because each write waits for the disk and a new wake waits behind them all.
+  A discard writes no mark, because a replay of the discarded give-up by its id must still apply, so the transaction that applies a wake reads the discard again under the barrier.
+  A replay by the id of any copy's give-up applies the wake; a replay of a consumer's give-ups follows the discard of another copy and closes its own record as discarded.
+  A wake whose early read or place write fails is delivered again, as one whose handler failed.
+  The first delivery of a wake that is already marked is taken for the other copy, so it is acknowledged alone: the copy that applied asks for the reload of a kept role wake's issue, also when it is delivered again.
+  A reader that was lost before that reload was made delivers the same copy as a first delivery too, and then the daemon's next start, which reloads every open issue, makes up for it.
+  A wake for a session that no claim of the project holds stays unmarked, so that the daemon of another project on the same database can apply it.
+  A role names its project, so a role wake is always marked, also while the role has no agent; without the mark, a reader that starts again could start the agent that came later.
+
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
