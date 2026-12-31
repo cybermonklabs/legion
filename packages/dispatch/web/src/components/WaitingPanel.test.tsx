@@ -617,7 +617,14 @@ for (const [how, leave] of Object.entries({
     const user = userEvent.setup();
     const closings: ListClosing[] = [];
     const named = () => screen.getByRole("button", { name: "Row" });
-    render(<Picker closings={closings} restoreFocusTo={named} />, { wrapper: MemoryRouter });
+    let asked = 0;
+    const restoreFocusTo = () => {
+      asked += 1;
+      return named();
+    };
+    render(<Picker closings={closings} restoreFocusTo={restoreFocusTo} />, {
+      wrapper: MemoryRouter,
+    });
     await user.click(screen.getByRole("button", { name: "Assignee" }));
     expect(searchPeople()).toHaveFocus();
     await leave(user);
@@ -626,6 +633,7 @@ for (const [how, leave] of Object.entries({
     await arrives();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(named()).toHaveFocus();
+    expect(asked).toBe(1);
   });
 }
 

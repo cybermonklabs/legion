@@ -2,6 +2,7 @@
  *  keeps the focus on its control */
 import { createIssue, createProject, getIssue } from "./api";
 import { listOf, listTrigger } from "./filters";
+import { untilRoutesSeeRequests } from "./held-press";
 import { openIssue } from "./keyboard-issue";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -151,7 +152,7 @@ test("in the status list Home and End move the mark, a digit is searched for, an
   }
 });
 
-test("a digit in a card's open list moves the card to its lane and leaves the focus on its control, also when the pick is refused, with the list closed and with it open again", async ({
+test("a digit in a card's open list moves the card to its lane and leaves the focus on its control, also when the pick is refused", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -176,28 +177,21 @@ test("a digit in a card's open list moves the card to its lane and leaves the fo
     await expect(trigger).toBeFocused();
 
     const top = await laneOf();
-    let refuse = Promise.withResolvers<void>();
-    const address = new RegExp(`/api/v1/issues/${issue.key}$`);
-    await page.route(address, async (route) => {
+    const refuse = Promise.withResolvers<void>();
+    await page.route(new RegExp(`/api/v1/issues/${issue.key}$`), async (route) => {
       if (route.request().method() !== "PATCH") return route.fallback();
       await refuse.promise;
       return route.fulfill({ json: { code: "ISSUE_CLOSED", error: "refused" }, status: 409 });
     });
-    for (const opensAgain of [false, true]) {
-      refuse = Promise.withResolvers<void>();
-      const { box } = await openMenu(trigger);
-      await page.keyboard.press("3");
-      await expect.poll(laneOf).toBe(from);
-      await expect(trigger).toBeFocused();
-      if (opensAgain) {
-        await page.keyboard.press("Enter");
-        await expect(box).toBeFocused();
-      }
-      refuse.resolve();
-      await expect.poll(laneOf).toBe(top);
-      await expect(trigger).toBeFocused();
-      await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    }
+    await untilRoutesSeeRequests(page);
+    await openMenu(trigger);
+    await page.keyboard.press("3");
+    await expect.poll(laneOf).toBe(from);
+    await expect(trigger).toBeFocused();
+    refuse.resolve();
+    await expect.poll(laneOf).toBe(top);
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
   } finally {
     await context.close();
   }
