@@ -148,8 +148,8 @@
 --
 -- 5. Dump the database,
 --      PGPASSFILE=<pgpass file> pg_dump -Fc -T omp_session_files -T omp_session_files_parts -f <dump file> '<postgres_url>'
---    with both placeholders as docs/kubernetes/the-ways-back-a-rollback-runs.md ("Reaching the
---    database") defines them. It is the only way back. The two -T options exclude omp_session_files and
+--    with both placeholders as docs/site/src/content/docs/legion/running-legion.md ("Reaching the
+--    daemon's database by hand") defines them. It is the only way back. The two -T options exclude omp_session_files and
 --    omp_session_files_parts. A rollback restores the dump into a new database, so the session
 --    tables in this one are left as they stand.
 --
