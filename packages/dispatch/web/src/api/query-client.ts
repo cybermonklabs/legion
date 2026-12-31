@@ -242,7 +242,7 @@ export class DispatchQueryClient extends QueryClient {
       };
       const holds = readHolds.get(this);
       if (holds === undefined || !holdsRead(holds, context.queryKey)) return send();
-      return holdEnded(holds, context).then(send);
+      return holdEnded(holds, context).then(() => query?.state.data);
     };
     this.#told.add(telling);
     if (defaulted === options) return { ...defaulted, queryFn: telling };
