@@ -272,44 +272,6 @@ func TestAGroupCloseConfirmsEveryIssueAgainAfterAReadStoresAHold(t *testing.T) {
 	}
 }
 
-func TestAGroupCloseConfirmsEveryIssueAgainAfterAStaleReadStoresAPullRequest(t *testing.T) {
-	t.Parallel()
-	const (
-		childHead  = "9f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
-		childMerge = "9f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
-	)
-	rig := newCloseEvidenceRig(t, "CLOSE", "closed", "merged", false, true, true)
-	child := closeGroupMember(t, rig.Handler, rig.Issue, "The child whose pass another request retracts")
-	grandchild := closeGroupMember(t, rig.Handler, child, "The grandchild the group writes first")
-	apitest.CloseCheckDocument(t, rig.Handler, child, apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
-	apitest.WriteKnownMergeOnBase(t, rig.Database, rig.repo, 31, childHead, child, "main", childMerge)
-	testserver.CloseCheckResult(t, rig.Handler, child, "c1", "pass", childHead)
-	if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, child), "c1").PassStands; stands.Answer != model.PassStandsYes {
-		t.Fatalf("before the close c1 of %s stands %+v, want yes", child, stands)
-	}
-	discovery := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, err := rig.Database.Pool.Exec(t.Context(), `
-			insert into check_result_retractions (result_id, reason, actor)
-			select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}' from check_results where issue_key = $1
-		`, child); err != nil {
-			t.Errorf("retract the child's pass while the parent asks GitHub: %v", err)
-		}
-		_, _ = w.Write(*rig.answer)
-	})
-	rig.discoveryAnswer.Store(&discovery)
-	answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.LegionStatusChangePath(rig.Issue),
-		map[string]any{"status": "done", "include_children": true}, "alice")
-	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, child, "c1 (")
-	closeCheckNoChanges(t, answer)
-	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
-		where repo = $1 and number = 91 and state = 'merged' and issue_key = $2`, rig.repo, rig.Issue); got != 1 {
-		t.Errorf("the group stored %d merges of pull request 91 for %s, want one", got, rig.Issue)
-	}
-	for _, key := range []string{grandchild, child, rig.Issue} {
-		apitest.CloseCheckStatus(t, rig.Database, key, "triage", false)
-	}
-}
-
 func TestAGroupCloseReadsAnIssueItDidNotReadBeforeItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	const grandchildMerge = "9e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"

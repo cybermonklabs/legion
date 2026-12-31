@@ -77,7 +77,7 @@ type mergeRefresh struct {
 }
 
 // WithCloseRequest gives every check read under ctx one set of GitHub answers, so that a close
-// repeated after a schema install asks GitHub nothing twice.
+// repeated after a schema install asks GitHub again only for what failed.
 func WithCloseRequest(ctx context.Context, issues ...string) context.Context {
 	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
 	if !held {
