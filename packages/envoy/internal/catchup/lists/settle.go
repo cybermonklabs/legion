@@ -18,7 +18,7 @@ const (
 )
 
 // Settle reads a session until its copy, the log and fan-out's row agree, and puts right what differs. Each failure
-// is a *TryAgain. Beside one with GapsFull stands the State as it was read, with the gaps that leave no room.
+// is a *TryAgain. A loss that it finds goes into the record also where that is full.
 func (k *Keeper) Settle(ctx context.Context, store *stores.Store, session string, ask Ask) (State, error) {
 	return k.settle(ctx, session, &call{store: store, ask: ask})
 }
@@ -36,10 +36,6 @@ func (k *Keeper) settle(ctx context.Context, session string, c *call) (State, er
 			}
 		}
 		if err != nil && !errors.Is(err, ErrChanged) {
-			var again *TryAgain
-			if errors.As(err, &again) && again.GapsFull {
-				return r.State, err
-			}
 			return State{}, err
 		}
 		met = err

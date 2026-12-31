@@ -181,6 +181,30 @@ func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
 	}
 }
 
+func TestAnotherTargetOrAnotherEndLeadsElsewhere(t *testing.T) {
+	t.Parallel()
+	plain, toB, toC := HandoverNode{OnNewPath: true}, HandoverNode{OnNewPath: true, To: "b"}, HandoverNode{OnNewPath: true, To: "c"}
+	moved := HandoverNode{}
+	for _, tc := range []struct {
+		name              string
+		finished, writing HandoverNode
+		want              bool
+	}{
+		{"a renewed handover", HandoverNode{OnNewPath: true, To: "b", Number: 5}, HandoverNode{OnNewPath: true, To: "b", Number: 9}, false},
+		{"another list of a session that leads nowhere", plain, plain, false},
+		{"a first handover", plain, toB, true},
+		{"a handover to another session", toB, toC, true},
+		{"a wake", toB, plain, true},
+		{"an end by a move", plain, moved, true},
+		{"a list after an end by a move", moved, plain, true},
+		{"a second end by a move", moved, moved, false},
+	} {
+		if got := LeadsElsewhere(tc.finished, tc.writing); got != tc.want {
+			t.Errorf("%s: got %v", tc.name, got)
+		}
+	}
+}
+
 func TestTwoHandoversThatGoBackInTheOtherOrderKeepTheirPlaces(t *testing.T) {
 	goesBack := func(finished ListEntry, last uint64) ListEntry {
 		t.Helper()

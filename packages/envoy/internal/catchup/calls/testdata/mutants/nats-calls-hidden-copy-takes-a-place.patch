@@ -3,11 +3,11 @@
 # must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/hidden_ones_take_no_place
 --- a/packages/envoy/internal/catchup/calls/again.go
 +++ b/packages/envoy/internal/catchup/calls/again.go
-@@ -110,6 +110,7 @@
- 				continue
- 			}
- 			each.skips, each.entry.Body = true, nil
-+			given++
- 			hidden -= text
- 		}
- 	}
+@@ -117,6 +117,7 @@
+ 				room -= text
+ 			case word != "later":
+ 				each.skips, each.entry.Body = true, nil
++				given++
+ 				hidden -= text
+ 			case each.late != nil:
+ 				silent++

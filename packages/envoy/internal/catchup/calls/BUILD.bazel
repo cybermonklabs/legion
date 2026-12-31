@@ -73,6 +73,7 @@ go_test(
         "rig_test.go",
         "stands_live_test.go",
         "unseen_live_test.go",
+        "way_live_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":calls"],

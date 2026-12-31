@@ -227,21 +227,17 @@ func TestEachLossIsToldOnce(t *testing.T) {
 		require.Empty(t, h.gaps(present), "a session that was here for four days without mail")
 	})
 
-	t.Run("a record without room for one more gap", func(t *testing.T) {
+	t.Run("a record that is full of gaps", func(t *testing.T) {
 		const session = "ses_a"
 		h := startMailHub(t, session)
 		h.run(runsAs{})
 		program := h.session(session)
 		first := program.signIn(ownTopic)
 		h.fillsGaps(session)
-		full := h.value("session." + session)
 		lost := startOn(&native.SessionListBase{LogID: h.logName(), ListSeq: first.ListSeq, Write: newRequestID()})
-		require.True(t, program.waits(lost).GapsFull)
-		require.Equal(t, full, h.value("session."+session))
+		require.NotNil(t, program.ask(native.SessionListStatusChanged, lost).Gap)
+		require.Len(t, h.gaps(session), 33, "a loss always finds room")
 		require.Equal(t, first.ListSeq, h.lastEntry(session).seq)
-		h.confirms(session)
-		require.NotNil(t, program.ask(native.SessionListStatusChanged, lost).Gap, "the loss is told once there is room")
-		require.Len(t, h.gaps(session), 1)
 	})
 
 	t.Run("what came back is told to the other program", whatCameBackIsTold)
@@ -249,7 +245,7 @@ func TestEachLossIsToldOnce(t *testing.T) {
 	t.Run("fan-out stands still for four days, and an agent is suspended", fanoutStandsStillForFourDays)
 	t.Run("an own end tells no gap, and the next start does", anEndTellsNoGapAndTheNextStartDoes)
 	t.Run("a number below the log's first one", aNumberBelowTheLogsFirstOneIsNoLoss)
-	t.Run("a full record stops a program whose base is lost", aFullRecordStopsEachWay)
+	t.Run("a full record takes the loss of a base", aFullRecordTakesTheLossEachWay)
 }
 
 func TestTheLogLacksTheNewestList(t *testing.T) {

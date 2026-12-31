@@ -11,4 +11,4 @@
 +	m.names, m.here, m.noted = nil, nil, map[string]string{}
  	at, err := m.settings.Keeper.Settle(ctx, m.store, m.caller.Session, lists.Ask{})
  	if err != nil {
- 		if _, full := Wait(err); full {
+ 		return native.SessionMailPage{}, err

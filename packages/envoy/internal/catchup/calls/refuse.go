@@ -70,10 +70,8 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 		return first.Status, nil
 	case "later":
 		return "", &lists.TryAgain{Why: "fan-out's row does not name the refused copy yet", Err: ErrPlaceTooHigh}
-	case "read":
-		if !mailrules.RoomForRefusal(numbers.Refused) {
-			return "", &lists.TryAgain{Why: "the record has no room for one more refused number"}
-		}
+	case "full":
+		return "", &lists.TryAgain{Why: "the record has no room for one more refused number"}
 	}
 
 	entry, err := c.look(ctx, own.State, at, &facts)
@@ -123,6 +121,9 @@ func (c *refuseCall) mailbox(ctx context.Context, own lists.State) (at lists.Sta
 		found, err := c.readReplaced(ctx, c.store, own, c.request.Session)
 		if err != nil {
 			return own, false, err
+		}
+		if found.turning {
+			return own, false, &lists.TryAgain{Why: "a list on the way of the refused copy is being written"}
 		}
 		at, reads = found.At.State, found.Here
 	}

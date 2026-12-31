@@ -71,6 +71,8 @@ type paged struct {
 	boxes   []*mailbox
 	blocked bool
 	more    uint64
+	taken   int
+	endsAt  uint64
 
 	fates map[Fate]int
 
@@ -115,11 +117,19 @@ func (p *paged) reads() native.SessionMailPage {
 	p.request.RequestID = gapID
 	last := len(p.boxes) - 1
 	r := &reading{boxes: p.boxes[:last], own: p.boxes[last], ownBlocked: p.blocked, more: p.more, now: lossNow, first: 1}
-	call := &mailCall{Calls: p.calls, request: p.request, caller: Caller{Session: replacer, Scope: fullScope}, bytes: mailrules.AnswerMaxBytes}
-	one := func(_ context.Context, _ string, seq uint64) single {
+	call := &mailCall{Calls: p.calls, request: p.request, caller: Caller{Session: replacer, Scope: fullScope}, bytes: mailrules.AnswerMaxBytes - p.taken}
+	ctx, ends := context.WithCancel(p.t.Context())
+	defer ends()
+	one := func(ctx context.Context, _ string, seq uint64) single {
 		p.mu.Lock()
+		defer p.mu.Unlock()
 		p.asked = append(p.asked, seq)
-		p.mu.Unlock()
+		if seq == p.endsAt {
+			ends()
+		}
+		if ctx.Err() != nil {
+			return single{found: chains.NoAnswer}
+		}
 		if got, known := p.stands[seq]; known {
 			return got
 		}
@@ -131,11 +141,11 @@ func (p *paged) reads() native.SessionMailPage {
 			reader.Addressed, reader.Replaced = append(reader.Addressed, box.at.Session), append(reader.Replaced, box.at.Session)
 		}
 		box.begins(p.request.After)
-		box.reads(p.t.Context(), one, lossNow)
+		box.reads(ctx, one, lossNow)
 	}
 	viewer := copies.Viewer{Reader: reader, Private: p.private, MayFollow: []string{topics.EveryTopic}}
 	var err error
-	r.again, err = call.readAgain(p.t.Context(), one, func() (copies.Viewer, error) { return viewer, nil }, p.boxes)
+	r.again, err = call.readAgain(ctx, one, func() (copies.Viewer, error) { return viewer, nil }, p.boxes)
 	require.NoError(p.t, err)
 	for _, box := range p.boxes {
 		box.judge(viewer, lossNow, firstStored(hoursAgo(71)))
@@ -579,6 +589,21 @@ func removedFrom(session string, seq, before uint64) copies.Entry {
 	entry.Header.Kind, entry.Body = native.SessionMailCopyKindProjectRemoved, nil
 	entry.Removed = &native.RemovalBody{OriginProject: "ALPHA", FirstAt: uint64(hoursAgo(5))}
 	return entry
+}
+
+func TestAReaderOfAReplacedMailboxDropsNotedRangesByTheHigherPlace(t *testing.T) {
+	t.Parallel()
+	for own, want := range map[bool][]mailrules.NumberRange{true: {{From: 7, To: 7}, {From: 11, To: 11}}, false: {{From: 11, To: 11}}} {
+		box := &mailbox{
+			own: own, from: mailrules.Position{Seq: 10}, losses: []mailrules.MailboxLoss{{Gap: mailrules.Gap{Kind: native.SessionMailGapKindLost, LastLost: 11, Since: 1}, LostThrough: 11}},
+			numbers: mailrules.MailboxNumbers{Place: mailrules.Position{Seq: 5}, OthersPlace: mailrules.Position{Seq: 10}, NotedLost: []mailrules.NumberRange{{From: 7, To: 7}}},
+		}
+		next, changed, full := box.written(&mailCall{}, lossNow, 12)
+		require.True(t, changed)
+		require.False(t, full)
+		require.Equal(t, want, next.NotedLost, "own %v", own)
+		require.Equal(t, box.numbers.Place, next.Place)
+	}
 }
 
 func TestTheWordOfAGoneProjectIsALossForAnyOther(t *testing.T) {

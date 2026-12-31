@@ -171,6 +171,7 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	s.changeRecord(session, func(record *stores.Session) { record.Refused = body })
 	_, err = refuses(fullScope, second.Seq, false)
 	require.ErrorAs(t, err, &again)
+	require.Equal(t, "the record has no room for one more refused number", again.Why)
 	require.Len(t, s.refused(session), len(full))
 	s.changeRecord(session, func(record *stores.Session) { record.Refused = nil })
 

@@ -4,12 +4,13 @@
 # must fail: TestAMailboxThatIsUnreadIsNotJudged
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -30,7 +30,7 @@
- 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "the session's record is unread", Err: err}
- 	}
- 	behind, err := c.inherited(ctx, store, at)
--	if err != nil {
-+	if ctx.Err() != nil {
+@@ -31,8 +31,7 @@
+ 			return got, err
+ 		}
+ 		got, err = c.inherited(ctx, store, at)
+-		unread = err != nil
+-		return got, err
++		return got, nil
+ 	})
+ 	if unread {
  		c.settings.Found(ReplacedUnread, session)
- 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
- 	}

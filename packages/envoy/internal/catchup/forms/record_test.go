@@ -88,9 +88,7 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.JSONEq(t, fullRecord, recordText(t, stored))
 
 	joined, lostList := stored, numbers
-	added := mailrules.AddListBaseGap(numbers.Gaps, mailrules.Gap{ID: gapC, Kind: "lost", Session: "ses_a", MailboxID: "m-1", Since: 1798525400000}, gapD)
-	require.True(t, added.Write)
-	lostList.Gaps = added.Gaps
+	lostList.Gaps = mailrules.AddListBaseGap(numbers.Gaps, mailrules.Gap{ID: gapC, Kind: "lost", Session: "ses_a", MailboxID: "m-1", Since: 1798525400000}, gapD)
 	require.NoError(t, forms.PutNumbers(&joined, lostList))
 	require.JSONEq(t, with(t, fullRecord, fields{"gaps": `[
  {"gap_id":"` + gapB + `","kind":"went_to","session":"ses_a","mailbox_id":"m-1","since":1798525300001,"to":"ses_b","noted":true,"future":4},

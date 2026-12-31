@@ -3,8 +3,8 @@
 # must fail: TestANameKeepsThatItsWayWasSeen
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -60,7 +60,7 @@
- 	stated, newest := make(map[string]bool, len(taken)), int64(math.MaxInt64)
+@@ -59,7 +59,7 @@
+ 	stated, newest := make(map[string]bool, len(taken)), int64(1<<63-1)
  	for _, name := range taken {
  		newest = min(newest, name.Since)
 -		name.Since, name.Led = newest, false

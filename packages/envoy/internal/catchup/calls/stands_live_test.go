@@ -342,18 +342,26 @@ func TestTheMailPartTellsOfWhatIsNotConfirmed(t *testing.T) {
 		ID: gapID, Kind: native.SessionMailGapKindLost, Session: replaced, MailboxID: mailIdentity, Since: 1, OpenStart: true, Noted: true,
 	}})
 	require.NoError(t, err)
-	again := json.RawMessage(`{"mailbox_id":"` + mailIdentity + `","next":1,"to":2,"since":1,"given_at":1}`)
+	gives := map[string]func(*stores.Session){
+		"a stretch": func(record *stores.Session) {
+			record.GivenAgain = json.RawMessage(`{"mailbox_id":"` + mailIdentity + `","next":1,"to":2,"since":1,"given_at":1}`)
+		},
+		"a late copy": func(record *stores.Session) { record.Late = json.RawMessage(`[{"seq":1,"log_seq":1,"given_at":1}]`) },
+	}
 	for _, name := range []string{replaced, session} {
 		r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
 		r.changeRecord(name, func(record *stores.Session) { record.Gaps = gaps })
 		stands := r.stands(session)
 		require.True(t, stands.Gaps, name)
 		require.False(t, stands.GivenAgain, name)
-		r.changeRecord(name, func(record *stores.Session) { record.Gaps, record.GivenAgain = nil, again })
-		stands = r.stands(session)
-		require.False(t, stands.Gaps, name)
-		require.True(t, stands.GivenAgain, name)
-		r.changeRecord(name, func(record *stores.Session) { record.GivenAgain = nil })
+		r.changeRecord(name, func(record *stores.Session) { record.Gaps = nil })
+		for what, gives := range gives {
+			r.changeRecord(name, gives)
+			stands = r.stands(session)
+			require.False(t, stands.Gaps, name)
+			require.True(t, stands.GivenAgain, "%s of %s", what, name)
+			r.changeRecord(name, func(record *stores.Session) { record.GivenAgain, record.Late = nil, nil })
+		}
 	}
 	require.Equal(t, map[string]uint64{session: 5}, r.stands(session).Newest)
 }

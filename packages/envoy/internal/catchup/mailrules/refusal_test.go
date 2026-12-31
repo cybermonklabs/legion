@@ -50,14 +50,20 @@ func TestARefusalTellsTheSender(t *testing.T) {
 	for i := range base.Reservations {
 		base.Reservations[i] = RefusalReservation{Seq: uint64(i + 20), Notice: "old"}
 	}
-	if got := JudgeRefusal(base, "m", 8, "id"); got.Status != "later" {
+	if got := JudgeRefusal(base, "m", 8, "id"); got.Status != "full" || got.Reservations != nil {
 		t.Fatalf("exceeded bound: %+v", got)
+	}
+	unread := base
+	unread.CopyState = "unread"
+	if got := JudgeRefusal(unread, "m", 8, ""); got.Status != "full" {
+		t.Fatalf("the copy is read for a record without room: %+v", got)
 	}
 	if got := JudgeRefusal(base, "wrong", 8, "id"); got.Status != "other_mailbox" {
 		t.Fatalf("wrong identity: %+v", got)
 	}
-	if RoomForRefusal(base.Reservations) || !RoomForRefusal(base.Reservations[:255]) {
-		t.Fatal("a record has room for 256 numbers")
+	unread.Reservations = base.Reservations[:255]
+	if got := JudgeRefusal(unread, "m", 8, ""); got.Status != "read" {
+		t.Fatalf("a record has room for 256 numbers: %+v", got)
 	}
 	base.Reservations = append(base.Reservations[:255], RefusalReservation{Seq: 8, Notice: "saved"})
 	if got := JudgeRefusal(base, "m", 8, "id"); got.Notice != "saved" || got.Status != "reserved" {

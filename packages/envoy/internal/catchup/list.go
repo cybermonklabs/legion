@@ -130,7 +130,7 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 			result, err = unlessEnded(ctx, func() (Result, error) { return form.carryOut(ctx, caller, request) }, nil)
 		}
 		if err != nil {
-			answer.Refusal, outcome = refusalOf(form.verb, err)
+			answer.Refusal, outcome = refusalOf(err)
 		} else {
 			answer.Result, outcome = &result, form.outcome(result)
 		}
@@ -161,7 +161,7 @@ func askAgain(after time.Duration, gapsFull bool) *native.SessionCallRefusal {
 	return &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: uint64(after.Milliseconds()), GapsFull: gapsFull}
 }
 
-func refusalOf(verb string, err error) (refusal *native.SessionCallRefusal, outcome string) {
+func refusalOf(err error) (refusal *native.SessionCallRefusal, outcome string) {
 	if refused := (*calls.Refused)(nil); errors.As(err, &refused) {
 		return &native.SessionCallRefusal{Code: refused.Code, MailboxID: refused.MailboxID}, refused.Code
 	}
@@ -171,8 +171,6 @@ func refusalOf(verb string, err error) (refusal *native.SessionCallRefusal, outc
 		return refusal, outcomeNoKnownEnd
 	case errors.Is(err, calls.ErrPlaceTooHigh):
 		return refusal, outcomeTooHigh
-	case refusal.GapsFull && verb != native.SessionCallVerbList:
-		return refusal, outcomeGapsFull
 	}
 	return refusal, refusal.Code
 }

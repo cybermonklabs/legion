@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
@@ -36,7 +37,11 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 		}
 		out.newest[each.Session] = newestIn(each.At.State)
 		out.gaps = out.gaps || len(numbers.Gaps) != 0
-		out.givenAgain = out.givenAgain || numbers.GivenAgain != nil
+		out.givenAgain = out.givenAgain || givesSomeAgain(numbers)
 	}
 	return out, nil
+}
+
+func givesSomeAgain(numbers mailrules.MailboxNumbers) bool {
+	return numbers.GivenAgain != nil || len(numbers.Late) != 0
 }

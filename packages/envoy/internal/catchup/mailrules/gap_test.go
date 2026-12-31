@@ -173,7 +173,7 @@ func TestAJoinedGapKeepsTheNewestReasonThatOneOfThemHas(t *testing.T) {
 		older := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100, Reason: tc.older}
 		newer := Gap{ID: gapTwo, Kind: "lost", Session: "a", MailboxID: "m", Since: 200, Reason: tc.newer}
 		got := AddListBaseGap([]Gap{older}, newer, gapThree)
-		if !got.Write || len(got.Gaps) != 1 || got.Gaps[0].ID != gapThree || got.Gaps[0].Reason != tc.want {
+		if len(got) != 1 || got[0].ID != gapThree || got[0].Reason != tc.want {
 			t.Errorf("%q joined with %q: got %+v, want the reason %q", tc.older, tc.newer, got, tc.want)
 		}
 	}
@@ -345,10 +345,10 @@ func TestOneCallsDiscoveriesJoinWithoutChangingTheirTimes(t *testing.T) {
 		t.Fatalf("one call produced incomplete evidence: %+v", one)
 	}
 	joined := AddListBaseGap([]Gap{old}, one, gapThree)
-	if !joined.Write || len(joined.Gaps) != 1 || joined.Gaps[0].ID != gapThree || joined.Gaps[0].Since != 80 || joined.Gaps[0].LastLost != 9 || !joined.Gaps[0].OpenStart {
+	if len(joined) != 1 || joined[0].ID != gapThree || joined[0].Since != 80 || joined[0].LastLost != 9 || !joined[0].OpenStart {
 		t.Fatalf("the list loss did not join the call's loss: %+v", joined)
 	}
-	if got := ConfirmGaps(joined.Gaps, []GapReceipt{{ID: gapOne}, {ID: gapTwo}}); len(got) != 1 {
+	if got := ConfirmGaps(joined, []GapReceipt{{ID: gapOne}, {ID: gapTwo}}); len(got) != 1 {
 		t.Fatalf("an in-flight receipt ended the joined loss: %+v", got)
 	}
 }
@@ -486,6 +486,18 @@ func TestNotedLossRangesNeedEveryNumberAndJoinOnlyAtTheirBound(t *testing.T) {
 	refused := NoteMailboxLoss(MailboxNumbers{MailboxID: "m", Gaps: full}, Position{}, MailboxLossFacts{ID: gapTwo, Losses: []MailboxLoss{{Gap: Gap{Kind: "lost", MailboxID: "m"}, LostThrough: 1}}})
 	if refused.Write || !refused.GapsFull || refused.Record.NotedLost != nil {
 		t.Fatalf("ranges were noted without their gap: %+v", refused)
+	}
+}
+
+func TestTheReaderOfAReplacedMailboxDropsRangesByTheHigherPlace(t *testing.T) {
+	t.Parallel()
+	record := MailboxNumbers{MailboxID: "m", Place: placeAt(5), OthersPlace: placeAt(10), NotedLost: []NumberRange{{7, 7}}}
+	facts := MailboxLossFacts{ID: gapOne, JoinedID: gapThree, First: 12, Losses: []MailboxLoss{passedByLoss(11)}}
+	for replaced, want := range map[bool][]NumberRange{false: {{7, 7}, {11, 11}}, true: {{11, 11}}} {
+		facts.Replaced = replaced
+		if got := NoteMailboxLoss(record, placeAt(10), facts); !got.Write || !slices.Equal(got.Record.NotedLost, want) {
+			t.Errorf("replaced %v: got %+v, want %v", replaced, got.Record.NotedLost, want)
+		}
 	}
 }
 
@@ -727,6 +739,11 @@ func TestAFullRecordLetsMailMakeRoomBeforeItsListCanStand(t *testing.T) {
 	if replay, err := AddReplayCopies(page, []ReplayPageCopy{{AnswerBytes: 1}}); err != nil || len(replay) != 0 {
 		t.Fatalf("a full-gap page acquired replay copies: %+v, %v", replay, err)
 	}
+	more := facts
+	more.RecordedGaps = append(slices.Clone(gaps), Gap{ID: gapOne, Kind: "lost", MailboxID: "m"})
+	if page, err := BuildPage(more, nil); err != nil || !page.GapsFull || !slices.Equal(page.Gaps, gaps) || page.RetryAfterMS != 5000 {
+		t.Fatalf("a record with 33 gaps did not supply the first 32: %+v, %v", page, err)
+	}
 	for name, change := range map[string]func(*PageFacts){
 		"room for its gaps": func(f *PageFacts) { f.GapNoRoom = false },
 		"31 gaps":           func(f *PageFacts) { f.RecordedGaps = gaps[:31] },
@@ -741,13 +758,34 @@ func TestAFullRecordLetsMailMakeRoomBeforeItsListCanStand(t *testing.T) {
 	if page, err := BuildPage(facts, nil); err == nil || page.GapsFull {
 		t.Fatalf("a full-gap page without a retry time was accepted: %+v, %v", page, err)
 	}
-	failed := AddListBaseGap(gaps, Gap{ID: gapOne, Kind: "lost", MailboxID: "m"}, gapTwo)
-	if !failed.GapsFull || failed.Write {
-		t.Fatalf("list gap did not report its distinct no-room cause: %+v", failed)
+}
+
+func TestALossThatHasToStandGoesIntoAFullRecord(t *testing.T) {
+	t.Parallel()
+	full := fullGapRecord()
+	loss := func(id, mailbox string, since int64) Gap {
+		return Gap{ID: id, Kind: "lost", Session: "a", MailboxID: mailbox, Since: since}
 	}
-	recovery := RecoverMailbox(MailboxNumbers{MailboxID: "old", Gaps: gaps}, MailboxRecoveryFacts{MailboxID: "new", Gap: Gap{ID: gapOne, Kind: "lost", MailboxID: "new"}})
-	if !recovery.GapsFull || recovery.Write {
-		t.Fatalf("recovery hid the no-room cause: %+v", recovery)
+	first := loss(gapOne, "new", 100)
+	for name, add := range map[string]func([]Gap, Gap, string) []Gap{"the list's": AddListBaseGap, "a store's": AddLoss} {
+		one := add(full, first, gapTwo)
+		if !slices.Equal(one, append(slices.Clone(full), first)) || len(full) != 32 {
+			t.Fatalf("%s loss is not the thirty-third gap: %+v", name, one)
+		}
+		joined := add(one, loss(gapThree, "new", 90), gapFour)
+		if want := append(slices.Clone(full), loss(gapFour, "new", 90)); !slices.Equal(joined, want) {
+			t.Fatalf("%s next loss of that mailbox did not join: %+v", name, joined)
+		}
+		if next := add(joined, loss(gapOne, "newer", 80), gapTwo); len(next) != 34 || next[33].MailboxID != "newer" {
+			t.Fatalf("%s loss of another mailbox has no room: %+v", name, next)
+		}
+		if move := AddGap(joined, Gap{ID: gapOne, Kind: "went_to", Session: "a", MailboxID: "new", To: "b"}, gapTwo); !move.GapsFull || move.Write {
+			t.Fatalf("the gap of a move came in as one more: %+v", move)
+		}
+	}
+	recovery := RecoverMailbox(MailboxNumbers{MailboxID: "old", Gaps: full}, MailboxRecoveryFacts{MailboxID: "new", Gap: first})
+	if !recovery.Write || recovery.Record.MailboxID != "new" || !slices.Equal(recovery.Record.Gaps, append(slices.Clone(full), first)) {
+		t.Fatalf("the recovery of a full record did not tell its loss: %+v", recovery)
 	}
 }
 
@@ -875,13 +913,13 @@ func TestListGapIDsFollowEachCallsLossCause(t *testing.T) {
 		}
 		next := Gap{ID: id, Kind: "lost", Session: "a", MailboxID: "m", Since: discovery.GapSince, OpenStart: discovery.OpenStart}
 		recorded := AddListBaseGap(open, next, id)
-		if !recorded.Write || len(recorded.Gaps) != 1 || recorded.Gaps[0].ID != id {
+		if len(recorded) != 1 || recorded[0].ID != id {
 			t.Fatalf("lost-base call %d reused or lost its cause's name: %+v", i+1, recorded)
 		}
-		if i != 0 && len(ConfirmGaps(recorded.Gaps, gapReceipts(open...))) != 1 {
+		if i != 0 && len(ConfirmGaps(recorded, gapReceipts(open...))) != 1 {
 			t.Fatalf("a previous call's receipt erased call %d: %+v", i+1, recorded)
 		}
-		open = recorded.Gaps
+		open = recorded
 	}
 	facts.Base, facts.BaseWrite = &LogPosition{"l", 10}, "current"
 	if got := ReconcileList(facts); got.Gap || got.BaseLost {

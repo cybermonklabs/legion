@@ -3,11 +3,11 @@
 # must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/the_next_call_goes_on_behind_hidden_ones
 --- a/packages/envoy/internal/catchup/calls/again.go
 +++ b/packages/envoy/internal/catchup/calls/again.go
-@@ -135,7 +135,6 @@
- 			if len(c.hidden) == hiddenMax {
- 				clear(c.hidden)
- 			}
--			c.hidden[c.caller.Session] = hiddenLate{each.box.at.Session, each.seq}
- 			return
+@@ -146,7 +146,6 @@
+ 		if len(c.hidden) == hiddenMax {
+ 			clear(c.hidden)
  		}
+-		c.hidden[c.caller.Session] = hiddenLate{last.box.at.Session, last.seq}
  	}
+ }
+ 

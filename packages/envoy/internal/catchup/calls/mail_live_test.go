@@ -553,7 +553,12 @@ func TestAFullRecordGivesItsGapsAlone(t *testing.T) {
 	waits := s.holds(slept, nil).Seq
 	s.changeRecord(slept, func(record *stores.Session) { record.MailboxID = "mail-before." + lossValue })
 	gaps = full(slept)
-	alone(reader, gaps)
+	page = s.mail(reader, nil)
+	require.False(t, page.GapsFull)
+	require.Empty(t, page.Copies)
+	require.Len(t, s.gaps(slept), 33, "the loss of its mailbox finds room")
+	require.Equal(t, s.gapIDs(slept)[:32], toldIn(page))
+	s.changeRecord(slept, func(record *stores.Session) { record.MailboxID = "mail-before." + lossValue })
 	gaps[3].Kind, gaps[3].To = native.SessionMailGapKindWentTo, reader
 	s.notes(slept, gaps...)
 	page = s.mail(reader, nil)
@@ -565,17 +570,17 @@ func TestAFullRecordGivesItsGapsAlone(t *testing.T) {
 
 	list := s.signIn(back, ownTopic)
 	s.fill(1)
-	gaps = full(back)
+	full(back)
 	require.NoError(t, s.js.DeleteMsg(bus.Stream, list.ListSeq))
 	s.putRow(back, native.FanoutRow{LogID: logIdentity})
 	s.fanoutPasses(s.lastNumber())
-	alone(back, gaps)
-	require.False(t, s.hasEntry(back), "the gap stands first, or the loss could be hidden")
-	s.notes(back, gaps[1:]...)
-	s.advance(time.Minute)
 	s.givesNone(s.losing(native.SessionListPrefix+back), back, nil)
-	require.Len(t, s.gaps(back), 32, "its gap stands, and yet there is no page before the list stands")
+	require.Len(t, s.gaps(back), 33, "its gap stands, and yet there is no page before the list stands")
 	require.False(t, s.hasEntry(back))
+	s.advance(time.Minute)
+	page = s.mail(back, nil)
+	require.True(t, s.hasEntry(back))
+	require.Equal(t, s.gapIDs(back)[:32], toldIn(page))
 }
 
 func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {

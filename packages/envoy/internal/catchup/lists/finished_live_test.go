@@ -182,7 +182,7 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 		earlier := got.Record.MailboxID
 		require.NotEqual(t, r.mailID(), earlier)
 
-		full := make([]stores.StoredGap, 32)
+		full := make([]stores.StoredGap, 33)
 		for i := range full {
 			full[i] = stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindWentBack, Session: "ses_d", MailboxID: earlier, Since: 1, Noted: true}
 		}
@@ -191,15 +191,12 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 			return err
 		})
 		require.NoError(t, err)
-		_, err = r.Cut(r.ctx(), r.store, got.State, movesTo(6))
-		require.True(t, requireAgain(t, err).GapsFull)
-
 		ended := []mailrules.GapReceipt{{Session: "ses_d", ID: full[0].ID}}
 		left, err := r.EndGaps(r.ctx(), r.store, "ses_d", ended)
 		require.NoError(t, err)
 		at, record, gaps := r.recordOf("ses_d")
 		require.JSONEq(t, string(record.Gaps), string(left.Gaps))
-		require.Len(t, gaps, 31)
+		require.Len(t, gaps, 32)
 		require.Equal(t, full[1].ID, gaps[0].ID)
 		require.Equal(t, earlier, record.MailboxID, "it cuts nothing")
 		require.Equal(t, uint64(10), record.Place.Seq)
@@ -220,10 +217,10 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 		require.Equal(t, again.Value.Seq+1, at.Value.Seq)
 		require.Equal(t, cut.RecordAt.Value.Seq, at.Value.Seq)
 		require.Equal(t, uint64(8), record.Place.Seq)
-		require.Len(t, gaps, 32)
+		require.Len(t, gaps, 33, "a cut finds room also in a full record")
 		require.Equal(t, full[1].ID, gaps[0].ID)
-		require.Equal(t, r.mailID(), gaps[31].MailboxID)
-		require.Equal(t, gaps[31].ID, cut.Gap.ID)
+		require.Equal(t, r.mailID(), gaps[32].MailboxID)
+		require.Equal(t, gaps[32].ID, cut.Gap.ID)
 
 		same, err := r.Cut(r.ctx(), r.store, cut, movesTo(8))
 		require.NoError(t, err)
@@ -231,28 +228,48 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 	})
 }
 
-func TestAFullRecordComesWithItsGaps(t *testing.T) {
+func TestALossOfAStoreGoesIntoAFullRecord(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.stores("ses_a", "one")
-	r.reads("ses_a")
-	full := make([]stores.StoredGap, 32)
-	for i := range full {
-		full[i] = stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindWentBack, Session: "ses_a", MailboxID: r.mailID(), Since: 1, Noted: true}
+	full := map[string][]stores.StoredGap{}
+	fills := func(session string) {
+		t.Helper()
+		for range 32 {
+			full[session] = append(full[session], stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindWentBack, Session: session, MailboxID: r.mailID(), Since: 1, Noted: true})
+		}
+		at, err := r.Settle(r.ctx(), r.store, session, Ask{})
+		require.NoError(t, err)
+		_, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) (err error) {
+			record.Gaps, err = stores.EncodeGaps(full[session])
+			return err
+		})
+		require.NoError(t, err)
 	}
-	at, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{})
-	require.NoError(t, err)
-	_, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) (err error) {
-		record.Gaps, err = stores.EncodeGaps(full)
-		return err
-	})
-	require.NoError(t, err)
+	finds := func(session string) (lost stores.StoredGap) {
+		t.Helper()
+		got, err := r.Settle(r.ctx(), r.store, session, Ask{})
+		require.NoError(t, err)
+		require.NotNil(t, got.Newest)
+		_, _, gaps := r.recordOf(session)
+		require.Len(t, gaps, 33)
+		for i, each := range full[session] {
+			require.Equal(t, each.ID, gaps[i].ID)
+		}
+		lost = gaps[32]
+		require.Equal(t, native.SessionMailGapKindLost, lost.Kind)
+		require.Equal(t, r.mailID(), lost.MailboxID)
+		require.Equal(t, lost.ID, got.Gap.ID)
+		return lost
+	}
+	for _, session := range []string{"ses_a", "ses_b"} {
+		r.stores(session, "one")
+		r.reads(session)
+	}
+	fills("ses_a")
 	r.draws(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: hex32("b2"), Before: r.losses[native.FanoutLossStoreMailboxes].Value, At: 1, StreamID: "mail-a"})
-	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{})
-	require.True(t, requireAgain(t, err).GapsFull)
-	gaps, err := stores.DecodeGaps(got.Record.Gaps)
-	require.NoError(t, err)
-	require.Len(t, gaps, 32)
-	require.Equal(t, full[0].ID, gaps[0].ID)
-	require.NotNil(t, got.Newest)
+	mailboxes := finds("ses_a")
+	fills("ses_b")
+	r.draws(native.FanoutLossStoreLog, native.FanoutLoss{Value: hex32("b3"), Before: r.losses[native.FanoutLossStoreLog].Value, At: 1, StreamID: "log-a"})
+	finds("ses_b")
+	require.NotEqual(t, mailboxes.ID, finds("ses_a").ID, "the next loss of that mailbox joins it")
 }

@@ -14,6 +14,7 @@ import (
 
 const (
 	againAtOnce    = 8
+	silentMax      = 8
 	hiddenMaxBytes = 8 * mailrules.AnswerMaxBytes
 	hiddenMax      = 1000
 )
@@ -86,34 +87,46 @@ func (m *mailCall) readAgain(ctx context.Context, one readOne, sees func() (copi
 	if err != nil {
 		return nil, err
 	}
-	given, room, hidden, waits := 0, m.bytes, hiddenMaxBytes, false
-	for len(wanted) != 0 && !waits && given < native.SessionMailPageMaxGivenAgain && room > 0 && hidden > 0 {
+	given, room, hidden, silent := 0, m.bytes, hiddenMaxBytes, 0
+	var behind *givenCopy
+	stops := map[*mailbox]bool{}
+	stopped := func(each *givenCopy) bool { return each.late == nil && stops[each.box] }
+	for len(wanted) != 0 && ctx.Err() == nil && given < native.SessionMailPageMaxGivenAgain && room > 0 && hidden > 0 && silent < silentMax {
 		next := wanted[:min(len(wanted), againAtOnce)]
 		wanted = wanted[len(next):]
 		found, _ := gather(ctx, next, func(ctx context.Context, each *givenCopy) (single, error) {
 			return one(ctx, each.box.at.Session, each.seq), nil
 		})
+		looked := ctx.Err() == nil || behind == nil
 		for i, each := range next {
+			if stopped(each) {
+				continue
+			}
 			each.single = found[i]
 			read = append(read, each)
+			if each.late != nil && looked {
+				behind = each
+			}
 			text := 0
 			if each.entry.Body != nil {
 				text = len(each.entry.Body.Body)
 			}
-			word, _ := each.judged(viewer)
-			if waits = word == "later"; waits {
-				break
-			}
-			if word == "copy" {
+			switch word, _ := each.judged(viewer); {
+			case word == "copy":
 				given++
 				room -= text
-				continue
+			case word != "later":
+				each.skips, each.entry.Body = true, nil
+				hidden -= text
+			case each.late != nil:
+				silent++
+			default:
+				stops[each.box] = true
 			}
-			each.skips, each.entry.Body = true, nil
-			hidden -= text
 		}
+		wanted = slices.DeleteFunc(wanted, stopped)
 	}
-	m.goesOnBehind(read, given == 0 && (waits || len(wanted) != 0))
+	m.goesOnBehind(behind, given == 0 && (len(wanted) != 0 || ctx.Err() != nil))
 	return read, nil
 }
 
@@ -123,21 +136,17 @@ func (c *mailCall) hiddenBefore() hiddenLate {
 	return c.hidden[c.caller.Session]
 }
 
-func (c *mailCall) goesOnBehind(read []*givenCopy, unfinished bool) {
+func (c *mailCall) goesOnBehind(last *givenCopy, unfinished bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !unfinished {
+	switch {
+	case !unfinished:
 		delete(c.hidden, c.caller.Session)
-		return
-	}
-	for _, each := range slices.Backward(read) {
-		if each.late != nil && each.skips {
-			if len(c.hidden) == hiddenMax {
-				clear(c.hidden)
-			}
-			c.hidden[c.caller.Session] = hiddenLate{each.box.at.Session, each.seq}
-			return
+	case last != nil:
+		if len(c.hidden) == hiddenMax {
+			clear(c.hidden)
 		}
+		c.hidden[c.caller.Session] = hiddenLate{last.box.at.Session, last.seq}
 	}
 }
 
@@ -176,11 +185,14 @@ func (g *givenCopy) judged(v copies.Viewer) (word string, judged copies.Judged) 
 
 func judgeAgain(v copies.Viewer, again []*givenCopy) {
 	given := 0
-	begun := map[*mailbox]bool{}
+	begun, stops := map[*mailbox]bool{}, map[*mailbox]bool{}
 	for _, each := range again {
+		if each.late == nil && stops[each.box] {
+			continue
+		}
 		switch word, judged := each.judged(v); word {
 		case "later":
-			return
+			stops[each.box] = stops[each.box] || each.late == nil
 		case "copy":
 			judged.Copy.HandledElsewhere = native.SessionHandledElsewhereNo
 			each.out = &native.SessionGivenCopy{GivenAt: each.givenAt(), SessionMailCopy: judged.Copy}

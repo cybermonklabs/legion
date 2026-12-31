@@ -227,7 +227,7 @@ func ofFanout(values []string) (kept []string) {
 	return kept
 }
 
-func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
+func TestAHeartbeatReadsOnlyWhatItNeeds(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	mailStores(t, h)
@@ -253,7 +253,7 @@ func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
 			rowKey(t, session), recordsKey + "list." + session, recordsKey + "session." + session,
 		}
 	}
-	inherited := ownReads(successor)
+	inherited := append(ownReads(successor), recordsKey+"replaced."+successor)
 	for _, session := range replaced {
 		inherited = append(inherited, recordsKey+"list."+session, recordsKey+"session."+session,
 			placeKey(t, topology.FanoutSliceOf(session)), behindKey(t, session), rowKey(t, session))
@@ -267,7 +267,7 @@ func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
 		count  int
 	}{
 		{sessionA, map[string]uint64{alone: 4}, ownReads(alone), 6},
-		{sessionB, map[string]uint64{successor: 0, "ses_c": 1, "ses_d": 2, "ses_e": 3}, inherited, 21},
+		{sessionB, map[string]uint64{successor: 0, "ses_c": 1, "ses_d": 2, "ses_e": 3}, inherited, 22},
 	} {
 		t.Run(string(row.sid), func(t *testing.T) {
 			c := h.signIn(t, row.sid)

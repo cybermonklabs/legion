@@ -305,7 +305,7 @@ The cases are:
 | `page` | `mail` | A page that is whole, or that says `more` |
 | `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for the reader of old copies, which does not exist yet, or for anything else that cannot be read or judged now |
-| `gaps_full` | `mail`, `receipt`, `refuse` | The record holds 32 losses that no receipt has named. `mail` gives these alone. A receipt first ends those that it names, and one that then has to note one more in a full record is `unavailable`, as such a refusal is |
+| `gaps_full` | `mail` | The record holds 32 losses or more that no receipt has named, and the page gives the first 32 of them alone |
 | `other_mailbox` | `mail`, `receipt`, `refuse` | The mailboxes have another identity than the call names |
 | `no_known_end` | `mail` | `unavailable`, since the replica does not know [when its connection ends](#the-two-logins) |
 | `too_high` | `receipt`, `refuse` | `unavailable`, since the call names a number above the newest one that fan-out has noted |

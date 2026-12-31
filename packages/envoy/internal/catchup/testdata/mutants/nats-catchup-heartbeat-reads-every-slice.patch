@@ -1,6 +1,6 @@
 # nats-catchup-heartbeat-reads-every-slice: the mail part of a heartbeat asks for the place of each slice of fan-out, not of its own alone.
 # package: ./internal/catchup/
-# must fail: TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession
+# must fail: TestAHeartbeatReadsOnlyWhatItNeeds
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
 @@ -53,7 +53,7 @@

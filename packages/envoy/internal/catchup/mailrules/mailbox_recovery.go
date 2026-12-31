@@ -77,13 +77,9 @@ func RecoverMailbox(record MailboxNumbers, f MailboxRecoveryFacts) MailboxRecove
 	if record.MailboxID == f.MailboxID && !f.RecordsRestored {
 		return MailboxRecoveryDecision{Record: record}
 	}
-	gap := AddGap(record.Gaps, f.Gap, f.JoinedID)
-	if !gap.Write {
-		return MailboxRecoveryDecision{GapsFull: gap.GapsFull}
-	}
 	out := record
 	out.MaybeUpTo = MailboxSeq{MailboxID: f.MailboxID, Seq: f.Newest}
-	out.Gaps = gap.Gaps
+	out.Gaps = AddLoss(record.Gaps, f.Gap, f.JoinedID)
 	if record.MailboxID == f.MailboxID {
 		return MailboxRecoveryDecision{Record: out, Write: true}
 	}

@@ -584,7 +584,7 @@ func TestAListWaitsForEachSliceAndAHeartbeatDoesNot(t *testing.T) {
 	restarted.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Add: []string{otherTopic}})
 }
 
-func TestAFullRecordOfGapsIsNamed(t *testing.T) {
+func TestAListFindsRoomForItsLossInAFullRecord(t *testing.T) {
 	r := startRig(t)
 	const session = "ses_a"
 	list := r.signIn(session, ownTopic)
@@ -596,9 +596,14 @@ func TestAFullRecordOfGapsIsNamed(t *testing.T) {
 	require.NoError(t, err)
 	r.changeRecord(session, func(record *stores.Session) { record.Gaps = gaps })
 	lost := native.SessionListBase{LogID: list.LogID, ListSeq: list.ListSeq, Write: ownWrite}
-	_, isFull := Wait(r.refuses(session, native.SessionListRequest{Base: &lost, Add: []string{otherTopic}}))
-	require.True(t, isFull)
-	require.Len(t, r.gaps(session), 32)
+	for range 2 {
+		changed := r.ask(session, native.SessionListStatusChanged, native.SessionListRequest{Base: &lost, Add: []string{otherTopic}})
+		held := r.gaps(session)
+		require.Len(t, held, 33)
+		require.NotNil(t, changed.Gap)
+		require.Equal(t, held[32].ID, changed.Gap.GapID)
+		require.Equal(t, mailIdentity, changed.Gap.MailboxID)
+	}
 	seq, _ := r.entry(session)
 	require.Equal(t, list.ListSeq, seq)
 }

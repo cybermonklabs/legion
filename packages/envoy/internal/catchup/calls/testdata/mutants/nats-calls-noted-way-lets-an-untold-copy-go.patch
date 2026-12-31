@@ -3,16 +3,7 @@
 # must fail: TestANotedWayTakesNoNameOutWhoseUnseenCopyIsNotTold
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -233,7 +233,7 @@
- }
- 
- func (c *Calls) mayLeave(ctx context.Context, store *stores.Store, session string, read []replaced, look map[string]bool) map[string]bool {
--	led := slices.DeleteFunc(leadingHere(read), func(name string) bool { return !look[name] })
-+	led := leadingHere(read)
- 	if len(led) == 0 {
- 		return look
- 	}
-@@ -244,6 +244,9 @@
+@@ -278,6 +278,9 @@
  		}
  	}
  	leaves := maps.Clone(look)
@@ -20,5 +11,5 @@
 +		leaves[name] = true
 +	}
  	for _, name := range waits {
- 		delete(leaves, name)
- 	}
+ 		if look[name] {
+ 			delete(leaves, name)

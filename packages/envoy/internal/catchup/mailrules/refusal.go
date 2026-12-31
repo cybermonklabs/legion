@@ -4,9 +4,6 @@ import "slices"
 
 const reservationsMax = 256
 
-// RoomForRefusal reports whether the record can reserve one more number.
-func RoomForRefusal(saved []RefusalReservation) bool { return len(saved) < reservationsMax }
-
 // TellRefusal is saved once both writes for seq stand.
 func TellRefusal(saved []RefusalReservation, seq uint64) []RefusalReservation {
 	told := slices.Clone(saved)
@@ -45,6 +42,7 @@ type RefusalDecision struct {
 
 // JudgeRefusal reserves before either notice write; reserved does not mean those writes stood, and refused does.
 // A saved number is judged by its copy as a new one is, once that copy is read.
+// full means that the record has no room for one more number, whatever became of its copy.
 func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) RefusalDecision {
 	if mailboxID != f.MailboxID {
 		return RefusalDecision{Status: "other_mailbox"}
@@ -58,6 +56,9 @@ func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) R
 	at := slices.IndexFunc(f.Reservations, func(saved RefusalReservation) bool { return saved.Seq == seq })
 	if at >= 0 && f.Reservations[at].Told {
 		return RefusalDecision{Status: "refused"}
+	}
+	if at < 0 && len(f.Reservations) >= reservationsMax {
+		return RefusalDecision{Status: "full"}
 	}
 	if f.CopyState == "unread" && at < 0 {
 		return RefusalDecision{Status: "read"}
@@ -74,7 +75,7 @@ func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) R
 	if f.CopySession != f.Session || f.Visibility == "deny" {
 		return RefusalDecision{Status: "not_here"}
 	}
-	if f.Visibility != "allow" || at < 0 && !RoomForRefusal(f.Reservations) {
+	if f.Visibility != "allow" {
 		return RefusalDecision{Status: "later"}
 	}
 	if at >= 0 {

@@ -3,20 +3,19 @@
 # must fail: TestWhatOneCallFindsForOneMailboxIsOneGap
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -94,7 +94,7 @@
+@@ -120,14 +120,13 @@
  	if right || err != nil && !errors.Is(err, lists.ErrBackup) {
- 		return at, false, err
+ 		return at, err
  	}
--	settled, settling := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
-+	_, settling := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
- 	if settling != nil {
- 		if _, full := Wait(settling); full && err == nil {
- 			return at, true, nil
-@@ -104,7 +104,6 @@
- 	if at, err = read(); err == nil && ofAnotherLog(at.State) {
- 		err = fmt.Errorf("%w: a replaced session's list names another log", lists.ErrChanged)
+-	settled, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
++	_, err = c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
+ 	if err != nil {
+ 		return at, err
+ 	}
+ 	if at, err = read(); err == nil && (ofAnotherLog(at.State) || turns(at.State)) {
+ 		err = fmt.Errorf("%w: a replaced session's list has changed again since it was settled", lists.ErrChanged)
  	}
 -	at.Gap = settled.Gap
- 	return at, false, err
+ 	return at, err
  }
  

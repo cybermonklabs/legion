@@ -3,11 +3,11 @@
 # must fail: TestAFullRecordGivesItsGapsAlone
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -73,7 +73,7 @@
+@@ -74,7 +74,7 @@
  		return native.SessionMailPage{}, err
  	}
  	if !hasList(at) {
--		if len(own.numbers.Gaps) == native.SessionMailPageMaxGaps {
+-		if len(own.numbers.Gaps) >= native.SessionMailPageMaxGaps {
 +		if own == nil {
  			return m.gapsAlone(ctx, at)
  		}

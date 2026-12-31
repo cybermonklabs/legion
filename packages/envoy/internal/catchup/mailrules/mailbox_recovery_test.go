@@ -150,21 +150,6 @@ func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 	}
 }
 
-func TestAMailboxRecoveryWritesNoCutWithoutItsGap(t *testing.T) {
-	var gaps []Gap
-	for i := range 32 {
-		gaps = append(gaps, Gap{Kind: "went_to", Session: "a", MailboxID: "old", To: "b", Since: int64(i)})
-	}
-	record := MailboxNumbers{MailboxID: "old", Place: Position{12, "l", 90}, Gaps: gaps}
-	got := RecoverMailbox(record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"store-old", "store-old", 8}}, Gap: Gap{Kind: "lost", Session: "a", MailboxID: "new", Since: 100}, Newest: 11})
-	if got.Write || !got.GapsFull || got.Record.MailboxID != "" || got.Record.MaybeUpTo != (MailboxSeq{}) {
-		t.Fatalf("gap overflow allowed a partial identity transition: %+v", got)
-	}
-	if record.MailboxID != "old" || record.Place.Seq != 12 || len(record.Gaps) != 32 {
-		t.Fatal("failed recovery changed the record")
-	}
-}
-
 func TestTwoMailboxRecoveryPartsUseTheirLowestProvenBoundary(t *testing.T) {
 	for _, parts := range [][]MailboxRecoveryPart{
 		{{"store-old", "store-old", 8}, {"loss-old", "loss-old", 6}},

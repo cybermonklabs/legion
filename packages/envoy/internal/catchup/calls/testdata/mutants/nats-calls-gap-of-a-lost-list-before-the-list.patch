@@ -3,10 +3,10 @@
 # must fail: TestAFullRecordGivesItsGapsAlone
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -62,6 +62,11 @@
- 		if _, full := Wait(err); full {
- 			return m.gapsAlone(ctx, at)
- 		}
+@@ -63,6 +63,11 @@
+ 	m.names, m.here = nil, nil
+ 	at, err := m.settings.Keeper.Settle(ctx, m.store, m.caller.Session, lists.Ask{})
+ 	if err != nil {
 +		if _, record, unread := m.store.ReadSession(ctx, m.caller.Session); unread == nil && len(record.Gaps) != 0 {
 +			at.Session, at.Record = m.caller.Session, record
 +			at.Mailboxes.Name, at.Log.Name = record.MailboxID, record.LogID

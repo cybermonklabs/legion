@@ -255,3 +255,41 @@ func TestANameLeavesOnlyOnceItsWayIsNoted(t *testing.T) {
 		require.Equal(t, []string{way.replaced}, s.led(way.session))
 	}
 }
+
+func TestAHeartbeatAndAReceiptNoteAWayThatTheyAreTheFirstToSee(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	s.listsPrivate()
+	for _, way := range []struct {
+		session, replaced string
+		looks             func(p *replica, session string)
+	}{
+		{"ses_beats", "ses_b", func(p *replica, session string) { p.stands(session) }},
+		{"ses_confirms", "ses_c", func(p *replica, session string) {
+			_, err := s.receiptOf(p, session, fullScope, native.SessionReceiptRequest{})
+			require.NoError(t, err)
+		}},
+	} {
+		list := s.signIn(way.session, ownTopic)
+		s.ask(way.session, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Replaces: []string{way.replaced}})
+		s.plant(way.replaced, s.handover(way.replaced, way.session, 0))
+		s.holds(way.replaced, nil)
+		event := s.holdsOf(way.session, namingTopic, "ALPHA", eventNaming(way.replaced), nil)
+		s.fanoutPasses(s.lastNumber())
+
+		s.changeRecord(way.session, func(record *stores.Session) {
+			record.Leaving = &stores.Leaving{Since: s.clock.Now().UnixMilli(), At: []int{0}}
+		})
+		way.looks(s.losing(recordsBucket+"replaced."+way.session), way.session)
+		require.Empty(t, s.led(way.session))
+		s.namesStand(way.session, nil, way.replaced)
+
+		way.looks(s.replica, way.session)
+		require.Equal(t, []string{way.replaced}, s.led(way.session), "its mail is not handled, and no page has come before")
+		s.namesStand(way.session, nil, way.replaced)
+		s.wakes(way.replaced)
+		page := s.mail(way.session, nil)
+		require.Equal(t, map[string][]uint64{way.session: {event.Seq}}, seqsOf(page))
+		require.Contains(t, page.Copies[0].Body, "title of "+way.replaced)
+	}
+}

@@ -3,12 +3,12 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -96,7 +96,7 @@
+@@ -94,7 +94,7 @@
+ }
  
  func (v Viewer) closes(subject string) bool {
- 	to := visible.Addressee(subject)
--	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
-+	if to == "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
+-	if v.Reader.Is(visible.Addressee(subject)) {
++	if visible.Addressee(subject) == "" && v.Reader.Is(subject) {
  		return false
  	}
  	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {

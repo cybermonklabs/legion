@@ -366,7 +366,7 @@ func TestANewIdentityOfTheRecordsDropsTheFirstLook(t *testing.T) {
 	require.Nil(t, stands().Leaving)
 }
 
-func TestALossJoinsAnOpenOneAndAnotherGapNeedsRoom(t *testing.T) {
+func TestALossAlwaysFindsRoomAndAnotherGapNeedsIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	at, err := r.NoteGap(r.ctx(), r.store, r.stores("ses_a", "one"), mailrules.Gap{Kind: "lost", Session: "ses_a", MailboxID: r.mailID(), Since: 9, OpenStart: true}, nil)
@@ -391,4 +391,13 @@ func TestALossJoinsAnOpenOneAndAnotherGapNeedsRoom(t *testing.T) {
 	require.NotEqual(t, told, joined.ID)
 	require.Equal(t, int64(5), joined.Since)
 	require.True(t, joined.OpenStart)
+
+	for i := range 2 {
+		at, err = r.NoteGap(r.ctx(), r.store, at, mailrules.Gap{Kind: "lost", Session: "ses_a", MailboxID: "mail-later", Since: int64(5 - i)}, nil)
+		require.NoError(t, err)
+		_, _, gaps = r.recordOf("ses_a")
+		require.Len(t, gaps, 33)
+		require.Equal(t, at.Gap.ID, gaps[32].ID)
+		require.Equal(t, int64(5-i), gaps[32].Since)
+	}
 }

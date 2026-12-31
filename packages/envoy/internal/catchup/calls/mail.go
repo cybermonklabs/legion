@@ -63,9 +63,6 @@ func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
 	m.names, m.here = nil, nil
 	at, err := m.settings.Keeper.Settle(ctx, m.store, m.caller.Session, lists.Ask{})
 	if err != nil {
-		if _, full := Wait(err); full {
-			return m.gapsAlone(ctx, at)
-		}
 		return native.SessionMailPage{}, err
 	}
 	m.remembers(at)
@@ -77,17 +74,14 @@ func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
 		return native.SessionMailPage{}, err
 	}
 	if !hasList(at) {
-		if len(own.numbers.Gaps) == native.SessionMailPageMaxGaps {
+		if len(own.numbers.Gaps) >= native.SessionMailPageMaxGaps {
 			return m.gapsAlone(ctx, at)
 		}
 		return native.SessionMailPage{}, &Refused{Code: native.SessionCallRefusalNoList}
 	}
-	boxes, more, full, err := m.replacedMailboxes(ctx, at)
+	boxes, more, err := m.replacedMailboxes(ctx, at)
 	if err != nil {
 		return native.SessionMailPage{}, err
-	}
-	if full != nil {
-		return m.gapsAlone(ctx, *full)
 	}
 	read, err := m.read(ctx, at, boxes, own)
 	if err != nil {
@@ -162,7 +156,7 @@ func putting(numbers mailrules.MailboxNumbers) func(*stores.Session) error {
 
 const replacedMax = native.SessionMaxMailboxes - 1
 
-func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes []*mailbox, more uint64, full *lists.State, err error) {
+func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes []*mailbox, more uint64, err error) {
 	names, err := m.newestFirst(ctx, at)
 	for err == nil && len(names) != 0 && len(boxes) < replacedMax {
 		next := names[:min(len(names), replacedMax-len(boxes))]
@@ -175,32 +169,26 @@ func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes
 		for _, each := range read {
 			finished, err := each.finished()
 			if err != nil {
-				return nil, 0, nil, err
+				return nil, 0, err
 			}
 			if finished {
 				continue
 			}
-			if each.full {
-				return nil, 0, &each.At.State, nil
-			}
 			cut, err := m.settings.Keeper.Cut(ctx, m.store, each.At.State, nil)
-			if _, noRoom := Wait(err); err != nil && noRoom {
-				return nil, 0, &each.At.State, nil
-			}
 			if err != nil {
-				return nil, 0, nil, err
+				return nil, 0, err
 			}
 			m.remembers(cut)
 			each.At.State = cut
 			box, err := newMailbox(cut, false)
 			if err != nil {
-				return nil, 0, nil, err
+				return nil, 0, err
 			}
 			box.replaced = each
 			boxes = append(boxes, box)
 		}
 	}
-	return boxes, uint64(len(names)), nil, err
+	return boxes, uint64(len(names)), err
 }
 
 func (m *mailCall) replacedNames(ctx context.Context) (lists.Names, error) {

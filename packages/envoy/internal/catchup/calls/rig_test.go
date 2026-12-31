@@ -359,6 +359,31 @@ func (r *rig) beginsToWrite(session string, list *native.SessionList, why lists.
 	})
 }
 
+func (r *rig) beginsToLead(session string, list listentry.List, landed bool) {
+	r.t.Helper()
+	finished := r.copy(session).Newest
+	entry := listentry.Entry{Write: newID(), Count: finished.Count + 1, Before: finished.Seq, WriteBefore: finished.Write, List: list}
+	header, body, err := listentry.Encode(entry)
+	require.NoError(r.t, err)
+	r.changeCopy(session, func(copied *stores.ListCopy) {
+		copied.Writing = &stores.WritingList{
+			LogID: logIdentity, Write: entry.Write, Count: entry.Count, After: finished.Seq, WriteBefore: finished.Write, Why: string(lists.Change),
+			Above: finished.Seq, Since: r.clock.Now().Add(30 * time.Second).UnixMilli(), List: body,
+		}
+	})
+	if landed {
+		_, err = r.js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
+		require.NoError(r.t, err)
+	}
+}
+
+func (r *rig) leadsNowhere(session string) listentry.List {
+	r.t.Helper()
+	list := r.handover(session, "", 0)
+	list.Handover = nil
+	return list
+}
+
 func (r *rig) gaps(session string) []stores.StoredGap {
 	r.t.Helper()
 	gaps, err := stores.DecodeGaps(r.record(session).Gaps)

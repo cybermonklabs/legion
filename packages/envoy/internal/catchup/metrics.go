@@ -35,9 +35,9 @@ var callOutcomes = map[string][]string{
 		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeGapsFull, outcomeNoKnownEnd,
 		native.SessionCallRefusalOtherMailbox, native.SessionCallRefusalNoList,
 	},
-	native.SessionCallVerbReceipt: {outcomeStored, outcomeTooHigh, outcomeGapsFull, native.SessionCallRefusalOtherMailbox},
+	native.SessionCallVerbReceipt: {outcomeStored, outcomeTooHigh, native.SessionCallRefusalOtherMailbox},
 	native.SessionCallVerbRefuse: {
-		native.SessionRefuseStatusRefused, native.SessionRefuseStatusNotHere, outcomeTooHigh, outcomeGapsFull, native.SessionCallRefusalOtherMailbox,
+		native.SessionRefuseStatusRefused, native.SessionRefuseStatusNotHere, outcomeTooHigh, native.SessionCallRefusalOtherMailbox,
 	},
 }
 

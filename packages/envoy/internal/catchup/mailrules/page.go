@@ -56,11 +56,12 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 	if f.EnvelopeBytes < 0 || f.EnvelopeBytes > AnswerMaxBytes {
 		return PageDecision{}, errors.New("mailrules: page envelope exceeds the answer limit")
 	}
-	if f.GapNoRoom && len(f.RecordedGaps) == native.SessionMailPageMaxGaps {
+	if f.GapNoRoom && len(f.RecordedGaps) >= native.SessionMailPageMaxGaps {
 		if f.RetryAfterMS <= 0 {
 			return PageDecision{}, errors.New("mailrules: full-gap page has no retry time")
 		}
-		return PageDecision{Gaps: slices.Clone(f.RecordedGaps), RetryAfterMS: f.RetryAfterMS, AnswerBytes: f.EnvelopeBytes, GapsFull: true}, nil
+		gaps := slices.Clone(f.RecordedGaps[:native.SessionMailPageMaxGaps])
+		return PageDecision{Gaps: gaps, RetryAfterMS: f.RetryAfterMS, AnswerBytes: f.EnvelopeBytes, GapsFull: true}, nil
 	}
 	out := PageDecision{AnswerBytes: f.EnvelopeBytes}
 	seen := make(map[string]bool, len(stretches))

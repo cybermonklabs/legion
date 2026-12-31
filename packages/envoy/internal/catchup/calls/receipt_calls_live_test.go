@@ -152,34 +152,32 @@ func TestAReceiptEndsItsGapsBeforeItNotesNewOnes(t *testing.T) {
 	for range 5 {
 		s.holds(session, nil)
 	}
+	present := strings.Repeat("f", 32)
+	mailboxes := "mail-a." + present
 	full := make([]stores.StoredGap, 32)
 	for i := range full {
 		full[i] = stores.StoredGap{ID: newID(), Kind: native.SessionMailGapKindLost, Session: session, MailboxID: fmt.Sprintf("mail-%d", i), Since: 1, Noted: true}
 	}
+	full[1].MailboxID = mailboxes
 	s.notes(session, full...)
 	s.changeRecord(session, func(record *stores.Session) { record.Place = stores.CopyPosition{Seq: 5, LogSeq: 1} })
-	present := strings.Repeat("f", 32)
 	s.loses(native.FanoutLossStoreMailboxes, native.FanoutLoss{Value: present, Before: lossValue, Through: 3, At: 1, StreamID: "mail-a"})
 
-	receipt := native.SessionReceiptRequest{MailboxID: "mail-a." + present, Gaps: []native.SessionGapID{{Session: session, GapID: unknownGap}}}
-	_, err := s.receiptOf(s.replica, session, fullScope, receipt)
-	_, isFull := Wait(err)
-	require.True(t, isFull, "%v", err)
-	require.Equal(t, mailIdentity, s.record(session).MailboxID)
-
 	written := s.last(recordsStream)
-	receipt.Gaps = append(receipt.Gaps, native.SessionGapID{Session: session, GapID: full[0].ID})
-	got, err := s.receiptOf(s.replica, session, fullScope, receipt)
+	got, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{
+		MailboxID: mailboxes, Gaps: []native.SessionGapID{{Session: session, GapID: full[0].ID}},
+	})
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), got.Places[session].Seq)
 	require.Equal(t, written+2, s.last(recordsStream), "the ended gap is one write, the cut with its gap another")
 	record := s.record(session)
-	require.Equal(t, "mail-a."+present, record.MailboxID)
+	require.Equal(t, mailboxes, record.MailboxID)
 	require.Equal(t, uint64(3), record.Place.Seq)
 	ids := s.gapIDs(session)
-	require.Len(t, ids, 32)
+	require.Len(t, ids, 32, "with room again the new gap joins no other")
 	require.NotContains(t, ids, full[0].ID)
-	require.Equal(t, "mail-a."+present, s.gaps(session)[31].MailboxID)
+	require.Contains(t, ids, full[1].ID)
+	require.Equal(t, mailboxes, s.gaps(session)[31].MailboxID)
 }
 
 func TestAGapIsEndedByItsNameAlone(t *testing.T) {
@@ -195,6 +193,7 @@ func TestAGapIsEndedByItsNameAlone(t *testing.T) {
 	s.notes(session, alike(gapID), alike(anotherGap))
 	s.notes(replaced, alike(firstWrite), alike(ownWrite))
 	places := beside(only(session, noPlace), replaced, noPlace)
+	s.confirms(session, native.SessionReceiptRequest{}, places)
 
 	written := s.last(recordsStream)
 	s.confirms(session, native.SessionReceiptRequest{Gaps: []native.SessionGapID{{Session: session, GapID: unknownGap}}}, places)

@@ -3,6 +3,7 @@ package copies
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -85,18 +86,14 @@ func (v Viewer) mentions(keys map[string]string) map[string]string {
 	if len(keys) == 0 {
 		return keys
 	}
-	out := map[string]string{}
-	for session, key := range keys {
-		if session == v.Reader.Session || slices.Contains(v.Reader.Replaced, session) {
-			out[session] = key
-		}
-	}
+	reader := frameprojects.Reader{Session: v.Reader.Session, Replaced: v.Reader.Replaced}
+	out := maps.Clone(keys)
+	maps.DeleteFunc(out, func(session, _ string) bool { return !reader.Is(session) })
 	return out
 }
 
 func (v Viewer) closes(subject string) bool {
-	to := visible.Addressee(subject)
-	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
+	if v.Reader.Is(visible.Addressee(subject)) {
 		return false
 	}
 	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {

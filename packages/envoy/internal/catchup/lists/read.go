@@ -101,10 +101,12 @@ func (k *Keeper) derive(c *call, r *reading) error {
 	if r.before, err = r.kept(c, r.Copy.Before); err != nil {
 		return k.failed(r.Session, "the copy of the list is not readable", err)
 	}
+	r.WritingList = listentry.List{}
 	if w := r.Copy.Writing; w != nil {
-		if r.bodies[w.Write], err = listentry.DecodeList(w.List); err != nil {
+		if r.WritingList, err = listentry.DecodeList(w.List); err != nil {
 			return k.failed(r.Session, "the copy of the list is not readable", err)
 		}
+		r.bodies[w.Write] = r.WritingList
 	}
 	r.Mark = forms.Mark(r.Copy.WholeWanted, r.Copy.LogID)
 	r.Newest, r.NewestList = r.finished, listentry.List{}

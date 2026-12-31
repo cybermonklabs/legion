@@ -24,8 +24,8 @@ func (k *Keeper) NoteAnew(ctx context.Context, store *stores.Store, at State, ed
 	return k.note(ctx, store, at, nil, edit, true)
 }
 
-// NoteGap is Note with a gap in the same write. It joins a loss with an open one of the same mailbox, and draws the
-// gap's id.
+// NoteGap is Note with a gap in the same write. It draws the gap's id. It joins a loss with an open one of the same
+// mailbox, and a loss goes in also where the record is full. Any other gap needs room there.
 func (k *Keeper) NoteGap(ctx context.Context, store *stores.Store, at State, gap mailrules.Gap, edit func(*stores.Session) error) (State, error) {
 	return k.note(ctx, store, at, &gap, edit, false)
 }
@@ -101,19 +101,17 @@ func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.G
 		}
 		next, joined := *gap, newID()
 		next.ID = newID()
-		add := mailrules.AddGap
 		if next.Kind == "lost" {
-			add = mailrules.AddListBaseGap
-		}
-		added := add(numbers.Gaps, next, joined)
-		if !added.Write {
+			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
+		} else if added := mailrules.AddGap(numbers.Gaps, next, joined); added.Write {
+			numbers.Gaps = added.Gaps
+		} else {
 			return &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
 		}
-		numbers.Gaps = added.Gaps
 		if err := forms.PutNumbers(&record, numbers); err != nil {
 			return k.failed(r.Session, "the session's record was not changed", err)
 		}
-		noted = named(added.Gaps, next.ID, joined)
+		noted = named(numbers.Gaps, next.ID, joined)
 	}
 	if err := k.record(ctx, c, r, record, anew); err != nil {
 		return err
@@ -199,18 +197,12 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 		return old, nil, k.failed(r.Session, "the session's record is not readable", err)
 	}
 	gap, joined := mailrules.CombineGapDiscoveries(finds, newID()), newID()
-	var full bool
 	if mailboxes || records {
-		d := mailrules.RecoverMailbox(numbers, mailrules.MailboxRecoveryFacts{
+		numbers = mailrules.RecoverMailbox(numbers, mailrules.MailboxRecoveryFacts{
 			MailboxID: r.Mailboxes.Name, Parts: parts, RecordsRestored: records, Gap: gap, JoinedID: joined, Newest: r.Mailboxes.Info.State.LastSeq,
-		})
-		numbers, full = d.Record, d.GapsFull
+		}).Record
 	} else {
-		d := mailrules.AddGap(numbers.Gaps, gap, joined)
-		numbers.Gaps, full = d.Gaps, d.GapsFull
-	}
-	if full {
-		return old, nil, &TryAgain{Why: "the session's record has no room for a gap", GapsFull: true}
+		numbers.Gaps = mailrules.AddLoss(numbers.Gaps, gap, joined)
 	}
 	next := old
 	next.LogID, next.RecordsID, next.FanoutID = r.Log.Name, r.RecordAt.StoreID, r.FanoutID

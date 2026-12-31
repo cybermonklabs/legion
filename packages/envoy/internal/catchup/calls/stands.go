@@ -15,25 +15,35 @@ import (
 )
 
 // MailStands answers the mail part of a heartbeat. It notes which names it has found finished, and takes out those that
-// an earlier look had found so too. One that leads to the session leaves only once the session's names say so, and where
-// that is not written it stays. The answer is right without these writes, and the next heartbeat repeats them.
+// an earlier look had found so too. One that leads to the session leaves only once the session's names say so, or where
+// they are full of newer ones; where that is not written it stays. The answer is right without these writes, and the next
+// heartbeat repeats them.
 func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.HeartbeatMail)
 	if err != nil {
 		return native.HeartbeatMail{}, err
 	}
-	at, err := c.takeOff(ctx, conn, store, session)
+	var at lists.State
+	unread := false
+	behind, err := readAnew(func() (got inheritance, err error) {
+		unread = false
+		if at, err = c.takeOff(ctx, conn, store, session); err != nil {
+			return got, err
+		}
+		got, err = c.inherited(ctx, store, at)
+		unread = err != nil
+		return got, err
+	})
+	if unread {
+		c.settings.Found(ReplacedUnread, session)
+		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
+	}
 	if err != nil {
-		return native.HeartbeatMail{}, notCrowded(err)
+		return native.HeartbeatMail{}, err
 	}
 	numbers, err := forms.Numbers(session, at.Record)
 	if err != nil {
 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "the session's record is unread", Err: err}
-	}
-	behind, err := c.inherited(ctx, store, at)
-	if err != nil {
-		c.settings.Found(ReplacedUnread, session)
-		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
 	}
 	if next := at.Record; forms.LeaveUnfinished(&next, behind.leaves, c.settings.Clock.Now().UnixMilli()) {
 		_, _ = c.settings.Keeper.Note(ctx, store, at, func(record *stores.Session) error {
@@ -46,7 +56,7 @@ func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string)
 		State: native.HeartbeatMailStateKnown, MailboxID: at.Mailboxes.Name, LogID: at.Log.Name,
 		ListSeq: mailrules.HeartbeatListSequence(entry), ListWrite: mailrules.HeartbeatListWrite(entry),
 		Newest: behind.newest, TakenOff: map[string][]string{},
-		Gaps: len(numbers.Gaps) != 0 || behind.gaps, GivenAgain: numbers.GivenAgain != nil || behind.givenAgain,
+		Gaps: len(numbers.Gaps) != 0 || behind.gaps, GivenAgain: givesSomeAgain(numbers) || behind.givenAgain,
 		ReplacesWanted: at.Record.StatedRecordsID != at.RecordAt.StoreID || (entry != nil && entry.Kind == kindHandover),
 	}
 	mail.Newest[session] = chains.Index(at.Row, at.Mailboxes).Newest

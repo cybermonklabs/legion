@@ -249,8 +249,19 @@ func TestAPlaceTakesTheLogOfItsNumber(t *testing.T) {
 	}
 }
 
-func TestASessionWithEveryListFullFitsItsRecord(t *testing.T) {
+func TestASessionWithEveryListFullAndEightMoreLossesFitsItsRecord(t *testing.T) {
+	t.Parallel()
 	value := fullSession()
+	gaps, err := DecodeGaps(value.Gaps)
+	require.NoError(t, err)
+	for i := range 8 {
+		gaps = append(gaps, StoredGap{
+			ID: fmt.Sprintf("%032x", i+100), Kind: "lost", Session: gaps[0].Session, MailboxID: gaps[0].MailboxID, LastLost: 9_007_199_254_740_991,
+			Since: 9_007_199_254_740_991, OpenStart: true, Noted: true, Reason: strings.Repeat("r", 32),
+		})
+	}
+	value.Gaps, err = EncodeGaps(gaps)
+	require.NoError(t, err)
 	body, err := EncodeSession(value)
 	require.NoError(t, err)
 	t.Logf("a session with every list full takes %d of 344064 bytes and leaves %d", len(body), 344_064-len(body))

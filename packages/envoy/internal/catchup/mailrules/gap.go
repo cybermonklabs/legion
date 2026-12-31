@@ -110,7 +110,7 @@ type GapDecision struct {
 
 // AddListBaseGap joins a lost list with the newest open loss of the same mailbox.
 // joinedID must be fresh even when the joined gap's other fields do not change.
-func AddListBaseGap(open []Gap, next Gap, joinedID string) GapDecision {
+func AddListBaseGap(open []Gap, next Gap, joinedID string) []Gap {
 	for i := len(open) - 1; i >= 0; i-- {
 		if open[i].Kind != "lost" || open[i].Session != next.Session || open[i].MailboxID != next.MailboxID {
 			continue
@@ -119,9 +119,18 @@ func AddListBaseGap(open []Gap, next Gap, joinedID string) GapDecision {
 		out = append(out, open[:i]...)
 		out = append(out, open[i+1:]...)
 		out = append(out, joinLostGaps(open[i], next, joinedID))
-		return GapDecision{Gaps: out, Write: true}
+		return out
 	}
-	return AddGap(open, next, joinedID)
+	return AddLoss(open, next, joinedID)
+}
+
+// AddLoss is AddGap for a loss that has to stand in the record. Where AddGap finds no room, next goes in as one more,
+// which each later loss of its mailbox joins.
+func AddLoss(open []Gap, next Gap, joinedID string) []Gap {
+	if added := AddGap(open, next, joinedID); added.Write {
+		return added.Gaps
+	}
+	return append(slices.Clone(open), next)
 }
 
 // AddGap inserts next in noted order, using the fresh joinedID if overflow joins two losses.
@@ -209,12 +218,14 @@ type MailboxLoss struct {
 // MailboxLossFacts groups one call's discoveries for one mailbox.
 // First is the mailbox's first number, and 0 where it is unknown.
 // Noted is the ID of the gap that this call has noted for the mailbox before, and empty without one.
+// Replaced says that another session reads the mailbox, so that the higher of the two places counts.
 type MailboxLossFacts struct {
 	Losses   []MailboxLoss
 	ID       string
 	JoinedID string
 	First    uint64
 	Noted    string
+	Replaced bool
 }
 
 // NoteMailboxLoss writes all newly discovered ranges with one gap, joined with the one that this
@@ -225,7 +236,7 @@ type MailboxLossFacts struct {
 // that loss. Of more than 256 ranges those that the place has passed go or are joined first, and none
 // is joined across the place.
 func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) MailboxRecoveryDecision {
-	place := record.Place.Seq
+	place := record.PlaceFor(f.Replaced).Seq
 	var discovery Gap
 	found := false
 	var noted, named []NumberRange

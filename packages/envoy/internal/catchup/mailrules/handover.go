@@ -63,6 +63,11 @@ func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 	return out
 }
 
+// LeadsElsewhere reports whether a list that is being written leads mail another way than the finished one.
+func LeadsElsewhere(finished, writing HandoverNode) bool {
+	return finished.To != writing.To || finished.OnNewPath != writing.OnNewPath
+}
+
 // ReplacementFacts permits no existence information before principal proof.
 type ReplacementFacts struct {
 	Proof          string

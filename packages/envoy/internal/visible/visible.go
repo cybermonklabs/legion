@@ -438,9 +438,10 @@ func Addressee(subject string) string {
 }
 
 func (r Reader) isAddressedBy(subject string) bool {
-	return r.is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return r.Is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 }
 
-func (r Reader) is(session string) bool {
+// Is reports whether mail to session is mail to r.
+func (r Reader) Is(session string) bool {
 	return session != "" && (session == r.Session || slices.Contains(r.Addressed, session))
 }

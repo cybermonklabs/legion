@@ -3,12 +3,12 @@
 # must fail: TestWhatOneCallFindsForOneMailboxIsOneGap
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -311,7 +311,7 @@
- 	reader := next
- 	reader.Place = b.place()
- 	noted := mailrules.NoteMailboxLoss(reader, b.from, mailrules.MailboxLossFacts{
--		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session],
-+		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first,
+@@ -265,7 +265,7 @@
+ 		next.Gaps, changed = told, true
+ 	}
+ 	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
+-		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session], Replaced: !b.own,
++		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Replaced: !b.own,
  	})
  	if noted.GapsFull {
  		return next, false, true

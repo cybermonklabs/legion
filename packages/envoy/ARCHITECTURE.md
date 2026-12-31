@@ -69,6 +69,8 @@ The four share one module, which pins their dependency versions, and one image; 
   What one call finds at once for one mailbox is one gap, also where it has noted a part of that while it put the list right; a gap of an earlier call stays by itself.
   A page and a receipt that touch the mail of replaced sessions write the records of those first, and the session's own last.
   Before all that a receipt ends the losses that it names, each in the record that holds it and by a write that needs no list: so a full record gets room, whatever else is wrong with the session.
+  A loss that shows while a session's list or its place is put right goes into the record also where 32 stand there, since nothing goes on before it is told: it joins an open one of the same mailbox, or it stands as one more.
+  Every other gap waits for room.
   A copy that its reader's rights hide is passed, and the record keeps its number: whoever reads the mailbox of a replaced session next hears once that mail may be missing, without a look at that copy, and until then that mailbox counts as unfinished.
   Whoever goes by the list of a replaced session reads that session's record before the copy of its list, since its sign-in writes the record first and the list last: so a write that rests on an older list fails at the record.
   The name of a replaced session leaves the record only once two looks, 60 seconds apart, have found its mailbox finished or read by another session, since a server that led the stores before can still answer with older values, or where 1,000 newer names leave it no room.
@@ -76,7 +78,11 @@ The four share one module, which pins their dependency versions, and one image; 
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
   A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
   What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
+  Handovers count together only if they stood together: each one before the last is read a second time at the end, and a list on the way that is being written and leads elsewhere is brought to its end first.
+  A receipt and a refusal bring none to its end: the receipt leaves such a name as it is, and the refusal says "try again".
+  So while the log is full and takes no entry, a session gets no mail and no heartbeat mail as long as a session that it replaced has such an open handover or wake.
   The caller's names keep that as `led`, and a name that leads here leaves the record only after it, since nothing can prove it once the replaced session's list has ended.
+  Only a name for which 1,000 newer ones leave no room goes without it.
   A page doesn't wait for that write.
   The word that a project is gone tells of the rights of the session whose mailbox holds it, so every other reader gets a gap in its place, and it never counts as a copy that the rights hide.
   The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.

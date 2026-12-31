@@ -226,7 +226,7 @@ func TestAHeartbeatTakesAFinishedNameOut(t *testing.T) {
 		require.Equal(t, written+writes, s.last(recordsStream))
 	}
 	looks(2)
-	require.Equal(t, []string{finished}, s.led(session), "beside the look it notes that the handovers of this one lead here")
+	require.Equal(t, []string{finished, waiting}, s.led(session), "beside the look it notes whose handovers lead here")
 	s.namesStand(session, []int{0, 2}, finished, waiting, elsewhere)
 	looks(2)
 	s.advance(time.Minute / 2)

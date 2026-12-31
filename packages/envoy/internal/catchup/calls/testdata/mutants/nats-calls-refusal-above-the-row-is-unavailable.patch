@@ -3,12 +3,12 @@
 # must fail: TestARefusalReadsNothingItNeedNotRead
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
-@@ -72,7 +72,7 @@
+@@ -69,7 +69,7 @@
  	case native.SessionRefuseStatusRefused, native.SessionRefuseStatusNotHere:
  		return first.Status, nil
  	case "later":
 -		return "", &lists.TryAgain{Why: "fan-out's row does not name the refused copy yet", Err: ErrPlaceTooHigh}
 +		return "", &lists.TryAgain{Why: "fan-out's row does not name the refused copy yet"}
- 	case "read":
- 		if !mailrules.RoomForRefusal(numbers.Refused) {
- 			return "", &lists.TryAgain{Why: "the record has no room for one more refused number"}
+ 	case "full":
+ 		return "", &lists.TryAgain{Why: "the record has no room for one more refused number"}
+ 	}

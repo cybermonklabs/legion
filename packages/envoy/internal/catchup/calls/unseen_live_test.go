@@ -100,6 +100,7 @@ func TestTheUnseenCopyOfAHandledMailboxIsTold(t *testing.T) {
 		})
 		page := s.mail(session, nil)
 		s.tellsOf(page, replaced, first.Seq)
+		require.Equal(t, []string{replaced}, s.led(session), "the page notes the way too")
 		require.Equal(t, toldIn(page), toldIn(s.mail(session, nil)), "until a receipt names the gap")
 		s.saves(session, page)
 		require.Empty(t, s.mail(session, nil).Gaps)
@@ -192,20 +193,6 @@ func TestANotedWayTakesNoNameOutWhoseUnseenCopyIsNotTold(t *testing.T) {
 	page := s.mail(session, nil)
 	s.tellsOf(page, replaced, unseen)
 	require.True(t, told())
-	require.Equal(t, toldIn(page), toldIn(s.mail(session, nil)), "one gap")
-	s.saves(session, page)
-	s.leavesAfterTwoLooks(session)
-}
-
-func TestOnePageTellsTheUnseenCopyAndNotesTheWay(t *testing.T) {
-	r := startRig(t)
-	s := stock(r)
-	const session, replaced = "ses_a", "ses_p"
-	unseen, told := s.passesUnseen(session, replaced)
-	page := s.mail(session, nil)
-	s.tellsOf(page, replaced, unseen)
-	require.True(t, told())
-	require.Equal(t, []string{replaced}, s.led(session))
 	require.Equal(t, toldIn(page), toldIn(s.mail(session, nil)), "one gap")
 	s.saves(session, page)
 	s.leavesAfterTwoLooks(session)

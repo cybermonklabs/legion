@@ -3,12 +3,12 @@
 # must fail: TestAFinishedNameHoldsUpNothingInItsMinute
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -164,7 +164,7 @@
+@@ -171,7 +171,7 @@
  			if err != nil {
- 				return nil, 0, nil, err
+ 				return nil, 0, err
  			}
 -			if finished {
 +			if finished && at.Record.Leaving == nil {
  				continue
  			}
- 			if each.full {
+ 			cut, err := m.settings.Keeper.Cut(ctx, m.store, each.At.State, nil)

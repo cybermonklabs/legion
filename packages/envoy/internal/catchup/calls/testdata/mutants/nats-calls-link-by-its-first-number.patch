@@ -3,7 +3,7 @@
 # must fail: TestNewestNamesOnlyUnfinishedMailboxesThatLeadHere
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -122,6 +122,9 @@
+@@ -160,6 +160,9 @@
  	}
  	if at.Newest != nil {
  		out.Number, out.FirstNumber, out.entry = at.Newest.Number, at.Newest.FirstNumber, *at.Newest
@@ -11,5 +11,5 @@
 +	if out.FirstNumber != 0 {
 +		out.Number = out.FirstNumber
  	}
- 	if list.Handover != nil {
- 		out.To = list.Handover.To
+ 	return out
+ }

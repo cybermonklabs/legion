@@ -168,8 +168,103 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		}
 		require.Empty(t, pages())
 		require.ElementsMatch(t, upTo(16), p.asked, "eight megabytes of hidden text are the most of one call")
+		p.taken = mailrules.AnswerMaxBytes
+		require.Empty(t, pages())
+		require.Empty(t, p.asked, "a page that other mail fills reads none, and forgets no place")
+		p.taken = 0
 		require.Equal(t, []string{"ses_a 31 of 131"}, pages())
 		require.ElementsMatch(t, []uint64{17, 18, 19, 20, 21, 22, 23, 24}, p.asked[:8], "it does not begin at the same ones")
+	})
+
+	t.Run("the_next_call_goes_on_where_the_time_ended", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			late, endsAt uint64
+			asked, next  []uint64
+		}{
+			{30, 3, upTo(8), []uint64{9, 10, 11, 12, 13, 14, 15, 16}},
+			{12, 10, upTo(12), []uint64{9, 10, 11, 12, 1, 2, 3, 4}},
+		} {
+			p := newPage(t)
+			p.private.Projects = []string{"SECRET"}
+			for _, seq := range upTo(row.late) {
+				p.holds(linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", seq, seq-1))
+			}
+			record := recordAt(row.late)
+			record.Late = lateAt(upTo(row.late)...)
+			pages := func(endsAt uint64) {
+				p.boxes, p.asked, p.endsAt = nil, nil, endsAt
+				p.lists(replacer, record, rowOn(0, upTo(row.late)...), ofReplica())
+				require.Empty(t, givenOf(p.reads()))
+			}
+			pages(row.endsAt)
+			require.ElementsMatch(t, row.asked, p.asked, "nothing is asked for once the time is over")
+			pages(0)
+			require.ElementsMatch(t, row.next, p.asked[:8], "a group that the time cut off is asked for again")
+		}
+	})
+
+	t.Run("a_late_copy_without_an_answer_holds_up_no_other", func(t *testing.T) {
+		t.Parallel()
+		p := newPage(t)
+		p.private.Projects = []string{"SECRET"}
+		p.holds(linkedOn(replacer, "notifications.dispatch.issue.SECRET-1.comment", 2, 1), directTo(sleeper, 9, 0), directTo(replacer, 7, 5))
+		p.stands[5] = single{found: chains.NoAnswer}
+		own, others := recordAt(7), recordAt(9)
+		own.Late, others.Late = lateAt(2, 5), lateAt(9)
+		p.lists(replacer, own, rowOn(0, 2, 5, 7), ofReplica())
+		require.Empty(t, givenOf(p.reads()))
+		own.Late = lateAt(2, 5, 7)
+		for range 2 {
+			p.boxes = nil
+			p.lists(sleeper, others, rowOn(0, 9), ofReplica())
+			p.lists(replacer, own, rowOn(0, 2, 5, 7), ofReplica())
+			require.Equal(t, []string{"ses_p 9 of 109", "ses_a 7 of 107"}, givenOf(p.reads()))
+		}
+	})
+
+	t.Run("eight_late_copies_without_an_answer_are_the_most_of_one_call", func(t *testing.T) {
+		t.Parallel()
+		p := newPage(t)
+		p.holds(directTo(replacer, 21, 20))
+		record := recordAt(21)
+		record.Late = lateAt(upTo(21)...)
+		for _, row := range []struct {
+			asked []uint64
+			given []string
+		}{
+			{upTo(8), nil},
+			{[]uint64{9, 10, 11, 12, 13, 14, 15, 16}, nil},
+			{[]uint64{17, 18, 19, 20, 21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, []string{"ses_a 21 of 121"}},
+		} {
+			p.boxes, p.asked = nil, nil
+			p.lists(replacer, record, rowOn(0, append(upTo(21), 40)...), ofReplica(directTo(replacer, 40, 21)))
+			page := p.reads()
+			require.Equal(t, []string{"ses_a 40"}, numbersOf(page), "the other mail comes with each page")
+			require.Equal(t, row.given, givenOf(page))
+			require.ElementsMatch(t, row.asked, p.asked)
+		}
+	})
+
+	t.Run("an_unanswered_copy_of_a_stretch_holds_up_its_own_stretch_alone", func(t *testing.T) {
+		t.Parallel()
+		p := newPage(t)
+		p.holds(directTo(replacer, 1, 0), directTo(replacer, 3, 2), directTo(replacer, 5, 3))
+		p.holds(directTo(sleeper, 12, 11))
+		p.stands[2], p.stands[11] = single{found: chains.NoAnswer}, single{found: chains.NoAnswer}
+		others, record := recordAt(12), recordAt(5)
+		givesAgain(&others, 11, 12)
+		p.lists(sleeper, others, rowOn(0, 11, 12), ofReplica())
+		record.Late = lateAt(5)
+		givesAgain(&record, 1, 3)
+		box := p.lists(replacer, record, rowOn(0, 1, 2, 3, 5), ofReplica())
+		page := p.reads()
+		require.Equal(t, []string{"ses_a 1 of 77", "ses_a 5 of 105"}, givenOf(page))
+		var receipts []mailrules.ReplayReceipt
+		for _, given := range page.GivenAgain {
+			receipts = append(receipts, mailrules.ReplayReceipt{GivenAt: int64(given.GivenAt), Session: given.Session, Seq: given.Seq})
+		}
+		require.Equal(t, uint64(2), mailrules.AdvanceReplay(box.numbers.GivenAgain, receipts).Next)
 	})
 
 	t.Run("it_ends_before_what_cannot_be_judged", func(t *testing.T) {

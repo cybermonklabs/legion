@@ -264,16 +264,13 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
 		next.Gaps, changed = told, true
 	}
-	reader := next
-	reader.Place = b.place()
-	noted := mailrules.NoteMailboxLoss(reader, b.from, mailrules.MailboxLossFacts{
-		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session],
+	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
+		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session], Replaced: !b.own,
 	})
 	if noted.GapsFull {
 		return next, false, true
 	}
 	if noted.Write {
-		noted.Record.Place = next.Place
 		next, changed = noted.Record, true
 	}
 	asked := slices.DeleteFunc(slices.Clone(next.MustAsk), func(q mailrules.CopyQuestion) bool { return slices.Contains(b.verdict.Settled, q.Seq) })
