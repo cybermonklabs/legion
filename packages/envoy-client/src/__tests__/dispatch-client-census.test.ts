@@ -21,10 +21,11 @@ const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const KEYED_PUTS: readonly string[] = [
   "acceptCommentDelivery",
   "reportWorkflowRun",
+  "retractResult",
 ] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH, comment take and task report keyed, every POST and PATCH answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH, comment take, task report and retraction keyed, every POST and PATCH answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];

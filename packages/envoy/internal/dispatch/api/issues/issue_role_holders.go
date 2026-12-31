@@ -339,7 +339,7 @@ func putIssueRoleHoldersFrom[A any](
 	if foldChanged {
 		revision++
 		event, err := s.AppendEvent(r.Context(), tx, model.IssueRoleHoldersChanged.New(
-			core.IssueOwner(issue).Event("", writer.Actor, nil), writer.Actor,
+			core.IssueOwner(issue).Event(writer.Actor), writer.Actor,
 			model.IssueRoleHoldersChangedEventPayload{Key: issue, Holders: storedV1, PreviousHolders: previous},
 		))
 		if err != nil {

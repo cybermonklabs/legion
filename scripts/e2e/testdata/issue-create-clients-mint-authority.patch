@@ -5,7 +5,7 @@
  		refusal := callerScopesRefusal(actor, facts)
  		timed.Stop()
 -		if refusal != nil {
-+		if refusal != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
++		if refusal != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && r.URL.Path == "/api/v2/me/agent-tokens") {
  			s.WriteHandlerError(w, r, refusal)
  			return
  		}
@@ -16,7 +16,7 @@
  		return model.Actor{}, ErrNoAdmittedCaller
  	}
 -	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil {
-+	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
++	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && r.URL.Path == "/api/v2/me/agent-tokens") {
  		return model.Actor{}, err
  	}
  	return s.actingPersonFrom(r, actor)

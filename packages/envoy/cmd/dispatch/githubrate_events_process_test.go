@@ -155,12 +155,20 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	testwait.Receive(t, "the App's installation lookup on acme/held to reach GitHub", heldArrived)
 	process.Terminate(t)
 	process.awaitLoggedLine(t, logLine("dispatch: shutting down"))
-	testwait.Span(t, 2*time.Second, "a publisher that stops at the signal leaves the server no state this test can wait on before it publishes: a leaving message stored within this span, with a request still draining, is that early stop")
-	for _, item := range storedGitHubRates(t, js) {
-		if string(item.payload.ScopeKind)+"/"+item.payload.ScopeID == "app/4242" && item.payload.Leaving {
-			t.Fatalf("the App's leaving message, seq %d, was stored while a request still drained: the publisher stopped at the signal, before the drain's calls", item.payload.Seq)
+	draining := time.Now()
+	testwait.Until(t, "the App's next message of the publisher's period, read while the request still drains", func() (time.Time, bool) {
+		var read time.Time
+		for _, item := range storedGitHubRates(t, js) {
+			if string(item.payload.ScopeKind)+"/"+item.payload.ScopeID != "app/4242" {
+				continue
+			}
+			if item.payload.Leaving {
+				t.Fatalf("the App's leaving message, seq %d, was stored while a request still drained: the publisher stopped at the signal, before the drain's calls", item.payload.Seq)
+			}
+			read = item.payload.ReadAt
 		}
-	}
+		return read, read.After(draining)
+	})
 	close(releaseHeld)
 	if err := <-answered; err != nil {
 		t.Fatalf("the installation lookup in flight at the stop: %v", err)
