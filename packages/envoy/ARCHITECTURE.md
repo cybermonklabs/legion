@@ -1740,7 +1740,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's known-session record from the bucket's leader (`session.KnownSessions.AdmitRegistration`).
   Three registrations write before that admission, and none of them changes the recorded principal.
-  At an edge listener the renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) judges no principal; any other listener first checks from the session's known-session record whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`).
+  The renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) first checks from the session's known-session record, and from the session's entry where the record names no key or cannot be read, whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a caller that it refuses.
   The other two are first judged as the admission would judge them (`session.KnownSessions.JudgeRegistration`).
   A registration of another principal clears the record and names there the entry that stands, by the admission token (`scope.registration`), so a refused registration reads an entry with another token as a later registration's (`session.UnnamedRecord.Precedes`, `listenerDeps.storedUnderWay`, `cmd/listener/private_projects.go`).
   Where the cleared record names no entry, because there was none or because the read failed, each entry stored since counts as newer.
@@ -1748,10 +1748,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge admission says until its registration ends that the entry may be missing (`edgeAdmissions.admitUnstored`), so a refused registration counts it as a sign of a newer one (`narrowRecorded`).
   A role claim counts as newer only once it has landed: it then counts as the edge admission's next turn (`edgeAdmissions.admitClaim`), or, where a registration of the session is under way there, once that has ended (`edgeAdmissions.admitClaimedMeanwhile`).
   One that is refused does neither.
-  Before the 503 `private_projects_unknown` answer a listener that is not an edge checks who may register the session, and refuses a caller that may not with 403.
-  Where that check cannot be read either, the session's own broker token still has the session's entry and roles renewed, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
-  An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either: the listener cannot tell whether that caller may register the session, so it writes nothing and records no missed renewal.
-  That check takes at most a quarter of the time the request has left (`outageReadShare`), so the session's own token still gets its renewals after a read that nobody answers.
+  Before the 503 `private_projects_unknown` answer a listener that is not an edge checks who may register the session, by the session's record and, where that names no key or cannot be read, by its entry.
+  It refuses a caller that may not with 403, or with 503 `known_record_unreadable` where the entry does not name a caller with a broker token.
+  Where the record cannot be read, a broker token that the entry names still has the session's entry and roles renewed.
+  Where the entry cannot be read either, the listener records the missed renewals for a caller with a broker token, and any other caller whose request needs the list changes nothing (`subscribeHandler`).
+  An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either.
+  That caller is refused 403 where the session's entry names a key; else the listener cannot tell whether it may register the session, so it writes nothing and records no missed renewal.
+  That check reads the session's record and then its entry, and each read takes at most a quarter of the time that the request has left when it starts (`outageReadShare`), so the session's own token still gets its renewals after a read that nobody answers.
   Where only a topic of the session's stored row needs the list and the store of known sessions is not open, such a caller has the entry renewed and the missed renewals recorded, as long as the entry names no project that the caller's credential does not.
 
 - The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session.
