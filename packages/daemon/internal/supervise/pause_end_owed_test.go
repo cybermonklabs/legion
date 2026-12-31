@@ -186,10 +186,20 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 				for probe := range tc.writeFaults {
 					h.advance(h.deps.Timeouts.Probe)
 					testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-					if tries, want := tc.writeFaults-writeFaults.Load(), probe+2; tries < want {
-						t.Fatalf("after %d probe interval(s) the write of the launch the pause owes was tried %d time(s), want %d: nothing tried again the write the database did not take\nlog:\n%s",
+					if tries, want := tc.writeFaults-writeFaults.Load(), probe+2; tries != want {
+						t.Fatalf("after %d probe interval(s) the write of the launch the pause owes was tried %d time(s), want %d: one try at each probe until the database takes it\nlog:\n%s",
 							probe+1, tries, want, h.logs.String())
 					}
+				}
+				for range 3 {
+					h.advance(h.deps.Timeouts.Probe)
+					testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+				}
+				if tries := tc.writeFaults - writeFaults.Load(); tries != tc.writeFaults+1 || h.armed(TimerPause) {
+					t.Fatalf("three probe intervals after the write landed it was tried %d time(s) in all and a pause timer is armed %t; want %d tries and no timer left", tries, h.armed(TimerPause), tc.writeFaults+1)
+				}
+				if lines := h.logs.lines("supervise: dropped a stale event"); len(lines) != 0 {
+					t.Fatalf("the probes of the write the database did not take dropped events as stale: %v", lines)
 				}
 			} else if c := h.claim(); endErr != nil || c.State != StateQueued || c.Locator != nil {
 				t.Fatalf("the end of the start it cut short (launch answered %v), with the resume landed meanwhile, answered %v and left the claim %s with process %+v; want it ended and queued",
