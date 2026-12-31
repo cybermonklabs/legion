@@ -78,8 +78,8 @@ var (
 )
 
 var (
-	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, or a
-	// document of another owner.
+	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, a document
+	// of another owner, or a quote of text where its mark cannot stand.
 	AnchorInvalid = Condition{"anchor invalid"}
 )
 
