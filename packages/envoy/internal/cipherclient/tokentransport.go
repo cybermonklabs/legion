@@ -39,7 +39,7 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	presented := r.Clone(r.Context())
 	presented.Header.Set("Authorization", "DPoP "+token.AccessToken)
 	resp, err := t.signed.RoundTrip(presented)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized && inactiveTokenAnswer(resp) {
+	if err == nil && refusedAsNotActive(resp) {
 		t.client.drop(r.Context(), token)
 		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
 		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
@@ -49,19 +49,12 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func refusedAsNotActive(resp *http.Response) bool {
-	if resp.StatusCode != http.StatusUnauthorized {
+	if resp.StatusCode != http.StatusUnauthorized || resp.Body == nil {
 		return false
 	}
 	contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	mediaType := strings.ToLower(strings.TrimSpace(contentType))
 	if mediaType != "application/json" && !(len(mediaType) > len("+json") && strings.HasSuffix(mediaType, "+json")) {
-		return false
-	}
-	return inactiveTokenAnswer(resp)
-}
-
-func inactiveTokenAnswer(resp *http.Response) bool {
-	if resp.Body == nil {
 		return false
 	}
 	body := resp.Body
