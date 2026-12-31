@@ -8,7 +8,6 @@ import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { declaredOperations } from "./declared-operations";
-import { recordsBody } from "./request-evidence";
 import { requestLogFetch } from "./request-log";
 
 const keyA = "fixture-private-ingress-a";
@@ -95,6 +94,7 @@ const credentialId = "00c6ea02-7b5b-4c32-a782-25f49ccbdadd";
 const credentialOwner = "fixture-private-owner";
 const credentialRepo = "fixture-private-repo";
 const opaqueBrokerId = "fixture-private-broker-resource";
+const brokerReplyRoutes = new Set(["/v1/requests", "/v1/requests/{id}"]);
 const nonCredentialOperations = {
   dispatch: readFileSync(
     new URL("./non-credential-dispatch-operations.txt", import.meta.url),
@@ -240,8 +240,8 @@ test.each(credentialBatches)(
           expect(row.params).toEqual({});
           expect(row.item).toBeUndefined();
         }
-        if (service === "broker" && recordsBody(service, route, 200)) {
-          expect(recorded.at(-1)?.reply).toMatchObject({
+        if (service === "broker" && brokerReplyRoutes.has(route)) {
+          expect(recorded.at(-1)?.reply, `${method} ${route}`).toMatchObject({
             schema: "broker-request",
             state: "pending",
           });

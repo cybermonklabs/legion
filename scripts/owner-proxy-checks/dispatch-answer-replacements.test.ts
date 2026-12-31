@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,8 +119,6 @@ function request(id: string, judge_session: string, at: string) {
 test("captures an exact native replacement without changing the waiting-item lifecycle", async () => {
   const dir = mkdtempSync(join(tmpdir(), "dispatch-answer-replacements-"));
   const configPath = join(dir, "recorder.json");
-  const expectedPath = join(dir, "expected.json");
-  const requestsPath = join(dir, "requests.jsonl");
   const before = [
     opened(101, 1, item, "2026-01-01T00:00:01Z"),
     answered(108, 2, item, original),
@@ -129,6 +127,7 @@ test("captures an exact native replacement without changing the waiting-item lif
   ];
   const changed = answered(132, 5, item, replacement, original);
   let events = [...before, changed];
+  const captureEvents = new Map<string, typeof events>();
   const expected = {
     issue,
     item,
@@ -139,18 +138,22 @@ test("captures an exact native replacement without changing the waiting-item lif
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
-      if (req.method !== "GET" || req.headers.get("authorization") !== `Bearer ${token}`) {
+      const authorization = req.headers.get("authorization") ?? "";
+      const visibleEvents =
+        authorization === `Bearer ${token}` ? events : captureEvents.get(authorization);
+      if (req.method !== "GET" || !visibleEvents) {
         return new Response(null, { status: 403 });
       }
       const url = new URL(req.url);
       if (url.pathname === "/api/v1/whoami") return Response.json({ kind: "user", login: owner });
       if (url.pathname === `/api/v1/issues/${issue}/events`) {
         const ids = url.searchParams.get("ids")?.split(",").map(Number);
-        if (ids?.length === 2) return Response.json(events.filter((row) => ids.includes(row.id)));
+        if (ids?.length === 2)
+          return Response.json(visibleEvents.filter((row) => ids.includes(row.id)));
       }
       if (url.pathname === "/api/v1/events/log") {
         const after = Number(url.searchParams.get("after"));
-        return Response.json(events.filter((row) => row.id > after));
+        return Response.json(visibleEvents.filter((row) => row.id > after));
       }
       return new Response(null, { status: 404 });
     },
@@ -171,43 +174,76 @@ test("captures an exact native replacement without changing the waiting-item lif
     const { events } = await recorder.poll(cursor, new Map(), start, null);
     return events.map((row) => [row.event_id, row.action]);
   };
-  const writeRequests = (...requests: object[]) =>
-    writeFileSync(requestsPath, requests.map((row) => JSON.stringify(row)).join("\n"));
-  async function capture(name: string, scope: object = expected, allowUnrecorded = false) {
-    writeFileSync(expectedPath, JSON.stringify(scope));
-    const path = join(dir, `${name}.json`);
-    const proc = Bun.spawn(
-      [
-        process.execPath,
-        new URL("./dispatch-answer-replacements.ts", import.meta.url).pathname,
-        configPath,
-        expectedPath,
-        path,
-        ...(allowUnrecorded ? ["--allow-unrecorded"] : [requestsPath]),
-      ],
-      { env: { ...process.env, [tokenEnv]: token }, stdout: "pipe", stderr: "pipe" }
-    );
-    const [code, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    for (const secret of [originalBody.trim(), replacementBody.trim(), token]) {
-      expect(stdout + stderr).not.toContain(secret);
-    }
-    return { code, stderr, path };
+  const firstRequest = request(originalRequest, judge, originalAt);
+  const repairRequest = request(replacementRequest, repairer, replacementAt);
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+
+  interface CaptureOptions {
+    scope?: object;
+    requests?: object[];
+    sourceEvents?: typeof events;
+    allowUnrecorded?: boolean;
   }
-  async function rejects(name: string, error: RegExp, scope: object = expected) {
-    const result = await capture(name, scope);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toMatch(error);
-    expect(existsSync(result.path)).toBe(false);
+
+  async function capture(
+    name: string,
+    {
+      scope = expected,
+      requests = [firstRequest, repairRequest],
+      sourceEvents = events,
+      allowUnrecorded = false,
+    }: CaptureOptions = {}
+  ) {
+    controller.signal.throwIfAborted();
+    const expectedPath = join(dir, `${name}.expected.json`);
+    const requestsPath = join(dir, `${name}.requests.jsonl`);
+    writeFileSync(expectedPath, JSON.stringify(scope));
+    if (!allowUnrecorded)
+      writeFileSync(requestsPath, requests.map((row) => JSON.stringify(row)).join("\n"));
+    const path = join(dir, `${name}.json`);
+    const captureToken = `${token}-${name}`;
+    const authorization = `Bearer ${captureToken}`;
+    captureEvents.set(authorization, sourceEvents);
+    try {
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          new URL("./dispatch-answer-replacements.ts", import.meta.url).pathname,
+          configPath,
+          expectedPath,
+          path,
+          ...(allowUnrecorded ? ["--allow-unrecorded"] : [requestsPath]),
+        ],
+        {
+          env: { ...process.env, [tokenEnv]: captureToken },
+          signal: controller.signal,
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      const [code, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]).finally(() => controller.signal.throwIfAborted());
+      for (const secret of [originalBody.trim(), replacementBody.trim(), token]) {
+        expect(stdout + stderr).not.toContain(secret);
+      }
+      return { code, stderr, path };
+    } finally {
+      captureEvents.delete(authorization);
+    }
+  }
+
+  async function rejects(name: string, error: RegExp, options?: CaptureOptions) {
+    const result = await capture(name, options);
+    expect(result.code, name).toBe(2);
+    expect(result.stderr, name).toMatch(error);
+    expect(existsSync(result.path), name).toBe(false);
   }
   try {
     writeFileSync(configPath, JSON.stringify({ dispatch: config }));
-    const firstRequest = request(originalRequest, judge, originalAt);
-    const repairRequest = request(replacementRequest, repairer, replacementAt);
-    writeRequests(firstRequest, repairRequest);
     const population = [
       ["101", "arrival"],
       ["108", "close"],
@@ -215,7 +251,13 @@ test("captures an exact native replacement without changing the waiting-item lif
       ["119", "close"],
     ];
     expect(await lifecycle()).toEqual(population);
-    const captured = await capture("complete");
+    const [captured, nativeOnly] = await Promise.all([
+      capture("complete"),
+      capture("native-only", {
+        scope: { ...expected, original: { event_id: 108 }, replacement: { event_id: 132 } },
+        allowUnrecorded: true,
+      }),
+    ]);
     expect({ code: captured.code, stderr: captured.stderr }).toEqual({ code: 0, stderr: "" });
     expect(statSync(captured.path).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(captured.path, "utf8"))).toMatchObject({
@@ -236,53 +278,75 @@ test("captures an exact native replacement without changing the waiting-item lif
         request: { id: replacementRequest, judge_session: repairer },
       },
     });
-    writeRequests(firstRequest);
-    await rejects("missing-repair-request", /matching recorded request/);
-    await rejects("omitted-repair-request-id", /two distinct recorder request IDs/, {
-      ...expected,
-      replacement: { event_id: 132 },
-    });
-    writeRequests({ ...firstRequest, judge_session: null }, repairRequest);
-    await rejects("missing-session", /matching recorded request/);
-    writeRequests(firstRequest, { ...repairRequest, idempotency_replayed: true });
-    await rejects("replayed-repair", /matching recorded request/);
-    writeRequests(firstRequest, repairRequest);
-
-    const nativeOnly = await capture(
-      "native-only",
-      { ...expected, original: { event_id: 108 }, replacement: { event_id: 132 } },
-      true
-    );
     expect(nativeOnly.code).toBe(0);
     expect(JSON.parse(readFileSync(nativeOnly.path, "utf8"))).toMatchObject({
       original: { event_id: 108, request: null },
       replacement: { event_id: 132, request: null },
     });
 
-    await rejects("other-ask", /replacement event/, {
-      ...expected,
-      replacement: { ...expected.replacement, event_id: 119 },
-    });
-    events = [...before, answered(132, 5, item, replacement)];
-    await rejects("nonreplacement", /replacement event/);
-    events = [...before, changed];
-    await rejects("wrong-request", /matching recorded request/, {
-      ...expected,
-      replacement: { event_id: 132, request_id: otherItem },
-    });
-    writeRequests(firstRequest, { ...repairRequest, judge_session: judge });
-    await rejects("wrong-sender", /matching recorded request/);
-    writeRequests(firstRequest, repairRequest);
-    events = [
-      ...before,
-      answered(132, 5, item, replacement, { ...original, text: "different predecessor" }),
+    const cases: [string, RegExp, CaptureOptions?][] = [
+      ["missing-repair-request", /matching recorded request/, { requests: [firstRequest] }],
+      [
+        "omitted-repair-request-id",
+        /two distinct recorder request IDs/,
+        { scope: { ...expected, replacement: { event_id: 132 } }, requests: [firstRequest] },
+      ],
+      [
+        "missing-session",
+        /matching recorded request/,
+        { requests: [{ ...firstRequest, judge_session: null }, repairRequest] },
+      ],
+      [
+        "replayed-repair",
+        /matching recorded request/,
+        { requests: [firstRequest, { ...repairRequest, idempotency_replayed: true }] },
+      ],
+      [
+        "other-ask",
+        /replacement event/,
+        { scope: { ...expected, replacement: { ...expected.replacement, event_id: 119 } } },
+      ],
+      [
+        "nonreplacement",
+        /replacement event/,
+        { sourceEvents: [...before, answered(132, 5, item, replacement)] },
+      ],
+      [
+        "wrong-request",
+        /matching recorded request/,
+        { scope: { ...expected, replacement: { event_id: 132, request_id: otherItem } } },
+      ],
+      [
+        "wrong-sender",
+        /matching recorded request/,
+        { requests: [firstRequest, { ...repairRequest, judge_session: judge }] },
+      ],
+      [
+        "wrong-original",
+        /original answer/,
+        {
+          sourceEvents: [
+            ...before,
+            answered(132, 5, item, replacement, { ...original, text: "different predecessor" }),
+          ],
+        },
+      ],
+      ["omitted", /replacement event/, { sourceEvents: before }],
+      ["empty", /no events/i, { sourceEvents: [] }],
     ];
-    await rejects("wrong-original", /original answer/);
+    const concurrentCaptures = 4;
+    for (let first = 0; first < cases.length; first += concurrentCaptures) {
+      const completed = await Promise.allSettled(
+        cases
+          .slice(first, first + concurrentCaptures)
+          .map(([name, error, options]) => rejects(name, error, options))
+      );
+      for (const result of completed) if (result.status === "rejected") throw result.reason;
+    }
     events = before;
-    await rejects("omitted", /replacement event/);
     expect(await lifecycle()).toEqual(population);
-    events = [];
-    await rejects("empty", /no events/i);
+  } catch (error) {
+    if (!controller.signal.aborted || error !== controller.signal.reason) throw error;
   } finally {
     server.stop(true);
     if (savedToken === undefined) delete process.env[tokenEnv];

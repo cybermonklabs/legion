@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { expect, onTestFinished, test } from "bun:test";
+import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,7 +7,7 @@ const repo = "example/widget";
 const owner = "owner@example.invalid";
 const old = "2020-01-01T00:00:00.000Z";
 
-function fixture() {
+function fixture(signal?: AbortSignal) {
   const dir = mkdtempSync(join(tmpdir(), "owner-recorder-"));
   const output = join(dir, "evidence.jsonl");
   const configPath = join(dir, "config.json");
@@ -123,6 +123,7 @@ function fixture() {
       .map((line) => JSON.parse(line));
   }
   async function run(flag: string, ...args: string[]) {
+    signal?.throwIfAborted();
     const child = Bun.spawn(
       [
         process.execPath,
@@ -136,6 +137,7 @@ function fixture() {
       ],
       {
         env: { RECORDER_FIXTURE_TOKEN: "fixture" },
+        signal,
         stdout: "pipe",
         stderr: "pipe",
       }
@@ -144,7 +146,7 @@ function fixture() {
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
-    ]);
+    ]).finally(() => signal?.throwIfAborted());
     return { code, stdout, stderr };
   }
   return {
@@ -303,7 +305,9 @@ test.each([
   ["matching end snapshot", false],
   ["waiting pull request missing from history", true],
 ])("cursor replay and window coverage: %s", async (_label, unseenWaitingPull) => {
-  const f = fixture();
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const f = fixture(controller.signal);
   try {
     f.dispatch(8, "issue.created", {});
     expect(await f.run("--poll")).toMatchObject({ code: 0 });
@@ -415,11 +419,9 @@ test.each([
     expect(
       evidence.filter((r) => r.type === "read" && r.status === "idle").map((r) => r.source)
     ).toContain("dispatch");
-    expect(await f.run("--snapshot", "--label", "restart")).toMatchObject({ code: 1 });
-    expect(
-      await f.run("--snapshot", "--label", "restart", "--out", `${f.output}.restart`)
-    ).toMatchObject({ code: 2, stderr: expect.stringContaining("questions") });
-    expect(readFileSync(`${f.output}.restart`, "utf8")).not.toContain('"type":"window"');
+    const occupied = `${f.output}.occupied`;
+    const restart = `${f.output}.restart`;
+    copyFileSync(f.output, occupied);
     if (unseenWaitingPull) {
       f.setPulls([
         {
@@ -430,7 +432,18 @@ test.each([
         },
       ]);
     }
-    expect(await f.run("--finish")).toMatchObject({ code: 2 });
+    const [occupiedSnapshot, freshSnapshot, staleFinish] = await Promise.all([
+      f.run("--snapshot", "--label", "restart", "--out", occupied),
+      f.run("--snapshot", "--label", "restart", "--out", restart),
+      f.run("--finish"),
+    ]);
+    expect(occupiedSnapshot).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("standalone snapshots require a separate output"),
+    });
+    expect(freshSnapshot).toMatchObject({ code: 2, stderr: expect.stringContaining("questions") });
+    expect(readFileSync(restart, "utf8")).not.toContain('"type":"window"');
+    expect(staleFinish).toMatchObject({ code: 2 });
     f.dispatch(29, "issue.created", {});
     f.stream({ type: "horizon", seq: 6, through: new Date().toISOString() });
     expect(await f.run("--finish")).toMatchObject({ code: unseenWaitingPull ? 2 : 0 });
@@ -449,6 +462,8 @@ test.each([
       unseenWaitingPull ? ["unknown", 2, 1, [`${repo}#78`]] : ["ok", 2, 1, []],
       ["ok", 2, 1, []],
     ]);
+  } catch (error) {
+    if (!controller.signal.aborted || error !== controller.signal.reason) throw error;
   } finally {
     f.stop();
   }
