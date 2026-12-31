@@ -47,7 +47,7 @@ func TestEachSendIsCappedByTheReplyItCarries(t *testing.T) {
 			message := func(subjectBytes int) *nats.Msg {
 				msg := &nats.Msg{Subject: strings.Repeat("s", subjectBytes), Data: data}
 				if row.header > 0 {
-					msg.Header = windowHeader(strings.Repeat("i", row.header-70))
+					msg.Header = withMsgID(windowHeader(), physicalMessageID(strings.Repeat("i", row.header-70)))
 				}
 				return msg
 			}
