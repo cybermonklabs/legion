@@ -33,10 +33,11 @@ func addressesAnnotation(role claim.Role) string {
 }
 
 type addressRecord struct {
-	Generation    uint64            `json:"generation"`
-	Addresses     []recordedAddress `json:"addresses"`
-	DispatchToken *bool             `json:"dispatchToken,omitempty"`
-	Confirmed     *confirmedLaunch  `json:"confirmed,omitempty"`
+	Generation         uint64            `json:"generation"`
+	Addresses          []recordedAddress `json:"addresses"`
+	DispatchToken      *bool             `json:"dispatchToken,omitempty"`
+	GitHubRoleSessions bool              `json:"githubRoleSessions,omitempty"`
+	Confirmed          *confirmedLaunch  `json:"confirmed,omitempty"`
 }
 
 type confirmedLaunch struct {
@@ -75,8 +76,8 @@ func addressDigest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string) (string, error) {
-	record := addressRecord{Generation: generation, DispatchToken: &dispatchToken}
+func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, roleSessions, dispatchToken bool, profile string) (string, error) {
+	record := addressRecord{Generation: generation, DispatchToken: &dispatchToken, GitHubRoleSessions: roleSessions}
 	for _, a := range r.environmentAddresses(role, enrolled) {
 		if a.name == runtime.RoleProfileVariable {
 			a.value = profile
@@ -90,8 +91,20 @@ func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, dis
 	return string(encoded), nil
 }
 
-func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string) error {
-	record, err := r.launchRecord(role, generation, enrolled, dispatchToken, profile)
+func (s *sandbox) recordedGitHubRoleSessions(role claim.Role, generation uint64) (bool, error) {
+	raw := s.Annotations[addressesAnnotation(role)]
+	if raw == "" {
+		return false, nil
+	}
+	var record addressRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return false, fmt.Errorf("decode GitHub role session setting for %s generation %d: %w", role, generation, err)
+	}
+	return record.Generation == generation && record.GitHubRoleSessions, nil
+}
+
+func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Role, generation uint64, enrolled, roleSessions, dispatchToken bool, profile string) error {
+	record, err := r.launchRecord(role, generation, enrolled, roleSessions, dispatchToken, profile)
 	if err != nil {
 		return err
 	}

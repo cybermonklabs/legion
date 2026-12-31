@@ -34,6 +34,7 @@ go_test(
     name = "reviewclonereplay_test",
     size = "small",  # keep
     srcs = [
+        "github_session_test.go",
         "rolearg_fork_test.go",
         "rolearg_test.go",
     ],

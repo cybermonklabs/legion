@@ -410,7 +410,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
 	})
 
-	loc := d.claim(token).Locator
+	loc := locatorFromView(d.claim(token).Locator)
 	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.Gone, Detail: "pane gone"})
 	testwait.Eventually(t, "the relaunch", func() bool {
 		c := d.claim(token)
@@ -584,6 +584,7 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 	if !claimHeldIn(registered, supervise.StateRegistered, d.stored(token)) || registered.Locator == nil {
 		t.Fatalf("after the registration the claim is %+v, want registered with its process", registered)
 	}
+	registeredLocator := locatorFromView(registered.Locator)
 
 	deadline := cfg.WorkerBootTimeout * time.Duration(cfg.WorkerBootRegistrationDeadlineIntervals)
 	if fired := clock.fire(deadline); fired != 1 {
@@ -594,12 +595,12 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 		t.Fatalf("after the deadline the claim is %s at generation %d with %d launch failures, want launching at 2 with 1",
 			relaunched.State, relaunched.Generation, relaunched.Budgets.LaunchFailures)
 	}
-	if suspends := rt.CallsOf("Stop"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registered.Locator) {
+	if suspends := rt.CallsOf("Stop"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registeredLocator) {
 		t.Fatalf("suspended %+v, want the registered agent's process once", suspends)
 	}
 	resumes := rt.CallsOf("Resume")
 	if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/sessions/architect.jsonl" ||
-		resumes[0].Spec.Generation != 2 || !reflect.DeepEqual(resumes[0].Previous, registered.Locator) {
+		resumes[0].Spec.Generation != 2 || !reflect.DeepEqual(resumes[0].Previous, registeredLocator) {
 		t.Fatalf("resumed %+v, want the registered session at generation 2 after its process", resumes)
 	}
 
@@ -656,7 +657,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 
 	reconciled := second.CallsOf("ReconcileOrphans")
 	if len(reconciled) == 0 || reconciled[0].Grace != 0 ||
-		!reflect.DeepEqual(reconciled[0].Known, []runtime.Known{{Claim: token, Locator: before.Locator}}) {
+		!reflect.DeepEqual(reconciled[0].Known, []runtime.Known{{Claim: token, Locator: locatorFromView(before.Locator)}}) {
 		t.Fatalf("the restart reconciled %+v, want the live claim known with its locator, at grace 0", reconciled)
 	}
 	for _, method := range []string{"Spawn", "Resume", "Release", "Stop"} {
@@ -673,7 +674,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	}
 
 	dialShim(t, again.address, launch.BootToken)
-	alive := runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive}
+	alive := runtime.Observation{Locator: *locatorFromView(before.Locator), Kind: runtime.Alive}
 	second.Emit(alive, alive)
 	testwait.Eventually(t, "the restarted daemon to take both live observations", func() bool { return second.taken.Load() == 2 })
 	testwait.Receive(t, "the claim's machine to handle the reconnect and the first live observation", again.conns.(*stream.Listener).Drain(token))
@@ -1107,7 +1108,7 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 	testwait.Eventually(t, "a reconciliation that knows the claim's process", func() bool {
 		for _, call := range rt.CallsOf("ReconcileOrphans") {
 			if call.Grace == orphanGrace && slices.ContainsFunc(call.Known, func(known runtime.Known) bool {
-				return known.Claim == token && known.Locator != nil && reflect.DeepEqual(*known.Locator, *loc)
+				return known.Claim == token && known.Locator != nil && reflect.DeepEqual(known.Locator, locatorFromView(loc))
 			}) {
 				return true
 			}
@@ -1391,7 +1392,7 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	token := d.spawn(architect())
 	readyClaim(t, d, rt, token)
-	loc := d.claim(token).Locator
+	loc := locatorFromView(d.claim(token).Locator)
 
 	rt.Emit(runtime.Observation{Locator: *loc, Kind: runtime.StaleAddress, Detail: "pod dials a stale address"})
 

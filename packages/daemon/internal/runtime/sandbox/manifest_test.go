@@ -1424,6 +1424,7 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
+		"LEGION_GH_CIPHER_DIR", "LEGION_GH_CIPHER_LAUNCH_FILE",
 		runtime.SystemPromptArmsVariable,
 	}
 	reservedOnly = append(reservedOnly, unset...)
@@ -1496,9 +1497,9 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 					told[name] = true
 				}
 			}
-			var unset []string
+			unset := []string{"LEGION_GH_CIPHER"}
 			if opts.DispatchURL == "" {
-				unset = []string{"DISPATCH_URL"}
+				unset = append(unset, "DISPATCH_URL")
 			}
 			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
 		})
@@ -2153,9 +2154,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}
 			reserved := maps.Clone(r.specOwned())
 			maps.Copy(reserved, probeOwned)
-			var unset []string
+			unset := []string{"LEGION_GH_CIPHER"}
 			if agentSecrets.ExchangeAudience == "" {
-				unset = []string{"DISPATCH_URL"}
+				unset = append(unset, "DISPATCH_URL")
 			}
 			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved, unset...)
 		})

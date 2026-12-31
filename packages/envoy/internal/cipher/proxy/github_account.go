@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -39,7 +40,7 @@ func isGitHubHost(host, apiHost string) bool {
 
 const (
 	// The request supplies no usable account context.
-	codeGitHubAccountUnnamed = "GITHUB_ACCOUNT_UNNAMED"
+	codeGitHubAccountUnnamed = cipherwire.CodeGitHubAccountUnnamed
 	// codeGitHubAccountsMixed: the request names two accounts, which no one installation serves.
 	codeGitHubAccountsMixed = "GITHUB_ACCOUNTS_MIXED"
 	// No installation of the bound App could read the ID, or no slot for the named account.
@@ -231,7 +232,7 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 			}
 		}
 	}
-	names, refusal := namedAccounts(r, host, s.gitHubAPIHost, graphql)
+	names, _, refusal := namedAccounts(r, host, s.gitHubAPIHost, graphql)
 	if refusal != nil {
 		return githubAccount{}, refusal
 	}
@@ -273,6 +274,24 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 		owner, repository, _ := githubname.SplitEntry(full)
 		names[i].account, names[i].repository = fold.ASCII(owner), fold.ASCII(repository)
 	}
+	return selectGitHubAccount(app, names)
+}
+
+func namesWithoutGitHubLookup(r *http.Request, host, apiHost string, graphql graphQLCall) ([]githubName, *accountRefusal) {
+	names, namedRepository, refusal := namedAccounts(r, host, apiHost, graphql)
+	if refusal != nil {
+		return nil, refusal
+	}
+	if slices.ContainsFunc(names, func(name githubName) bool { return name.repositoryID != 0 }) || len(nodeIDNames(graphql)) != 0 {
+		return nil, &accountRefusal{http.StatusBadRequest, cipherwire.CodeGitHubNeedsLookup, "this request names a repository by ID"}
+	}
+	if !namedRepository {
+		return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "this request does not name an owner and repository in its path or GraphQL fields"}
+	}
+	return names, nil
+}
+
+func selectGitHubAccount(app boundGitHubApp, names []githubName) (githubAccount, *accountRefusal) {
 	first := names[0]
 	for _, name := range names[1:] {
 		if name.account != first.account {
@@ -304,28 +323,31 @@ var githubRepositoryHeader = http.CanonicalHeaderKey(proxyrules.CipherRepository
 
 // namedAccounts reads a request's repository header, path, GraphQL names and search
 // qualifiers in that order. A malformed repository header is refused.
-func namedAccounts(r *http.Request, host, apiHost string, graphql graphQLCall) ([]githubName, *accountRefusal) {
+func namedAccounts(r *http.Request, host, apiHost string, graphql graphQLCall) ([]githubName, bool, *accountRefusal) {
 	var names githubNames
 	// On create the parsed resource is the repository we will record, not a routing hint.
 	if eventSubscriptionCreate(r, host, apiHost) {
 		name, refusal := resourceURLName(r)
 		if refusal != nil {
-			return nil, refusal
+			return nil, false, refusal
 		}
 		names.add(name)
 	}
 	for _, value := range r.Header[githubRepositoryHeader] {
 		owner, repository, ok := splitRepository(strings.TrimSpace(value))
 		if !ok {
-			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + githubRepositoryHeader + " header " + strconv.Quote(answer.Clip(value)) + " is no OWNER/REPO; " + accountUnnamed}
+			return nil, false, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + githubRepositoryHeader + " header " + strconv.Quote(answer.Clip(value)) + " is no OWNER/REPO; " + accountUnnamed}
 		}
 		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
 	}
+	var namedRepository bool
 	if name, named := pathName(host, r.URL.Path); named {
 		names.add(name)
+		namedRepository = name.repository != ""
 	}
 	for _, name := range graphQLNames(graphql) {
 		names.add(name)
+		namedRepository = namedRepository || name.repository != ""
 	}
 	if host == apiHost && strings.HasPrefix(r.URL.Path, "/search/") {
 		query, _ := url.ParseQuery(r.URL.RawQuery)
@@ -335,7 +357,7 @@ func namedAccounts(r *http.Request, host, apiHost string, graphql graphQLCall) (
 			}
 		}
 	}
-	return names.list, nil
+	return names.list, namedRepository, nil
 }
 
 // githubNames is names each held once, in the order they were first read, with the set of those

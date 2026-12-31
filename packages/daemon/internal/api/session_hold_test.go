@@ -211,6 +211,7 @@ func podLocator(token claim.Token, podUID string, generation uint64) runtime.Loc
 }
 
 type enrollmentRecorder struct {
+	supervise.Enroller
 	mu          sync.Mutex
 	enrollments []supervise.PodEnrollment
 	revocations int

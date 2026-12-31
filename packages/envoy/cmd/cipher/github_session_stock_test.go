@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,8 +27,10 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -297,6 +300,29 @@ func pilotFixtureTransport(t *testing.T, grant githubSessionGrant) *http.Transpo
 }
 
 func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest.Rig, *proxyrulestest.Service, string) {
+	rig, upstream, _, caFile := githubSessionBrokerWithRole(t, observe, "", nil)
+	return rig, upstream, caFile
+}
+
+// githubSessionRoleSource is the github-installations secret a role profile of
+// githubSessionRoleProfiles may be served from: example-org's token, which a minter outside the
+// broker already made and stored, so serving it asks GitHub nothing.
+const githubSessionRoleSource = "ROLE_INSTALLATIONS"
+
+const githubSessionRoleAppID = 42
+
+// githubSessionRoleProfiles is a profiles file of one role profile, TESTER_GITHUB of the tester
+// role, served from source with permissions.
+func githubSessionRoleProfiles(source, permissions string) string {
+	return policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]}]`,
+		`{"name":"TESTER_GITHUB","source":"`+source+`","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":"tester"},"github":{"value":"installations","accounts":["example-org"],"permissions":`+permissions+`},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"}]}`)
+}
+
+// githubSessionBrokerWithRole is the broker, the GitHub API stand-in and the CA file its clients
+// trust, and mint, the stand-in the GitHub App minter asks for installations and tokens. With
+// role, a profiles file of a role profile, it serves that file instead of the pilot's, and
+// githubSessionRoleSource beside the pilot's Apps.
+func githubSessionBrokerWithRole(t *testing.T, observe func(*http.Request), role string, grantSource func(*requests.Machine) proxy.GrantSource) (rig *ciphertest.Rig, upstream, mint *proxyrulestest.Service, caFile string) {
 	t.Helper()
 	standOptions := proxyrulestest.GitHubOptions{
 		Installations:  map[string]int64{"example-org": 7},
@@ -311,7 +337,7 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	}
 	t.Cleanup(mint.Close)
 	mint.AnswerWith(stand.Answer)
-	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{"api.github.com", pilotSignedHost}})
+	upstream, err = proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{"api.github.com", pilotSignedHost}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +371,7 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 		}
 		return true
 	})
-	caFile, _, err := upstream.Authority().WriteFiles(t.TempDir())
+	caFile, _, err = upstream.Authority().WriteFiles(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,14 +380,25 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	profiles := policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]}]`,
 		`{"name":"PILOT_READ","source":"`+source+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"actions":"read","metadata":"read"}},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"},{"method":"HEAD","pathPrefix":"`+pilotPath+`"}]}`,
 		`{"name":"PILOT_WRITE_CONTROL","source":"`+controlSource+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"statuses":"write","metadata":"read"}},"allow":[{"method":"POST","pathPrefix":"`+pilotWritePath+`"}]}`)
+	if role != "" {
+		profiles = role
+	}
 	var observers []ciphertest.Option
 	if observe != nil {
 		observers = append(observers, ciphertest.WithObserver(observe))
 	}
+	if role != "" {
+		observers = append(observers, ciphertest.WithPolicyServices("legion-daemon"))
+	}
 	app := secrets.GitHubApp{Base: mint.URL()}
-	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.TypeMinter{
-		policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata},
+	installations := secrets.GitHubInstallations{}
+	rig = ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.TypeMinter{
+		policy.TypeGitHubApp:           {Mint: app.Mint, Metadata: app.Metadata},
+		policy.TypeGitHubInstallations: {Mint: installations.Mint, Metadata: installations.Metadata},
 	}), ciphertest.WithAirlock(func(machine *requests.Machine) {
+		if role != "" {
+			machine.ServicesByAccount = map[string]string{ciphertest.WorkerAccount: "legion-daemon"}
+		}
 		authority, err := proxyrulestest.NewAuthority("test broker CA")
 		if err != nil {
 			t.Fatal(err)
@@ -379,7 +416,11 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 			t.Fatal(err)
 		}
 		machine.AirlockProxyURL, machine.ProxyRoots = "http://"+listener.Addr().String(), ca.ReleaseRoots
-		server := proxy.New(proxy.Options{Grants: machine, CA: ca, UpstreamRoots: upstream.Authority().Pool(),
+		var source proxy.GrantSource = machine
+		if grantSource != nil {
+			source = grantSource(machine)
+		}
+		server := proxy.New(proxy.Options{Grants: source, CA: ca, UpstreamRoots: upstream.Authority().Pool(),
 			Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 				if host != "api.github.com" && host != pilotSignedHost {
 					return nil, &net.DNSError{Err: "not in the test stand", Name: host}
@@ -397,15 +438,282 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 			_ = server.Shutdown(ctx)
 		})
 	}))...)
+	owner := rig.Operator
+	if role != "" {
+		owner = policy.OwnerShared
+	}
 	for _, name := range []string{source, controlSource} {
-		app := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(name, rig.Operator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
+		app := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(name, owner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
 		app.Tags[policy.TagGitHubOwners] = "example-org"
 		rig.Secrets.Put(app)
 		if status, body := rig.Reread(t, name); status != http.StatusOK {
 			t.Fatalf("read test profile source: %d %s", status, body)
 		}
 	}
-	return rig, upstream, caFile
+	if role != "" {
+		stored, err := json.Marshal(map[string]any{"shapeVersion": 1, "app_id": githubSessionRoleAppID, "installations": map[string]any{"example-org": map[string]any{
+			"installation_id": 7, "token": "ghs_standin_stored_role_token", "expires_at": time.Now().Add(50 * time.Minute).UTC().Format(time.RFC3339),
+			"permissions": map[string]string{"actions": "read", "metadata": "read"}, "repository_selection": "all",
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		installs := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(githubSessionRoleSource, owner, policy.TierAgent, policy.TypeGitHubInstallations, string(stored)), "github"))
+		installs.Tags[policy.TagGitHubOwners] = "example-org"
+		rig.Secrets.Put(installs)
+		if status, body := rig.Reread(t, githubSessionRoleSource); status != http.StatusOK {
+			t.Fatalf("read the role profile's installations source: %d %s", status, body)
+		}
+	}
+	return rig, upstream, mint, caFile
+}
+
+type githubSessionRollingGrantSource struct {
+	proxy.GrantSource
+	rolled  atomic.Pointer[requests.Machine]
+	refused chan<- error
+}
+
+func (s *githubSessionRollingGrantSource) AirlockConnection(ctx context.Context, password string) (requests.AirlockConnection, error) {
+	if machine := s.rolled.Load(); machine != nil {
+		conn, err := machine.AirlockConnection(ctx, password)
+		s.refused <- err
+		return conn, err
+	}
+	return s.GrantSource.AirlockConnection(ctx, password)
+}
+
+// githubSessionRoleWorker enrolls a Legion tester pod through the daemon's launcher credential,
+// sets its role step to tester, and answers the key directory its helper signs with.
+func githubSessionRoleWorker(t *testing.T, rig *ciphertest.Rig, appID int64) string {
+	t.Helper()
+	pods := podclient.Pods{T: t, Base: rig.URL, Context: t.Context(), HTTP: http.DefaultClient,
+		Token: func(account, podUID string) string {
+			if podUID == "" {
+				return rig.MintAccountToken(t, account, time.Hour)
+			}
+			return rig.MintAccountPodToken(t, account, podUID, time.Hour)
+		}}
+	daemon := pods.LogIn("legion-daemon", ciphertest.DaemonAccount)
+	worker := ciphertest.NewSigningKey(t)
+	thumbprint, err := proof.Thumbprint(&worker.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcherCall := func(method, path string, body any) (int, []byte) {
+		t.Helper()
+		signed, err := proof.SignLauncher(daemon.Key, daemon.CredentialID, method, rig.URL+path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rig.Req(t, method, path, map[string]string{"Proof": signed}, body)
+	}
+	podUID := "worker-pod"
+	status, body := launcherCall(http.MethodPost, "/v1/enrollments", map[string]any{
+		"kind": "pod", "runtime_id": podUID, "slot": "tester-g1", "thumbprint": thumbprint,
+		"pod_token": rig.MintPodToken(t, podUID), "claim": "legion-example-example-1-tester",
+	})
+	var enrollment struct {
+		ID string `json:"enrollment_id"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(body, &enrollment) != nil || enrollment.ID == "" {
+		t.Fatalf("enroll role worker = %d %s", status, body)
+	}
+	step := map[string]any{"step": "test-change", "role": "tester", "active": true}
+	if appID != 0 {
+		step["app_id"] = appID
+	}
+	if status, body := launcherCall(http.MethodPut, "/v1/enrollments/"+enrollment.ID+"/github-role-step", step); status != http.StatusNoContent {
+		t.Fatalf("set worker role = %d %s", status, body)
+	}
+	return writeKeyDir(t, worker, enrollment.ID)
+}
+
+// requireRoleGitHubRequests fails t unless GitHub's API stand-in saw api requests and the App's
+// stand-in, which serves its installation listing and its tokens, saw none.
+func requireRoleGitHubRequests(t *testing.T, upstream, mint *proxyrulestest.Service, api int) {
+	t.Helper()
+	var asked []string
+	for _, seen := range mint.Requests() {
+		asked = append(asked, seen.Method+" "+seen.Path)
+	}
+	if n := len(upstream.Requests()); n != api || len(asked) != 0 {
+		t.Fatalf("GitHub's API saw %d requests, want %d; the App's installations and tokens saw %d, want none: %q", n, api, len(asked), asked)
+	}
+}
+
+func TestGitHubSessionExitsOnTheFirstRefusalAfterARoleProfileEdit(t *testing.T) {
+	const profileName = "TESTER_GITHUB"
+	refused := make(chan error, 8)
+	source := &githubSessionRollingGrantSource{refused: refused}
+	rig, upstream, mint, ca := githubSessionBrokerWithRole(t, nil, githubSessionRoleProfiles(githubSessionRoleSource, `{"metadata":"read","actions":"read"}`),
+		func(machine *requests.Machine) proxy.GrantSource {
+			source.GrantSource = machine
+			return source
+		})
+	keyDir := githubSessionRoleWorker(t, rig, githubSessionRoleAppID)
+	requireRoleGitHubRequests(t, upstream, mint, 0)
+	dir := githubSessionTestDir(t)
+	cmd, ready, _, diagnostics := startGitHubSession(t, rig.URL, keyDir, dir, githubSessionAlias, "SSL_CERT_FILE="+ca)
+	if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
+		_ = cmd.Wait()
+		t.Fatalf("role helper was not ready: %q, %v: %s", line, err, diagnostics)
+	}
+	hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sentinel, ok := strings.Cut(string(hosts), "oauth_token: ")
+	if !ok {
+		t.Fatal("the helper wrote no socket credential")
+	}
+	client := socketGitHubSessionClient(dir)
+	read := func() (int, error) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://api.github.com"+pilotPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "token "+strings.TrimSpace(sentinel))
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer res.Body.Close()
+		_, err = io.Copy(io.Discard, res.Body)
+		return res.StatusCode, err
+	}
+	if status, err := read(); status != http.StatusOK || err != nil {
+		t.Fatalf("the original profile did not authorize the helper's read: %d, %v", status, err)
+	}
+	requireRoleGitHubRequests(t, upstream, mint, 1)
+	before := rig.Policy.Get().Secrets[profileName].ProfileDigest
+	next := policytest.Roll(t, rig.Policy, rig.Secrets, rig.Store, githubSessionRoleProfiles(githubSessionRoleSource, `{"metadata":"read"}`), "legion-daemon")
+	if after := next.Get().Secrets[profileName].ProfileDigest; before == "" || after == "" || before == after {
+		t.Fatal("the edited profile did not change the active policy's profile digest")
+	}
+	source.rolled.Store(&requests.Machine{Store: rig.Store, Policy: next, Secrets: rig.Secrets})
+	if status, err := read(); status != http.StatusBadGateway || err != nil {
+		t.Fatalf("the original helper read after the edit = %d, %v", status, err)
+	}
+	requireRoleGitHubRequests(t, upstream, mint, 1)
+	select {
+	case err := <-refused:
+		if !errors.Is(err, requests.ErrGrantNotLive) {
+			t.Fatalf("the edited policy answered %v, want a grant refusal", err)
+		}
+	default:
+		t.Fatal("the helper did not reach the proxy's rolled policy")
+	}
+
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if cmd.ProcessState.ExitCode() != 1 {
+			t.Fatalf("the helper exited %d after the broker refusal: %v, %s", cmd.ProcessState.ExitCode(), err, diagnostics)
+		}
+	case <-time.After(4 * time.Second):
+		status, err := read()
+		_ = cmd.Process.Kill()
+		<-exited
+		t.Fatalf("the helper stayed alive after the first grant refusal and answered the next read with %d (%v)", status, err)
+	}
+	if status, err := read(); status != 0 || err == nil {
+		t.Fatalf("after the helper exited, its socket answered %d, %v", status, err)
+	}
+}
+
+// TestGitHubSessionLeavesAnAppKeyRoleOnTheOwnerRoute: a role profile served from a GitHub App key
+// would ask GitHub for the App's installations at the release and for a token at the first call,
+// which the worker's owner credential route does not. The broker refuses its session
+// GITHUB_SESSION_PROFILE_ABSENT, the helper reports legacy, and neither stand-in is asked anything.
+func TestGitHubSessionLeavesAnAppKeyRoleOnTheOwnerRoute(t *testing.T) {
+	rig, upstream, mint, ca := githubSessionBrokerWithRole(t, nil, githubSessionRoleProfiles("PILOT_APP", `{"metadata":"read","actions":"read"}`), nil)
+	keyDir := githubSessionRoleWorker(t, rig, 0)
+	dir := githubSessionTestDir(t)
+	cmd, ready, stop, diagnostics := startGitHubSession(t, rig.URL, keyDir, dir, githubSessionAlias, "SSL_CERT_FILE="+ca)
+	line, err := io.ReadAll(ready)
+	_ = stop.Close()
+	waitErr := cmd.Wait()
+	if err != nil || string(line) != "legacy\n" || cmd.ProcessState.ExitCode() != 0 {
+		t.Errorf("the App key role's helper = %q (%v), exit %d (%v), want legacy and exit 0: %s", line, err, cmd.ProcessState.ExitCode(), waitErr, diagnostics)
+	}
+	requireRoleGitHubRequests(t, upstream, mint, 0)
+}
+
+func TestGitHubSessionRoleRoutingRefusalsCostNoGitHubRequests(t *testing.T) {
+	profiles := policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]}]`,
+		`{"name":"TESTER_GITHUB","source":"`+githubSessionRoleSource+`","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":"tester"},"github":{"value":"installations","accounts":["example-org"],"permissions":{"metadata":"read","actions":"read"}},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"},{"method":"GET","pathPrefix":"/repositories"},{"method":"GET","pathExact":"/rate_limit"},{"method":"POST","pathExact":"/graphql"}]}`)
+	rig, upstream, mint, ca := githubSessionBrokerWithRole(t, nil, profiles, nil)
+	keyDir := githubSessionRoleWorker(t, rig, githubSessionRoleAppID)
+	dir := githubSessionTestDir(t)
+	cmd, ready, stop, diagnostics := startGitHubSession(t, rig.URL, keyDir, dir, githubSessionAlias, "SSL_CERT_FILE="+ca)
+	if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
+		_ = stop.Close()
+		_ = cmd.Wait()
+		t.Fatalf("role helper was not ready: %q, %v: %s", line, err, diagnostics)
+	}
+	defer func() {
+		_ = stop.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("stop role helper: %v: %s", err, diagnostics)
+		}
+	}()
+	hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sentinel, ok := strings.Cut(string(hosts), "oauth_token: ")
+	if !ok {
+		t.Fatal("the helper wrote no socket credential")
+	}
+	client := socketGitHubSessionClient(dir)
+	requireRoleGitHubRequests(t, upstream, mint, 0)
+	for _, row := range []struct {
+		name, method, path, body, wantCode string
+	}{
+		{
+			name: "comment", method: http.MethodPost, path: "/graphql", wantCode: "GITHUB_ACCOUNT_NEEDS_LOOKUP",
+			body: `{"query":"mutation AddComment($input:AddCommentInput!){addComment(input:$input){clientMutationId}}","variables":{"input":{"subjectId":"PR_kwDOcT-zys4AAAAB","body":"fixture"}}}`,
+		},
+		{
+			name: "review", method: http.MethodPost, path: "/graphql", wantCode: "GITHUB_ACCOUNT_NEEDS_LOOKUP",
+			body: `{"query":"mutation AddPullRequestReview($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){clientMutationId}}","variables":{"input":{"pullRequestId":"PR_kwDOcT-zys4AAAAB","event":"APPROVE"}}}`,
+		},
+		{
+			name: "edit", method: http.MethodPost, path: "/graphql", wantCode: "GITHUB_ACCOUNT_NEEDS_LOOKUP",
+			body: `{"query":"mutation UpdatePullRequest($input:UpdatePullRequestInput!){updatePullRequest(input:$input){clientMutationId}}","variables":{"input":{"pullRequestId":"PR_kwDOcT-zys4AAAAB","title":"fixture"}}}`,
+		},
+		{name: "numeric id", method: http.MethodGet, path: "/repositories/1900000202", wantCode: "GITHUB_ACCOUNT_NEEDS_LOOKUP"},
+		{name: "rate limit", method: http.MethodGet, path: "/rate_limit", wantCode: "GITHUB_ACCOUNT_UNNAMED"},
+		{name: "viewer", method: http.MethodPost, path: "/graphql", body: `{"query":"{viewer{login}}"}`, wantCode: "GITHUB_ACCOUNT_UNNAMED"},
+		{name: "owner and repository", method: http.MethodGet, path: pilotPath},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(upstream.Requests())
+			req, err := http.NewRequestWithContext(t.Context(), row.method, "http://api.github.com"+row.path, strings.NewReader(row.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "token "+strings.TrimSpace(sentinel))
+			req.Header.Set("Content-Type", "application/json")
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			_, _ = io.Copy(io.Discard, res.Body)
+			wantStatus, wantMarker, wantRequests := http.StatusBadRequest, "1", 0
+			if row.wantCode == "" {
+				wantStatus, wantMarker, wantRequests = http.StatusOK, "", 1
+			}
+			marker, code := res.Header.Get("X-Legion-GitHub-Owner-Route"), res.Header.Get("Cipher-Proxy-Code")
+			if res.StatusCode != wantStatus || marker != wantMarker || code != row.wantCode {
+				t.Errorf("status %d, marker %q, code %q; want %d, marker %q, code %q", res.StatusCode, marker, code, wantStatus, wantMarker, row.wantCode)
+			}
+			requireRoleGitHubRequests(t, upstream, mint, before+wantRequests)
+		})
+	}
 }
 
 func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
@@ -520,6 +828,13 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				if status, err := read(t.Context()); status != http.StatusBadGateway || err != nil || len(upstream.Requests()) != 1 {
 					t.Fatalf("revoked read: status=%d, error=%v, stand requests=%d; want 502 and no added stand request", status, err, len(upstream.Requests()))
 				}
+				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
+					t.Fatalf("revoked session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
+				}
+				if !time.Now().Before(expires) || len(replaced) != 0 {
+					t.Fatal("the helper tried to renew the revoked grant before exiting")
+				}
+				return
 			}
 			type exitObservation struct {
 				at   time.Time
@@ -549,15 +864,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatalf("unrenewable session exited before its successor request: exit=%d", outcome.code)
 			case <-time.After(time.Until(expires) + time.Second):
 				t.Fatal("the relay did not request a successor before expiration")
-			}
-			if mode == "revoke" {
-				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
-					t.Fatalf("revoked session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
-				}
-				if !time.Now().Before(expires) {
-					t.Fatal("revoked session remained open until its deadline instead of stopping on the refusal")
-				}
-				return
 			}
 			if mode == "deadline" {
 				live, cancel := context.WithDeadline(t.Context(), expires)

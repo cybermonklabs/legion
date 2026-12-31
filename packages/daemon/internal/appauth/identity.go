@@ -72,6 +72,14 @@ func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRol
 	return AppRoleFor(role, planned)
 }
 
+func (a RoleApps) LeaseRole(ctx context.Context, issue string, role claim.Role) (string, error) {
+	planned, err := a.planned(ctx, issue, role)
+	if err != nil {
+		return "", err
+	}
+	return LeaseRoleFor(role, planned)
+}
+
 func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, named func(AppRole) bool) (AppRole, string, error) {
 	planned, err := a.planned(ctx, issue, role)
 	if err != nil {

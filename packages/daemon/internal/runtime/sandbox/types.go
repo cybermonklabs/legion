@@ -237,9 +237,10 @@ type DispatchTokens struct {
 }
 
 type AgentSecrets struct {
-	URL, Audience    string
-	TokenExpiry      time.Duration
-	ExchangeAudience string
+	URL, Audience      string
+	TokenExpiry        time.Duration
+	ExchangeAudience   string
+	GitHubRoleSessions bool
 }
 
 type InstallRef struct{ CRD, ControllerNamespace, ControllerName string }

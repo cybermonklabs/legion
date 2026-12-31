@@ -546,6 +546,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 }
 
 type recordingEnroller struct {
+	supervise.Enroller
 	mu      sync.Mutex
 	revoked []string
 }

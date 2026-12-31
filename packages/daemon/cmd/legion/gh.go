@@ -160,6 +160,7 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 	}
 	relays := call.relays
+	relays.explicitAuthorization = target.ExplicitAuthorization
 	var buffered []byte
 	read := leakguard.GhReadWhole
 	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, ghVersionRead(args), target.WritesNothing)

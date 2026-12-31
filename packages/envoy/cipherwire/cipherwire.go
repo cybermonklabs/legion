@@ -18,8 +18,19 @@ const RelayedDeadline = wire.RelayedDeadline
 const CallerMargin = wire.CallerMargin
 
 const (
-	HeaderApproverBrowser   = wire.HeaderApproverBrowser
-	KindPersonSignInApprove = wire.KindPersonSignInApprove
+	HeaderApproverBrowser         = wire.HeaderApproverBrowser
+	KindPersonSignInApprove       = wire.KindPersonSignInApprove
+	HeaderGitHubCipherUnreachable = wire.HeaderGitHubCipherUnreachable
+	GitHubSessionCapability       = wire.GitHubSessionCapability
+)
+
+const (
+	HeaderGitHubNoLookup     = wire.HeaderGitHubNoLookup
+	HeaderGitHubOwnerRoute   = wire.HeaderGitHubOwnerRoute
+	CodeGitHubNeedsLookup    = wire.CodeGitHubNeedsLookup
+	CodeGitHubAccountUnnamed = wire.CodeGitHubAccountUnnamed
+	HeaderProxyForwarded     = wire.HeaderProxyForwarded
+	HeaderProxyCode          = wire.HeaderProxyCode
 )
 
 type (

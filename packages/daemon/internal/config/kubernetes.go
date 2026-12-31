@@ -242,6 +242,7 @@ type AgentSecretsConfig struct {
 	TokenExpirySeconds int
 	ExchangeAudience   string
 	LauncherService    string
+	GitHubRoleSessions bool
 }
 
 const DefaultAgentSecretsAudience = "cipher"
@@ -306,6 +307,11 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 			return nil, fmt.Errorf("%s.token_expiry_seconds must be between %d and %d", agentSecretsKey, minTokenExpirySeconds, maxTokenExpirySeconds)
 		}
 		block.TokenExpirySeconds = *expiry
+	}
+	if enabled, err := readBool(fields["github_role_sessions"], agentSecretsKey+".github_role_sessions"); err != nil {
+		return nil, err
+	} else if enabled != nil {
+		block.GitHubRoleSessions = *enabled
 	}
 	if service, err := optionalString(fields["launcher_service"], agentSecretsKey+".launcher_service"); err != nil {
 		return nil, err

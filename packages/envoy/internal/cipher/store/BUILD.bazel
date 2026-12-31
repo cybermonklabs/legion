@@ -54,6 +54,7 @@ go_test(
         "isolation_test.go",
         "migrate_concurrent_test.go",
         "migrate_guard_test.go",
+        "migrate_numbering_test.go",
         "migrations_test.go",
         "nontransactional_runner_test.go",
         "person_signin_fold_test.go",

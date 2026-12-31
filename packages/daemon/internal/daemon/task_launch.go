@@ -16,10 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -343,7 +345,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if tmuxRuntime != nil && attempt.Definition.Workspace != nil && *attempt.Definition.Workspace == "pod" {
 		return fmt.Errorf("task %s requests a pod workspace, which the tmux runtime cannot provide", slot.Key)
 	}
-	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	taskRole := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	role := taskRole
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
@@ -679,9 +682,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		c = m.View().Claim
 	}
-	if c.State == supervise.StateWorking {
-		return nil
-	}
 	if waitsForTheSamePod(sup.deps.Runtime, m, c) {
 		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
 		// that pod, so a start now meets the same refusal. The round's end asks for this task again; the
@@ -691,11 +691,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		return nil
 	}
-	var recoverNotice func(supervise.Claim) bool
-	var adopted string
-	if adoptQueued {
-		adopted = queued.ID
-	}
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
@@ -703,7 +698,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
 	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository)
 	pendingDelivery := c.Pending != nil && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch
-	if tmuxRuntime != nil {
+	// The tmux refusals run before a bound delivery gets its GitHub role (below): the role lets the
+	// delivery be sent, so it must not reach a pane these checks refuse. A working claim returns
+	// before them, as it did before the role step.
+	if tmuxRuntime != nil && c.State != supervise.StateWorking {
 		if expected.Workspace == "pod" {
 			return fmt.Errorf("task %s is bound to a pod workspace, which the tmux runtime cannot provide", slot.Key)
 		}
@@ -712,6 +710,28 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 		}
+	}
+	// A launch whose agent reads its task by command drops a bound delivery it has not started (below);
+	// giving that delivery a GitHub role first would let it be sent before the drop.
+	if pending := c.Pending; pending != nil && pending.TaskLaunch != nil && *pending.TaskLaunch == launch.TaskLaunch &&
+		pending.TaskLaunchProof == launch.TaskLaunchProof && pending.GitHubLeaseRole == "" &&
+		c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil && (!noDelivery || c.State == supervise.StateWorking) {
+		resolved, err := selectedTaskGitHubRole(ctx, sup.deps, snapshot, attempt, taskRole)
+		if err != nil {
+			return err
+		}
+		if err := m.BindTaskGitHubRole(ctx, launch.TaskLaunch, launch.TaskLaunchProof, taskRole, resolved); err != nil {
+			return err
+		}
+		c = m.View().Claim
+	}
+	if c.State == supervise.StateWorking {
+		return nil
+	}
+	var recoverNotice func(supervise.Claim) bool
+	var adopted string
+	if adoptQueued {
+		adopted = queued.ID
 	}
 	sessionOwed := readyProcess && launch.Session == ""
 	attachRecoverySession := false
@@ -936,6 +956,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
+	if c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil && (binding.Session != "" || adoptQueued) && !noDelivery {
+		delivery.Role = taskRole
+		delivery.GitHubLeaseRole, err = selectedTaskGitHubRole(ctx, sup.deps, snapshot, attempt, taskRole)
+		if err != nil {
+			return err
+		}
+	}
 	if adoptQueued && noDelivery {
 		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery, true); err != nil {
 			return err
@@ -1114,6 +1141,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+func selectedTaskGitHubRole(ctx context.Context, deps supervise.Deps, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, role claim.Role) (string, error) {
+	definition := taskLaunchDefinition(snapshot, attempt)
+	roleType := attempt.RoleType
+	if definition.RolePrompt != nil {
+		roleType = definition.Type
+	}
+	if roleType != "" || claim.IsBuiltin(role) {
+		return appauth.LeaseRoleFor(role, appauth.Planned{Defines: true, Type: stepplan.Type(roleType)})
+	}
+	return deps.GitHubLeaseRole(ctx, snapshot.Issue, role)
 }
 
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move

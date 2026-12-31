@@ -125,6 +125,7 @@ type Claim struct {
 	LeakCheckCause               string
 	PendingCause                 FailureCause
 	Pending                      *Delivery
+	GitHubRole                   GitHubRole `json:"-"`
 	LastTurnStart                time.Time
 	LastTurnEnd                  time.Time
 	TurnOutcomes                 []TurnOutcome
@@ -416,6 +417,7 @@ type Deps struct {
 	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
 	Secrets                 Enroller
+	GitHubLeaseRole         func(context.Context, string, claim.Role) (string, error)
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
 	RoleCommits             plan.RoleCommits
@@ -574,124 +576,127 @@ type Machine struct {
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
 	taskStartLet bool
 
-	timers                map[TimerKind]armed
-	seq                   uint64
-	send                  *sending
-	lastSend              *sending
-	helloDuringSend       bool
-	heldSend              string
-	refusedEarly          *StreamLateRefusal
-	unansweredPrompt      unansweredSend
-	asked                 askedTask
-	askConfirmed          string
-	askRetired            *retiredAsk
-	unsaved               bool
-	owedWrite             *owedClaimWrite
-	rowState              ClaimState
-	refusal               *claimRefusal
-	rereadOwed            string
-	rereadDropped         map[eventKind]int
-	writesWaitUntil       time.Time
-	askDelivered          string
-	awaitingRecord        afterRecord
-	sentThrough           uint64
-	markedThrough         uint64
-	prompts               sentPrompts
-	openCalls             map[string]openCall
-	answer                atomic.Pointer[sessionAnswer]
-	sessionFrom           uint64
-	lostCause             SessionLoss
-	launchProfiles        atomic.Pointer[launchProfileAt]
-	refreshCredit         *RefreshCredit
-	committing            rolePhase
-	refusedEarlierRelease uint64
-	outstanding           *awaitedPrompt
-	answeredBusy          string
-	issued                []issuedSend
-	waitedOut             waitedOut
-	shimCopy              shimCopy
-	sends                 []recordedSend
-	owedEvents            []owedEvent
-	ranTask               string
-	completedTask         string
-	workAdvance           WorkAdvance
-	leaving               *leavingSession
-	restoredDoubt         restoredDoubt
-	carryPending          bool
-	turnOutcomeFailed     bool
-	turnOutcomeDecided    func()
-	sendAsked             func()
-	askFirst              bool
-	restoredTurn          bool
-	unnumberedShim        bool
-	unansweredTurnAsks    int
-	staleRelaunch         *heldPluginRefresh
-	floorHeld             string
-	turnRepoint           *runtime.Observation
-	busyTurn              bool
-	turnsDelivery         string
-	turnStartRead         bool
-	turnEndTaken          takenTurnEnd
-	cutTurnOf             string
-	replaced              string
-	carried               sentences
-	compacting            *compacting
-	lostCompaction        *compacting
-	processGone           bool
-	goneDeath             runtime.Observation
-	previous              *runtime.Locator
-	stopUnconfirmed       bool
-	relaunch              *waitingRelaunch
-	launchCheckWaiting    bool
-	bootReleaseRefused    bool
-	startMu               sync.Mutex
-	cancelStart           context.CancelCauseFunc
-	cancelRow             int64
-	startStopped          bool
-	startGeneration       uint64
-	cutStartNoProcess     uint64
-	startAttempt          string
-	cutStartAttempt       string
-	stopRow               int64
-	storeFaultTold        time.Time
-	podRoundWaiting       bool
-	awaitsPod             *podRoundWait
-	credentialWaits       int
-	credentialSince       time.Time
-	registeredPods        RegisteredPods
-	podLoad               *podHold
-	podPark               *podHold
-	wake                  *wake
-	parkedWake            parkedWake
-	pluginRelaunch        *pluginIntent
-	identity              *heldIdentity
-	enrollmentSent        bool
-	heldNames             map[Hold]bool
-	unheldDelivery        string
-	staleHeldDelivery     string
-	commandMessageTold    string
-	taskBlockedTold       string
-	refusalLogged         string
-	unagedSession         string
-	admitted              atomic.Pointer[admittedSession]
-	registration          *podRegistration
-	registrationRefused   registrationKey
-	helloKey              helloKey
-	stale                 map[string]bool
-	endRetires            string
-	pauseOwed             int64
-	cutShortEnd           *RequestEnd
-	endAsk                *EndCause
-	goroutines            int
-	idle                  *sync.Cond
-	registrationEvents    atomic.Int64
-	view                  atomic.Pointer[publishedView]
-	stopping              bool
-	decidingMu            sync.Mutex
-	deciding              Event
-	section               string
-	launchWritten         chan struct{}
-	answering             *answering
+	timers                  map[TimerKind]armed
+	seq                     uint64
+	send                    *sending
+	lastSend                *sending
+	helloDuringSend         bool
+	heldSend                string
+	refusedEarly            *StreamLateRefusal
+	unansweredPrompt        unansweredSend
+	asked                   askedTask
+	askConfirmed            string
+	askRetired              *retiredAsk
+	unsaved                 bool
+	owedWrite               *owedClaimWrite
+	rowState                ClaimState
+	refusal                 *claimRefusal
+	rereadOwed              string
+	rereadDropped           map[eventKind]int
+	writesWaitUntil         time.Time
+	askDelivered            string
+	awaitingRecord          afterRecord
+	sentThrough             uint64
+	markedThrough           uint64
+	prompts                 sentPrompts
+	openCalls               map[string]openCall
+	answer                  atomic.Pointer[sessionAnswer]
+	sessionFrom             uint64
+	lostCause               SessionLoss
+	launchProfiles          atomic.Pointer[launchProfileAt]
+	refreshCredit           *RefreshCredit
+	committing              rolePhase
+	refusedEarlierRelease   uint64
+	outstanding             *awaitedPrompt
+	answeredBusy            string
+	issued                  []issuedSend
+	waitedOut               waitedOut
+	shimCopy                shimCopy
+	sends                   []recordedSend
+	owedEvents              []owedEvent
+	ranTask                 string
+	completedTask           string
+	workAdvance             WorkAdvance
+	leaving                 *leavingSession
+	restoredDoubt           restoredDoubt
+	carryPending            bool
+	turnOutcomeFailed       bool
+	turnOutcomeDecided      func()
+	sendAsked               func()
+	askFirst                bool
+	restoredTurn            bool
+	unnumberedShim          bool
+	unansweredTurnAsks      int
+	staleRelaunch           *heldPluginRefresh
+	floorHeld               string
+	turnRepoint             *runtime.Observation
+	busyTurn                bool
+	turnsDelivery           string
+	turnStartRead           bool
+	turnEndTaken            takenTurnEnd
+	cutTurnOf               string
+	replaced                string
+	carried                 sentences
+	compacting              *compacting
+	lostCompaction          *compacting
+	processGone             bool
+	goneDeath               runtime.Observation
+	previous                *runtime.Locator
+	stopUnconfirmed         bool
+	relaunch                *waitingRelaunch
+	launchCheckWaiting      bool
+	bootReleaseRefused      bool
+	startMu                 sync.Mutex
+	cancelStart             context.CancelCauseFunc
+	cancelRow               int64
+	startStopped            bool
+	startGeneration         uint64
+	cutStartNoProcess       uint64
+	startAttempt            string
+	cutStartAttempt         string
+	stopRow                 int64
+	storeFaultTold          time.Time
+	podRoundWaiting         bool
+	awaitsPod               *podRoundWait
+	credentialWaits         int
+	credentialSince         time.Time
+	registeredPods          RegisteredPods
+	podLoad                 *podHold
+	podPark                 *podHold
+	wake                    *wake
+	parkedWake              parkedWake
+	pluginRelaunch          *pluginIntent
+	identity                *heldIdentity
+	enrollmentSent          bool
+	githubEnrollmentFailure enrollmentFailure
+	githubRoleRetry         string
+	githubRoleWrite         bool
+	heldNames               map[Hold]bool
+	unheldDelivery          string
+	staleHeldDelivery       string
+	commandMessageTold      string
+	taskBlockedTold         string
+	refusalLogged           string
+	unagedSession           string
+	admitted                atomic.Pointer[admittedSession]
+	registration            *podRegistration
+	registrationRefused     registrationKey
+	helloKey                helloKey
+	stale                   map[string]bool
+	endRetires              string
+	pauseOwed               int64
+	cutShortEnd             *RequestEnd
+	endAsk                  *EndCause
+	goroutines              int
+	idle                    *sync.Cond
+	registrationEvents      atomic.Int64
+	view                    atomic.Pointer[publishedView]
+	stopping                bool
+	decidingMu              sync.Mutex
+	deciding                Event
+	section                 string
+	launchWritten           chan struct{}
+	answering               *answering
 }
 
 type answering struct {
@@ -769,6 +774,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
+	m.githubEnrollmentFailure = enrollmentFailure{}
+	m.githubRoleRetry, m.githubRoleWrite = "", false
 	early := m.refusedEarly
 	if s := m.lastSend; early == nil || s == nil || early.DeliveryID != s.id || early.SendID != s.request ||
 		s.generation != c.Generation || pendingID(c.Pending) != s.id {
@@ -3798,6 +3805,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
+	m.githubEnrollmentFailure = enrollmentFailure{}
+	m.githubRoleRetry, m.githubRoleWrite = "", false
+	m.claim.GitHubRole = GitHubRole{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.taskStartLet = nil, false
 	if m.sendUnproven() {
@@ -4409,6 +4419,9 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	}
 	if c.ProcessEnded != (EndedProcess{}) && c.ProcessEndedAt().IsZero() {
 		c.ProcessEnded, changed = EndedProcess{}, true
+	}
+	if c.GitHubRole.HasStep() && !c.GitHubRole.holds(*c) {
+		c.GitHubRole, changed = GitHubRole{}, true
 	}
 	if c.PodReplacement != (PodReplacementHold{}) && !c.PodReplacement.Matches(c.Locator) {
 		c.PodReplacement, changed = PodReplacementHold{}, true

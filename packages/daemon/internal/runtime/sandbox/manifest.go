@@ -79,6 +79,7 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
+		shimwire.GitHubCipherDir: true, shimwire.GitHubCipherLaunchFile: true, shimwire.GitHubCipherEnabled: true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
@@ -378,6 +379,16 @@ func (l launch) enrolls(r *Runtime) bool {
 		return l.kept.enrolled
 	}
 	return r.enrollsIn(nil, l.spec.Role)
+}
+
+func (r *Runtime) githubRoleSessions(enrolled bool) bool {
+	return enrolled && r.agentSecrets != nil && r.agentSecrets.GitHubRoleSessions
+}
+
+// An agent program runs under the launcher with no worker shim, so nothing can take its Cipher
+// role step; its generation keeps the owner credential route.
+func (l launch) githubRoleSessions(r *Runtime) bool {
+	return l.spec.AgentProgram == "" && r.githubRoleSessions(l.enrolls(r))
 }
 
 func (r *Runtime) exchangeIn() bool {
@@ -1307,6 +1318,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if l.enrolls(r) {
 		add("AGENT_SECRETS_URL", r.agentSecrets.URL)
 		add("AGENT_SECRETS_KEY_DIR", AgentSecretsKeyDir)
+	}
+	if r.githubRoleSessions(l.enrolls(r)) {
+		add(shimwire.GitHubCipherEnabled, "1")
 	}
 	if l.trades(r) {
 		add(machineIdentityVariable, kubernetesIdentity)

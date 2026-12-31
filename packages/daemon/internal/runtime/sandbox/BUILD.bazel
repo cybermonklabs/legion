@@ -315,6 +315,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "gh",
         "git",
         "jj",
         "node",
@@ -341,8 +342,10 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
@@ -355,6 +358,7 @@ go_test(
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",

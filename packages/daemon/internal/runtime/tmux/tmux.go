@@ -48,6 +48,7 @@ type Options struct {
 	GitHubBundles           func() *appauth.Bundles
 	ControllerCredential    runtime.ControllerCredential
 	GH                      string
+	GitHubSession           *GitHubSession
 	ClaimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	ClaimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
 	Launchers               map[runtime.Backend]Launcher
@@ -86,6 +87,7 @@ type Runtime struct {
 	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
 	gh                      string
+	githubSession           *GitHubSession
 	claimRepository         func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	claimRole               func(ctx context.Context, token claim.Token) (claim.Role, error)
 	launchers               map[runtime.Backend]Launcher
@@ -277,6 +279,7 @@ func New(opts Options) (*Runtime, error) {
 		displaced:               map[claim.Token]runtime.Locator{},
 		paneReplaced:            map[string]paneReplacement{},
 		paneBroker:              broker,
+		githubSession:           opts.GitHubSession,
 		paneSessions:            map[claim.Token]*paneSession{},
 	}
 	if r.commandTimeout == 0 {

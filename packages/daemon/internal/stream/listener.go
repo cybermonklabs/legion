@@ -455,6 +455,7 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
 	l.registrations++
 	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
+	conn.githubRoleStep = hello.GitHubRoleStep
 	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
 		return nil, "connection closed before hello_ack"
 	}

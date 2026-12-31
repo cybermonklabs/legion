@@ -20,7 +20,7 @@ const (
 )
 
 func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispatchToken bool) (string, error) {
-	return r.launchRecord(role, generation, enrolled, dispatchToken, runtime.RebuiltRoleProfile)
+	return r.launchRecord(role, generation, enrolled, r.githubRoleSessions(enrolled), dispatchToken, runtime.RebuiltRoleProfile)
 }
 
 func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {

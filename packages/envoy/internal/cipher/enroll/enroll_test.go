@@ -13,6 +13,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -224,6 +225,74 @@ func TestCreateIsIdempotentAndRefusesConflictingThumbprint(t *testing.T) {
 	_, err = svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-idem-1", Operator: str("ada@example.com"), Thumbprint: "tp-different"})
 	if !errors.Is(err, ErrAlreadyEnrolled) {
 		t.Fatalf("Create(retry, different thumbprint) = %v, want ErrAlreadyEnrolled", err)
+	}
+}
+
+func TestTmuxEnrollmentRetryReportsAnEndedLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	svc := newService(t)
+	const (
+		service = "legion-daemon"
+		claim   = "legion-example-stage-41-implementer"
+	)
+	registry := registryOf([]google.GoogleEntry{{Account: machineAccountEmail, Service: service}})
+	svc.Subjects, svc.Policy = registry, registry.Policy()
+	launcher := func(instance string) Credential {
+		t.Helper()
+		key := newLoginKey(t)
+		box := google.Identity{Account: machineAccountEmail, Compute: google.ComputeEngine{
+			Project: "example-project", Zone: "example-zone-a", Instance: instance, InstanceID: instance,
+		}}
+		expires := time.Now().Add(time.Hour)
+		id, err := svc.IssueTokenLogin(ctx, TokenLogin{
+			Subject: google.MachineSubject(box, key.thumbprint), Service: service, Host: "example-project/example-zone-a/" + instance,
+			TokenExpires: expires, Thumbprint: key.thumbprint, JWK: key.jwk, Expires: expires,
+		})
+		if err != nil {
+			t.Fatalf("issue launcher credential: %v", err)
+		}
+		cred, err := svc.CredentialForKey(ctx, id.String(), key.thumbprint)
+		if err != nil {
+			t.Fatalf("read launcher credential: %v", err)
+		}
+		return cred
+	}
+	cred := launcher("41")
+	svc.TmuxLauncherThumbprint = cred.proofThumbprint
+	in := Enrollment{Kind: "tmux", RuntimeID: claim, Claim: claim, Generation: 2, Thumbprint: newLoginKey(t).thumbprint}
+	first, err := svc.Create(ctx, cred, in)
+	if err != nil || first.ID == uuid.Nil || first.Existing {
+		t.Fatalf("create launch = %+v, %v, want a new enrollment", first, err)
+	}
+	live, err := svc.Create(ctx, cred, in)
+	if err != nil || !live.Existing || live.ID != first.ID || !live.LeaseExpires.Equal(first.LeaseExpires) {
+		t.Fatalf("retry live launch = %+v, %v, want existing enrollment %s with lease %v", live, err, first.ID, first.LeaseExpires)
+	}
+	if _, err := svc.Store.Pool.Exec(ctx, `update enrollments set lease_expires_at = now() - interval '1 hour' where id=$1`, first.ID); err != nil {
+		t.Fatalf("expire launch lease: %v", err)
+	}
+
+	older := in
+	older.Generation--
+	if _, err := svc.Create(ctx, cred, older); !errors.Is(err, ErrAlreadyEnrolled) {
+		t.Errorf("retry older generation = %v, want ErrAlreadyEnrolled", err)
+	}
+	otherKey := in
+	otherKey.Thumbprint = newLoginKey(t).thumbprint
+	if _, err := svc.Create(ctx, cred, otherKey); !errors.Is(err, ErrAlreadyEnrolled) {
+		t.Errorf("retry different launch key = %v, want ErrAlreadyEnrolled", err)
+	}
+	other := launcher("42")
+	svc.TmuxLauncherThumbprint = other.proofThumbprint
+	if _, err := svc.Create(ctx, other, in); !errors.Is(err, ErrAlreadyEnrolled) {
+		t.Errorf("retry different launcher subject = %v, want ErrAlreadyEnrolled", err)
+	}
+	svc.TmuxLauncherThumbprint = cred.proofThumbprint
+
+	ended, err := svc.Create(ctx, cred, in)
+	if !errors.Is(err, ErrNotLive) || ended.ID != uuid.Nil || !ended.LeaseExpires.IsZero() {
+		t.Fatalf("retry expired launch = %+v, %v, want ErrNotLive with no enrollment", ended, err)
 	}
 }
 

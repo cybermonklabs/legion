@@ -155,7 +155,7 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 	relaunched := firstWorkers[:relaunching]
 	locators := make([]runtime.Locator, 0, relaunching)
 	for _, token := range relaunched {
-		locators = append(locators, *d.claim(token).Locator)
+		locators = append(locators, *locatorFromView(d.claim(token).Locator))
 	}
 	rt.stalling.Store(true)
 	for i, token := range relaunched {

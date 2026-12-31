@@ -25,7 +25,9 @@ import (
 type createEnrollmentBody struct {
 	// What the session is: "session" (an agent session on a machine its person logged in, or a
 	// machine enrolling under the launcher credential its token exchange minted, which acts for
-	// that machine's fleet rather than for a person) or "pod".
+	// that machine's fleet rather than for a person), "pod", or "tmux" (a Legion daemon's tmux
+	// launch of a role claim, which only the legion-daemon machine credential whose proof key
+	// BROKER_TMUX_LAUNCHER_THUMBPRINT pins enrols, else 403 NOT_ENROLLING_CREDENTIAL).
 	Kind string `json:"kind"`
 	// The session's runtime: a pod's UID, or whatever names the session on its machine (the
 	// helper's host:pid:start time, a container's id). A launcher enrolls one live session per
@@ -51,12 +53,23 @@ type createEnrollmentBody struct {
 	// person may see every project on it, and releases a private project's secret only to a
 	// session whose list names that project. Absent or empty names none.
 	Projects []string `json:"projects"`
-	// A pod a launcher enrols only, optional: what the pod runs for, which every later process of
-	// it states again (the Legion daemon sends the role claim token, legion-<project>-<issue>-<role>,
-	// matching ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM). A request the pod makes belongs to
+	// Optional for a pod a launcher enrols, required for a tmux launch, and 400 INVALID_CLAIM from
+	// any other kind: what the pod runs for, which every later process of it states again (the
+	// Legion daemon sends the role claim token, legion-<project>-<issue>-<role>, matching
+	// ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM for a pod). A request the pod makes belongs to
 	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
-	// pod of it left (enroll.Service.ownerKey).
+	// pod of it left (enroll.Service.ownerKey). A tmux launch names a claim of that form, here and as
+	// its runtime id, and nothing else this body names but its kind, thumbprint and generation, else
+	// 400 INVALID_TMUX_LAUNCH.
 	Claim string `json:"claim"`
+	// A tmux launch only: the daemon's launch generation of the claim, above 0 (400
+	// INVALID_TMUX_LAUNCH for 0 or less, or from any other kind that sends one). While the claim's
+	// latest enrollment is live, another daemon login is 403 NOT_ENROLLING_CREDENTIAL. The latest
+	// generation again, with the same key and login, answers that enrollment again (410
+	// GITHUB_ROLE_ENROLLMENT_ENDED once it has ended). A first launch, or a generation above the
+	// latest with a key no tmux enrollment has held, enrols the launch and ends the latest
+	// enrollment and its grants. Any other generation or key is 409 ALREADY_ENROLLED.
+	Generation int64 `json:"generation"`
 }
 
 // enrollmentResponse is POST /v1/enrollments's answer: 201 for a new enrollment, 200 when the same
@@ -119,8 +132,8 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	if !readJSON(w, r, &body, "INVALID_ENROLLMENT") {
 		return
 	}
-	if body.Kind != "session" && body.Kind != "pod" {
-		writeError(w, http.StatusBadRequest, "INVALID_KIND", `kind must be "session" or "pod"`)
+	if body.Kind != "session" && body.Kind != "pod" && body.Kind != "tmux" {
+		writeError(w, http.StatusBadRequest, "INVALID_KIND", `kind must be "session", "pod" or "tmux"`)
 		return
 	}
 	kind := body.Kind
@@ -135,6 +148,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		PodToken:   derefOr(body.PodToken, ""),
 		Projects:   body.Projects,
 		Claim:      body.Claim,
+		Generation: body.Generation,
 	})
 	if answered, _ := writePodPersonRefusal(w, err); answered {
 		return
@@ -157,6 +171,12 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
+		return
+	case errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "this daemon does not own the tmux claim")
+		return
+	case errors.Is(err, enroll.ErrInvalidTmuxLaunch):
+		writeError(w, http.StatusBadRequest, "INVALID_TMUX_LAUNCH", err.Error())
 		return
 	case errors.Is(err, enroll.ErrSessionHeld):
 		note := answer.RefusalNote{Session: derefOr(body.SessionID, "")}
@@ -187,6 +207,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	case errors.Is(err, enroll.ErrAlreadyEnrolled):
 		writeError(w, http.StatusConflict, "ALREADY_ENROLLED", err.Error())
+		return
+	case kind == "tmux" && errors.Is(err, enroll.ErrNotLive):
+		writeError(w, http.StatusGone, "GITHUB_ROLE_ENROLLMENT_ENDED", "the claim enrollment is no longer live")
 		return
 	case errors.Is(err, enroll.ErrPodTokenExpired):
 		writeError(w, http.StatusForbidden, "POD_TOKEN_EXPIRED", err.Error())
@@ -256,6 +279,64 @@ func (s *server) deleteEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type gitHubRoleStepBody struct {
+	// Step identifies the daemon's delivery.
+	Step string `json:"step"`
+	// PreviousStep is the predecessor a start expects to replace.
+	PreviousStep string `json:"previous_step"`
+	// Role is the daemon's effective role for the delivery.
+	Role string `json:"role"`
+	// AppID is the App the daemon uses for the role's owner credentials.
+	AppID int64 `json:"app_id,omitempty"`
+	// Active distinguishes a running step from its retired record.
+	Active bool `json:"active"`
+}
+
+func (s *server) getGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
+	if !ok {
+		return
+	}
+	state, err := s.deps.Enroll.GitHubRoleStepState(r.Context(), cred, id)
+	switch {
+	case errors.Is(err, enroll.ErrNotLive):
+		writeError(w, http.StatusGone, "GITHUB_ROLE_ENROLLMENT_ENDED", "the claim enrollment is no longer live")
+	case errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
+	case err != nil:
+		writeInternal(w, "read GitHub role step", err)
+	default:
+		writeJSON(w, http.StatusOK, gitHubRoleStepBody{
+			Step: state.Step, PreviousStep: state.PreviousStep, Role: state.Role, AppID: state.AppID, Active: state.Active,
+		})
+	}
+}
+
+func (s *server) putGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
+	if !ok {
+		return
+	}
+	var body gitHubRoleStepBody
+	if !readJSON(w, r, &body, "INVALID_GITHUB_ROLE_STEP") {
+		return
+	}
+	switch err := s.deps.Enroll.SetGitHubRoleStep(r.Context(), cred, id, enroll.GitHubRoleStep(body)); {
+	case errors.Is(err, enroll.ErrGitHubRoleStepInvalid):
+		writeError(w, http.StatusBadRequest, "INVALID_GITHUB_ROLE_STEP", err.Error())
+	case errors.Is(err, enroll.ErrGitHubRoleStepChanged):
+		writeError(w, http.StatusConflict, "GITHUB_ROLE_STEP_CHANGED", err.Error())
+	case errors.Is(err, enroll.ErrNotLive):
+		writeError(w, http.StatusGone, "GITHUB_ROLE_ENROLLMENT_ENDED", "the claim enrollment is no longer live")
+	case errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
+	case err != nil:
+		writeInternal(w, "update GitHub role step", err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // maxCarriedBodyBytes is POST /v1/enrollments/carried's body cap, in place of maxJSONBodyBytes:

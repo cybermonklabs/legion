@@ -711,6 +711,7 @@ func NewChainVerifier(st *store.Store, audience string, skew time.Duration, cur 
 
 type enrollmentRow struct {
 	ID, Kind, Thumbprint string
+	GitHubRoleStep       string
 	// Operator is the person the enrollment was made for: the operator of the launcher credential
 	// that enrolled it. It is nil for a machine's own session, and for a pod whose login carried
 	// no person. A pod acts for this person only while the enroll service's ActingPerson still
@@ -834,7 +835,7 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 	case "pod":
 		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
 		return service
-	case "session":
+	case "session", "tmux":
 		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
 			if listing, listed := m.Exchange.Listed(read.Principal); listed && listing.Service == *e.Service {
 				return *e.Service
@@ -1142,10 +1143,26 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
 		return Request{}, err
 	}
-	set, err := m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get())
+	set := m.Policy.Get()
+	if enr.Kind != "tmux" && !slices.Contains(names, policy.GitHubSessionCapability) {
+		set, err = m.rereadMissing(ctx, enrollmentID, names, set)
+		if err != nil {
+			return Request{}, err
+		}
+	}
+	names, enr.GitHubRoleStep, err = m.resolveGitHubSessionNames(ctx, set, enr, names, obj.Details[0].Locations, narrowing != nil)
 	if err != nil {
+		if errors.Is(err, ErrGitHubRoleStepRequired) {
+			tx, fenceErr := m.beginFenced(ctx, set, false)
+			if fenceErr != nil {
+				return Request{}, fenceErr
+			}
+			_ = tx.Rollback(ctx)
+		}
 		return Request{}, err
 	}
+	answer.FromContext(ctx).NoteSecrets(names...)
+	sessionBound := len(names) == 1 && set.SessionPrincipal(names[0]) != nil
 	for _, name := range names {
 		if m.Policy.PendingValue(set, name) {
 			return Request{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
@@ -1153,6 +1170,11 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	}
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
+	if enr.GitHubRoleStep != "" && obj.LifetimeSeconds == nil {
+		if bound, ok := smallestMaxGrant(set, names); ok && (lifetime == nil || *lifetime > bound) {
+			lifetime = &bound
+		}
+	}
 	facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
 	if err != nil {
 		return Request{}, err
@@ -1238,7 +1260,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			read = matches
 		}
 		if attempt == 1 {
-			if narrowing == nil {
+			if narrowing == nil && !sessionBound {
 				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, options.checkAlways || options.freshGrant); err != nil {
 					return Request{}, err
 				}
@@ -1250,6 +1272,11 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		}
 	}
 	defer tx.Rollback(ctx)
+	if sessionBound {
+		if err := checkGitHubSessionPrincipal(ctx, tx, set, enrollmentID, names[0], enr.GitHubRoleStep); err != nil {
+			return Request{}, err
+		}
+	}
 	if replaces != "" {
 		if err := checkSuccessorProgress(ctx, tx, replaces, lifetime); err != nil {
 			return Request{}, err
@@ -1265,6 +1292,9 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	e, err := m.evaluate(set, names, requester, obj.Reason)
 	if err != nil {
 		return Request{}, err
+	}
+	if sessionBound && e.state != "granted" {
+		return Request{}, ErrGitHubRoleStepRequired
 	}
 	if narrowing != nil && e.state == "pending" {
 		return Request{}, gitHubAppFieldRefused(names[0] + " needs a person's decision for this requester, and the record a person decides names neither the profile nor the github_app target")
@@ -1359,6 +1389,11 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		req = Request{ID: r.id, State: r.state, Secrets: r.decisions, LifetimeSeconds: r.lifetime, Detail: nullable(r.decisionDetail())}
 		if err := m.insertRequest(ctx, tx, r, created); err != nil {
 			return Request{}, err
+		}
+		if enr.GitHubRoleStep != "" {
+			if _, err := tx.Exec(ctx, `update requests set github_role_step=$2 where id=$1`, r.id, enr.GitHubRoleStep); err != nil {
+				return Request{}, err
+			}
 		}
 		if r.state == "granted" {
 			grantID, err := insertGrant(ctx, tx, r.id, enrollmentID, "", r.lifetime)

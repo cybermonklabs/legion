@@ -187,6 +187,7 @@ type shim struct {
 	endRenewal  context.CancelFunc
 
 	renewers sync.WaitGroup
+	github   gitHubSession
 
 	warmed      sync.Once
 	warmUps     sync.WaitGroup
@@ -207,6 +208,18 @@ type scopeExit struct {
 }
 
 func (s *shim) run() (int, error) {
+	defer s.github.close()
+	if err := s.github.prepare(s.cfg); err != nil {
+		return 1, fmt.Errorf("prepare Cipher GitHub session: %w", err)
+	}
+	if s.github.tmux {
+		id, err := os.ReadFile(filepath.Join(s.github.keyDir, enrollmentFile))
+		if err == nil {
+			s.startRenewerWith(strings.TrimSpace(string(id)), &AgentSecrets{KeyDir: s.github.keyDir, Binary: s.github.binary}, s.github.enrollmentEnv(s.cfg.Env))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 1, err
+		}
+	}
 	failures := 0
 	for s.loop.Err() == nil {
 		acked, err := s.connect()
@@ -251,7 +264,9 @@ func (s *shim) connect() (acked bool, err error) {
 	defer context.AfterFunc(s.loop, func() { _ = conn.Close() })()
 
 	w := shimwire.NewWriter(conn)
-	if err := w.WriteFrame(shimwire.Hello2{BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: !s.totals.unavailable, TurnEnds: true}); err != nil {
+	if err := w.WriteFrame(shimwire.Hello2{
+		BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: !s.totals.unavailable, TurnEnds: true, GitHubRoleStep: s.github.dir != "",
+	}); err != nil {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
@@ -291,6 +306,7 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 	s.out.attach(conn, w, ack.TurnEndAcks)
 	defer s.out.detach(conn)
+	defer s.github.disconnected()
 	s.sendTaskScopeEnd()
 	for {
 		line, err := r.ReadLine()
@@ -311,7 +327,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck:
+		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck, shimwire.TypeGitHubSessionStep, shimwire.TypeGitHubSessionStepResult:
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
 		}
@@ -333,6 +349,19 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.AgentSecretsToken:
 		s.podToken(f)
+		return
+	case shimwire.GitHubSessionStep:
+		result := shimwire.GitHubSessionStepResult{ID: f.ID}
+		if err := s.githubSessionStep(f); errors.Is(err, runtime.ErrGitHubCipherUnreachable) {
+			result.OK, result.Unreachable = true, true
+		} else if err != nil {
+			result.Error = shimwire.CutAnswerError(err.Error())
+		} else {
+			result.OK = true
+		}
+		s.toDaemon(result)
+		return
+	case shimwire.GitHubSessionStepResult:
 		return
 	case shimwire.ModelTotals:
 		s.readTotals(f)
@@ -471,6 +500,10 @@ func (s *shim) spawnOnce() bool {
 	argv, session := agentSession(s.cfg.Argv, s.cfg.Env, s.cfg.ResumedSession)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
+	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.GitHubCipherLaunchFile, shimwire.GitHubCipherDir)
+	if s.github.dir != "" {
+		cmd.Env = append(cmd.Env, shimwire.GitHubCipherDir+"="+s.github.dir)
+	}
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
 	if s.cfg.WarmCodegraph != nil {
 		cmd.Env = append(cmd.Env, shimwire.WarmCodegraphEnv+"=1")
@@ -619,6 +652,8 @@ func (s *shim) harnessLine(h *harnessFrames, line, original []byte) {
 
 func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, size int) {
 	switch f := frame.(type) {
+	case shimwire.GitHubSessionStep, shimwire.GitHubSessionStepResult:
+		return
 	case shimwire.AgentEnd:
 		if s.evidenceErr != nil {
 			return

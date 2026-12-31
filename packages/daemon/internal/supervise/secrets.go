@@ -31,6 +31,9 @@ type AgentSecretsIdentity struct {
 
 type Enroller interface {
 	Enroll(ctx context.Context, e PodEnrollment) (string, error)
+	EnrollTmux(ctx context.Context, claim string, generation int64, thumbprint string) (string, error)
+	GitHubRoleStep(ctx context.Context, enrollment string) (step string, active bool, err error)
+	SetGitHubRoleStep(ctx context.Context, enrollment, step, previous, role string, active bool) error
 	Revoke(ctx context.Context, id string) error
 	Carried(ctx context.Context, sessionIDs []string) ([]CarriedEnrollment, error)
 }
@@ -103,6 +106,11 @@ type heldIdentity struct {
 	AgentSecretsIdentity
 }
 
+type enrollmentFailure struct {
+	incarnation string
+	err         error
+}
+
 func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	if err := m.ensureRegistered(ctx); err != nil {
 		return err
@@ -111,13 +119,18 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 		return nil
 	}
 	incarnation := m.claim.Locator.Incarnation
+	tmuxKey := m.claim.Locator.GitHubEnrollmentThumbprint
 	podUID, slot := incarnation, ""
 	if loc := m.claim.Locator; loc.Runtime == runtime.RuntimeSandbox && loc.Sandbox != nil {
 		podUID = loc.Sandbox.PodUID
 		slot = fmt.Sprintf("%s-g%d", m.claim.Slot(), loc.Sandbox.Generation)
 	}
 	if m.claim.Enrollment == nil || m.claim.Enrollment.Incarnation != incarnation {
-		if m.identity == nil || m.identity.incarnation != incarnation || m.claim.Session == "" {
+		if failure := m.githubEnrollmentFailure; failure.incarnation == incarnation && githubRoleEnrollmentEnded(failure.err) {
+			return nil
+		}
+		m.githubEnrollmentFailure = enrollmentFailure{}
+		if m.claim.Session == "" || (tmuxKey == "" && (m.identity == nil || m.identity.incarnation != incarnation)) {
 			return nil
 		}
 		if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
@@ -130,20 +143,29 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 			}
 			return nil
 		}
-		if !m.freshToken(ctx, incarnation) {
+		if tmuxKey == "" && !m.freshToken(ctx, incarnation) {
 			return nil
 		}
 		enrolling, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
-		id, err := m.deps.Secrets.Enroll(enrolling, PodEnrollment{
-			PodUID: podUID, Slot: slot, Thumbprint: m.identity.Thumbprint, PodToken: m.identity.PodToken, Session: m.claim.Session,
-			Claim: string(m.claim.Token),
-		})
+		var id string
+		var err error
+		if tmuxKey != "" {
+			id, err = m.deps.Secrets.EnrollTmux(enrolling, string(m.claim.Token), int64(m.claim.Generation), tmuxKey)
+		} else {
+			id, err = m.deps.Secrets.Enroll(enrolling, PodEnrollment{
+				PodUID: podUID, Slot: slot, Thumbprint: m.identity.Thumbprint, PodToken: m.identity.PodToken, Session: m.claim.Session,
+				Claim: string(m.claim.Token),
+			})
+		}
 		cancel()
 		if err != nil {
+			m.githubEnrollmentFailure = enrollmentFailure{incarnation, err}
 			var expired ExpiredTokenError
 			var permanent PermanentError
 			switch {
-			case errors.As(err, &expired) && expired.TokenExpired():
+			case githubRoleEnrollmentEnded(err):
+				m.log.Warn("supervise: the worker's Cipher enrollment ended; managed gh is unavailable until a new process starts", "incarnation", incarnation)
+			case m.identity != nil && errors.As(err, &expired) && expired.TokenExpired():
 				m.log.Warn("supervise: agent-secrets: the broker found the pod token expired; keeping the key for a fresh token", "incarnation", incarnation, "error", err)
 				m.identity.PodToken = ""
 			case errors.As(err, &permanent) && permanent.Permanent():
@@ -155,9 +177,12 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 			return nil
 		}
 		m.claim.Enrollment = &Enrollment{ID: storetext.Text(id), Incarnation: incarnation}
-		m.identity.PodToken = ""
+		m.githubEnrollmentFailure = enrollmentFailure{}
+		if m.identity != nil {
+			m.identity.PodToken = ""
+		}
 		m.enrollmentSent = false
-		m.log.Info("supervise: agent-secrets: enrolled", "incarnation", incarnation, "enrollment", id, "thumbprint", m.identity.Thumbprint)
+		m.log.Info("supervise: agent-secrets: enrolled", "incarnation", incarnation, "enrollment", id)
 		if err := m.persist(ctx); err != nil {
 			return err
 		}

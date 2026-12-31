@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Legion controller retries registration while Cipher is temporarily unable to authorize its GitHub session.
+time: 2026-12-29T15:18:34Z
+custom:
+    Issue: INFRA-3663

@@ -128,6 +128,7 @@ const (
 	TimerReread         TimerKind = "reread"
 	TimerWindowEnd      TimerKind = "window_end"
 	TimerRestoredResult TimerKind = "restored_result"
+	TimerGitHubRole     TimerKind = "github_role"
 )
 
 type Timer struct {
@@ -358,6 +359,7 @@ type RequestDeliver struct {
 	ClaimGeneration      uint64
 	Entry                int64
 	Role                 claim.Role
+	GitHubLeaseRole      string
 	PhaseAssignment      bool
 	PhaseAssignmentEntry int64
 	ResendEntry          bool
@@ -474,6 +476,7 @@ const (
 	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
 	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
 	onRestoredResultTimer   eventKind = timerPrefix + eventKind(TimerRestoredResult)
+	onGitHubRoleTimer       eventKind = timerPrefix + eventKind(TimerGitHubRole)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -793,6 +796,11 @@ func fillTable(t *builder) {
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
+	t.row(onGitHubRoleTimer, "retry the current Cipher GitHub session or task delivery", retryGitHubRole,
+		[]ClaimState{StateReady, StateWorking}, StateRegistered, StateReady, StateIdle)
+	t.row(onGitHubRoleTimer, "retry the claim's Cipher GitHub session", retryGitHubRole, nil, StateLaunching, StateShimConnected, StateWorking)
+	t.ignore(onGitHubRoleTimer, noProcess, processless...)
+
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
@@ -1008,6 +1016,9 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 		m.tellAnsweredFailures(ctx)
+		if err := m.restoreGitHubRole(ctx); err != nil {
+			return err
+		}
 		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
 			return m.askRestoredTurn(ctx, ev)
 		}
@@ -1045,6 +1056,9 @@ func reconnectedBeforeReady(m *Machine, ctx context.Context, ev Event) error {
 func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	if err := m.ensureEnrolled(ctx); err != nil {
+		return err
+	}
+	if err := m.restoreGitHubRole(ctx); err != nil {
 		return err
 	}
 	if !m.unnumberedShim || !m.restoredTurn {
@@ -1095,15 +1109,39 @@ func reconnected(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
+	if err := m.restoreGitHubRole(ctx); err != nil {
+		return err
+	}
 	return m.sendPending(ctx)
 }
 
+func retryGitHubRole(m *Machine, ctx context.Context, ev Event) error {
+	if m.claim.State == StateRegistered && m.claim.Role == claim.RoleController {
+		return nil
+	}
+	if err := m.ensureEnrolled(ctx); err != nil {
+		if step := m.githubRoleRetry; step != "" {
+			m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
+		}
+		return err
+	}
+	if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() &&
+		(m.claim.State == StateReady || m.claim.State == StateIdle) && m.send == nil && m.asked.delivery != p.ID {
+		if _, connected := m.deps.Conns.Conn(m.claim.Token); connected {
+			if err := m.sendPending(ctx); err != nil || m.githubRoleRetry == "" || m.send != nil {
+				return err
+			}
+		}
+	}
+	return m.restoreGitHubRole(ctx)
+}
+
 func closed(m *Machine, ctx context.Context, _ Event) error {
-	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
+	return m.probe(ctx, m.restoreGitHubRole, TimerProbe, m.deps.Timeouts.Probe)
 }
 
 func reprobe(m *Machine, ctx context.Context, _ Event) error {
-	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
+	return m.probe(ctx, m.restoreGitHubRole, TimerProbe, m.deps.Timeouts.Probe)
 }
 
 func acked(m *Machine, ctx context.Context, ev Event) (err error) {
@@ -1265,6 +1303,9 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal, a ta
 		m.answered(r.DeliveryID)
 		err := m.takeBackPending(ctx, taskUnread)
 		m.disownTurn()
+		if err == nil {
+			err = m.restoreGitHubRole(ctx)
+		}
 		return true, errors.Join(err, m.settleAnswer(ctx, late))
 	case !held && m.waitedOutOf(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, a, taskUnread, outcome, "refused: "+r.Error)
@@ -1312,6 +1353,9 @@ func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal, a 
 	m.answered(r.DeliveryID)
 	err := m.takeBackPending(ctx, taskUnread)
 	m.disownTurn()
+	if err == nil {
+		err = m.restoreGitHubRole(ctx)
+	}
 	return errors.Join(err, m.settleAnswer(ctx, a))
 }
 
@@ -1405,7 +1449,11 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) recordBusyTurn(ctx context.Context) error {
-	return m.recordAgentTurn(ctx, "supervise: the agent's busy answer records the claim working; its task waits for the end of the turn the agent is in")
+	err := m.recordAgentTurn(ctx, "supervise: the agent's busy answer records the claim working; its task waits for the end of the turn the agent is in")
+	if err != nil || m.claim.GitHubRole.Pending == nil {
+		return err
+	}
+	return m.restoreGitHubRole(ctx)
 }
 
 func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
@@ -1465,7 +1513,13 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	if err != nil {
 		return err
 	}
-	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
+	if err := m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()}); err != nil {
+		return err
+	}
+	if _, waiting := m.timers[TimerGitHubRole]; waiting && m.claim.GitHubRole.Pending == nil {
+		return nil
+	}
+	return m.restoreGitHubRole(ctx)
 }
 
 func toolStepped(m *Machine, ctx context.Context, ev Event) error {
@@ -2118,6 +2172,9 @@ func (m *Machine) finishRegistration(ctx context.Context, plugin int, activate f
 }
 
 func ready(m *Machine, ctx context.Context, _ Event) error {
+	if err := m.startControllerGitHub(ctx); err != nil {
+		return err
+	}
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
 	m.claim.State = StateReady
@@ -2148,6 +2205,9 @@ func finishReady(m *Machine, ctx context.Context) error {
 }
 
 func reready(m *Machine, ctx context.Context, _ Event) error {
+	if err := m.startControllerGitHub(ctx); err != nil {
+		return err
+	}
 	return finishReady(m, ctx)
 }
 

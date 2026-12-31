@@ -205,6 +205,7 @@ go_test(
         "tailscale_federation_test.go",
         "target_test.go",
         "testmain_test.go",
+        "tmux_enrollment_test.go",
         "token_answer_routes_test.go",
         "token_facts_test.go",
         "token_login_roster_limiter_test.go",

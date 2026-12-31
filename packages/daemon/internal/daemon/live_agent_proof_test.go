@@ -83,7 +83,7 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	})
 	r.note("%s is %s in session %s, plugin contract %d, process %s",
-		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
+		token, held.State, held.Session, held.PluginContract, locatorFromView(held.Locator).Label())
 }
 
 func (r *liveAgentProof) await(what string, within time.Duration, want func() bool) {

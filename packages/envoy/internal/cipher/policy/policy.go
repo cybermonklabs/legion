@@ -81,7 +81,7 @@ const (
 	TypeGitHubAppKMS = "github-app-kms"
 	// TypeGitHubInstallations hands over installation tokens a minter outside the broker minted
 	// ahead of any request, from an App key the broker never holds, and stores as one value:
-	// {"installations": {"<account login>": {"installation_id", "token", "expires_at",
+	// {"shapeVersion": 1, "app_id": 123456, "installations": {"<account login>": {"installation_id", "token", "expires_at",
 	// "permissions", "repository_selection" and, for a token narrowed to repositories,
 	// "repositories"}}} (secrets.ParseValue). It is served as a github-app secret is, only through
 	// profiles on the accounts its TagGitHubOwners lists, and released in the github-app release's
@@ -90,6 +90,7 @@ const (
 	// repositories are the profile's exactly (none, for a token the seed minter marked
 	// "all-except-protected"), and a target of it names its account alone or exactly the
 	// profile's repositories of it (secrets.GitHubInstallations).
+	// A Legion role profile needs the source App ID to match the recorded role step.
 	TypeGitHubInstallations = "github-installations"
 	// TypeGoogleLogin exchanges the stored authorized-user refresh token for an access token.
 	TypeGoogleLogin = "google-login"
@@ -1020,6 +1021,34 @@ type Set struct {
 // that pass, unless a profile holds that name too. It is nil for a source no profile of another
 // name uses, and for every name of a set no profiles were applied to (Profiles.apply).
 func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) }
+
+// SessionPrincipal also finds profiles whose source is temporarily unservable.
+func (s *Set) SessionPrincipal(name string) *SessionPrincipal {
+	if profile := s.Secrets[name].Profile; profile != nil && profile.SessionPrincipal != nil {
+		return profile.SessionPrincipal
+	}
+	if profile := s.profiles.Lookup(name); profile != nil {
+		return profile.SessionPrincipal
+	}
+	return nil
+}
+
+// GitHubRoleProfile names the active profile for a daemon-assigned role.
+func (s *Set) GitHubRoleProfile(role string) string {
+	if role == "" {
+		return ""
+	}
+	var found string
+	for name, secret := range s.Secrets {
+		if profile := secret.Profile; profile != nil && profile.SessionPrincipal != nil && profile.SessionPrincipal.Role == role {
+			if found != "" {
+				return ""
+			}
+			found = name
+		}
+	}
+	return found
+}
 
 // ProxyRules is the airlock's rules as the set serves them: the profiles file's kinds and its
 // dpop blocks' inline bindings (Profiles.FileRules), and one binding for each name the set serves

@@ -290,7 +290,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	}
 	var agentSecrets *sandbox.AgentSecrets
 	if a := k.AgentSecrets; a != nil {
-		agentSecrets = &sandbox.AgentSecrets{URL: a.URL, Audience: a.Audience, TokenExpiry: time.Duration(a.TokenExpirySeconds) * time.Second, ExchangeAudience: a.ExchangeAudience}
+		agentSecrets = &sandbox.AgentSecrets{
+			URL: a.URL, Audience: a.Audience, TokenExpiry: time.Duration(a.TokenExpirySeconds) * time.Second,
+			ExchangeAudience: a.ExchangeAudience, GitHubRoleSessions: a.GitHubRoleSessions,
+		}
 	}
 	cache, err := repositoryCache(k.RepositoryCache)
 	if err != nil {
@@ -434,7 +437,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	}
 	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Service: k.AgentSecrets.LauncherService, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
-	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
+	return newBrokerEnroller(client, cfg.GitHubApps), newRegistrar(*k.AgentSecrets, client), client
 }
 
 func secretsBrokerClient() *http.Client {
@@ -445,19 +448,85 @@ func secretsBrokerClient() *http.Client {
 	}
 }
 
-type brokerEnroller struct{ client *cipher.Client }
+type brokerEnroller struct {
+	client       *cipher.Client
+	githubAppIDs map[appauth.AppRole]int64
+}
+
+func newBrokerEnroller(client *cipher.Client, apps config.GitHubApps) brokerEnroller {
+	return brokerEnroller{client: client, githubAppIDs: map[appauth.AppRole]int64{
+		appauth.Implement: appauth.ConfiguredAppID(apps, appauth.Implement),
+		appauth.Review:    appauth.ConfiguredAppID(apps, appauth.Review),
+	}}
+}
 
 func (b brokerEnroller) Enroll(ctx context.Context, e supervise.PodEnrollment) (string, error) {
 	enrolled, err := b.client.Enroll(ctx, cipher.PodEnrollment{
 		PodUID: e.PodUID, Slot: e.Slot, Thumbprint: e.Thumbprint, PodToken: e.PodToken, Session: e.Session, Claim: e.Claim,
 	})
 	if err != nil {
-		return "", err
+		return "", b.githubTransportError(ctx, err)
 	}
 	return enrolled.ID, nil
 }
 
+func (b brokerEnroller) EnrollTmux(ctx context.Context, token string, generation int64, thumbprint string) (string, error) {
+	id, err := b.client.EnrollTmux(ctx, token, generation, thumbprint)
+	return id, b.githubTransportError(ctx, err)
+}
+
+func (b brokerEnroller) githubTransportError(ctx context.Context, err error) error {
+	if err != nil && b.client.GitHubUnreachable(ctx, err) {
+		return fmt.Errorf("%w: %w", runtime.ErrGitHubCipherUnreachable, err)
+	}
+	return err
+}
+
 func (b brokerEnroller) Revoke(ctx context.Context, id string) error { return b.client.Revoke(ctx, id) }
+
+func (b brokerEnroller) GitHubRoleStep(ctx context.Context, id string) (string, bool, error) {
+	step, active, err := b.client.GitHubRoleStep(ctx, id)
+	return step, active, b.githubTransportError(ctx, err)
+}
+
+// SetGitHubRoleStep uses the lease role because plan-defined tasks already resolve it to a role of the same App.
+func (b brokerEnroller) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, active bool) error {
+	var appID int64
+	if active {
+		app, _ := appauth.AppRoleFor(claim.Role(role), appauth.Planned{})
+		appID = b.githubAppIDs[app]
+	}
+	return b.githubTransportError(ctx, b.client.SetGitHubRoleStep(ctx, id, step, previous, role, appID, active))
+}
+
+func (b brokerEnroller) retireGitHubRoles(ctx context.Context, st *store.Store, project string, log *slog.Logger) {
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		ends, err := st.GitHubRoleEnds(ctx, project)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("read GitHub role ends", "error", err)
+		}
+		for _, end := range ends {
+			if ctx.Err() != nil {
+				return
+			}
+			err := b.SetGitHubRoleStep(ctx, end.Enrollment, end.Step, "", "", false)
+			var refusal *cipher.APIError
+			if err == nil || errors.As(err, &refusal) && refusal.GitHubEnrollmentEnded() {
+				err = st.ClearGitHubRoleEnd(ctx, project, end)
+			}
+			if err != nil && ctx.Err() == nil {
+				log.Warn("settle GitHub role end", "enrollment", end.Enrollment, "delivery", end.Step, "error", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
 
 func (b brokerEnroller) Carried(ctx context.Context, sessionIDs []string) ([]supervise.CarriedEnrollment, error) {
 	carried, err := b.client.Carried(ctx, sessionIDs)

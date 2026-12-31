@@ -95,6 +95,17 @@ The four share one module, which pins their dependency versions, and one image; 
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  A worker in a terminal multiplexer enrolls its launch key through the daemon's launcher credential.
+  Only the enrolling daemon can read or change the GitHub role step of an enrolled pod or pane.
+  Cipher binds each GitHub session grant to its enrollment, role step and profile digest.
+  A GitHub session serves a role profile only when its `github-installations` source names the App the daemon recorded for that step.
+  Cipher checks the stored App ID when it creates the grant.
+  Releasing a grant or using it for the first time requires no GitHub call for an installation list or token, and the token stays inside Cipher.
+  Cipher reports a role profile as absent when the step or source lacks an App ID, the IDs differ, or the source is a GitHub App key.
+  The role helper requests account binding without a GitHub lookup.
+  When binding requires a repository ID lookup or the request lacks an owner and repository in its REST path or GraphQL fields, Cipher refuses before contacting GitHub so the relay can use the owner credential.
+  An ended enrollment and a refused launcher have distinct responses.
+  The GitHub helper exits when the proxy refuses its current grant.
   Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.

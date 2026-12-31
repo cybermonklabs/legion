@@ -1540,6 +1540,7 @@ func readyPhaseHarness(t *testing.T) *harness {
 }
 
 type fakeEnroller struct {
+	Enroller
 	mu          sync.Mutex
 	enrollments []PodEnrollment
 	revoked     []string

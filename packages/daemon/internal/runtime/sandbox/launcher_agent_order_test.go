@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -217,6 +218,39 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 	}
 }
 
+func TestARunOfTheNewWayKeepsTheOwnerCredentialRouteWhereCipherRoleSessionsAreOn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		program string
+		want    bool
+	}{
+		{name: "an agent program", program: shimwire.AgentProgramClaudeCode, want: false},
+		{name: "the worker shim", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, func(g *rig, o *Options) {
+				g.agentPrograms = []string{shimwire.AgentProgramClaudeCode}
+				o.Pod.ServiceAccount = "fixture-worker"
+				o.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, GitHubRoleSessions: true}
+				o.AgentRuns = waitingAgentRuns{}
+			})
+			spec := agentOrderSpec(t)
+			spec.AgentProgram = tc.program
+			loc := g.spawn(spec)
+			if loc.GitHubRoleSessions != tc.want {
+				t.Errorf("the locator's Cipher role route is %t, want %t", loc.GitHubRoleSessions, tc.want)
+			}
+			slot, _ := spec.Claim.Slot()
+			recorded, err := g.sandbox(loc.Sandbox.Name).recordedGitHubRoleSessions(launcherOf(slot), spec.Generation)
+			if err != nil || recorded != tc.want {
+				t.Errorf("the Sandbox records the Cipher role route %t (%v), want %t, so the daemon reads the same route after a restart", recorded, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []bool{true, false} {
@@ -251,3 +285,25 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 		})
 	}
 }
+
+// waitingAgentRuns is a daemon side of agent runs that asks each task start to wait. The route
+// test needs only a launch of the new way, not what the run answers.
+type waitingAgentRuns struct{}
+
+func (waitingAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
+	return nil
+}
+
+func (waitingAgentRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
+	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait}
+}
+
+func (waitingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
+	return nil
+}
+
+func (waitingAgentRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
+	return 0, "", errors.New("this test sends no reports")
+}
+
+func (waitingAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}

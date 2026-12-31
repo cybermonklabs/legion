@@ -686,7 +686,25 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each of Legion's roles acts as one App, the implement App or the review App (`AppRoleFor` in `internal/appauth/identity.go`), so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
-  The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
+  When the launch enables the route, managed `gh` uses the worker's signed Cipher GitHub session for requests that name an owner and repository in the REST path or GraphQL fields.
+  The daemon records that role's configured App ID with its Cipher role step, so the owner credential route and Cipher use the same GitHub App.
+  The daemon keeps the signed step for the role's lifetime across turns.
+  A change or end of the role records the exact step that Cipher must retire.
+  Each task assignment records its resolved GitHub role before delivery.
+  When Cipher is unreachable, an assignment that changes a possibly active role waits for Cipher to authorize the new role.
+  An outage on the first assignment or a confirmed enrollment end leaves the worker able to receive its task.
+  A launch that enables the route starts with a marker beside its session's runtime directory.
+  The worker shim keeps the marker through every failed session start, such as a dial failure, a refusal or a helper crash, until a session is ready.
+  After that, the marker stands only while Cipher serves the worker's role no session.
+  While that marker stands, `legion gh` sends a command with the target owner's provisioned credential, as a launch without the route does, when that credential holds a token.
+  On a live session, Cipher tells the relay to use the owner credential for requests that need a repository ID lookup or lack an owner and repository in either place.
+  The relay sends the request with its original authorization and records the owner's quota receipt as it does for other calls on that route.
+  A GitHub API request with a body too large to buffer goes directly on the owner route.
+  Redirects to download hosts also use the direct transport.
+  Each request reaches GitHub on one route.
+  Requests sent to Cipher end with a Cipher error during an outage.
+  The existing caller credentials and Airlock grants keep their own routes.
+  The jj overlay and `legion git` write commit attribution.
 
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.

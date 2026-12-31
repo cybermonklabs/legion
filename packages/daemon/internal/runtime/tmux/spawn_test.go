@@ -293,6 +293,8 @@ func TestValidateSpawnSpecRefuses(t *testing.T) {
 			"spawn legion-omp-legion-43-tester: Env sets " + runtime.SpendAttributesVariable + ", which the runtime sets itself"},
 		{"the pane's PATH", func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/srv/tools/bin:/usr/bin" },
 			"spawn legion-omp-legion-43-tester: Env sets PATH, which the runtime sets itself"},
+		{"the worker's Cipher directory", func(s *runtime.SpawnSpec) { s.Env["LEGION_GH_CIPHER_DIR"] = "/tmp/example" },
+			"spawn legion-omp-legion-43-tester: Env sets LEGION_GH_CIPHER_DIR, which the runtime sets itself"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := testSpec()
@@ -343,6 +345,8 @@ func TestNewRefusesAProviderKeyEveryPaneCarries(t *testing.T) {
 		{"one the daemon's own environment carries", "HOME", "tmux runtime: provider key HOME is a variable every pane already carries"},
 		{"a variable the runtime sets", "LEGION_TREE", "tmux runtime: provider key LEGION_TREE is a variable every pane already carries"},
 		{"PATH", "PATH", "tmux runtime: provider key PATH is a variable every pane already carries"},
+		{"the worker's Cipher launch file", "LEGION_GH_CIPHER_LAUNCH_FILE",
+			"tmux runtime: provider key LEGION_GH_CIPHER_LAUNCH_FILE belongs to the Cipher GitHub session"},
 		{"one whose pointer every pane carries", "LEGION_BOOT_TOKEN", "tmux runtime: provider key LEGION_BOOT_TOKEN would not reach OMP: every pane carries LEGION_BOOT_TOKEN_FILE"},
 		{"one a resumed Oh My Pi pane is told", "OMP_SESSION_EXCLUSIVE", "tmux runtime: provider key OMP_SESSION_EXCLUSIVE: the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"},
 		{"one a Claude Code pane is told", "CLAUDE_CONFIG_DIR", "tmux runtime: provider key CLAUDE_CONFIG_DIR: the runtime sets it on every Claude Code pane itself, after the operator's variables"},

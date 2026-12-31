@@ -9,6 +9,7 @@ import (
 	"net/http/httptrace"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -292,8 +293,8 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 // refused, which stored nothing, from one that may have been stored, which it asks again under
 // its key, and from one Dispatch answered.
 const (
-	forwardedHeader = "Cipher-Proxy-Forwarded"
-	codeHeader      = "Cipher-Proxy-Code"
+	forwardedHeader = cipherwire.HeaderProxyForwarded
+	codeHeader      = cipherwire.HeaderProxyCode
 )
 
 // valuesRemovedHeader is the count a request's 407 carries when the read that refused it found

@@ -314,6 +314,74 @@ func TestNodeIDOnlyMutationGoesToTheNodesInstallation(t *testing.T) {
 	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("beta"), "beta", "node-id", 7002)
 }
 
+func TestGitHubNoLookupRefusesBeforeAnyUpstreamRequest(t *testing.T) {
+	const (
+		header = "X-Cipher-GitHub-No-Lookup"
+		code   = "GITHUB_ACCOUNT_NEEDS_LOOKUP"
+		path   = "/repositories/1900000202"
+	)
+	node := enqueueByID("PR_kwDOcT-zys4AAAAB")
+	for _, row := range []struct {
+		name, method, path, body, repository, want string
+		warm                                       bool
+		narrow                                     bool
+	}{
+		{name: "node id", method: http.MethodPost, path: "/graphql", body: node, want: code},
+		{name: "node id with warm owner cache", method: http.MethodPost, path: "/graphql", body: node, want: code, warm: true},
+		{name: "node id with repository hint", method: http.MethodPost, path: "/graphql", body: node, repository: "beta/b", want: code},
+		{name: "numeric id", method: http.MethodGet, path: path, want: code},
+		{name: "numeric id outside the Cipher profile", method: http.MethodGet, path: path, want: code, narrow: true},
+		{name: "numeric id with warm owner cache", method: http.MethodGet, path: path, want: code, warm: true},
+		{name: "rate limit", method: http.MethodGet, path: "/rate_limit", want: refusedUnnamed},
+		{name: "rate limit with repository hint", method: http.MethodGet, path: "/rate_limit", repository: "beta/b", want: refusedUnnamed},
+		{name: "owner without repository", method: http.MethodGet, path: "/users/beta/repos", want: refusedUnnamed},
+		{name: "viewer", method: http.MethodPost, path: "/graphql", body: `{"query":"{viewer{login}}"}`, want: refusedUnnamed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			grant := appGrant(routedApp, "acme", "beta")
+			if row.narrow {
+				grant.allow = []proxyrules.Allow{{Method: http.MethodGet, PathExact: "/repos/beta/b"}}
+			}
+			rr := newRoutedRig(t, routedStand(), grant)
+			held := rr.holder(routedApp, "acme")
+			if row.warm {
+				res, _ := rr.call(http.MethodPost, "/graphql", node, held)
+				calls := rr.standCalls(0)
+				if res.StatusCode != http.StatusOK || len(calls) != 3 ||
+					calls[0].Path != path || calls[0].Status != http.StatusNotFound ||
+					calls[1].Path != path || calls[1].Status != http.StatusOK {
+					t.Fatalf("ordinary Airlock control did not make the 404 lookup, the retry and the mutation: status %d, calls %+v", res.StatusCode, calls)
+				}
+			}
+			before := len(rr.requests())
+			headers := []string{header, "1"}
+			if row.repository != "" {
+				headers = append(headers, "Cipher-Repository", row.repository)
+			}
+			res, _ := rr.call(row.method, row.path, row.body, held, headers...)
+			if status, code, forwarded := res.StatusCode, res.Header.Get(codeHeader), res.Header.Get(forwardedHeader); status != http.StatusBadRequest || code != row.want || forwarded != "false" {
+				t.Errorf("status %d, code %q, forwarded %q; want 400 %s with nothing forwarded", status, code, forwarded, row.want)
+			}
+			if sent := len(rr.requests()) - before; sent != 0 {
+				t.Errorf("GitHub received %d requests after the no-lookup request, want zero", sent)
+			}
+		})
+	}
+	for _, row := range []struct{ method, path, body string }{
+		{http.MethodGet, "/repos/beta/b", ""},
+		{http.MethodPost, "/graphql", `{"query":"{repository(owner:\"beta\",name:\"b\"){nameWithOwner}}"}`},
+	} {
+		t.Run("named repository "+row.method, func(t *testing.T) {
+			rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
+			res, _ := rr.call(row.method, row.path, row.body, rr.holder(routedApp, "acme"), header, "1", "Cipher-Repository", "beta/b")
+			got := rr.requests()
+			if res.StatusCode != http.StatusOK || len(got) != 1 || got[0].Header.Get(header) != "" || got[0].Header.Get("Authorization") != "token "+rr.tokens["beta"] {
+				t.Errorf("named repository: status %d, GitHub requests %d; want 200 and one request with beta's token and no proxy-only header", res.StatusCode, len(got))
+			}
+		})
+	}
+}
+
 // TestLegacyNodeIDIsRefusedNamingTheRepository: a legacy node id (MDExOlB1bGxSZXF1ZXN0MTIzNDU=,
 // "011:PullRequest12345") holds no repository id, and nothing else of the request names an
 // account, so the chooser refuses it 400 GITHUB_ACCOUNT_UNNAMED, telling the command how to name

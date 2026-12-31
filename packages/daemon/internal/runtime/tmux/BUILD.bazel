@@ -132,6 +132,7 @@ go_test(
     tags = ["x86_64"],  # keep
     tools = [
         "claude",
+        "gh",
         "omp",
         "tmux",
     ],  # keep

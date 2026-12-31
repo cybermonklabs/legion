@@ -160,8 +160,9 @@ func (m *Machine) gitHubAppFieldSecret(name string) bool {
 // gitHubAppCandidates is its one caller, and Create's choice and every release read it through
 // checkGitHubAppField, so no route serves what another refuses.
 func gitHubAppServable(served policy.Secret, source string) bool {
-	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.Source == source &&
-		policy.ActsAsGitHubApp(served.Type()) && served.ProjectChannels == "" && !served.ProxyNarrowed
+	return served.Profile != nil && served.Profile.GitHub != nil && served.Profile.SessionPrincipal == nil &&
+		served.Profile.Source == source && policy.ActsAsGitHubApp(served.Type()) &&
+		served.ProjectChannels == "" && !served.ProxyNarrowed
 }
 
 // gitHubAppCandidates is every profile of the stored secret name the old body may be served as,

@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
@@ -52,12 +53,13 @@ const (
 )
 
 type Client struct {
-	URL       string
-	HTTP      *http.Client
-	TokenFile string
-	Service   string
-	Log       *slog.Logger
-	Machine   MachineIdentity
+	URL             string
+	HTTP            *http.Client
+	TokenFile       string
+	Service         string
+	Log             *slog.Logger
+	Machine         MachineIdentity
+	MachineLauncher *cipherclient.Client
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}
@@ -122,6 +124,9 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+
+	beforeProof     bool
+	launcherRefused bool
 }
 
 func (e *APIError) Error() string {
@@ -129,7 +134,13 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) Permanent() bool {
-	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
+	return e.Status >= 400 && e.Status < 500 && !e.launcherRefused && !httpoutage.Is(e.Status) &&
+		!e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
+}
+
+// GitHubEnrollmentEnded reports a confirmed end of the worker's enrollment.
+func (e *APIError) GitHubEnrollmentEnded() bool {
+	return e.Status == http.StatusGone && e.Code == "GITHUB_ROLE_ENROLLMENT_ENDED"
 }
 
 func (e *APIError) MachineTokenExpired() bool { return e.Code == "MACHINE_TOKEN_EXPIRED" }
@@ -376,9 +387,11 @@ func (b enrollmentBody) withoutNewFields() enrollmentBody {
 }
 
 func refusesAnUnknownField(status int, raw []byte, cut bool) bool {
-	var api *APIError
-	return status == http.StatusBadRequest && errors.As(refusal(status, raw, cut), &api) &&
-		api.Code == "INVALID_ENROLLMENT" && strings.Contains(api.Message, "unknown field")
+	if status != http.StatusBadRequest {
+		return false
+	}
+	api := refusal(status, raw, cut)
+	return api.Code == "INVALID_ENROLLMENT" && strings.Contains(api.Message, "unknown field")
 }
 
 type enrollmentAnswer struct {
@@ -418,6 +431,90 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 		return Enrollment{}, fmt.Errorf("broker answered %d with no enrollment_id", status)
 	}
 	return Enrollment{ID: answer.EnrollmentID, LeaseExpires: answer.LeaseExpiresAt}, nil
+}
+
+// EnrollTmux binds a launch's public key to the daemon's signed enrollment.
+func (c *Client) EnrollTmux(ctx context.Context, claim string, generation int64, thumbprint string) (string, error) {
+	body := struct {
+		Kind       string `json:"kind"`
+		RuntimeID  string `json:"runtime_id"`
+		Claim      string `json:"claim"`
+		Thumbprint string `json:"thumbprint"`
+		Generation int64  `json:"generation"`
+	}{"tmux", claim, claim, thumbprint, generation}
+	status, raw, cut, err := c.doProof(ctx, http.MethodPost, enrollmentsPath, body, answerBytes)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusCreated && status != http.StatusOK {
+		return "", refusal(status, raw, cut)
+	}
+	var answer enrollmentAnswer
+	if cut || json.Unmarshal(raw, &answer) != nil || answer.EnrollmentID == "" {
+		return "", errors.New("the broker did not return the tmux enrollment id")
+	}
+	return answer.EnrollmentID, nil
+}
+
+// GitHubUnreachable reports a dial failure to Cipher, using its public health
+// route only when no launcher proof was available to send the original request.
+func (c *Client) GitHubUnreachable(ctx context.Context, cause error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var api *APIError
+	if errors.As(cause, &api) && api.beforeProof {
+		probing, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _, _, _, cause = c.do(probing, http.MethodGet, "/healthz", nil, answerBytes, nil)
+	}
+	var transport *url.Error
+	var op *net.OpError
+	if !errors.As(cause, &transport) || !errors.As(transport.Err, &op) || op.Op != "dial" || !strings.HasPrefix(op.Net, "tcp") {
+		return false
+	}
+	destination, err := url.Parse(transport.URL)
+	broker, brokerErr := url.Parse(c.URL)
+	return err == nil && brokerErr == nil && destination.Scheme == broker.Scheme && destination.Host == broker.Host
+}
+
+// GitHubRoleStep recovers the broker's previous step, including an ended step.
+func (c *Client) GitHubRoleStep(ctx context.Context, id string) (string, bool, error) {
+	status, raw, cut, err := c.doProof(ctx, http.MethodGet, "/v1/enrollments/"+url.PathEscape(id)+"/github-role-step", nil, answerBytes)
+	if err != nil {
+		return "", false, err
+	}
+	if status != http.StatusOK {
+		return "", false, refusal(status, raw, cut)
+	}
+	var state struct {
+		Step   *string `json:"step"`
+		Active *bool   `json:"active"`
+	}
+	if cut || json.Unmarshal(raw, &state) != nil || state.Step == nil || state.Active == nil || (*state.Active && *state.Step == "") {
+		return "", false, errors.New("the broker did not return the GitHub role step")
+	}
+	return *state.Step, *state.Active, nil
+}
+
+// SetGitHubRoleStep records a step with the daemon's launcher proof. The pod receives
+// neither that credential nor the authority to choose the profile.
+func (c *Client) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, appID int64, active bool) error {
+	body := struct {
+		Step         string `json:"step"`
+		PreviousStep string `json:"previous_step,omitempty"`
+		Role         string `json:"role,omitempty"`
+		AppID        int64  `json:"app_id,omitempty"`
+		Active       bool   `json:"active"`
+	}{step, previous, role, appID, active}
+	status, raw, cut, err := c.doProof(ctx, http.MethodPut, "/v1/enrollments/"+url.PathEscape(id)+"/github-role-step", body, answerBytes)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent {
+		return refusal(status, raw, cut)
+	}
+	return nil
 }
 
 func (c *Client) Revoke(ctx context.Context, id string) error {
@@ -640,9 +737,23 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 		}
 	}
 	cred := c.snapshot().cred
-	if !cred.live(c.clockOrReal().Now()) {
+	var machineToken *cipherclient.Token
+	if c.MachineLauncher != nil {
+		token, err := c.MachineLauncher.Token(ctx)
+		if err != nil {
+			return 0, nil, false, err
+		}
+		key := c.MachineLauncher.Key()
+		if token.CredentialID == "" || key == nil {
+			return 0, nil, false, errors.New("Cipher did not issue a daemon launcher credential")
+		}
+		machineToken = token
+		cred = &credential{id: token.CredentialID, key: key}
+	} else if !cred.live(c.clockOrReal().Now()) {
 		c.wake()
-		return 0, nil, false, c.noCredentialError()
+		unavailable := c.noCredentialError()
+		unavailable.beforeProof = true
+		return 0, nil, false, unavailable
 	}
 	proof, err := signLauncherProof(cred.key, cred.id, method, c.URL+path, time.Now())
 	if err != nil {
@@ -651,6 +762,14 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 	status, _, raw, cut, err := c.do(ctx, method, path, body, limit, func(req *http.Request) {
 		req.Header.Set("Proof", proof)
 	})
+	if status == http.StatusUnauthorized && machineToken != nil {
+		c.MachineLauncher.Drop(machineToken)
+		if err == nil {
+			refused := refusal(status, raw, cut)
+			refused.launcherRefused = true
+			err = refused
+		}
+	}
 	if err != nil {
 		return 0, nil, false, err
 	}
@@ -748,7 +867,7 @@ func (e *brokerUnavailableError) Error() string { return e.err.Error() }
 
 func (e *brokerUnavailableError) Unwrap() error { return e.err }
 
-func (c *Client) noCredentialError() error {
+func (c *Client) noCredentialError() *APIError {
 	state := c.LoginStatus()
 	message := "no token login yet"
 	switch state.State {
@@ -869,7 +988,7 @@ func (c *Client) closeRoute(path string, status int, header http.Header, raw []b
 	if wait <= 0 {
 		return
 	}
-	outage, _ := refusal(status, raw, cut).(*APIError)
+	outage := refusal(status, raw, cut)
 	c.gateMu.Lock()
 	defer c.gateMu.Unlock()
 	if c.gates == nil {
@@ -895,7 +1014,7 @@ func (c *Client) awaitRoute(ctx context.Context, method, path string) error {
 	}
 }
 
-func refusal(status int, raw []byte, cut bool) error {
+func refusal(status int, raw []byte, cut bool) *APIError {
 	var body struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`

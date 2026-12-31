@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
@@ -67,7 +68,7 @@ const storedRecheck = 10 * time.Minute
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
 // would go upstream (or be scanned) while the other did not see it.
-var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
+var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection", cipherwire.HeaderGitHubNoLookup}
 
 // boundResult records the upstream status and GitHub rate headers before conditional
 // revalidation can replace the response. The body reader finishes the cache result.
@@ -360,6 +361,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	picksAccount := holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host
+	noLookup := picksAccount && r.Header.Get(cipherwire.HeaderGitHubNoLookup) == "1"
 	// Reading the grant's values can mint them, and a refusal of that mint refuses the call. A call
 	// that takes nothing of the grant with it (unswappedCredential) has no use for either, so it
 	// reads none: secret is nil for it, rather than an empty secret whose zero fields would read as
@@ -412,9 +416,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the command's side first (cutJoined).
 		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
 	}
-	// A bound App's call takes the slot of the account it names, which its GraphQL body may say.
-	picksAccount := holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
-		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host
 	watched := chosen
 	if picksAccount {
 		watched.slot = ""
@@ -477,6 +478,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// it where the request is one and a parse of its own of any other request's body.
 	var graphqlCall graphQLCall
 	var account githubAccount
+	readGraphQL := func() {
+		graphqlCall = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		if graphqlCall.attempted {
+			info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
+			bodyRead = true
+		}
+	}
 	operationChecked := false
 	operationRefused := func() bool {
 		if operationChecked {
@@ -522,6 +530,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return false
 	}
 	if picksAccount {
+		var names []githubName
+		var refusal *accountRefusal
+		if noLookup {
+			readGraphQL()
+			names, refusal = namesWithoutGitHubLookup(r, info.host, s.gitHubAPIHost, graphqlCall)
+			if refusal != nil {
+				refuse(refusal.status, refusal.code, refusal.why)
+				return
+			}
+		}
 		// The enclosing grant and its rules do not change when the App's slot changes, so what the
 		// kind's and the profile's allow refuse, and a body an operation row refuses on any path,
 		// are refused before any installation spends a lookup.
@@ -529,10 +547,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			refuse(http.StatusForbidden, codeNotAllowed, why)
 			return
 		}
-		graphqlCall = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
-		if graphqlCall.attempted {
-			info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
-			bodyRead = true
+		if !noLookup {
+			readGraphQL()
 		}
 		readAgain := func() bool {
 			if !bodyRead {
@@ -558,7 +574,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
-		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
+		var picked githubAccount
+		if noLookup {
+			picked, refusal = selectGitHubAccount(app, names)
+		} else {
+			picked, refusal = s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
+		}
 		if refusal != nil {
 			refuse(refusal.status, refusal.code, refusal.why)
 			return

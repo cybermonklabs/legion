@@ -874,7 +874,7 @@ func (r *contractProofRow) buildOn(image contractProofImage, contract int, recor
 		if !live || pod.Present != recorded || (recorded && pod.Recorded != want) {
 			return false
 		}
-		reasons, err := rt.PodDrift(context.Background(), legionruntime.Known{Claim: held.Token, Locator: held.Locator})
+		reasons, err := rt.PodDrift(context.Background(), legionruntime.Known{Claim: held.Token, Locator: locatorFromView(held.Locator)})
 		if err != nil {
 			return false
 		}

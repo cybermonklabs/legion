@@ -2,15 +2,20 @@ package tmux
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -97,4 +102,42 @@ bash:
 			})
 		})
 	}
+}
+
+func TestPaneLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
+	t.Parallel()
+	probe := testbin.NewGitHubLaunchProbe(t, testbin.BuiltLegion(t, standinLegionRunfile))
+	gh := testbin.GH(t)
+	tmuxPath := filepath.Join(probe.Dir, "tmux")
+	if err := os.WriteFile(tmuxPath, []byte("#!/bin/sh\ntest \"$1\" = set-option\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.TmuxPath, o.StreamAddress, o.GH = tmuxPath, probe.Addr, gh
+		o.PaneEnv = map[string]string{"PATH": workerbin.Path("/usr/bin:/bin", o.StateDir)}
+		o.Executable = func() (string, error) { return probe.Legion, nil }
+		o.Launchers = ompOnly(probe.Script)
+		o.GitHubSession = &GitHubSession{BrokerURL: testbin.GitHubLaunchBroker, Binary: probe.AgentSecrets}
+	})
+	if err := workerbin.Install(f.stateDir, probe.Legion, f.paneLaunchPath(), paneuser.Modes{}); err != nil {
+		t.Fatal(err)
+	}
+	spec := f.spec(t, claim.RoleTester)
+	_, env := newWindow(t, f, spec)
+	var launch shimwire.TmuxGitHubLaunch
+	path := runtime.SecretFilePath(f.stateDir, runtime.ClaimFile(spec.Claim, runtime.GitHubLaunchFile))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &launch); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(launch.Key))
+	probe.Check(t, []string{"/bin/sh", "-c", f.paneCommand(t)}, env, spec.BootToken, digest, shimwire.GitHubCipherLaunchFile)
+}
+
+func TestGitHubLaunchHelper(t *testing.T) {
+	t.Parallel()
+	testbin.GitHubLaunchHelper()
 }

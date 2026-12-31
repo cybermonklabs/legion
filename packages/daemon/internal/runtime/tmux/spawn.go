@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -76,9 +78,13 @@ var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
+var githubSessionOwned = map[string]bool{
+	shimwire.GitHubCipherDir: true, shimwire.GitHubCipherLaunchFile: true, shimwire.GitHubCipherEnabled: true,
+}
+
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
-	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
+	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned, githubSessionOwned} {
 		for name := range set {
 			owned[name] = true
 		}
@@ -573,10 +579,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir, resumedSession: resumedSession,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
 	})
-	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
-	if backend == runtime.BackendCodex {
-		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command
-	}
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {
@@ -596,15 +598,59 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		DispatchBroker:       broker,
 		stagedWorkerSettings: stagedWorkerSettings,
 	}, files)
-	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	githubThumbprint, launchFile, err := r.prepareGitHubLaunch(spec)
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)
+		return runtime.Locator{}, err
+	}
+	if launchFile != "" {
+		backendPairs = append(backendPairs, "-e", shimwire.GitHubCipherLaunchFile+"="+launchFile)
+		command = githubLaunchStamp + shellprefix.Word(githubThumbprint) + " && " + command
+	}
+	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
+	if backend == runtime.BackendCodex {
+		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command
+	}
+	loc, err := r.openPane(ctx, spec, ghDefault, githubThumbprint, paneCommand(append(pairs, backendPairs...), command))
+	if err != nil {
+		r.releaseUnopened(spec.Claim, identity)
+		if launchFile != "" {
+			_ = os.Remove(launchFile)
+		}
 		return runtime.Locator{}, err
 	}
 	if identity != nil {
 		r.keepPaneSession(spec.Claim, loc.Incarnation, identity.registration, false)
 	}
 	return loc, nil
+}
+
+// GitHubSession configures the worker's separate launch key and Cipher helper.
+type GitHubSession struct {
+	BrokerURL, Binary string
+}
+
+func (r *Runtime) prepareGitHubLaunch(spec runtime.SpawnSpec) (string, string, error) {
+	session := r.githubSession
+	if session == nil {
+		return "", "", nil
+	}
+	key, thumbprint, err := cipher.NewPaneKey()
+	if err != nil {
+		return "", "", fmt.Errorf("prepare the Cipher GitHub key for %s: %w", spec.Claim, err)
+	}
+	data, err := json.Marshal(shimwire.TmuxGitHubLaunch{
+		Key: key, BrokerURL: session.BrokerURL, Binary: session.Binary,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	name := runtime.ClaimFile(spec.Claim, runtime.GitHubLaunchFile)
+	path, err := runtime.WriteSecretFile(r.stateDir, name, "Cipher GitHub enrollment", string(data), r.pane.Modes())
+	if err != nil {
+		return "", "", err
+	}
+	return thumbprint, path, nil
 }
 
 type launchGitHubCredential struct {
@@ -652,7 +698,7 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	return bundle.Default, nil
 }
 
-func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
+func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault, githubThumbprint string, pane []string) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)
 	if err != nil {
@@ -684,11 +730,12 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 			spec.Claim, report.pane, report.pid)
 	}
 	loc := runtime.Locator{
-		Runtime:     runtime.RuntimeTmux,
-		Claim:       spec.Claim,
-		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
-		OutsideTask: spec.TaskScope,
-		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
+		Runtime:                    runtime.RuntimeTmux,
+		Claim:                      spec.Claim,
+		Incarnation:                incarnation{pid: report.pid, ticks: ticks}.String(),
+		OutsideTask:                spec.TaskScope,
+		Tmux:                       &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
+		GitHubEnrollmentThumbprint: githubThumbprint,
 	}
 	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
 	return loc, nil

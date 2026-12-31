@@ -692,7 +692,7 @@ type ClaimView struct {
 	State                string `json:"state"`
 	InTurn               *bool  `json:"inTurn,omitempty"`
 	stored               supervise.ClaimState
-	Locator              *runtime.Locator       `json:"locator,omitempty"`
+	Locator              *runtime.LocatorView   `json:"locator,omitempty"`
 	Capabilities         *CapabilityReportView  `json:"capabilities,omitempty"`
 	ServingGeneration    uint64                 `json:"servingGeneration,omitempty"`
 	PluginContract       int                    `json:"pluginContract"`
@@ -764,7 +764,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		State:              string(ClaimWordOf(c.State)),
 		InTurn:             new(InTurn(c.State)),
 		stored:             c.State,
-		Locator:            c.Locator,
+		Locator:            c.Locator.View(),
 		ServingGeneration:  c.ServingGeneration,
 		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,

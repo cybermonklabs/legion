@@ -23,6 +23,7 @@ var ErrMintStoredRepositories = fmt.Errorf("%w: the repositories a stored instal
 var ErrMintTokenStale = fmt.Errorf("%w: a stored installation token is within the margin of its expiry", ErrMintUpstream)
 
 type GitHubInstallationsValue struct {
+	AppID         int64
 	Installations map[string]StoredInstallation
 }
 
@@ -48,6 +49,7 @@ type StoredInstallation struct {
 type (
 	githubInstallationsSecret struct {
 		ShapeVersion  json.RawMessage                     `json:"shapeVersion"`
+		AppID         *int64                              `json:"app_id"`
 		Installations map[string]githubStoredInstallation `json:"installations"`
 	}
 	githubStoredInstallation struct {
@@ -63,7 +65,7 @@ type (
 )
 
 var (
-	installationsSecretKeys = []string{"shapeVersion", "installations"}
+	installationsSecretKeys = []string{"shapeVersion", "app_id", "installations"}
 	storedInstallationKeys  = []string{"installation_id", "token", "expires_at", "permissions", "repository_selection", "repositories", "installation_repositories", "repository_scope"}
 )
 
@@ -75,7 +77,7 @@ func parseGitHubInstallations(value string) (GitHubInstallationsValue, error) {
 	decoder.DisallowUnknownFields()
 	var secret githubInstallationsSecret
 	if decoder.Decode(&secret) != nil {
-		return refuse("not a JSON object of shapeVersion and installations, each installation of installation_id, token, expires_at, permissions and repository_selection, and of no other field")
+		return refuse("not a JSON object of shapeVersion, optional numeric app_id and installations, each installation of installation_id, token, expires_at, permissions and repository_selection, and of no other field")
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return refuse("something follows the one JSON object")
@@ -90,6 +92,12 @@ func parseGitHubInstallations(value string) (GitHubInstallationsValue, error) {
 		return refuse("it names no installation")
 	}
 	read := GitHubInstallationsValue{Installations: make(map[string]StoredInstallation, len(secret.Installations))}
+	if id := secret.AppID; id != nil {
+		if *id <= 0 {
+			return refuse("app_id must be a positive GitHub App id")
+		}
+		read.AppID = *id
+	}
 	for _, key := range slices.Sorted(maps.Keys(secret.Installations)) {
 		if !githubname.ValidLogin(key) {
 			return refuse("an installation's key is no GitHub login")

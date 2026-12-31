@@ -1656,6 +1656,16 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	return listedClaim(d.t, list.Claims, token)
 }
 
+func locatorFromView(view *runtime.LocatorView) *runtime.Locator {
+	if view == nil {
+		return nil
+	}
+	return &runtime.Locator{
+		Runtime: view.Runtime, Claim: view.Claim, Incarnation: view.Incarnation, OutsideTask: view.OutsideTask,
+		Tmux: view.Tmux, Sandbox: view.Sandbox,
+	}
+}
+
 func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
 	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
 		return false

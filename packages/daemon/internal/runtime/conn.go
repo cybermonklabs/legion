@@ -64,6 +64,8 @@ func ResultRefusal(err error, frame string) string {
 
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
+var ErrGitHubCipherUnreachable = errors.New("the worker's Cipher GitHub endpoint cannot be reached before sending a request")
+
 const UnpushedReadTimeout = 5 * time.Minute
 
 const CompactTimeout = 10 * time.Minute
@@ -77,6 +79,8 @@ type Conn interface {
 	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
+	SupportsGitHubRoleStep() bool
+	GitHubSessionStep(ctx context.Context, enrollmentID, stepID, session string, active bool) error
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	Sequence() uint64
 }

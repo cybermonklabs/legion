@@ -81,7 +81,7 @@ func (b *expiringBroker) taken() []podSessionWrite {
 	return append([]podSessionWrite(nil), b.writes...)
 }
 
-type enrollsEveryPod struct{}
+type enrollsEveryPod struct{ supervise.Enroller }
 
 func (enrollsEveryPod) Enroll(_ context.Context, e supervise.PodEnrollment) (string, error) {
 	return "enr-" + e.PodUID, nil

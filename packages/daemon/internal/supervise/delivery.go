@@ -97,6 +97,7 @@ type Delivery struct {
 	Generation              uint64
 	Entry                   int64
 	Role                    claim.Role
+	GitHubLeaseRole         string
 	PhaseAssignment         bool
 	PhaseAssignmentEntry    int64
 	PhaseAssignmentRevision WorkRevision
@@ -166,6 +167,9 @@ func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
 	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
 }
 
+func (d Delivery) assignsGitHubRole() bool {
+	return d.GitHubLeaseRole != "" || d.TaskLaunch != nil || !d.NewsOnly && !d.RetroWake()
+}
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
 func workingCopyLine(d Delivery) string {
@@ -507,6 +511,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
+	d.GitHubLeaseRole = request.GitHubLeaseRole
 	if request.TaskLaunch != nil {
 		launch := *request.TaskLaunch
 		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
@@ -607,7 +612,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	p := m.claim.Pending
-	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
+	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil || m.waitsForTaskGitHubRole(p) {
 		return nil
 	}
 	if !asking && m.asked.delivery == p.ID {
@@ -623,6 +628,14 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
 		}
 		return nil
+	}
+	take := func(ctx context.Context, conn runtime.Conn) error {
+		if m.claim.Role != claim.RoleController {
+			if err := m.startGitHubDelivery(ctx, conn, m.claim.Pending); err != nil {
+				return err
+			}
+		}
+		return deliver(ctx, conn)
 	}
 	if p.TaskLaunch != nil {
 		if _, awaiting := m.timers[TimerTurn]; awaiting {
@@ -642,7 +655,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 				return nil
 			}
 		}
-		return deliver(ctx, conn)
+		return take(ctx, conn)
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
@@ -742,12 +755,18 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return deliver(ctx, conn)
+		return take(ctx, conn)
 	}
 	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
+			if m.gitHubDeliveryWasNotIssued(p) {
+				if err := m.recordAgentTurn(ctx, "supervise: the agent is in a turn of its own; the GitHub role of its waiting task was not delivered"); err != nil {
+					return err
+				}
+				return m.restoreGitHubRole(ctx)
+			}
 			m.claim.State = StateWorking
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
@@ -767,7 +786,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			return err
 		}
 	}
-	return deliver(ctx, conn)
+	return take(ctx, conn)
 }
 
 var (
@@ -993,17 +1012,34 @@ func (m *Machine) dropPending(ctx context.Context) error {
 
 var ErrTaskSending = wait.New("the task is on its way to the agent")
 
-func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool) AskedTask {
+func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool) (AskedTask, error) {
 	m.mu.Lock()
 	defer m.unlock()
 	p := m.claim.Pending
 	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() || m.waitsForTaskGitHubRole(p) ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
-		return AskedTask{}
+		return AskedTask{}, nil
+	}
+	if m.claim.Role != claim.RoleController {
+		conn, ok := m.deps.Conns.Conn(m.claim.Token)
+		if !ok {
+			if m.hasGitHubEnrollmentRoute() {
+				return AskedTask{}, nil
+			}
+		} else if err := m.startGitHubDelivery(ctx, conn, p); err != nil {
+			return AskedTask{}, err
+		}
+	}
+	if err := m.markGitHubRoleAsked(ctx, id); err != nil {
+		return AskedTask{}, err
 	}
 	m.asked = askedTask{delivery: id}
-	return AskedTask{Task: p.Task, DeliveryID: id}
+	return AskedTask{Task: p.Task, DeliveryID: id}, nil
+}
+
+func (m *Machine) waitsForTaskGitHubRole(d *Delivery) bool {
+	return d.TaskLaunch != nil && d.GitHubLeaseRole == "" && m.hasGitHubEnrollmentRoute()
 }
 
 func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
@@ -1028,13 +1064,40 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 		return m.retirePending(ctx)
 	}
 	launch := *request.TaskLaunch
-	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,
+	role := pending.Role
+	if request.Role != "" {
+		role = m.claim.otherRole(request.Role)
+	}
+	next := Delivery{ID: id, Role: role, GitHubLeaseRole: request.GitHubLeaseRole, QueuedAt: pending.QueuedAt,
 		Task: request.Task, PlanTask: request.PlanTask, Kept: pending.Kept, News: pending.News,
 		TaskLaunch: &launch, TaskLaunchProof: request.TaskLaunchProof}
 	if err := m.putDelivery(ctx, next); err != nil {
 		return err
 	}
 	m.claim.Pending = &next
+	return nil
+}
+
+// BindTaskGitHubRole records the source role for a task delivery queued by an earlier daemon.
+func (m *Machine) BindTaskGitHubRole(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof, role claim.Role, lease string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	p := m.claim.Pending
+	if p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch || p.TaskLaunchProof != proof || p.GitHubLeaseRole != "" {
+		return nil
+	}
+	next := *p
+	next.Role, next.GitHubLeaseRole = m.claim.otherRole(role), lease
+	if err := m.putDelivery(ctx, next); err != nil {
+		return err
+	}
+	m.claim.Pending = &next
+	if m.hasGitHubEnrollmentRoute() && m.claim.State == StateWorking && !next.ConfirmedAt.IsZero() {
+		if err := m.wantGitHubRole(ctx, &next); err != nil {
+			return err
+		}
+		return m.restoreGitHubRole(ctx)
+	}
 	return nil
 }
 
@@ -1226,6 +1289,9 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
+	if role := retired.GitHubRole.Pending; role != nil && role.ID == p.ID && !p.ConfirmedAt.IsZero() {
+		retired.GitHubRole = role.Role
+	}
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -1308,6 +1374,11 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		return err
 	}
 	m.retirementLanded(ctx, retired.State)
+	if m.claim.GitHubRole.Pending != nil {
+		if err := m.restoreGitHubRole(ctx); err != nil {
+			m.log.Warn("supervise: restore the GitHub role after retiring the delivery", "delivery", p.ID, "error", err)
+		}
+	}
 	return nil
 }
 
@@ -1573,7 +1644,7 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	if p != nil && m.unansweredPrompt.delivery == p.ID {
 		return news, turnByUnansweredPrompt
 	}
-	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
+	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) && !m.gitHubDeliveryWasNotIssued(p) {
 		return news, turnByQuestion
 	}
 	return news, turnNone

@@ -51,7 +51,7 @@ func (b *registrationBroker) registrations() []registration {
 	return slices.Clone(b.written)
 }
 
-type noEnrollments struct{}
+type noEnrollments struct{ supervise.Enroller }
 
 func (noEnrollments) Enroll(_ context.Context, e supervise.PodEnrollment) (string, error) {
 	return "enr-" + e.PodUID + "-" + e.Session, nil

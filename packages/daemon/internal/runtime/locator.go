@@ -13,12 +13,38 @@ const (
 )
 
 type Locator struct {
+	Runtime                    string          `json:"runtime"`
+	Claim                      claim.Token     `json:"claim"`
+	Incarnation                string          `json:"incarnation"`
+	OutsideTask                bool            `json:"outsideTask,omitempty"`
+	Tmux                       *TmuxLocator    `json:"tmux,omitempty"`
+	Sandbox                    *SandboxLocator `json:"sandbox,omitempty"`
+	GitHubEnrollmentThumbprint string          `json:"githubEnrollmentThumbprint,omitempty"`
+	GitHubRoleSessions         bool            `json:"githubRoleSessions,omitempty"`
+}
+
+// LocatorView is the process address reported in the daemon's operator API.
+type LocatorView struct {
 	Runtime     string          `json:"runtime"`
 	Claim       claim.Token     `json:"claim"`
 	Incarnation string          `json:"incarnation"`
 	OutsideTask bool            `json:"outsideTask,omitempty"`
 	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
 	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
+}
+
+// View returns the operator-visible address without the process's enrollment settings.
+func (l *Locator) View() *LocatorView {
+	if l == nil {
+		return nil
+	}
+	return &LocatorView{Runtime: l.Runtime, Claim: l.Claim, Incarnation: l.Incarnation, OutsideTask: l.OutsideTask,
+		Tmux: l.Tmux, Sandbox: l.Sandbox}
+}
+
+// HasGitHubRoleRoute reports whether this process needs a Cipher GitHub role step.
+func (l *Locator) HasGitHubRoleRoute() bool {
+	return l != nil && (l.GitHubEnrollmentThumbprint != "" || l.GitHubRoleSessions)
 }
 
 type TmuxLocator struct {

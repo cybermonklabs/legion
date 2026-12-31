@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -40,6 +42,11 @@ func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runti
 func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) (*shim, api.ControllerRegisterResponse) {
 	t.Helper()
 	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
+	return sh, registerControllerLaunch(t, d, launch, session)
+}
+
+func registerControllerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec, session string) api.ControllerRegisterResponse {
+	t.Helper()
 	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
 		return claimHeldIn(d.claim(launch.Claim), supervise.StateShimConnected, d.stored(launch.Claim))
 	})
@@ -54,7 +61,7 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	if err := json.Unmarshal(body, &registration); err != nil {
 		t.Fatalf("decode %s as the controller's registration: %v", body, err)
 	}
-	return sh, registration
+	return registration
 }
 
 func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
@@ -128,6 +135,217 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 		c := d.claim(token)
 		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 	})
+}
+
+func TestTheDaemonsControllerStartsOnceWhenGitHubAuthorizationSucceeds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		outage time.Duration
+	}{
+		{"initial_ready", 0},
+		{"after_temporary_refusal", 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.ControllerLaunch = config.ControllerLaunchDaemon
+			project, err := claim.ProjectToken(cfg.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := claim.ControllerToken(project)
+			rt := fake.NewRuntime()
+			rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+				Runtime:                    runtime.RuntimeTmux,
+				Claim:                      token,
+				Incarnation:                "31001:900001",
+				Tmux:                       &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
+				GitHubEnrollmentThumbprint: "example-controller-key",
+			}})
+			clock := &heldClock{at: time.Now()}
+			broker := &controllerReadyBroker{clock: clock, availableAt: clock.Now().Add(tc.outage)}
+			var record built
+			o := fakeRuntime(rt, &record)
+			o.clock = clock
+			o.keeperTicks = make(chan time.Time)
+			booted := make(chan *supervisor, 1)
+			o.bootSupervisor = func(s *supervisor) {
+				s.deps.Secrets = broker
+				booted <- s
+			}
+			d := startDaemon(t, cfg, o)
+			sup := testwait.Receive(t, "the daemon's supervisor", booted)
+			launch := controllerLaunched(t, rt, token)
+			const session = "ses_example_controller"
+			sh := dialHelloUntilAcked(t, record.address, shimwire.Hello2{BootToken: launch.BootToken, GitHubRoleStep: true})
+			var authorizations, prompts atomic.Int64
+			var socketStep atomic.Pointer[string]
+			sh.serve(func() {
+				for {
+					line, err := sh.lines.ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					frame, err := shimwire.Decode(line)
+					if err != nil {
+						t.Errorf("decode the controller shim's frame: %v", err)
+						return
+					}
+					var reply shimwire.Frame
+					switch f := frame.(type) {
+					case shimwire.NegotiateProtocol:
+						reply = shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true}
+					case shimwire.AgentSecretsEnrollment:
+						reply = shimwire.AgentSecretsEnrollmentResult{ID: f.ID, OK: true}
+					case shimwire.GitHubSessionStep:
+						if f.Active {
+							authorizations.Add(1)
+							socketStep.Store(&f.StepID)
+							if f.EnrollmentID != controllerReadyEnrollment || f.StepID == "" || f.Session != session {
+								t.Errorf("controller GitHub session = %+v, want the signed controller session for %s", f, session)
+							}
+							var request struct {
+								Unreachable json.RawMessage `json:"unreachable"`
+							}
+							if err := json.Unmarshal(line, &request); err != nil || request.Unreachable != nil {
+								t.Errorf("controller GitHub step request contains an outage status or is unreadable: %s (%v)", line, err)
+							}
+						}
+						reply = shimwire.GitHubSessionStepResult{ID: f.ID, OK: true}
+					case shimwire.Prompt:
+						prompts.Add(1)
+						if f.Message != ControllerStartMessage {
+							t.Errorf("controller prompt = %q, want %q", f.Message, ControllerStartMessage)
+						}
+						reply = shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}
+					default:
+						continue
+					}
+					if err := sh.writer.WriteFrame(reply); err != nil {
+						t.Errorf("answer the controller shim's %s: %v", frame.FrameType(), err)
+						return
+					}
+				}
+			})
+			registration := registerControllerLaunch(t, d, launch, session)
+			confirmed := func() bool {
+				t.Helper()
+				var confirmed bool
+				err := d.storePool().QueryRow(t.Context(),
+					`select confirmed_at is not null from claim_launches where claim = $1 and generation = $2`,
+					string(token), int64(launch.Generation)).Scan(&confirmed)
+				if err != nil {
+					t.Fatalf("read launch confirmation for %s generation %d: %v", token, launch.Generation, err)
+				}
+				return confirmed
+			}
+			if confirmed() {
+				t.Fatal("the launch was confirmed before the controller said ready")
+			}
+
+			ready := claim.ReadyRequest{ClaimToken: token, SessionID: session, Secret: registration.Secret, Generation: launch.Generation}
+			for attempt := 1; attempt <= 3; attempt++ {
+				status, delay := controllerReadyRetry(t, d, ready, clock.Now())
+				if status == http.StatusNoContent {
+					if clock.Now().Before(broker.availableAt) {
+						t.Fatal("ready succeeded while the broker was still refusing controller authorization")
+					}
+					break
+				}
+				if tc.outage == 0 || (status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests) {
+					t.Fatalf("ready attempt %d answered %d, want success or a retryable authorization refusal during the outage", attempt, status)
+				}
+				state, launchConfirmed := d.stored(token)(), confirmed()
+				if state != supervise.StateRegistered || launchConfirmed || prompts.Load() != 0 || authorizations.Load() != 0 {
+					t.Fatalf("refused ready attempt %d left state %s, confirmed=%t, prompts=%d, active GitHub sessions=%d",
+						attempt, state, launchConfirmed, prompts.Load(), authorizations.Load())
+				}
+				if attempt < 3 {
+					clock.advance(delay)
+				}
+			}
+			clock.advance(tc.outage + 5*time.Second)
+			testwait.Returns(t, "the controller's authorization retry to return", func() {
+				clock.fireKind(supervise.TimerGitHubRole)
+			})
+			m, ok := sup.Machine(token)
+			if !ok {
+				t.Fatalf("the daemon holds no controller machine for %s", token)
+			}
+			testwait.Returns(t, "the controller's prompt sends to settle", m.Wait)
+			if n := authorizations.Load(); n != 1 {
+				t.Fatalf("the controller received %d active GitHub sessions, want one after authorization succeeded", n)
+			}
+			if step := socketStep.Load(); step == nil || *step != m.Claim().GitHubRole.Step {
+				t.Fatalf("controller socket step = %v, claim step = %q", step, m.Claim().GitHubRole.Step)
+			}
+			if state := d.stored(token)(); state != supervise.StateReady && state != supervise.StateWorking {
+				t.Errorf("the controller is durably %s, want ready or working after authorization succeeded", state)
+			}
+			if !confirmed() {
+				t.Errorf("the authorization succeeded but controller launch %d is unconfirmed", launch.Generation)
+			}
+			if n := prompts.Load(); n != 1 {
+				t.Errorf("the authorized controller received %d startup prompts, want exactly one", n)
+			}
+		})
+	}
+}
+
+func controllerReadyRetry(t *testing.T, d *daemon, ready claim.ReadyRequest, now time.Time) (int, time.Duration) {
+	t.Helper()
+	body, err := json.Marshal(ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.base+"/legion/v1/claims/ready", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := d.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	value := strings.TrimSpace(response.Header.Get("Retry-After"))
+	if seconds, err := strconv.Atoi(value); err == nil {
+		return response.StatusCode, time.Duration(min(30, max(1, seconds))) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return response.StatusCode, min(30*time.Second, max(time.Second, at.Sub(now)))
+	}
+	return response.StatusCode, time.Second
+}
+
+type controllerReadyBroker struct {
+	recordingEnroller
+	clock       *heldClock
+	availableAt time.Time
+	step        string
+}
+
+const controllerReadyEnrollment = "d030d36a-7043-4193-8cbe-12a5480fb50a"
+
+func (*controllerReadyBroker) EnrollTmux(context.Context, string, int64, string) (string, error) {
+	return controllerReadyEnrollment, nil
+}
+
+func (b *controllerReadyBroker) GitHubRoleStep(context.Context, string) (string, bool, error) {
+	if b.clock.Now().Before(b.availableAt) {
+		return "", false, &cipher.APIError{Status: http.StatusServiceUnavailable, Code: "DATABASE", Message: "the broker's role route is temporarily unavailable"}
+	}
+	return b.step, b.step != "", nil
+}
+
+func (b *controllerReadyBroker) SetGitHubRoleStep(_ context.Context, enrollment, step, previous, role string, active bool) error {
+	if enrollment != controllerReadyEnrollment || step == "" || previous != b.step || role != "controller" || !active {
+		return errors.New("unexpected controller role update")
+	}
+	b.step = step
+	return nil
 }
 
 func TestTheOperatorsDaemonLaunchesNoController(t *testing.T) {
@@ -413,7 +631,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	}, false); status != http.StatusOK {
 		t.Fatalf("register the controller's first launch = %d; body %s", status, body)
 	}
-	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone, Detail: "pod gone"})
+	rt.Emit(runtime.Observation{Locator: *locatorFromView(d.claim(token).Locator), Kind: runtime.Gone, Detail: "pod gone"})
 	testwait.Eventually(t, "the controller's relaunch", func() bool {
 		c := d.claim(token)
 		return c.Generation == first.Generation+1 && claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil

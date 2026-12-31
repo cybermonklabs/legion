@@ -22,13 +22,17 @@ import (
 	"golang.org/x/net/http/httpproxy"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const ghRoutedDirVar = "LEGION_GH_ROUTED_DIR"
+
+const ghCipherUnavailableHeader = cipherwire.HeaderGitHubCipherUnreachable
 
 var ghRelayRoots = sync.OnceValue(ghRelaySystemRoots)
 
@@ -47,11 +51,12 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr  io.Writer
-	cache   *ghRelayCache
-	call    *ghCallRecord
-	writes  *ghKeyedWrites
-	configs ghConfigs
+	stderr                io.Writer
+	cache                 *ghRelayCache
+	call                  *ghCallRecord
+	writes                *ghKeyedWrites
+	configs               ghConfigs
+	explicitAuthorization string
 
 	mu       sync.Mutex
 	dir      string
@@ -62,19 +67,23 @@ type ghRelays struct {
 }
 
 type ghRelay struct {
-	owner     *ghRelays
-	environ   []string
-	kind      ghCallKind
-	configDir string
-	socket    string
-	transport *http.Transport
-	roots     func() *x509.CertPool
-	trusted   sync.Once
-	quota     ghRelayQuota
-	server    *http.Server
-	cancel    context.CancelFunc
-	done      chan struct{}
-	conns     sync.WaitGroup
+	owner      *ghRelays
+	environ    []string
+	kind       ghCallKind
+	configDir  string
+	socket     string
+	transport  *http.Transport
+	cipher     *http.Transport
+	cipherDir  string
+	ownerDir   string
+	ownerToken string
+	roots      func() *x509.CertPool
+	trusted    sync.Once
+	quota      ghRelayQuota
+	server     *http.Server
+	cancel     context.CancelFunc
+	done       chan struct{}
+	conns      sync.WaitGroup
 }
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
@@ -115,6 +124,19 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, roots: roots, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
+	if sessionDir := r.call.env[shimwire.GitHubCipherDir]; sessionDir != "" && !child.quota.viaAirlock &&
+		envValue(environ, "GH_TOKEN") == "" && envValue(environ, "GITHUB_TOKEN") == "" {
+		child.ownerDir = ghOwnerBundleDir(r.call.env["LEGION_GH_OWNERS_DIR"], routed)
+		if child.ownerDir != "" {
+			child.ownerToken, _ = ghconfig.DirToken(child.ownerDir)
+		}
+		if child.ownerToken == "" || !ghLegacyRoute(sessionDir) {
+			child.cipherDir = sessionDir
+			child.cipher = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sessionDir, "github.sock"))
+			}, DisableCompression: true}
+		}
+	}
 	child.server = &http.Server{
 		Handler:     child,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -139,6 +161,11 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 func (r *ghRelay) environment() []string {
 	return append(slices.Clone(r.environ),
 		ghRoutedDirVar+"="+envValue(r.environ, "GH_CONFIG_DIR"), "GH_CONFIG_DIR="+r.configDir)
+}
+
+func ghLegacyRoute(sessionDir string) bool {
+	info, err := os.Lstat(shimwire.GitHubCipherLegacyRoute(sessionDir))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (r *ghRelays) helpEnviron(environ []string) ([]string, error) {
@@ -480,6 +507,9 @@ func (r *ghRelays) close() {
 		<-child.done
 		child.conns.Wait()
 		child.transport.CloseIdleConnections()
+		if child.cipher != nil {
+			child.cipher.CloseIdleConnections()
+		}
 	}
 	if dir != "" {
 		_ = os.RemoveAll(dir)

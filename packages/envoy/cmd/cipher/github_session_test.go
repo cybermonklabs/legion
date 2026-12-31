@@ -21,6 +21,113 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
+func TestGitHubSessionSignalsOnlyADialFailureForWrites(t *testing.T) {
+	t.Parallel()
+	const (
+		path = "/repos/example-org/widgets/statuses/fixture-commit"
+		body = `{"state":"success"}`
+	)
+	for _, row := range []struct {
+		name       string
+		dialFailed bool
+		upstream   bool
+		wantSignal string
+		wantSent   int
+	}{
+		{name: "connection failed before send", dialFailed: true, wantSignal: "1"},
+		{name: "write sent with no answer", wantSent: 1},
+		{name: "upstream supplies an outage header", upstream: true, wantSent: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sent := 0
+			upstream := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if row.dialFailed {
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: io.ErrClosedPipe}
+				}
+				sent++
+				defer req.Body.Close()
+				content, err := io.ReadAll(req.Body)
+				if err != nil || string(content) != body || req.Method != http.MethodPost || req.URL.Path != path {
+					t.Errorf("forwarded request = %s %s %q (%v)", req.Method, req.URL.Path, content, err)
+				}
+				if !row.upstream {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Header:     http.Header{"X-Legion-Cipher-Unreachable": {"1"}},
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			})
+			relay := newGitHubSessionRelay("fixture-marker", "fixture-proxy", false, false, upstream, nil, nil, io.Discard, func() {})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
+			req.Host = "api.github.com"
+			req.Header.Set("Authorization", "Bearer fixture-marker")
+			response := httptest.NewRecorder()
+			relay.ServeHTTP(response, req)
+			if signal := response.Header().Get("X-Legion-Cipher-Unreachable"); signal != row.wantSignal ||
+				response.Code != http.StatusBadGateway || sent != row.wantSent {
+				t.Errorf("relay response = status %d, outage signal %q, writes %d; want 502, %q, %d", response.Code, signal, sent, row.wantSignal, row.wantSent)
+			}
+		})
+	}
+}
+
+func TestGitHubSessionMarksOnlyBrokerRoutingRefusals(t *testing.T) {
+	t.Parallel()
+	const (
+		noLookup = "X-Cipher-GitHub-No-Lookup"
+		marker   = "X-Legion-GitHub-Owner-Route"
+	)
+	for _, row := range []struct {
+		name, code, forwarded, want string
+		pilot                       bool
+	}{
+		{name: "repository id", code: "GITHUB_ACCOUNT_NEEDS_LOOKUP", forwarded: "false", want: "1"},
+		{name: "unnamed", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "false", want: "1"},
+		{name: "pilot refusal", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "false", pilot: true},
+		{name: "forwarded response", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "true"},
+		{name: "ambiguous response", code: "GITHUB_ACCOUNT_UNNAMED", forwarded: "unknown"},
+		{name: "policy refusal", code: "NOT_ALLOWED", forwarded: "false"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const refusal = "fixture refusal"
+			upstream := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				wantHeader := "1"
+				if row.pilot {
+					wantHeader = ""
+				}
+				if got := req.Header.Get(noLookup); got != wantHeader {
+					t.Errorf("request to the broker has no-lookup header %q; want %q", got, wantHeader)
+				}
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Header: http.Header{
+						"Cipher-Proxy-Code":      {row.code},
+						"Cipher-Proxy-Forwarded": {row.forwarded},
+					},
+					Body:    io.NopCloser(strings.NewReader(refusal)),
+					Request: req,
+				}, nil
+			})
+			relay := newGitHubSessionRelay("fixture-marker", "fixture-proxy", row.pilot, false, upstream, nil, nil, io.Discard, func() {})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/rate_limit", nil)
+			req.Host = "api.github.com"
+			req.Header.Set("Authorization", "Bearer fixture-marker")
+			req.Header.Set(noLookup, "client value")
+			response := httptest.NewRecorder()
+			relay.ServeHTTP(response, req)
+			got := response.Result()
+			defer got.Body.Close()
+			if signal := got.Header.Get(marker); got.StatusCode != http.StatusBadRequest || signal != row.want || got.Trailer.Get(marker) != "" || response.Body.String() != refusal || got.Header.Get("Cipher-Proxy-Code") != row.code {
+				t.Errorf("status %d, owner-route marker %q, trailer %q, code %q, body %q; want 400, marker %q, no trailer, code %q and the broker's refusal",
+					got.StatusCode, signal, got.Trailer.Get(marker), got.Header.Get("Cipher-Proxy-Code"), response.Body.String(), row.want, row.code)
+			}
+		})
+	}
+}
+
 func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 	var callCount atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +293,89 @@ func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
 	}
 }
 
+func TestGitHubSessionReportsLegacyOnlyForARoleWithoutAProfile(t *testing.T) {
+	for _, row := range []struct {
+		name, profile, code string
+		status              int
+		closed              bool
+		want                string
+		exit                int
+	}{
+		{name: "role without a GitHub session profile", profile: githubSessionAlias, status: http.StatusForbidden, code: "GITHUB_SESSION_PROFILE_ABSENT", want: "legacy\n"},
+		{name: "role step required", profile: githubSessionAlias, status: http.StatusForbidden, code: "GITHUB_ROLE_STEP_REQUIRED", exit: 1},
+		{name: "absent profile code on another status", profile: githubSessionAlias, status: http.StatusConflict, code: "GITHUB_SESSION_PROFILE_ABSENT", exit: 1},
+		{name: "read-only pilot profile", profile: "PILOT_READ", status: http.StatusForbidden, code: "GITHUB_SESSION_PROFILE_ABSENT", exit: 1},
+		{name: "broker not dialed", profile: githubSessionAlias, closed: true, want: "unreachable\n", exit: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var requests atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/requests" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(row.status)
+				fmt.Fprintf(w, `{"code":%q,"error":"fixture refusal"}`, row.code)
+			}))
+			defer broker.Close()
+			if row.closed {
+				broker.Close()
+			}
+			dir := githubSessionTestDir(t)
+			cmd, ready, stop, diagnostics := startGitHubSession(t, broker.URL, newKeyDir(t), dir, row.profile)
+			defer stop.Close()
+			line, err := io.ReadAll(ready)
+			waitErr := cmd.Wait()
+			if err != nil || string(line) != row.want || cmd.ProcessState.ExitCode() != row.exit {
+				t.Fatalf("ready fd = %q (%v), exit %d (%v), want %q and exit %d: %s", line, err, cmd.ProcessState.ExitCode(), waitErr, row.want, row.exit, diagnostics)
+			}
+			wantRequests := int32(1)
+			if row.closed {
+				wantRequests = 0
+			}
+			if n := requests.Load(); n != wantRequests {
+				t.Fatalf("made %d broker requests, want %d", n, wantRequests)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatalf("left %d runtime entries: %v", len(files), err)
+			}
+			if row.exit == 0 {
+				if diagnostics.Len() != 0 {
+					t.Fatalf("legacy disposition wrote a diagnostic: %s", diagnostics)
+				}
+			} else {
+				assertOneGitHubSessionDiagnostic(t, diagnostics.String())
+			}
+		})
+	}
+}
+
+func TestGitHubSessionAncestorAcceptsOnlyANonWritableNamespaceRoot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, path string
+		mode       os.FileMode
+		owner      int
+		want       bool
+	}{
+		{name: "unmapped namespace root", path: "/", mode: 0755, owner: 65534, want: true},
+		{name: "group-writable namespace root", path: "/", mode: 0775 | os.ModeSticky, owner: 65534},
+		{name: "other-writable namespace root", path: "/", mode: 0757, owner: 65534},
+		{name: "unmapped ordinary ancestor", path: "/work", mode: 0755, owner: 65534},
+		{name: "read-only root owned by another user", path: "/", mode: 0555, owner: 1001, want: true},
+		{name: "other-writable root", path: "/", mode: 0777 | os.ModeSticky},
+		{name: "sticky temporary ancestor", path: "/tmp", mode: 0777 | os.ModeSticky, want: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := githubSessionAncestorSafe(row.path, row.mode, row.owner, 1000); got != row.want {
+				t.Errorf("ancestor %s with mode %s and owner %d accepted = %t, want %t", row.path, row.mode, row.owner, got, row.want)
+			}
+		})
+	}
+}
+
 func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 	parent := githubSessionTestDirWithRoom(t, filepath.Join(strings.Repeat("x", 24), githubSessionSocket))
 	t.Setenv("TMPDIR", parent)
@@ -195,11 +385,18 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 	}
 	logGitHubSessionFixtureModes(t, "same candidate before chmod", rejected)
 	owner := githubSessionTestAncestorOwner(parent)
-	if owner != nil {
-		if root, err := openGitHubSessionDir(rejected, nil); err == nil {
-			root.Close()
-			t.Fatal("control: the production check accepted an untrusted ancestor owner")
+	untrustedParent := func(path string, uid int) int {
+		if path == parent {
+			return os.Geteuid() + 1
 		}
+		if owner != nil {
+			return owner(path, uid)
+		}
+		return uid
+	}
+	if root, err := openGitHubSessionDir(rejected, untrustedParent); err == nil {
+		root.Close()
+		t.Fatal("control: the production check accepted an untrusted ancestor owner")
 	}
 	root, err := openGitHubSessionDir(rejected, owner)
 	if err != nil {
@@ -336,7 +533,10 @@ func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile st
 	t.Cleanup(func() { _ = ready.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	args := []string{"--runtime-dir", dir, "--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3"}
+	args := []string{"--runtime-dir", dir, "--profile", profile, "--ready-fd", "3"}
+	if profile != githubSessionAlias {
+		args = append(args, "--target", "example-org/example-repo")
+	}
 	var cmd *exec.Cmd
 	if githubSessionTestAncestorOwner(fixture) != nil {
 		self, err := os.Executable()

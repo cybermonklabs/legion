@@ -127,6 +127,11 @@ func (s *shim) enroll(f shimwire.AgentSecretsEnrollment) {
 		return
 	}
 	a := s.cfg.AgentSecrets
+	env := s.cfg.Env
+	if s.github.tmux {
+		a = &AgentSecrets{KeyDir: s.github.keyDir, Binary: s.github.binary}
+		env = s.github.enrollmentEnv(env)
+	}
 	if a == nil {
 		answer(errors.New("this shim was started without --agent-secrets-key-dir; it enrolls nothing"))
 		return
@@ -136,7 +141,7 @@ func (s *shim) enroll(f shimwire.AgentSecretsEnrollment) {
 		return
 	}
 	s.log.Printf("[worker-shim] agent-secrets: enrolled as %s", f.EnrollmentID)
-	s.startRenewer(f.EnrollmentID)
+	s.startRenewerWith(f.EnrollmentID, a, env)
 	answer(nil)
 }
 
@@ -163,7 +168,7 @@ func writeEnrollment(dir, id string) error {
 	return nil
 }
 
-func (s *shim) startRenewer(enrollmentID string) {
+func (s *shim) startRenewerWith(enrollmentID string, a *AgentSecrets, env []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.enrollment == enrollmentID {
@@ -174,17 +179,20 @@ func (s *shim) startRenewer(enrollmentID string) {
 	}
 	renewal, end := context.WithCancel(s.loop)
 	s.enrollment, s.endRenewal = enrollmentID, end
-	a := s.cfg.AgentSecrets
 	s.renewers.Add(1)
-	go s.renew(renewal, a, enrollmentID)
+	go s.renew(renewal, a, enrollmentID, env)
 }
 
-func (s *shim) renew(ctx context.Context, a *AgentSecrets, enrollmentID string) {
+func (s *shim) renew(ctx context.Context, a *AgentSecrets, enrollmentID string, env []string) {
 	defer s.renewers.Done()
+	args := []string{shimwire.AgentSecretsRenew}
+	if a.TokenFile != "" {
+		args = append(args, "--pod-token-file", a.TokenFile)
+	}
 	for ctx.Err() == nil {
-		cmd := exec.CommandContext(ctx, a.Binary, shimwire.AgentSecretsRenew, "--pod-token-file", a.TokenFile)
+		cmd := exec.CommandContext(ctx, a.Binary, args...)
 		tail := &lastLineWriter{}
-		cmd.Env = s.cfg.Env
+		cmd.Env = env
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = io.MultiWriter(os.Stderr, tail)
 		pid, err := s.children.Start(cmd)
