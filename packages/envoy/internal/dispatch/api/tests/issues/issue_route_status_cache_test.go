@@ -732,8 +732,8 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
-		!strings.Contains(body, "GET /v1/sessions returned 503") {
-		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", response.Code, body)
+		strings.Contains(body, "GET /v1/sessions") {
+		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE without the fetch's error", response.Code, body)
 	}
 	if calls := roster.Lookups.Load() - before; calls != 3 {
 		t.Fatalf("the listener saw %d calls, want 3: the read after the expiry fetches", calls)
@@ -1064,11 +1064,11 @@ func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testi
 	apitest.HoldLock(t, database, lockTheRow)
 	requireLive(targets[0], start(targets[0]))
 	requireOneStorageHeld("before the shutdown")
-	if !apitest.WorkRunning(&served.Detached) {
+	if !apitest.WorkRunning(&served.ReadWork) {
 		t.Fatal("the storage of a listener answer is no part of the server's background work")
 	}
 	shutdown()
-	testwait.Returns(t, "the shutdown to end the storage that the lock holds", served.Detached.Wait)
+	testwait.Returns(t, "the shutdown to end the storage that the lock holds", served.ReadWork.Wait)
 }
 
 func startRosterRequest(t *testing.T, handler http.Handler, ctx context.Context, target string) <-chan *httptest.ResponseRecorder {
@@ -1433,7 +1433,7 @@ func TestQueuedRosterAnswersShareOneStoreAndReadersFollowTheNewest(t *testing.T)
 			} else {
 				release()
 			}
-			testwait.Returns(t, "all roster storage work to end", served.Detached.Wait)
+			testwait.Returns(t, "all roster storage work to end", served.ReadWork.Wait)
 			testwait.Receive(t, "the superseded answer's storage to end", core.RosterStorageStoredForTest(superseded))
 			requireWholeRoster(t, testwait.Receive(t, "the read behind the superseded answer", first), "ses-6")
 			requireWholeRoster(t, testwait.Receive(t, "the read behind the newest answer", second), "ses-6")

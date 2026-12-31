@@ -233,6 +233,9 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
+	if r != nil {
+		err = s.RefuseWriteConflict(r.Context(), err)
+	}
 	if value := refusedLongValue(r, err); value != nil {
 		WriteError(w, r, value.Code, value.Name+" is too long to store")
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
@@ -566,6 +569,7 @@ func init() {
 		(*Server).WriteHandlerError,
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
+		writeSignInUnavailable,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,
@@ -578,6 +582,10 @@ func init() {
 		WriteError,
 		writeErrorAt,
 		WriteBody,
+		(*Server).GoingAgentFailed,
+		(*Server).GoingWorkerError,
+		(*Server).goingRowCheckRefusal,
+		GoingAgentRefusal,
 		writeNodeRefusal,
 	)
 }

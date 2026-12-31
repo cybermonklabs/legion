@@ -47,7 +47,7 @@ type bootTestSettings struct {
 
 var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
-		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for a build from before that tag, which mounted the hooks and took those settings only with it. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
+		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for an older build, which mounts the hooks and takes those settings only with it, also where it has that tag. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +
 			" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 			"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 			"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
@@ -124,7 +124,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_DB_SIZE_RETRY", Default: "`1m`", Required: "no",
 		Description: "How long a test process waits after a failed or incomplete table/index size read. A positive Go duration of at most `1m`, capped at the normal read interval. It shortens a lock-recovery test without changing the daily interval after a complete read. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
-		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
+		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the delivery intake in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
 	{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",
 		Description: "Set to `1` to report each standby decision of a test process's delivery intake without changing its lease or timers."},
 	{Name: "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", Default: "5 seconds after each try's start", Required: "no",

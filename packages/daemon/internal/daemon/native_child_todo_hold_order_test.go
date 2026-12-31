@@ -79,7 +79,7 @@ func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed fu
 
 func (r heldChildRig) event(status string, seq int64) {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.snaps.at(status, seq), nativeLifecycleHint(writeChild, seq)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.snaps.at(status, seq), nativeLifecycleHint(writeChild, seq), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the %s of %s at its own %d: %v", status, writeChild, seq, err)
 	}
 }
@@ -88,7 +88,7 @@ func (r heldChildRig) notice(seq int64) {
 	r.t.Helper()
 	r.snaps.at("todo", seq)
 	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1000 + seq, Revision: seq}
-	if err := r.queue.applyStopReached(r.t.Context(), hint); err != nil {
+	if err := r.queue.applyStopReached(r.t.Context(), hint, r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the notice at %d of the stop of %s that reached %s: %v", seq, writeRoot, writeChild, err)
 	}
 }

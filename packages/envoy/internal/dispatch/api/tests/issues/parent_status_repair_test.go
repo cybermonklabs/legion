@@ -76,7 +76,7 @@ type repairRig struct {
 func newRepairRig(t *testing.T) repairRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := newRuleRig(t, false)
+	rig := testserver.NewRuleRig(t, false)
 	apitest.CreateTestProject(t, rig.Handler, "ZETA")
 	data, err := os.ReadFile(filepath.Join("../../testdata", "parent-status-repair", "chains.jsonl"))
 	if err != nil {

@@ -243,7 +243,7 @@ The invalid CLI invocation must exit 2 before a host starts.
 ```sh
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("scripts/e2e/lib/two-tree-required-pairings.py").read_text())'
 preflight=$(mktemp -d "$TMPDIR/late-completion-preflight.XXXXXXXX")
-go -C packages/daemon test -c -tags=e2e -o "$preflight/daemon.test" ./internal/daemon
+go -C packages/daemon test -c $(packages/envoy/scripts/nats-server-stamp.sh) -tags=e2e -o "$preflight/daemon.test" ./internal/daemon
 bash scripts/e2e/late-completion.sh --via-support
 ```
 

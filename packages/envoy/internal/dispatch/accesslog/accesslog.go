@@ -595,10 +595,8 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // Each request is timed on clk, nil being clock.Real(). Its line goes to logger, nil being the
 // line's output as it is when the line is written (SetOutput, else stderr), and the one debug line
 // of a request its client closed (ClosedByClient) goes to logger too, nil being the default logger.
-// A server that times work of its own inside the request on a clock a test drives (api's
-// Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times the request's
-// line on that clock too, so the line and that work read one clock; a server that writes its own
-// lines to a logger of its own (api's Deps.Logger) writes its requests' lines there too.
+// A server that writes its own lines to a logger of its own (api's Deps.Logger) writes its requests'
+// lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

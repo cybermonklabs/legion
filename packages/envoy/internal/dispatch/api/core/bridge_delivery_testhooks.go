@@ -128,8 +128,6 @@ var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
 
 var DiffDeliveryBodyForTest = diffDeliveryBody
 
-var EventStreamRelayEndLockedForTest = (*EventStreamRelay).endLocked
-
 func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
 
 func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }

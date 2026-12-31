@@ -42,9 +42,10 @@ func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, action string, 
 type refusal struct {
 	status int
 	answer string
+	err    error
 }
 
-func (r *refusal) write(w http.ResponseWriter) { http.Error(w, r.answer, r.status) }
+func (r *refusal) write(w http.ResponseWriter) { answerFailure(w, r.err, r.status, r.answer) }
 
 func (f *failedDeliveries) logFailure(action string, err error, on failedOn) *refusal {
 	result, status, answer := failureOutcome(err)
@@ -53,7 +54,7 @@ func (f *failedDeliveries) logFailure(action string, err error, on failedOn) *re
 		line = "redelivery " + on.delivery + ": " + line
 	}
 	log.Print(line)
-	return &refusal{status, answer}
+	return &refusal{status, answer, err}
 }
 
 func (f *failedDeliveries) first(failure failedDelivery) bool {

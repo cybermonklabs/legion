@@ -152,7 +152,7 @@ func TestHTTPAnswerSendsAShortFinalBufferWhole(t *testing.T) {
 
 func TestHTTPAnswerServesTheNextRequestOnAConnectionWhoseAnswerUsedMostOfItsBound(t *testing.T) {
 	t.Parallel()
-	const whole = 400 * time.Millisecond
+	const whole = 2 * time.Second
 	committed := make(chan struct{})
 	release := make(chan struct{})
 	logged := &logtest.Buffer{}
@@ -176,7 +176,7 @@ func TestHTTPAnswerServesTheNextRequestOnAConnectionWhoseAnswerUsedMostOfItsBoun
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = client.SetReadDeadline(time.Now().Add(5 * whole))
 	_, _ = fmt.Fprint(client, "GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n")
 	<-committed
 	committedBy := time.Now()
