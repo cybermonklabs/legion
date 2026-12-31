@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
@@ -1605,6 +1608,144 @@ func TestSessionsWithoutAConsumer(t *testing.T) {
 	}); !errors.Is(err, ErrNoSessionConsumerName) {
 		t.Fatalf("Ensure of a dotted session id = %v, want ErrNoSessionConsumerName", err)
 	}
+}
+
+// TestAPullThatNoServerTookAsksAgainWhileTheServerHoldsTheConsumer holds a pull to what a 503 says:
+// no server took the request, which the server answers for a consumer it does not hold and, around a
+// change of the consumer's leader, for one it holds. The pull's first request goes out before the
+// consumer is made, so the server answers it 503, and the consumer is made before the pull reads
+// that answer: the pull reads the consumer, finds it, and asks again.
+func TestAPullThatNoServerTookAsksAgainWhileTheServerHoldsTheConsumer(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_untaken_pull"
+	agent := contracts.LegacyAgentSubject(session)
+	pull := pullSession(t, consumers, session)
+	awaitUntaken(t, pull, "the server's 503 to the pull's first request, sent before the consumer was made")
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	stored := publishStored(t, owner, agent, "stored once the server holds the consumer")
+	requireNext(t, pull, stored, "a 503 says that no server took the request, and the server holds the consumer the pull asks again")
+}
+
+func awaitUntaken(t *testing.T, pull *SessionPull, what string) {
+	t.Helper()
+	if answer := testwait.Until(t, what, func() (string, bool) {
+		pull.mu.Lock()
+		defer pull.mu.Unlock()
+		for _, msg := range pull.queue {
+			switch status, _ := pullStatus(msg); status {
+			case pullStatusNoResponders:
+				return "503", true
+			case "":
+				return "a message", true
+			}
+		}
+		return fmt.Sprintf("%d answers queued, none a 503", len(pull.queue)), false
+	}); answer != "503" {
+		t.Fatalf("control: the pull's first request was answered with %s, want %s", answer, what)
+	}
+}
+
+// TestAPullSentWhileItsConsumersLeaderIsGoneHandsOverOnceAnotherLeads holds a pull to a change of its
+// consumer's leader. The member that the pull is connected to stays up, and the other two stop,
+// the consumer's leader last, with the routes held while it stops, so that the leadership it hands
+// on reaches no member that can take it. No member can then lead the consumer, and once the pull's
+// member holds no subscription to the consumer's pull subject, its own or routed, it answers the
+// pull's first request 503 while the cluster holds the consumer. A stopped member then starts
+// again, and the pull hands over the message once the leader that the two members elect takes its
+// requests.
+func TestAPullSentWhileItsConsumersLeaderIsGoneHandsOverOnceAnotherLeads(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	owner, consumers := clusterSessionConsumers(t, cluster)
+	ctx := testwait.Context(t)
+	const session = "ses_pull_leader_gone"
+	agent := contracts.LegacyAgentSubject(session)
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	stored := publishStored(t, owner, agent, "stored before the consumer's leader stops")
+	name := fixedName(t, session)
+	client := consumers.client.Connection().ConnectedServerName()
+	led := testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, name, 3)
+	if led.Cluster.Leader == client {
+		moveConsumerLeader(t, owner.Conn, owner.JS(), name)
+		led = testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, name, 3)
+	}
+	leader, member := cluster.Member(led.Cluster.Leader), cluster.Member(client)
+	if leader < 0 || member < 0 || leader == member {
+		t.Fatalf("control: the consumer is led by %q, want a member other than the pull's %q", led.Cluster.Leader, client)
+	}
+	follower := 3 - leader - member
+	subject := consumerAPI("MSG.NEXT", name)
+	testwait.Until(t, "control: member "+client+" to hold a subscription to "+subject, func() (string, bool) {
+		takers, err := pullTakers(t, cluster.Servers[member], subject)
+		return fmt.Sprintf("%v (%v)", takers, err), err == nil && len(takers) > 0
+	})
+	cluster.Servers[follower].Stop(t)
+	thaw := cluster.FreezeRoutes(t)
+	t.Cleanup(thaw)
+	cluster.Servers[leader].Stop(t)
+	thaw()
+	testwait.Until(t, "member "+client+", the only member running, to hold no subscription to "+subject, func() (string, bool) {
+		takers, err := pullTakers(t, cluster.Servers[member], subject)
+		return fmt.Sprintf("%v (%v)", takers, err), err == nil && len(takers) == 0
+	})
+	pull := pullSession(t, consumers, session)
+	awaitUntaken(t, pull, "a 503 of member "+client+", the only member running")
+	cluster.Servers[follower].Start(t)
+	requireNext(t, pull, stored, "the cluster holds the consumer, and the leader that two members elect takes the pull's requests")
+}
+
+func pullTakers(t *testing.T, member *testnats.Server, subject string) ([]string, error) {
+	t.Helper()
+	var subs natsserver.Subsz
+	query := url.Values{"subs": {"1"}, "acc": {natsserver.DEFAULT_GLOBAL_ACCOUNT}, "test": {subject}}
+	if err := readMonitor(t, member, "/subsz?"+query.Encode(), &subs); err != nil {
+		return nil, err
+	}
+	var takers []string
+	for _, sub := range subs.Subs {
+		if sub.Subject == subject {
+			takers = append(takers, "its own")
+		}
+	}
+	var routes natsserver.Routez
+	if err := readMonitor(t, member, "/routez?subs=1", &routes); err != nil {
+		return nil, err
+	}
+	for _, route := range routes.Routes {
+		if slices.Contains(route.Subs, subject) {
+			takers = append(takers, "routed from "+route.RemoteName)
+		}
+	}
+	return takers, nil
+}
+
+func readMonitor(t *testing.T, member *testnats.Server, path string, into any) error {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, member.MonitorURL()+path, nil)
+	if err != nil {
+		t.Fatalf("ask member %s for %s: %v", member.Name(), path, err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("member %s answered %s for %s", member.Name(), response.Status, path)
+	}
+	return json.NewDecoder(response.Body).Decode(into)
 }
 
 func TestSessionConsumersStreamID(t *testing.T) {

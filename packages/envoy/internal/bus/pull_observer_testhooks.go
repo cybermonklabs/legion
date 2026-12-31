@@ -72,7 +72,6 @@ type pullObserved struct {
 	observer PullObserver
 	origin   PullOrigin
 	asked    PullRequest
-	requests uint64
 }
 
 func (s *SessionConsumers) pullObservedForTest(ctx context.Context) pullObserved {
@@ -85,20 +84,19 @@ func (s *SessionConsumers) pullObservedForTest(ctx context.Context) pullObserved
 	return pullObserved{observer: s.pullObserver, origin: origin}
 }
 
-func (o *pullObserved) beforeRequestForTest(ctx context.Context, consumer, inbox string) {
+func (o *pullObserved) beforeRequestForTest(ctx context.Context, consumer, inbox string, ordinal uint64) {
 	if o.observer == nil {
 		return
 	}
 	kind := PullRequestRenewal
-	if o.requests == 0 {
+	if ordinal == 1 {
 		kind = PullRequestFirst
 	}
-	o.asked = PullRequest{Origin: o.origin, Consumer: consumer, Inbox: inbox, Ordinal: o.requests + 1, Kind: kind}
+	o.asked = PullRequest{Origin: o.origin, Consumer: consumer, Inbox: inbox, Ordinal: ordinal, Kind: kind}
 	o.observer.BeforeRequest(ctx, o.asked)
 }
 
 func (o *pullObserved) afterRequestForTest(err error) {
-	o.requests++
 	if o.observer != nil {
 		o.observer.RequestSent(o.asked, err)
 	}

@@ -13,6 +13,6 @@ type pullObserved struct{}
 
 func (*SessionConsumers) pullObservedForTest(context.Context) pullObserved { return pullObserved{} }
 
-func (*pullObserved) beforeRequestForTest(context.Context, string, string) {}
+func (*pullObserved) beforeRequestForTest(context.Context, string, string, uint64) {}
 
 func (*pullObserved) afterRequestForTest(error) {}
