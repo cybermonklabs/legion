@@ -107,11 +107,29 @@ type Page = {
   nodes: { commit: { oid: string; committedDate: string; checkSuites: { nodes: never[] } } }[];
 };
 
-/** A pull request on GitHub: its state and its pages of pushes, the last page the latest. */
-type PullOnGitHub = { state: "OPEN" | "MERGED" | "CLOSED"; pages: Page[] };
+/** One page of a pull request's events: reviews by a person, each with the author's kind. */
+type TimelinePage = {
+  pageInfo: { hasNextPage: boolean; endCursor?: string };
+  nodes: {
+    __typename: string;
+    submittedAt: string;
+    state: string;
+    author: { __typename?: string; login: string };
+  }[];
+};
 
-/** A pull request with `pageCount` pages of two pushes each. */
-function pullOnGitHub(state: PullOnGitHub["state"], pageCount = 1): PullOnGitHub {
+/**
+ * A pull request on GitHub: its state, its pages of pushes (the last page the latest) and its
+ * pages of events (the first page the earliest).
+ */
+type PullOnGitHub = {
+  state: "OPEN" | "MERGED" | "CLOSED";
+  pages: Page[];
+  timeline: TimelinePage[];
+};
+
+/** A pull request with `pageCount` pages of two pushes each and `eventPages` pages of reviews. */
+function pullOnGitHub(state: PullOnGitHub["state"], pageCount = 1, eventPages = 1): PullOnGitHub {
   const pages: Page[] = Array.from({ length: pageCount }, (_, page) => ({
     totalCount: pageCount * 2,
     pageInfo: { hasPreviousPage: page > 0, startCursor: `cursor-${page}` },
@@ -123,17 +141,32 @@ function pullOnGitHub(state: PullOnGitHub["state"], pageCount = 1): PullOnGitHub
       },
     })),
   }));
-  return { state, pages };
+  const timeline: TimelinePage[] = Array.from({ length: eventPages }, (_, page) => ({
+    pageInfo: {
+      hasNextPage: page < eventPages - 1,
+      ...(page < eventPages - 1 ? { endCursor: `events-${page}` } : {}),
+    },
+    nodes: [
+      {
+        __typename: "PullRequestReview",
+        submittedAt: iso(10 + page),
+        state: "COMMENTED",
+        author: { __typename: "User", login: `reviewer-${page}` },
+      },
+    ],
+  }));
+  return { state, pages, timeline };
 }
 
 const nameOf = (owner: string, name: string, number: string) =>
   `${JSON.parse(owner) as string}/${JSON.parse(name) as string}#${number}`;
 
 /**
- * A GitHub reader over `pulls`. It answers the batched pull request query and the earlier-pushes
- * query; a pull request in `refused` comes back as GitHub returns a missing one: null, with an
- * error whose path names its alias. An owner in `down` makes the whole call throw. For a pull
- * request in `pushesDown`, the earlier-pushes query throws or answers errors and no data.
+ * A GitHub reader over `pulls`. It answers the batched pull request query (with the first page of
+ * events), the earlier-pushes query and the later-events query; a pull request in `refused` comes
+ * back as GitHub returns a missing one: null, with an error whose path names its alias. An owner
+ * in `down` makes the whole call throw. For a pull request in `pushesDown`, the earlier-pushes
+ * query throws or answers errors and no data.
  */
 function fakeGitHub(
   pulls: Record<string, PullOnGitHub>,
@@ -149,6 +182,7 @@ function fakeGitHub(
 ) {
   const batches: { owner: string; ids: string[] }[] = [];
   const earlier: { owner: string; id: string; before: string }[] = [];
+  const later: { id: string; after: string }[] = [];
   const graphql: GitHubGraphql = async (query, owner) => {
     const older =
       /repository\(owner: ("[^"]*"), name: ("[^"]*")\) \{ pullRequest\(number: (\d+)\) \{ commits\(last: 100, before: ("[^"]*")\)/.exec(
@@ -166,6 +200,24 @@ function fakeGitHub(
       if (index < 1) throw new Error(`No pushes before ${before} on ${id}`);
       return {
         data: { repository: { pullRequest: { commits: structuredClone(pages[index - 1]) } } },
+      };
+    }
+    const next =
+      /repository\(owner: ("[^"]*"), name: ("[^"]*")\) \{ pullRequest\(number: (\d+)\) \{ timelineItems\(first: 100, after: ("[^"]*")/.exec(
+        query
+      );
+    if (next) {
+      const id = nameOf(next[1] as string, next[2] as string, next[3] as string);
+      const after = JSON.parse(next[4] as string) as string;
+      later.push({ id, after });
+      const pages = pulls[id]?.timeline ?? [];
+      const index = pages.findIndex((page) => page.pageInfo.endCursor === after);
+      if (index < 0 || index === pages.length - 1)
+        throw new Error(`No events after ${after} on ${id}`);
+      return {
+        data: {
+          repository: { pullRequest: { timelineItems: structuredClone(pages[index + 1]) } },
+        },
       };
     }
     const parts = [
@@ -204,13 +256,13 @@ function fakeGitHub(
           closedAt: pull.state === "OPEN" ? null : iso(90),
           author: { login: "example-author" },
           commits: structuredClone(pull.pages.at(-1)),
-          timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+          timelineItems: structuredClone(pull.timeline[0]),
         },
       };
     }
     return errors.length > 0 ? { data, errors } : { data };
   };
-  return { graphql, batches, earlier };
+  return { graphql, batches, earlier, later };
 }
 
 const noGitHub: GitHubGraphql = async () => {
@@ -621,6 +673,82 @@ describe("readTree: pull requests", () => {
     const again = await read(second.graphql);
     expect(second.batches.flatMap((call) => call.ids)).toEqual([merged]);
     expect(again.pulls.get(merged)?.node?.author).toEqual({ login: "example-author" });
+    const third = fakeGitHub(onGitHub);
+    await read(third.graphql);
+    expect(third.batches).toEqual([]);
+  });
+
+  test("reads later events a page at a time, at most maxTimelinePages pages; a cut keeps its cursor", async () => {
+    const long = "example-org/example-repo#61";
+    const short = "example-org/example-repo#62";
+    const records = world({ "EX-1": { pulls: [long, short] } });
+    const github = fakeGitHub({
+      [long]: pullOnGitHub("MERGED", 1, 4),
+      [short]: pullOnGitHub("MERGED", 1, 3),
+    });
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(records).get,
+      github: github.graphql,
+      cacheDir: cacheDir(),
+      maxTimelinePages: 2,
+    });
+    expect(github.later).toEqual([
+      { id: long, after: "events-0" },
+      { id: long, after: "events-1" },
+      { id: short, after: "events-0" },
+      { id: short, after: "events-1" },
+    ]);
+    const reviewers = (id: string) =>
+      read.pulls.get(id)?.node?.timelineItems.nodes.map((item) => item.author?.login);
+    expect(reviewers(long)).toEqual(["reviewer-0", "reviewer-1", "reviewer-2"]);
+    expect(read.pulls.get(long)?.node?.timelineItems.pageInfo).toEqual({
+      hasNextPage: true,
+      endCursor: "events-2",
+    });
+    expect(reviewers(short)).toEqual(["reviewer-0", "reviewer-1", "reviewer-2"]);
+    expect(read.pulls.get(short)?.node?.timelineItems.pageInfo.hasNextPage).toBe(false);
+  });
+
+  test("a merged pull request cached before reviewer kinds or its events cursor were read is read again once", async () => {
+    const noKind = "example-org/example-repo#71";
+    const noCursor = "example-org/example-repo#72";
+    const records = world({ "EX-1": { pulls: [noKind, noCursor] } });
+    const onGitHub = {
+      [noKind]: pullOnGitHub("MERGED"),
+      [noCursor]: pullOnGitHub("MERGED", 1, 2),
+    };
+    const cache = cacheDir();
+    const read = (github: GitHubGraphql) =>
+      readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github,
+        cacheDir: cache,
+        maxTimelinePages: 0,
+      });
+    await read(fakeGitHub(onGitHub).graphql);
+    const settled = fakeGitHub(onGitHub);
+    await read(settled.graphql);
+    expect(settled.batches).toEqual([]);
+    // Make each cached record one written before that field was asked for.
+    const files = (await readdir(cache)).filter((name) => name.startsWith("pull-"));
+    expect(files).toHaveLength(2);
+    for (const name of files) {
+      const path = join(cache, name);
+      const saved = JSON.parse(await readFile(path, "utf8"));
+      const timeline = saved.node.timelineItems;
+      if (saved.id === noKind) {
+        expect(timeline.nodes[0].author.__typename).toBe("User");
+        delete timeline.nodes[0].author.__typename;
+      } else {
+        expect(timeline.pageInfo).toEqual({ hasNextPage: true, endCursor: "events-0" });
+        delete timeline.pageInfo.endCursor;
+      }
+      await writeFile(path, JSON.stringify(saved));
+    }
+
+    const second = fakeGitHub(onGitHub);
+    await read(second.graphql);
+    expect(second.batches.flatMap((call) => call.ids).sort()).toEqual([noKind, noCursor]);
     const third = fakeGitHub(onGitHub);
     await read(third.graphql);
     expect(third.batches).toEqual([]);

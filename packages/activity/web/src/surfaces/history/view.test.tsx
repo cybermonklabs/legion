@@ -708,4 +708,22 @@ describe("HistoryView: red team fixes", () => {
       `No waits are recorded in what was read: ${unread} linked pull ${unread === 1 ? "request was" : "requests were"} not read, so their waits are not known.`
     );
   });
+
+  test("the causes link names its record, and a done milestone says that done means a merge or a release record", () => {
+    const history = fixture({ notes: notesFixture });
+    const { container } = render(<HistoryView history={history} />);
+    const causes = within(container).getByRole("region", { name: "Why it is late" });
+    expect(
+      within(causes)
+        .getByRole("link", { name: notesFixture.causes.source.label })
+        .getAttribute("href")
+    ).toBe(notesFixture.causes.source.href);
+    const chart = within(container).getByRole("figure", {
+      name: "What each issue waited on over time",
+    });
+    fireEvent.click(chart.querySelector('[aria-label^="Parser merged"]') as HTMLElement);
+    expect(container.querySelector(".history-detail")?.textContent).toContain(
+      `Parser merged: started ${timeLabel(iso(0))}, done ${timeLabel(iso(60))} (a merge or a release record).`
+    );
+  });
 });
