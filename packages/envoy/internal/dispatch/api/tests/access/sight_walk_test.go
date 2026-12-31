@@ -52,11 +52,12 @@ var sightBlindExempt = map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/tree-checks": "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-bot/target-reports": "the merge bot's test results and staged pull request heads, no project's row",
-	"GET /api/v2/merge-window/labels":      "the merge window's writes of its held label on pull requests, no project's row",
-	"GET /api/v1/people":                   "everyone who has signed in, no project's row",
-	"GET /api/v1/users":                    "everyone who has signed in, no project's row",
-	"GET /api/v2/users":                    "everyone who has signed in, no project's row",
+	"GET /api/v2/merge-bot/target-reports": "the merge bot's test results and staged pull request heads, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports holds it",
+	"GET /api/v2/merge-window/labels": "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v1/people":              "everyone who has signed in, no project's row",
+	"GET /api/v1/users":               "everyone who has signed in, no project's row",
+	"GET /api/v2/users":               "everyone who has signed in, no project's row",
 	"GET /api/v1/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
 		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
