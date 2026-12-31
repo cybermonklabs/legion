@@ -635,6 +635,15 @@ proof_guard_from_env
 mkdir -p "$fake" "$bin" "$fake/stepdir"
 mkfifo "$fake/sample-hold"
 
+# fake-word RUN WORD UID QUESTION [MORE-OWNERS]: a word to the run-job Job RUN with the UID, as the
+# campaign sends it for the state's QUESTION.
+cat >"$bin/fake-word" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p "$FAKE_DIR/words"
+printf '{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "word-%s-%s-%s", "labels": {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/run": "%s", "dispatch-loadtest/role": "word"}, "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "%s", "uid": "%s"}%s]}}\n' \
+  "$1" "$4" "$2" "$1" "$1" "$3" "${5:-}" >"$FAKE_DIR/words/word-$1-$4-$2"
+EOF
+
 cat >"$bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 # The fake kubectl: records each call, flags one without -n <FAKE_NS>, answers from FAKE_DIR.
@@ -698,7 +707,9 @@ if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]
   exit 0
 fi
 printf . >>"$FAKE_DIR/kubectl-count"
-printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
+logged=$*
+[ -z "${FAKE_PLAIN_LOG:-}" ] || logged=${logged//"$LOADTEST_RUN_NAME-"/}
+printf '%s\n' "$logged" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
 # calls of one cluster.sh command whatever the run's daemons (each a session of its own, setsid)
 # call in between, and whatever lines one call's arguments span. Not the process group: kube and
@@ -1008,8 +1019,30 @@ recall_run() {
 recall_end() { read -r code started ended <"$FAKE_DIR/recall.$1.end"; }
 fake_clock() { cat -- "$FAKE_DIR/clock" 2>/dev/null || date +%s; }
 case $verb in
+  # A run's state on its own Job: run-state.json holds the last one, run-states each, and steps-current
+  # each step as it begins. A line "WORD FILTER" of FAKE_WORDS is the campaign's WORD for the question of
+  # a state that meets the jq FILTER.
+  annotate)
+    if [ "${#sent[@]}" != 7 ] || [ "${sent[3]}" != job ] || [[ ${sent[5]} != dispatch-loadtest/state=* ]] || [ "${sent[6]}" != --overwrite ]; then
+      echo "error: no annotation of a run's Job with its state: ${sent[*]}" >&2
+      exit 1
+    fi
+    [ -z "${FAKE_ANNOTATE_FAIL:-}" ] || { echo 'error: jobs.batch is forbidden' >&2; exit 1; }
+    state=${sent[5]#*=} run_step=$(jq -r '.step // ""' "$FAKE_DIR/run-state.json" 2>/dev/null) || run_step=""
+    jq -e --arg last "$run_step" '.step | strings | select(. != $last)' <<<"$state" | jq -r . >>"$FAKE_DIR/steps-current"
+    printf '%s\n' "$state" | tee "$FAKE_DIR/run-state.json" >>"$FAKE_DIR/run-states"
+    while IFS=' ' read -r word filter; do
+      [ -n "$word" ] || continue
+      ! jq -e "$filter" <<<"$state" >/dev/null || fake-word "${sent[4]}" "$word" "$JOB_UID" "$(jq -r .question <<<"$state")"
+    done <<<"${FAKE_WORDS:-}"
+    ;;
   get)
     case "$*" in
+      *" get configmap word-"*" --ignore-not-found -o json")
+        for name in "${sent[@]:4}"; do
+          [ ! -f "$FAKE_DIR/words/$name" ] || cat -- "$FAKE_DIR/words/$name"
+        done | jq -s 'if length > 0 then {apiVersion: "v1", kind: "List", items: .} else empty end'
+        ;;
       *" get job catalog-"*" -o json")
         name=$(awk '{ for (i = 1; i < NF; i++) if ($i == "job") { print $(i + 1); exit } }' <<<"$*")
         if [ ! -f "$FAKE_DIR/catalog.$name.yaml" ]; then
@@ -1829,15 +1862,8 @@ case $verb in
         printf '{"form": "pass-end", "passes": [{"partitions": 2}], "totals": {"read_bytes": 4000000000}, "first_pass_start": "2026-12-22T10:00:01Z", "last_pass_end": "2026-12-22T10:20:00Z", "rate_bytes_per_s": 2000000}\n' >"$FAKE_DIR/runner$graph_out"
         ;;
       "cat /work/steps/"*"/prewarm-rate"*.json) cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
-      # The campaign's answer to a run's ask for the index swap, where the part wrote one.
-      "cat /work/steps/swap-index/answer") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
-      # Which step runs, written as each replay-mix step starts (steps-current keeps each): where
-      # FAKE_YIELD_AT_CURRENT names that step, the campaign's yield of it follows at once.
-      'sh -c printf "%s\n" "$1" >/work/steps/current sh '*)
-        mkdir -p "$FAKE_DIR/runner/work/steps/${cmd[4]}"
-        printf '%s\n' "${cmd[4]}" | tee "$FAKE_DIR/runner/work/steps/current" >>"$FAKE_DIR/steps-current"
-        [ "${FAKE_YIELD_AT_CURRENT:-}" != "${cmd[4]}" ] || : >"$FAKE_DIR/runner/work/steps/${cmd[4]}/yield"
-        ;;
+      "grep -E  loadgen run: "*" /work/steps/"*"/run.log") grep -E -- "${cmd[2]}" "$FAKE_DIR/runner${cmd[3]}" ;;
+      'sh -c [ -e "$1" ] || : >"$1" sh /work/steps/'*) [ -e "$FAKE_DIR/runner${cmd[4]}" ] || : >"$FAKE_DIR/runner${cmd[4]}" ;;
       # The issue pod's answer to calibrate's pause: once the runner holds the pause file and no
       # profile.json, the next look for one finds the next of FAKE_CALIBRATE_PROFILE's space-separated
       # files there, as the issue pod copies it in, each a line of calibrate-handed; with none left, no
@@ -1856,7 +1882,7 @@ case $verb in
         ;;
       "mv -- /work/steps/calibrate/"*) mv -- "$FAKE_DIR/runner${cmd[2]}" "$FAKE_DIR/runner${cmd[3]}" ;;
       "cat /work/steps/calibrate/"*) cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
-      # The yield file of a step past 60 minutes, and a stale window-end file removed before it runs.
+      # A step's file, and a stale window-end file removed before a step past 60 minutes runs.
       "test -e /work/steps/"*) [ -e "$FAKE_DIR/runner${cmd[2]}" ] || exit 1 ;;
       "rm -f -- /work/steps/"*) rm -f -- "$FAKE_DIR/runner${cmd[3]}" ;;
       # loadgen graph-walkable run in the exec (graph_walkable_script's script), as
@@ -4148,7 +4174,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
+  FAKE_GRAPH_HOLD FAKE_WORDS FAKE_PLAIN_LOG FAKE_ANNOTATE_FAIL JOB_UID FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
@@ -4271,16 +4297,22 @@ reset_fake() {
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/hnsw-m1-pids" "$fake/hnsw-m1-left" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
-    "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker" \
+    "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/run-state.json" "$fake/run-states" "$fake/copy-marker" \
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
-  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
+  rm -rf -- "$fake/runner" "$fake/words" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"
 }
+
+readonly own_uid=22222222-3333-4444-5555-666666666666
+
+# own_words WORDS: the runs of this part are the run-job Job own7, its UID own_uid, and WORDS are the
+# campaign's words to it (FAKE_WORDS); kubectl.log names its objects without its prefix.
+own_words() { export LOADTEST_RUN_NAME=own7 JOB_UID=$own_uid FAKE_PLAIN_LOG=1 FAKE_WORDS=$1; }
 
 run_cluster() {
   set +e
@@ -12290,6 +12322,7 @@ shape_prewarm_run() {
   done
   [ -z "$2" ] || args+=(--headroom "$2" --headroom-duration 1m)
   [ -z "$3" ] || args+=(--prewarm "$3" --prewarm-duration 1m --prewarm-at 30s)
+  own_words ''
   FAKE_GRAPH_COLD_PREWARM=stop run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --neighbour-start-minute 39 "${@:4}"
   ((RC == 0)) || fail "shape exited $RC: $(cat "$tmp/out")"
   run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
@@ -12301,7 +12334,7 @@ shape_prewarm_own() {
 set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200$1
 delete $inst" ] || fail "shape's tool calls are not the clone, the set, each prewarm step's and the delete: $(scratch_verbs)"
   [ "$(paste -sd' ' "$fake/steps-current" 2>/dev/null)" = "$2" ] ||
-    fail "the steps did not each write their name into the runner's /work/steps/current as they started: $(cat "$fake/steps-current" 2>/dev/null)"
+    fail "the steps are not each in the run's state as they started: $(cat "$fake/steps-current" 2>/dev/null)"
   jq -e --argjson v "$3" 'length == ($v | length) and all(.[]; (.requested_at | test("^[0-9]{4}-")) and (.returned_at | test("^[0-9]{4}-")) and .exit == 0)
     and map(.verb) == $v' "$fake/runner/work/steps/shape/verbs.json" >/dev/null ||
     fail "verbs.json does not time each verb of the run: $(cat "$fake/runner/work/steps/shape/verbs.json" 2>/dev/null)"
@@ -12781,13 +12814,14 @@ local run_dir
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-past-60
+own_words 'yield .step == "prewarm-restart"'
 local p60=(--prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 restart --prewarm-past-60-size 3m
   --prewarm-scope-bytes 10000000000 --drop-neighbours) p60_start
-FAKE_GRAPH_HOLD=prewarm-restart FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${p60[@]}"
+FAKE_GRAPH_HOLD=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${p60[@]}"
 ((RC == 0)) || fail "shape with a step past 60 minutes exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(paste -sd' ' "$fake/steps-current")" = "shape prewarm-restart" ] ||
-  fail "a step ran after the step past 60 minutes ended at its yield, or a step did not write /work/steps/current: $(cat "$fake/steps-current")"
+  fail "a step ran after the step past 60 minutes ended at its yield, or a step is not in the run's state: $(cat "$fake/steps-current")"
 grep -qF "each hub claim is" "$tmp/out" && grep -qF "its window of 1800 + 9360 s" "$tmp/out" ||
   fail "the hub's claims are not sized for the step past 60 minutes' --prewarm-past-60-size (90 min more of the longest warm-up, 2 min, 2 prewarm steps of 30 min and 1 min, 2 min more): $(grep -F 'each hub claim is' "$tmp/out")"
 p60_start=$(grep '^replay-mix-prewarm-restart ' "$fake/runner-starts")
@@ -12808,12 +12842,12 @@ grep -qxE '/work/loadgen prewarm-report -step /work/steps/prewarm-restart -name 
 grep -qxE 'prewarm-restart [^ ]+ prewarm-restart\.json prewarm-arm-restart\.json graphs-warm-restart\.json prewarm-log-restart\.txt prewarm-rate-restart\.json prewarm-end-restart\.json' "$fake/job-files-runs" ||
   fail "job-files did not ship prewarm-end-restart.json with the step's files: $(cat "$fake/job-files-runs")"
 jq -e '[.prewarm_steps[].step] == ["prewarm-restart", "prewarm-stop"] and .prewarm_steps[0].past_60.ended == "yield" and (.prewarm_steps[0] | has("skipped") | not)
-  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("ended at its yield file")) and (.prewarm_steps[1] | has("past_60") | not)' \
+  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("ended at the campaign'"'"'s word yield")) and (.prewarm_steps[1] | has("past_60") | not)' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "shape.json does not name how the step past 60 minutes ended and the stop step skipped with why: $(jq -c .prewarm_steps "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 [ ! -e "$run_dir/hub-store-cut-step.txt" ] && [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone restart delete" ] ||
   fail "the run with a step past 60 minutes left the store watch cutting a step that had ended, or did not end with its restart and the clone's delete: $(scratch_verbs)"
-pass "a step past 60 minutes (--prewarm-past-60, here the first restart) runs its window up to the instance's life with the hub's claims sized for --prewarm-past-60-size, ends at its yield file with its graph wait stopped and its window-end file touched, ships prewarm-end-<id>.json, its prewarm-report given its prewarm-rate file, and the stop step after it does not run, recorded skipped with why"
+pass "a step past 60 minutes (--prewarm-past-60, here the first restart) runs its window up to the instance's life with the hub's claims sized for --prewarm-past-60-size, ends at the campaign's word yield with its graph wait stopped and its window-end file touched, ships prewarm-end-<id>.json, its prewarm-report given its prewarm-rate file, and the stop step after it does not run, recorded skipped with why"
 }
 
 part_shape_prewarm_yield() {
@@ -12824,7 +12858,8 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-yield
 local fake_image
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
+own_words 'yield .step == "prewarm-restart"'
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
   --prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --drop-neighbours --hub-claim-bytes 5000000000 --pause-after-measured --pause-max 30s \
   --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
@@ -12844,7 +12879,7 @@ grep -qE '^replay-mix-prewarm-restart .* -duration 1m -window-end-file /work/ste
   fail "the run did not set the clone's track_io_timing flag on alone, or the prewarm step that yielded before its restart restarted the instance or ran prewarm-report: $(scratch_verbs)"
 jq -e '[.prewarm_steps[].step] == ["prewarm-restart", "prewarm-stop"] and (.prewarm_steps[0].yield_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))
   and (.prewarm_steps[0] | has("restart_at") or has("skipped") | not)
-  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("prewarm-restart ended at its yield file"))
+  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("prewarm-restart ended at the campaign'"'"'s word yield"))
   and .track_io_flag == {read: "off", set: true, after: "on"}' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null && jq -e '.databaseFlags.track_io_timing == "on"' "$fake/runner/work/steps/shape/instance.json" >/dev/null ||
   fail "shape.json does not name the prewarm step's yield, the stop step skipped with why and the clone's flag set on: $(jq -c '{prewarm_steps, track_io_flag}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
@@ -12853,15 +12888,16 @@ jq -e '.hub_claim_gi == 5 and .hub_claim_bytes == 5000000000' "$run_dir/state.js
   jq -e '.hub_claim == {basis: "hub_claim_bytes", bytes: 5000000000, claim_gi: 5}' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "the hub's claims are not --hub-claim-bytes 5000000000 in whole GiB, 5Gi, in state.json, the hub's render and shape.json: $(jq -c '{hub_claim_gi, hub_claim_bytes}' "$run_dir/state.json"), $(grep -n 'storage:' "$fake/applied.yaml")"
 jq -e '.pause.ended_by == "max" and .pause.max_s == 30 and (.pause.start | test("^[0-9]{4}-")) and (.pause.end | test("^[0-9]{4}-"))' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  [[ $(cat "$run_dir/paused" 2>/dev/null) =~ ^shape\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] && [ ! -e "$fake/runner/work/steps/paused" ] ||
-  fail "the pause after the measured step did not write paused, wait its --pause-max and remove paused, or shape.json does not record it: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null), $(cat "$run_dir/paused" 2>/dev/null)"
-in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline ':/work/steps/paused')" \
-  "resume=$(kline 'test -e /work/steps/resume')" "unpaused=$(kline 'rm -f -- /work/steps/paused')" "prewarm=$(kline 'run -source mix -allow-foreign -name prewarm-restart ')"
-[ "$(grep -c 'test -e /work/steps/resume' "$fake/kubectl.log")" = 4 ] ||
-  fail "the pause of 30 s did not look for /work/steps/resume every 10 s: $(grep -c 'test -e /work/steps/resume' "$fake/kubectl.log") looks"
+  [ "$(jq -c --slurpfile r "$fake/runner/work/steps/shape/shape.json" 'select(.paused_since) | .paused_since == $r[0].pause.start and .step == "shape"' "$fake/run-states")" = true ] &&
+  jq -e 'has("paused_since") | not' "$fake/run-state.json" >/dev/null ||
+  fail "the pause after the measured step is not in the run's state for its --pause-max alone, or shape.json does not record it: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null), $(cat "$fake/run-states")"
+in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline '"paused_since"')" \
+  "resume=$(kline '-resume --ignore-not-found')" "unpaused=$(kline_after "$(kline '-resume --ignore-not-found')" 'dispatch-loadtest/state=')" "prewarm=$(kline 'run -source mix -allow-foreign -name prewarm-restart ')"
+[ "$(grep -c -- '-resume --ignore-not-found' "$fake/kubectl.log")" = 4 ] ||
+  fail "the pause of 30 s did not look for the word resume every 10 s: $(grep -c -- '-resume --ignore-not-found' "$fake/kubectl.log") looks"
 jq -e --arg img "$fake_image" '.merges_per_day == 1450 and .github_fake == {latency: "sample", image: $img}' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "shape.json does not name the run's GitHub fake and merges rate: $(jq -c '{merges_per_day, github_fake}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-pass "a prewarm step that is not past 60 minutes ends its window at its window-end file and ends at its yield file before its restart, firing none, and the steps after it are skipped with why; the clone's track_io_timing flag the tool answers off is set on through the tool before up, and shape.json records the flag; --hub-claim-bytes makes each hub claim its bytes in whole GiB in state.json, the hub's render and shape.json; --pause-after-measured writes paused once run-measured.json is shipped, waits for resume or --pause-max, removes paused and records the pause; shape.json names the GitHub fake (its latency and image) and the merges rate the run took; and a shape run in a run-job Job gives its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own"
+pass "a prewarm step that is not past 60 minutes ends its window at its window-end file and ends at the campaign's word yield before its restart, firing none, and the steps after it are skipped with why; the clone's track_io_timing flag the tool answers off is set on through the tool before up, and shape.json records the flag; --hub-claim-bytes makes each hub claim its bytes in whole GiB in state.json, the hub's render and shape.json; --pause-after-measured says so in the run's state once run-measured.json is shipped, waits for the word resume or --pause-max, takes it out again and records the pause; shape.json names the GitHub fake (its latency and image) and the merges rate the run took; and a shape run in a run-job Job gives its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own"
 }
 
 part_shape_void() {
@@ -12912,8 +12948,8 @@ grep -qxE "shape [^ ]+ verbs.json shape.json run.json" "$fake/job-files-runs" &&
   jq -e --arg c "$prep" '.replay_start == null and .copy == $c and .wave == 1' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "a late run did not ship run.json saying it replayed nothing: $(cat "$fake/runner/work/steps/shape/run.json" 2>/dev/null)"
 jq -e '.pause.skipped == true and .pause.max_s == 60 and (.pause | has("start") or has("ended_by") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  ! grep -qF ':/work/steps/paused' "$fake/kubectl.log" && ! grep -qF 'test -e /work/steps/resume' "$fake/kubectl.log" ||
-  fail "a late run, which has no measured step, paused after it (/work/steps/paused written or resume looked for), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  ! grep -qF '"paused_since"' "$fake/kubectl.log" && ! grep -qF -- '-resume --ignore-not-found' "$fake/kubectl.log" ||
+  fail "a late run, which has no measured step, paused after it (its state says so, or it looked for the word resume), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 pass "a measured step whose wait reached the deadline (exit 3) is late, not void: shape.json's late record and sentence, a line for the architect, no later replay and no pause after it, exit 0; it runs down and deletes the clone"
 }
 
@@ -13034,7 +13070,8 @@ part_shape_data_cache() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-skip
-mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/shape/warmup-done" && : >"$fake/runner/work/steps/resume"
+mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/shape/warmup-done"
+own_words 'resume .paused_since'
 FAKE_SEARCH_P95=1.6 FAKE_GRAPH_COLD=headroom-1.5 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --data-cache --neighbour-conns 96 \
   --pause-after-measured --pause-max 1h
 ((RC == 0)) || fail "shape whose search p95 misses its limit exited $RC: $(cat "$tmp/out")"
@@ -13049,7 +13086,7 @@ grep -qE '^replay-mix-shape .* -duration 2m -warmup 7200s -warmup-min 1800s -war
   fail "the measured replay and the neighbour load do not warm up for at least --warmup and at most 2 hours, ending at the runner's warmup-done: $(grep -E '^(replay-mix|neighbour)-shape ' "$fake/runner-starts")"
 grep -qE '^replay-mix-headroom-1.2 .* -warmup 30m ' "$fake/runner-starts" && [ "$(grep -c -- '-warmup-end-file' "$fake/runner-starts")" = 2 ] ||
   fail "a headroom step reused the measured warm-up's file: $(grep -- '-warmup' "$fake/runner-starts")"
-grep -qF "The campaign touches it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes" "$tmp/out" ||
+grep -qF "The campaign sends it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes" "$tmp/out" ||
   fail "shape did not state its disk-read and CPU warm-up rule: $(cat "$tmp/out")"
 jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3", "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"] and .search_request_line_p95_s == 1.6 and .prewarm_skipped == true and .void_step == "headroom-1.5"
   and .neighbour_conns == 96
@@ -13059,9 +13096,9 @@ jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATC
   fail "shape.json does not record the p95, the skip, the void headroom step, the neighbour connections and the cache's warm-up: $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 grep -qF 'are skipped' "$tmp/out" || fail "shape did not say its prewarm steps are skipped: $(cat "$tmp/out")"
 jq -e '.pause.ended_by == "resume" and .pause.max_s == 3600' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  [ "$(grep -c 'test -e /work/steps/resume' "$fake/kubectl.log")" = 1 ] ||
-  fail "the pause did not end at the resume file at its first look: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-pass "on a shape with the data cache the measured replay and its neighbour load warm up until the runner's warmup-done, once --warmup has passed, or for 2 hours, a line naming the runner pod and the file, and shape.json copies the replay's record of it; a measured search p95 above 1 s skips the prewarm steps and records it, the headroom steps still running and one whose graphs stay cold void; and the pause after the measured step ends at the resume file at its first look"
+  [ "$(grep -c -- '-resume --ignore-not-found' "$fake/kubectl.log")" = 1 ] ||
+  fail "the pause did not end at the word resume at its first look: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+pass "on a shape with the data cache the measured replay and its neighbour load warm up until the runner's warmup-done, once --warmup has passed, or for 2 hours, a line naming the runner pod and the file, and shape.json copies the replay's record of it; a measured search p95 above 1 s skips the prewarm steps and records it, the headroom steps still running and one whose graphs stay cold void; and the pause after the measured step ends at the word resume at its first look"
 }
 
 part_shape_base_build() {
@@ -13134,7 +13171,8 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-after-hour
 after_hour_ready_pods
-mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/resume"
+mkdir -p "$fake/runner/work/steps/shape"
+own_words 'resume .paused_since'
 printf '{"bound_s": 1200}\n' >"$fake/runner/work/steps/shape/after-hour.json"
 printf '{"table": "search_items_queue", "seconds": []}\n' >"$fake/runner/work/steps/shape/queue-count.json"
 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours \
@@ -13165,8 +13203,8 @@ grep -qxF 'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meanin
 grep '^pg-shape ' "$fake/runner-starts" | grep -qF -- ' -queue-count-out /work/steps/shape/queue-count.json' && [ "$(grep -cx 'pg-shape' "$fake/runner-stops")" = 2 ] ||
   fail "the measured step's count of the queue did not go on past its window to a second stop after item 2: $(grep '^pg-' "$fake/runner-starts"); stops: $(grep '^pg-' "$fake/runner-stops")"
 in_order "after-hour-ended=$(kline 'cat /work/logs/after-hour-shape.rc')" "count-ended=$(kline_after "$(kline 'cat /work/logs/after-hour-shape.rc')" 'pg-shape')" "stopped=$stopped"
-in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline ':/work/steps/paused')" \
-  "after-hour=$started" "resume=$(kline 'test -e /work/steps/resume')" "unpaused=$(kline 'rm -f -- /work/steps/paused')"
+in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline '"paused_since"')" \
+  "after-hour=$started" "resume=$(kline '-resume --ignore-not-found')" "unpaused=$(kline_after "$(kline '-resume --ignore-not-found')" 'dispatch-loadtest/state=')"
 grep -qxE 'shape [^ ]+ after-hour.json queue-count.json' "$fake/job-files-runs" && grep -qxE 'shape [^ ]+ kept-lines.json kept-lines.jsonl.gz' "$fake/job-files-runs" ||
   fail "item 2's record and the queue's count, and item 4's kept lines, were not shipped: $(cat "$fake/job-files-runs")"
 jq -e '[.[].name] == ["hour", "drain", "after_hour"] and .[0].from == "2026-10-28T10:00:00Z" and .[0].to == "2026-10-28T10:01:00Z" and .[0].logs == "final-metrics-"
@@ -13337,8 +13375,8 @@ readonly swap_retry_line='time=2026-12-22T10:31:00Z level=INFO msg="dispatch: bu
 readonly swap_built_line='time=2026-12-22T10:40:00Z level=INFO msg="dispatch: built the search indexes in the background; a search of the present now reads them" built=1 took=20m0s'
 readonly swap_main_read='CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)|t'
 
-# swap_setup: a first run at the head's build on the fake clock, its Dispatch pod ready when it
-# starts again, and the campaign's answer to its ask for the swap already in the runner.
+# swap_setup [WORD]: a first run at the head's build on the fake clock, its Dispatch pod ready when it
+# starts again, and WORD (swap-go) the campaign's answer to its ask for the swap.
 swap_setup() {
   local snap
   shape_start_by_setup
@@ -13347,7 +13385,7 @@ swap_setup() {
     source: {kind: "dump", snapshot_time: $s, build_started_at: $s}, ready_at: $r}' >"$reuse"
   reset_fake
   after_hour_ready_pods
-  mkdir -p "$fake/runner/work/steps/swap-index" && printf '%s\n' "${1:-go}" >"$fake/runner/work/steps/swap-index/answer"
+  own_words "${1:-swap-go} .swap_asked"
 }
 
 part_shape_swap_index() {
@@ -13414,7 +13452,8 @@ swap_unit() {
   (
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
-    NS=$ns RUNNER_POD=$runner_pod RUN=lt-swap RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-swap RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json RUN_NAME=own7
+    export JOB_UID=$own_uid FAKE_WORDS
     printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
     copy_is_ours() { :; }
     dispatch_replicas() { echo 'dispatch 1'; }
@@ -13458,15 +13497,23 @@ for kind in not-ready built ready; do
   [[ $got == $want ]] || fail "the swap's servers' start ($kind) ended '$got', want '$want'"
 done
 reset_fake
-mkdir -p "$fake/runner/work/steps/swap-index" && printf 'skip: a run waits for a place (1 of them), which this run frees by ending\n' >"$fake/runner/work/steps/swap-index/answer"
+FAKE_WORDS='swap-skip .swap_asked'
 # shellcheck disable=SC2016
 got=$(swap_unit skip 'sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; }; swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
-[[ $got == '1|the campaign answered: a run waits for a place (1 of them), which this run frees by ending' ]] && [ -s "$fake/runner/work/steps/swap-index/asked" ] &&
-  [ "$(cat "$fake/runner/work/steps/current")" = swap-index ] || fail "the swap's ask answered skip gave '$got', its ask or its current step unwritten"
-rm -f -- "$fake/runner/work/steps/swap-index/answer"
+[[ $got == '1|the campaign answered skip, and its record says why' ]] && jq -se 'length == 2 and all(.[]; .step == "swap-index" and .question == 1) and (map(has("swap_asked")) == [true, false])' "$fake/run-states" >/dev/null ||
+  fail "the swap's ask answered skip gave '$got', or the run's state does not hold its ask until the answer alone: $(cat "$fake/run-states")"
+reset_fake
+FAKE_WORDS='swap-go .swap_asked'
+# shellcheck disable=SC2016
+got=$(swap_unit go 'swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
+[ "$got" = '0|' ] && jq -e '.step == "swap-index" and .question == 2 and (has("swap_asked") | not)' "$fake/run-state.json" >/dev/null ||
+  fail "the swap's ask answered go gave '$got', or the run opened no new question for the swap's own words: $(cat "$fake/run-states")"
+reset_fake
+FAKE_WORDS=''
 # shellcheck disable=SC2016
 got=$(swap_unit unanswered 'sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; }; swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
-[[ $got == '1|the campaign gave no answer within 3600 s of its ask' ]] || fail "the swap's unanswered ask gave '$got'"
+[[ $got == '1|the campaign gave no answer within 3600 s of its ask' ]] && jq -e 'has("swap_asked") | not' "$fake/run-state.json" >/dev/null ||
+  fail "the swap's unanswered ask gave '$got', or stays open in the run's state: $(cat "$fake/run-states")"
 for kind in main other; do
   reset_fake
   # shellcheck disable=SC2016 # the body's variables are the sourcing shell's
@@ -13523,7 +13570,7 @@ for kind in failed built bound store yield replay-end; do
         failed) printf "%s\n" "$swap_start_line" "$swap_failed_line" "$swap_retry_line" "$swap_built_line" >"$RUN_DIR/steps/shape/swap-dispatch-5d9c-r2.log" ;;
         built) printf "%s\n" "$swap_start_line" "$swap_built_line" >"$RUN_DIR/steps/shape/swap-dispatch-5d9c-r2.log" ;;
         store) hub_store_stop nats-0 107374182400 96636764160 ;;
-        yield) : >"$FAKE_DIR/runner/work/steps/swap-index/yield" ;;
+        yield) fake-word own7 yield "$own_uid" 1 ;;
       esac
     }
     after_hour_pods() { echo "[]"; }
@@ -13531,6 +13578,7 @@ for kind in failed built bound store yield replay-end; do
     printf "%s\n" swap-index >"$RUN_DIR/$HUB_STORE_CUT_STEP"
     SWAP_BOUND_END_S=$((start + 7200)) REPLAY_WINDOW_END_S=$((start + 9000))
     [ "$swap_kind" != replay-end ] || REPLAY_WINDOW_END_S=$((start + 3600))
+    run_step swap-index
     swap_watch swap-index || :
     printf "%s %s %s|%s|%s\n" "$SWAP_ENDED" "$((SWAP_STOPPED_S - start))" "$([ -e "$RUN_DIR/$HUB_STORE_STOP" ] && echo stopped || echo running)" "$SWAP_START_LINE" "$SWAP_FAIL_LINE$SWAP_END_LINE"')
   case $kind in
@@ -13637,8 +13685,8 @@ grep -qxE "shape [^ ]+ instance.json" "$fake/job-files-runs" && grep -qxE "shape
   jq -e '.replay_start == null' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "a run past its --start-by did not ship instance.json, then verbs.json, shape.json and run.json with no replay start: $(cat "$fake/job-files-runs")"
 jq -e '.pause.skipped == true and .pause.max_s == 60 and (.pause | has("start") or has("ended_by") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  ! grep -qF ':/work/steps/paused' "$fake/kubectl.log" && ! grep -qF 'test -e /work/steps/resume' "$fake/kubectl.log" ||
-  fail "a run past its --start-by, which has no measured step, paused after it (/work/steps/paused written or resume looked for), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  ! grep -qF '"paused_since"' "$fake/kubectl.log" && ! grep -qF -- '-resume --ignore-not-found' "$fake/kubectl.log" ||
+  fail "a run past its --start-by, which has no measured step, paused after it (its state says so, or it looked for the word resume), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "a run past its --start-by did not run down and delete its clone: $(scratch_verbs)"
 pass "a run past --start-by before its replay starts no graph wait and no replay, records late {cause: own_steps, at, start_by} and no pause, ships its records, runs down, deletes its clone and exits 75"
@@ -14765,7 +14813,8 @@ for kind in before graph replay; do
     export FAKE_GRAPH_HOLD=$ustep FAKE_RC_UNTIL_STOP=1
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
-    NS=$ns RUNNER_POD=$runner_pod RUN=lt-unjudged RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-unjudged RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json RUN_NAME=own7
+    export JOB_UID=$own_uid
     printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
     copy_is_ours() { :; }
     printf '%s\n' "$clock_start" >"$fake/clock"
@@ -14774,13 +14823,14 @@ for kind in before graph replay; do
     sleep() {
       local t=$(($(<"$fake/clock") + $1))
       printf '%s\n' "$t" >"$fake/clock"
-      ((t < u_at)) || : >"$fake/runner/work/steps/$u_step/yield"
+      ((t < u_at)) || fake-word own7 yield "$own_uid" 1
     }
     replay_arm_prewarm() { printf '%s\n' "$(($(now) - clock_start))" >>"$tmp/unjudged-arms"; }
     replay_logs_follow() { :; }
     GRAPH_BOUNDS=('ask_part>10000' 'comment_block>10000' 'document_block>10000' 'issue>=5100' 'message_block>10000')
     OPT=([warmup]=1800s) PREWARM_STEP=restart PREWARM_AT=1800 SHAPE_PAST_60="" SHAPE_PREWARM_POLL_SECONDS=120
     REPLAY_START_S=$clock_start REPLAY_WINDOW_START_S=$((clock_start + 1800)) REPLAY_WINDOW_END_S=$((clock_start + 5400))
+    run_step "$ustep"
     if [ "$kind" = graph ]; then
       printf '%s\n' "$((clock_start + 1900))" >"$fake/clock"
       prewarm_graph_wait "$ustep" 3500
@@ -14908,7 +14958,8 @@ for kind in "$@"; do
     export FAKE_GRAPH_HOLD=$step
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
-    NS=$ns RUNNER_POD=$runner_pod RUN=lt-past-60 RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-past-60 RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json RUN_NAME=own7
+    export JOB_UID=$own_uid
     printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
     copy_is_ours() { :; }
     printf '%s\n' "$clock_start" >"$fake/clock"
@@ -14925,14 +14976,15 @@ for kind in "$@"; do
             echo 0 >"$fake/graph-jobs/$p60_job.rc"
           fi
           ;;
-        yield) ((t < ws + 2400)) || : >"$fake/runner/work/steps/$p60_step/yield" ;;
-        fix_room) ((t < ws + 2400)) || : >"$fake/runner/work/steps/$p60_step/fix-room" ;;
+        yield) ((t < ws + 2400)) || fake-word own7 yield "$own_uid" 1 ;;
+        fix_room) ((t < ws + 2400)) || fake-word own7 fix-room "$own_uid" 1 ;;
         store) ((t < ws + 3000)) || hub_store_stop nats-0 107374182400 96636764160 ;;
       esac
     }
     GRAPH_BOUNDS=('ask_part>10000' 'comment_block>10000' 'document_block>10000' 'issue>=5100' 'message_block>10000')
     OPT=([warmup]=1800s) PREWARM_STEP=restart-3 SHAPE_PAST_60=restart-3 SHAPE_PREWARM_SECONDS=3600 SHAPE_SCOPE_BYTES=10000000000
     SHAPE_PREWARM_POLL_SECONDS=120 SHAPE_DELETE_AFTER=$(date -u -d "@$((ws + life + 1800))" +%Y-%m-%dT%H:%M:%SZ)
+    run_step "$step"
     shape_past_60_plan "$step"
     printf '%s\n' "$((ws + 100))" >"$fake/clock"
     REPLAY_WINDOW_START_S=$ws
@@ -14957,9 +15009,9 @@ for kind in "$@"; do
     fail "the step past 60 minutes ($kind) did not end $want within one look of $lo s into its window, its graph wait's exit $want_wrc and its window at most ${life}s: ended, seconds, exit and window '$got'"
   entry=$(tail -n3 <<<"$got" | head -n1) why=$(tail -n2 <<<"$got" | head -n1)
   case $kind in
-    yield) [[ ${rec[4]:-} == 20* && ${rec[5]:-} == none && $why == *"ended at its yield file: a run waits for this run's place" ]] &&
+    yield) [[ ${rec[4]:-} == 20* && ${rec[5]:-} == none && $why == *"ended at the campaign's word yield: a run waits for this run's place" ]] &&
       jq -e 'length == 1 and (.[0].yield_at | test("^20")) and (.[0] | has("fix_room_at") | not)' <<<"$entry" >/dev/null ;;
-    fix_room) [[ ${rec[4]:-} == none && ${rec[5]:-} == 20* && $why == *"ended at its fix-room file: a named fix to the recall check would no longer fit after step 5" ]] &&
+    fix_room) [[ ${rec[4]:-} == none && ${rec[5]:-} == 20* && $why == *"ended at the campaign's word fix-room: a named fix to the recall check would no longer fit after step 5" ]] &&
       jq -e 'length == 1 and (.[0].fix_room_at | test("^20")) and (.[0] | has("yield_at") | not)' <<<"$entry" >/dev/null ;;
     *) [[ ${rec[4]:-} == none && ${rec[5]:-} == none && $why == none ]] ;;
   esac || fail "the step past 60 minutes ($kind) did not record its cut as its own (yield_at or fix_room_at, and the later steps' skip reason): $got"
@@ -14985,7 +15037,7 @@ done
 part_shape_past_60_cuts() {
 
 shape_past_60_kinds fix_room life store
-pass "shape's step past 60 minutes ends at its fix-room file, at the instance's life (--delete-after less 1800 s, its window's longest length) and at the hub's store watch past its stop line, which cuts it and stops nothing of the run; each time it touches its window's end file, stops its graph wait and records how it ended, when, the bytes the prewarm read and left of the scope and the projected end at the prewarm's rate"
+pass "shape's step past 60 minutes ends at the campaign's word fix-room, at the instance's life (--delete-after less 1800 s, its window's longest length) and at the hub's store watch past its stop line, which cuts it and stops nothing of the run; each time it touches its window's end file, stops its graph wait and records how it ended, when, the bytes the prewarm read and left of the scope and the projected end at the prewarm's rate"
 }
 
 part_bus_allow_batched() {
@@ -15053,6 +15105,8 @@ source "$here/test-fleet.sh"
 source "$here/test-end-run.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-long-run.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-long-run.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-run-state.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-run-state.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

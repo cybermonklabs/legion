@@ -34,7 +34,7 @@ cmd_shape() {
   SHAPE_PAUSE_MAX_SECONDS=0
   if [ -n "${OPT[pause-after-measured]:-}" ]; then
     valid duration "${OPT[pause-max]:-}" ||
-      die "shape: --pause-after-measured needs --pause-max D, a whole number of s, m or h, not '${OPT[pause-max]:-}': the longest the run waits after its measured step for /work/steps/resume"
+      die "shape: --pause-after-measured needs --pause-max D, a whole number of s, m or h, not '${OPT[pause-max]:-}': the longest the run waits after its measured step for the campaign's word resume"
     SHAPE_PAUSE_MAX_SECONDS=$(duration_seconds "${OPT[pause-max]}")
   else
     [ -z "${OPT[pause-max]:-}" ] || die "shape: --pause-max belongs to --pause-after-measured: the wait after the measured step"
@@ -566,9 +566,9 @@ shape_pause_start() {
   fi
   SHAPE_PAUSE_START_S=$(now)
   start=$(hold_at "$SHAPE_PAUSE_START_S")
-  printf 'shape %s\n' "$start" >"$RUN_DIR/paused" || die "shape: writing $RUN_DIR/paused failed"
-  runner_put "$RUN_DIR/paused" /work/steps/paused
-  note "shape: paused after the measured step at $start, for at most ${OPT[pause-max]}, until the campaign touches /work/steps/resume: kubectl -n $NS exec $RUNNER_POD -c runner -- touch /work/steps/resume"
+  # shellcheck disable=SC2016
+  run_question '.paused_since = $t' --arg t "$start" || die "shape: recording the pause on the run's Job failed, so no campaign could end it"
+  note "shape: paused after the measured step at $start, for at most ${OPT[pause-max]}, until the campaign's word resume"
 }
 
 shape_pause_end() {
@@ -577,7 +577,7 @@ shape_pause_end() {
   start=$(hold_at "$SHAPE_PAUSE_START_S")
   left=$((SHAPE_PAUSE_MAX_SECONDS - ($(now) - SHAPE_PAUSE_START_S)))
   while :; do
-    if kube_read exec "$RUNNER_POD" -c runner -- test -e /work/steps/resume 2>/dev/null; then
+    if run_word resume >/dev/null; then
       ended_by=resume
       break
     fi
@@ -587,7 +587,7 @@ shape_pause_end() {
     sleep "$nap"
     left=$((left - nap))
   done
-  runner_exec rm -f -- /work/steps/paused || die "shape: removing /work/steps/paused from the runner failed, so the campaign would read the run as paused"
+  run_state 'del(.paused_since)' || die "shape: recording the pause's end on the run's Job failed, so the campaign would read the run as paused"
   # shellcheck disable=SC2016
   SHAPE_PAUSE=$(jq -cn --arg s "$start" --arg e "$(hold_at "$(now)")" --arg by "$ended_by" --argjson max "$SHAPE_PAUSE_MAX_SECONDS" \
     '{start: $s, end: $e, ended_by: $by, max_s: $max}') || die "shape: recording the pause failed"
@@ -907,23 +907,27 @@ swap_post_not_run() {
 swap_ask() {
   local deadline answer ended
   runner_exec mkdir -p "/work/steps/$SWAP_STEP" || die "shape: mkdir /work/steps/$SWAP_STEP in the runner failed"
-  # shellcheck disable=SC2016 # expanded by the runner's sh
-  runner_exec sh -c 'printf "%s\n" "$1" >/work/steps/current' sh "$SWAP_STEP" || die "shape: writing /work/steps/current in the runner failed"
   SWAP_ASKED_AT=$(hold_at "$(now)")
-  printf '%s\n' "$SWAP_ASKED_AT" >"$RUN_DIR/swap-asked" || die "shape: writing $RUN_DIR/swap-asked failed"
-  runner_put "$RUN_DIR/swap-asked" "/work/steps/$SWAP_STEP/asked"
-  note "shape: the index swap ($SWAP_MODE) asks at $SWAP_ASKED_AT whether it starts; the campaign answers in /work/steps/$SWAP_STEP/answer, go or skip: WHY, within $SWAP_ASK_SECONDS s"
+  # shellcheck disable=SC2016
+  run_question '.step = $step | .swap_asked = $t' --arg step "$SWAP_STEP" --arg t "$SWAP_ASKED_AT" ||
+    die "shape: recording the index swap's question on the run's Job failed, so no campaign could answer it"
+  note "shape: the index swap ($SWAP_MODE) asks at $SWAP_ASKED_AT whether it starts; the campaign answers with the word swap-go or swap-skip within $SWAP_ASK_SECONDS s"
   deadline=$(($(now) + SWAP_ASK_SECONDS))
-  until answer=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$SWAP_STEP/answer" 2>/dev/null) && [ -n "$answer" ]; do
+  until answer=$(run_word swap-go swap-skip); do
     if (($(now) >= deadline)); then
       SWAP_NOT_RUN="the campaign gave no answer within $SWAP_ASK_SECONDS s of its ask"
+      run_state 'del(.swap_asked)' || die "shape: recording that the index swap's question is closed failed"
       return 1
     fi
     if ended=$(runner_ended); then die "shape: the runner pod $RUNNER_POD ended ($ended) while the index swap waited for the campaign's answer"; fi
     sleep "$SWAP_POLL_SECONDS"
   done
-  [ "$answer" = go ] && return 0
-  SWAP_NOT_RUN="the campaign answered: ${answer#skip: }"
+  if [ "$answer" = swap-go ]; then
+    run_question 'del(.swap_asked)' || die "shape: recording the index swap's start on the run's Job failed, so no campaign could end it"
+    return 0
+  fi
+  run_state 'del(.swap_asked)' || die "shape: recording that the index swap's question is closed failed"
+  SWAP_NOT_RUN="the campaign answered skip, and its record says why"
   return 1
 }
 
@@ -972,10 +976,12 @@ swap_servers_ready() {
 }
 
 swap_cut_seen() {
-  if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$SWAP_STEP/yield" 2>/dev/null; then
-    swap_end yield "its yield file is there: a run waits for this run's place"
-  elif kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$SWAP_STEP/fix-room" 2>/dev/null; then
-    swap_end fix_room "its fix-room file is there: a named fix to the recall check needs the instance's life"
+  local word
+  word=$(run_word yield fix-room) || word=""
+  if [ "$word" = yield ]; then
+    swap_end yield "the campaign's word yield is there: a run waits for this run's place"
+  elif [ "$word" = fix-room ]; then
+    swap_end fix_room "the campaign's word fix-room is there: a named fix to the recall check needs the instance's life"
   elif [ -e "$RUN_DIR/$HUB_STORE_CUT" ]; then
     swap_end hub_store "$(<"$RUN_DIR/$HUB_STORE_CUT")"
   elif [ -n "$SWAP_BOUND_END_S" ] && (($(now) >= SWAP_BOUND_END_S)); then
@@ -1210,7 +1216,7 @@ shape_warmup_plan() {
       die "shape: the clone $(state .cloudsql.instance) has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on"
     SHAPE_CACHE_ON=1
   fi
-  note "shape: the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in runner pod $RUNNER_POD. The campaign touches it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes. Missing minutes are waited for, never zero. At 2 hours the record says not settled"
+  note "shape: the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in runner pod $RUNNER_POD, which the run makes at the campaign's word warmup-end. The campaign sends it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes. Missing minutes are waited for, never zero. At 2 hours the record says not settled"
 }
 
 # Cloud SQL's agent, a superuser whose sessions no login of ours may end, opens sessions on every
@@ -1386,7 +1392,7 @@ shape_prewarm() {
     if [ -n "$PREWARM_REQUESTED_AT" ]; then
       shape_prewarm_report "$id"
     else
-      note "shape: the prewarm step $id ended at its yield or fix-room file before its restart, so it has no prewarm report"
+      note "shape: the prewarm step $id ended at the campaign's word yield or fix-room before its restart, so it has no prewarm report"
     fi
     isolated run_files_save "prewarm-$id"
     prewarm_cut_record "$id"
@@ -1463,7 +1469,7 @@ shape_past_60_plan() {
   SHAPE_PAST_60_DURATION=${seconds}s SHAPE_PAST_60_ENDED=""
   prewarm_window_end "$1"
   printf '%s\n' "$1" >"$RUN_DIR/$HUB_STORE_CUT_STEP" || die "shape: writing $RUN_DIR/$HUB_STORE_CUT_STEP failed"
-  note "shape: the step $1 runs past --prewarm-duration until the prewarm's end, its yield file, the hub's store watch's cut or the instance's life at $(hold_at "$SHAPE_PAST_60_LIFE_END") (--delete-after $SHAPE_DELETE_AFTER less $SHAPE_PAST_60_LIFE_MARGIN_SECONDS s), its window at most $seconds s; the campaign ends it sooner with: kubectl -n $NS exec $RUNNER_POD -c runner -- touch /work/steps/$1/yield"
+  note "shape: the step $1 runs past --prewarm-duration until the prewarm's end, the campaign's word yield, the hub's store watch's cut or the instance's life at $(hold_at "$SHAPE_PAST_60_LIFE_END") (--delete-after $SHAPE_DELETE_AFTER less $SHAPE_PAST_60_LIFE_MARGIN_SECONDS s), its window at most $seconds s; the campaign ends it sooner with: kubectl -n $NS exec $RUNNER_POD -c runner -- touch /work/steps/$1/yield"
 }
 
 shape_past_60_watch() {
@@ -1515,35 +1521,33 @@ prewarm_window_end() {
 }
 
 prewarm_yielded() {
-  local why
+  local word why
   [ -z "$PREWARM_YIELD_AT$PREWARM_FIX_ROOM_AT" ] || return 0
-  if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$1/yield" 2>/dev/null; then
-    PREWARM_YIELD_AT=$(hold_at "$(now)") why="its yield file is there at $PREWARM_YIELD_AT (a run waits for this run's place)"
-  elif kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$1/fix-room" 2>/dev/null; then
-    PREWARM_FIX_ROOM_AT=$(hold_at "$(now)") why="its fix-room file is there at $PREWARM_FIX_ROOM_AT (a named fix would no longer fit after step 5)"
+  word=$(run_word yield fix-room) || return 1
+  if [ "$word" = yield ]; then
+    PREWARM_YIELD_AT=$(hold_at "$(now)") why="the campaign's word yield is there at $PREWARM_YIELD_AT (a run waits for this run's place)"
   else
-    return 1
+    PREWARM_FIX_ROOM_AT=$(hold_at "$(now)") why="the campaign's word fix-room is there at $PREWARM_FIX_ROOM_AT (a named fix would no longer fit after step 5)"
   fi
   runner_exec touch "/work/steps/$1/window-end" ||
     die "replay-mix $1: touching /work/steps/$1/window-end in the runner failed, so the step's window would run on after its cut"
-  note "replay-mix $1: the step's $why, so the step ends: its loadgen run ends its window at /work/steps/$1/window-end"
+  note "replay-mix $1: $why, so the step ends: its loadgen run ends its window at /work/steps/$1/window-end"
 }
 
 prewarm_cut_record() {
   local st=prewarm-$1 key at
   PREWARM_CUT_WHY=""
   if [ -z "$PREWARM_YIELD_AT$PREWARM_FIX_ROOM_AT" ]; then
-    if kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$st/yield" 2>/dev/null; then
-      PREWARM_YIELD_AT=$(hold_at "$(now)")
-    elif kube_read exec "$RUNNER_POD" -c runner -- test -e "/work/steps/$st/fix-room" 2>/dev/null; then
-      PREWARM_FIX_ROOM_AT=$(hold_at "$(now)")
-    fi
+    case $(run_word yield fix-room) in
+      yield) PREWARM_YIELD_AT=$(hold_at "$(now)") ;;
+      fix-room) PREWARM_FIX_ROOM_AT=$(hold_at "$(now)") ;;
+    esac
   fi
   if [ -n "$PREWARM_YIELD_AT" ]; then
-    key=yield_at at=$PREWARM_YIELD_AT PREWARM_CUT_WHY="the step $st ended at its yield file: a run waits for this run's place"
+    key=yield_at at=$PREWARM_YIELD_AT PREWARM_CUT_WHY="the step $st ended at the campaign's word yield: a run waits for this run's place"
   elif [ -n "$PREWARM_FIX_ROOM_AT" ]; then
     key=fix_room_at at=$PREWARM_FIX_ROOM_AT
-    PREWARM_CUT_WHY="the step $st ended at its fix-room file: a named fix to the recall check would no longer fit after step 5"
+    PREWARM_CUT_WHY="the step $st ended at the campaign's word fix-room: a named fix to the recall check would no longer fit after step 5"
   else
     return 0
   fi
@@ -1568,7 +1572,7 @@ prewarm_watch() {
 
 prewarm_graph_wait() {
   local name=$1 rest=$2 id=$PREWARM_STEP job=graphs-warm-$1 dir=$RUN_DIR/steps/$1
-  note "replay-mix $name: waiting up to $rest s, the rest of the step's window, until the meaning graphs are walkable again (loadgen graph-walkable), or until the step's yield file"
+  note "replay-mix $name: waiting up to $rest s, the rest of the step's window, until the meaning graphs are walkable again (loadgen graph-walkable), or until the campaign's word yield"
   runner_start "$job" sh -c "$(graph_walkable_script "/work/steps/$name/graphs-warm-$id.json" -stall-log "/work/steps/$name/$(prewarm_log_file "$name")" \
     -stall-after "$SHAPE_GRAPH_STALL_AFTER" -timeout "${rest}s")" sh
   if ! prewarm_watch "$name" "$job" $((rest + 120)); then

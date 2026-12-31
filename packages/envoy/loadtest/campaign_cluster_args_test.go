@@ -193,15 +193,9 @@ if [ "$2 $3 $4" = "pods -o json" ]; then
 fi
 if [ "$2" = services ]; then echo '{"items": [{"metadata": {"name": "c1-d1-c1-nats"}}, {"metadata": {"name": "c1-d1-c1-listener"}}, {"metadata": {"name": "nats"}}]}'; exit; fi
 labels=",app.kubernetes.io/part-of=dispatch-loadtest,dispatch-loadtest/run=lt-20261222t010101-ab12,"
-if [ "$1 $2" = "get pods" ]; then
-  labels+="dispatch-loadtest/role=runner,job-name=c1-d1-c1-runner,"
-  found="c1-d1-c1-runner-a1b2c c1-d1-c1-runner-x7k2p" none=""
-  [[ " $* " != *" --field-selector=status.phase=Running "* ]] || found=c1-d1-c1-runner-x7k2p
-else
-  claim() { printf '{"metadata": {"name": "%s"}, "spec": {"resources": {"requests": {"storage": "%s"}}}}' "$1" "$2"; }
-  found="{\"items\": [$(claim c1-d1-c1-nats-js-c1-d1-c1-nats-0 10Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-0 20Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-1 20Gi), $(claim other-nats-js-other-nats-0 40Gi)]}"
-  none='{"items": []}'
-fi
+claim() { printf '{"metadata": {"name": "%s"}, "spec": {"resources": {"requests": {"storage": "%s"}}}}' "$1" "$2"; }
+found="{\"items\": [$(claim c1-d1-c1-nats-js-c1-d1-c1-nats-0 10Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-0 20Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-1 20Gi), $(claim other-nats-js-other-nats-0 40Gi)]}"
+none='{"items": []}'
 IFS=, read -ra terms <<<"$4"
 for term in "${terms[@]}"; do
   [[ $labels == *",$term,"* ]] && continue
@@ -212,29 +206,14 @@ printf '%s\n' "$found"
 `
 
 // Each object of a run's copy carries the id cluster.sh drew in the Job as its run label, and the
-// Job's own name only ahead of its name, so the campaign finds a run's runner and claims by name.
-func TestCampaignFindsARunsRunnerAndClaimsByTheNameItGaveTheJob(t *testing.T) {
+// Job's own name only ahead of its name, so the campaign finds a run's claims by name.
+func TestCampaignFindsARunsClaimsByTheNameItGaveTheJob(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(testRunKubectl), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	k := kubeCampaignCluster{cfg: campaignConfig{Namespace: "example"}}
-	if pod, err := k.runner(t.Context(), "c1-d1-c1"); err != nil || pod != "c1-d1-c1-runner-x7k2p" {
-		t.Errorf("the runner of c1-d1-c1 is %q with %v, want c1-d1-c1-runner-x7k2p", pod, err)
-	}
-	if pod, err := k.runner(t.Context(), "c1-d1-c2"); !errors.Is(err, errCampaignNoRunner) {
-		t.Errorf("a run with no runner answered the pod %q with %v, want no runner", pod, err)
-	}
-	if paused, err := k.Paused(t.Context(), "c1-d1-c2"); paused || err != nil {
-		t.Errorf("a run that went down answered paused %t with %v, want not paused", paused, err)
-	}
-	if step, err := k.Yield(t.Context(), "c1-d1-c2"); step != "" || err != nil {
-		t.Errorf("a run with no runner answered a yield with the step %q and %v, want none", step, err)
-	}
-	if asked, err := k.SwapAsked(t.Context(), "c1-d1-c2"); asked || err != nil {
-		t.Errorf("a run with no runner answered that it asked for its swap %t with %v, want not", asked, err)
-	}
 	room, err := k.Room(t.Context(), []string{"c1-d1-c1", "c1-d1-c1-r2", "c1-d1-c2"})
 	want := map[string]campaignClaims{"c1-d1-c1": {Bytes: 10 << 30, Count: 1}, "c1-d1-c1-r2": {Bytes: 40 << 30, Count: 2}}
 	if err != nil || !maps.Equal(room.Bound, want) {

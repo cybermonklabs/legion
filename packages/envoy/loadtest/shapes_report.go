@@ -936,6 +936,7 @@ type shapeCaseResult struct {
 
 type shapesSummary struct {
 	Rehearsal       string               `json:"rehearsal,omitempty"`
+	RecallCheck     string               `json:"recall_check,omitempty"`
 	Rule            string               `json:"rule"`
 	Limits          map[string]float64   `json:"limits,omitempty"`
 	Shapes          []shapeResult        `json:"shapes"`
@@ -2915,6 +2916,8 @@ func compareShapePrice(a, b shapeResult) int {
 		cmp.Compare(a.PriceZonalUSD, b.PriceZonalUSD), cmp.Compare(a.Name, b.Name))
 }
 
+const noRecallCheckRan = "recall check: not run in this rehearsal"
+
 func dryRunWords(sum shapesSummary) string {
 	what := "a dry run"
 	if sum.Rehearsal != "" {
@@ -2924,6 +2927,9 @@ func dryRunWords(sum shapesSummary) string {
 		return slices.ContainsFunc(s.Runs, func(r shapeRun) bool { return r.CopySourceKind == copySourceSeed })
 	}) {
 		what += " on the seed"
+	}
+	if sum.RecallCheck != "" {
+		return "this is " + what + ", which chooses no shape; " + sum.RecallCheck
 	}
 	var checks []string
 	ended := map[string]bool{}
@@ -3077,6 +3083,9 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		takes, named = "", "Rule ended at"
 		checksRule = "No check gates a verdict in a dry run: a run's verdict stands whatever its copy's check gave."
 	}
+	if sum.RecallCheck != "" {
+		checksRule = sum.RecallCheck + "."
+	}
 	fmt.Fprintf(&b, "Rule: %s.\n\n", sum.Rule)
 	fmt.Fprintf(&b, "**Decision: %s.**\n\n", shapesDecision(sum))
 	if sum.Taken != nil {
@@ -3171,7 +3180,9 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		fmt.Fprintf(&b, "\n**Campaign stopped:** %s.\n", *sum.CampaignStopped)
 	}
 	b.WriteString("\n## Recall checks\n\n" + checksRule + "\n\n")
-	b.WriteString("| Copy | Dump | Host run | Server commit | Depths | Took, s | Exit status | Outcome |\n| --- | --- | --- | --- | --- | ---: | ---: | --- |\n")
+	if sum.RecallCheck == "" {
+		b.WriteString("| Copy | Dump | Host run | Server commit | Depths | Took, s | Exit status | Outcome |\n| --- | --- | --- | --- | --- | ---: | ---: | --- |\n")
+	}
 	for _, c := range sum.Recalls {
 		exit := "-"
 		if c.ExitStatus != nil {
@@ -3423,7 +3434,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 }
 
 func runShapesReport(args []string) error {
-	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating | -sql-proxy-version <version>] [-schedule <schedule.json> [-schedule-start-minute N] | -rehearsal WHY] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
+	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating | -sql-proxy-version <version>] [-schedule <schedule.json> [-schedule-start-minute N] | -rehearsal WHY [-no-recall-check]] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
@@ -3722,6 +3733,7 @@ none is.`)
 	cloneOf := shapeTexts{flag: "clone-of", key: "CLONE", text: "COPY", by: map[string]string{}}
 	fs.Var(&cloneOf, "clone-of", "a copy that is a clone of another with the same rows and graphs, as CLONE=COPY, each as run.json names it: it has no -recall of its own, and COPY's check on a dump decides CLONE's runs there (repeated)")
 	recallNotGating := fs.Bool("recall-not-gating", false, "post each -recall check and let none gate a verdict, as the dry run's checks on the seed (recall_not_gating): no run waits on its copy's check, none is void, held or moved for one, and no copy stops for one; refused with -host-lost")
+	noRecallCheck := fs.Bool("no-recall-check", false, "with -rehearsal and -recall-not-gating, the rehearsal ran no recall check: shapes.json (recall_check), the decision and the section of the checks say so, and no copy is said to lack a record; refused with -recall")
 	sqlProxyVersion := fs.String("sql-proxy-version", "", "the version of Google's Cloud SQL Auth Proxy that production runs, as 2.26.2: a run whose run.json records no proxy for its servers, or for its driver beside a neighbour load, or an image of another version, is void (required without -recall-not-gating: a dry run may connect directly)")
 	schedule := fs.String("schedule", "", "the schedule that the campaign gives every run's replay, loadgen mix-fetch -schedule-hours's: a run whose replay was not spread over the minutes as it is counts for nothing (required, but with -rehearsal)")
 	scheduleStart := fs.Int("schedule-start-minute", 0, "the source minute of -schedule, 0 to 59, at which each run's measured window starts")
@@ -3749,6 +3761,16 @@ none is.`)
 		return errors.New("-schedule is required: the schedule that the campaign gives every run's replay, over whose minutes each run's requests must be spread to count; only a rehearsal's report (-rehearsal WHY) goes without it")
 	case *scheduleStart < 0 || *scheduleStart > 59:
 		return fmt.Errorf("-schedule-start-minute %d is no minute of -schedule's hour: give 0 to 59", *scheduleStart)
+	}
+	if *noRecallCheck {
+		switch {
+		case rehearsal == "":
+			return errors.New("-no-recall-check goes with -rehearsal: only a rehearsal runs without the recall check")
+		case !*recallNotGating:
+			return errors.New("-no-recall-check goes with -recall-not-gating: no verdict waits on a check that did not run")
+		case len(recalls) > 0:
+			return errors.New("-no-recall-check is refused with -recall, which gives the record of a check that ran")
+		}
 	}
 	if *recallNotGating {
 		*sqlProxyVersion = ""
@@ -3781,6 +3803,9 @@ none is.`)
 		return err
 	}
 	sum.Rehearsal = rehearsal
+	if *noRecallCheck {
+		sum.RecallCheck = noRecallCheckRan
+	}
 	sum.checkConnectionMemory()
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err

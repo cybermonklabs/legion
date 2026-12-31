@@ -326,6 +326,7 @@ go_library(
         "campaign_records_kube.go",
         "campaign_room.go",
         "campaign_run_files.go",
+        "campaign_run_state.go",
         "campaign_search_profile.go",
         "campaign_sql_proxy.go",
         "campaign_swap.go",
@@ -1186,6 +1187,7 @@ go_test(
         "cluster/failover.sh",  # keep
         "cluster/prewindow.sh",  # keep
         "cluster/recall.sh",  # keep
+        "cluster/run-state.sh",  # keep
         "cluster/scratch.sh",  # keep
         "cluster/shapes.sh",  # keep
         "cluster/standins.sh",  # keep
@@ -3359,6 +3361,7 @@ go_test(
         "cluster/readiness-retirement.sql",
         "cluster/readiness-search.sql",
         "cluster/recall.sh",
+        "cluster/run-state.sh",
         "cluster/scratch.sh",
         "cluster/shapes.sh",
         "cluster/standins.sh",
@@ -3938,6 +3941,7 @@ go_test(
 # gazelle:exclude campaign_records_test.go
 # gazelle:exclude campaign_resume_test.go
 # gazelle:exclude campaign_rulings_test.go
+# gazelle:exclude campaign_run_state_test.go
 # gazelle:exclude campaign_run_store_test.go
 # gazelle:exclude campaign_runs_test.go
 # gazelle:exclude campaign_search_index_test.go
@@ -3989,6 +3993,7 @@ go_test(
         "campaign_cluster_args_test.go",
         "campaign_fixture_test.go",
         "campaign_records_fixture_test.go",
+        "campaign_run_state_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -4716,6 +4721,7 @@ exports_files(
         "cluster/readiness-residency.sql",
         "cluster/readiness-search.sql",
         "cluster/recall.sh",
+        "cluster/run-state.sh",
         "cluster/scratch.sh",
         "cluster/shapes.sh",
         "cluster/standins.sh",
