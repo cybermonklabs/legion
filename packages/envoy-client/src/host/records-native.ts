@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { HostRecord, RecordView } from "./records";
+import type { HostRecord, OwedPayload, RecordView } from "./records";
 
 export type TopicChange = {
   readonly id: string;
@@ -131,7 +131,7 @@ export const NativeSessionPayloadSchema = z
   })
   .passthrough();
 
-function newsOf(record: HostRecord): NativeSessionPayload | undefined {
+export function newsOf(record: HostRecord): NativeSessionPayload | undefined {
   if (record.kind === "native-session") return record.payload;
   return record.kind === "follow-change" ? record.payload.native : undefined;
 }
@@ -200,25 +200,27 @@ export function createNativeProjection(): NativeProjection {
       notices.set(notice.id, notice);
     }
   };
+  const applyFacts = (facts: Omit<OwedPayload, "identity" | "debt">, isRefused: boolean): void => {
+    const { messageId, logStoredAt, oldestOpenStoredAt } = facts;
+    if (messageId !== undefined) messageIds.add(messageId);
+    if ((messageId ?? logStoredAt ?? oldestOpenStoredAt) !== undefined)
+      native.oldestOpenStoredAt = oldestOpenStoredAt;
+    native.listConfirmedAt = facts.listConfirmedAt ?? native.listConfirmedAt;
+    if (logStoredAt !== undefined && !isRefused)
+      native.lastHandledStoredAt = Math.max(logStoredAt, native.lastHandledStoredAt ?? logStoredAt);
+  };
   return {
     native,
     apply(record) {
       const news = newsOf(record);
       if (news !== undefined) applyNews(news);
       switch (record.kind) {
-        case "completion": {
-          const { messageId, logStoredAt, oldestOpenStoredAt, outcome } = record.payload;
-          if (messageId !== undefined) messageIds.add(messageId);
-          if ((messageId ?? logStoredAt ?? oldestOpenStoredAt) !== undefined)
-            native.oldestOpenStoredAt = oldestOpenStoredAt;
-          native.listConfirmedAt = record.payload.listConfirmedAt ?? native.listConfirmedAt;
-          if (logStoredAt !== undefined && outcome.kind !== "refused")
-            native.lastHandledStoredAt = Math.max(
-              logStoredAt,
-              native.lastHandledStoredAt ?? logStoredAt
-            );
+        case "completion":
+          applyFacts(record.payload, record.payload.outcome.kind === "refused");
           break;
-        }
+        case "owed":
+          applyFacts(record.payload, false);
+          break;
         case "notice-shown":
           noticeIds.add(record.payload.noticeId);
           notices.delete(record.payload.noticeId);
@@ -264,13 +266,15 @@ export function replacedChain(
   { binding, native }: RecordView,
   path: SessionPath
 ): readonly ReplacedSession[] {
-  const { connectedAt, list } = native;
+  const { connectedAt, connectedAtUnsure, list } = native;
+  const mayHaveConnected =
+    list !== undefined || connectedAt === "not-known" || connectedAtUnsure === true;
   return [
     {
       session: binding.sessionId,
       path,
-      connectedAt: list === undefined && connectedAt !== "not-known" ? undefined : connectedAt,
-      connectedAtUnsure: native.connectedAtUnsure,
+      connectedAt: mayHaveConnected ? connectedAt : undefined,
+      connectedAtUnsure,
       lastHandledStoredAt: native.lastHandledStoredAt,
       oldestOpenStoredAt: native.oldestOpenStoredAt,
       listConfirmedAt: native.listConfirmedAt,
