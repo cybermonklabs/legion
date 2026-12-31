@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -114,6 +115,54 @@ func TestOnlyBuildAdmissionDefersStagingTargetChecks(t *testing.T) {
 			results, err := b.readIssue(t.Context(), repo, false, pr, "head", "base")
 			if err != nil || !results.Read || !slices.Equal(results.Failing, tc.want) {
 				t.Fatalf("read issueresults = %+v, %v; want failures %v", results, err, tc.want)
+			}
+		})
+	}
+}
+
+// A member whose checks the window has not read waits for them, not for a failing check that the
+// group's own build proves: under the build tester the issue's staging target checks are left out
+// before the bot asks whether a failed issue fact ends the wait, as for any read of the issue.
+// Under the GitHub tester the same failure ends the wait at once.
+func TestAMemberWithUnreadChecksWaitsForAStagingTargetCheckOnlyUnderTheBuildTester(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		tester string
+		wait   bool
+	}{
+		{TesterBuild, true},
+		{TesterGitHub, false},
+	} {
+		t.Run(tc.tester, func(t *testing.T) {
+			t.Parallel()
+			b := &Bot{
+				Modes: Modes{repo: ModePrint}, Stagings: windowInputOnly{},
+				Results: func(context.Context, string, string, string, string, int) (IssueResults, error) {
+					return IssueResults{
+						Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: []string{"staging-test"},
+						GroupTargets: []GroupTargetCheck{{ID: "staging-test", Target: "//pkg:test"}},
+					}, nil
+				},
+			}
+			at := time.Now()
+			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "BUG-1"}}
+			mergewindowtest.SetGitHubInputs(&pr, "base")
+			pr.GitHubReadiness.HeadChecks = nil
+			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input"})
+			member := Member{Number: 1, Head: "head-1"}
+			s := Staging{Repo: repo, Tester: tc.tester, Members: []Member{member}, Pushes: []StagingPush{{N: 1, CompletedAt: at}}}
+			seen := b.latest[repo]
+			r, _, err := b.readStagedMember(t.Context(), s, &seen, pr, member, "base", at.Add(time.Minute))
+			if tc.wait {
+				if !errors.Is(err, errPeerReadPending) {
+					t.Fatalf("a minute into the wait, the read of #1 with unread checks and a failing staging target check = %+v, %v; want a wait for the window", r, err)
+				}
+				return
+			}
+			if err != nil || r.Ready || r.Reason != LeftOutIssueResultsNotPassed {
+				t.Fatalf("a minute into the wait, the read of #1 with unread checks and a failing check = %+v, %v; want %s at once", r, err, LeftOutIssueResultsNotPassed)
 			}
 		})
 	}
