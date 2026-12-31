@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-usage="usage: scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--lower-one]"
+usage="usage: scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--observations <file> --receipts <file> --workflow <KEY> <file> … --events <KEY> <file> … --verdicts <file>] [--lower-one]"
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-read.sh
 . "$here/lib/dispatch-read.sh"
@@ -22,6 +22,7 @@ refuse_usage() {
 issues=()
 daemon_log=
 agents=
+native=()
 lower_one=()
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -37,6 +38,16 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] && [ -n "$2" ] || refuse_usage "$1 takes the path of a file"
       if [ "$1" = --daemon-log ]; then daemon_log=$2; else agents=$2; fi
       shift 2
+      ;;
+    --observations | --receipts | --verdicts)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || refuse_usage "$1 takes the path of a file"
+      native+=("$1" "$2")
+      shift 2
+      ;;
+    --workflow | --events)
+      [ "$#" -ge 3 ] && [ -n "$2" ] && [ -n "$3" ] || refuse_usage "$1 takes an issue key and the path of a file"
+      native+=("$1" "$2" "$3")
+      shift 3
       ;;
     --lower-one)
       lower_one=(--lower-one)
@@ -60,7 +71,7 @@ for issue in "${issues[@]}"; do
 done
 
 code=0
-judged=$(bun "$here/lib/step-models-check.ts" "${steps[@]}" --daemon-log "$daemon_log" --agents "$agents" ${lower_one[@]+"${lower_one[@]}"}) || code=$?
+judged=$(bun "$here/lib/step-models-check.ts" "${steps[@]}" --daemon-log "$daemon_log" --agents "$agents" ${native[@]+"${native[@]}"} ${lower_one[@]+"${lower_one[@]}"}) || code=$?
 printf '%s\n' "$judged"
 case $code:${judged##*$'\n'} in
   [012]:"live-at-both-reads: "*) exit "$code" ;;

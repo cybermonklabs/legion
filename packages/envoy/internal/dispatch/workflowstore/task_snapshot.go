@@ -527,11 +527,35 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 			case report.TaskFail:
 				step.Result = "failed"
 			}
-		} else if launch.Retired {
+		} else if launch.Retired || w.endedUnderRelease(a, launch) {
 			step.Result = "stopped"
 		}
 		a.Step = &step
 	}
+}
+
+// endedUnderRelease reports whether a committed stop is bound to this unretired launch and its end
+// is confirmed. The stop is the release that closed the task's slot: CloseTask commits closed_at
+// and release_id and names every unretired launch of the task as one to end, and the slot still
+// holds this attempt, so this launch is one of them. A closed slot alone is not that stop: an
+// imported completion closes a slot with no release. The end is the daemon's confirmed end, and
+// for outside work also its scope end, as OpenTask requires before it retires the launch. An end
+// before the close is an ordinary exit that the stop did not cause. An end at or after the close
+// reads stopped whatever made the process exit, even in the moment between closed_at and the
+// release's commit: only a committed release reaches this read, and it named the launch while the
+// launch had not ended, so Dispatch cannot tell the stop's effect from an exit that raced it. A
+// retired launch keeps its earlier meaning in the caller and does not reach this check. The close
+// is Dispatch's clock and the end is the daemon's, so a daemon clock ahead of Dispatch's by more
+// than the gap between an ordinary exit and a later stop can show that exit stopped.
+func (w *TaskWorkflow) endedUnderRelease(a *TaskAttempt, launch *AttemptLaunch) bool {
+	slot := w.Slot(a.TaskKey)
+	if slot == nil || slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt != a.ID || launch.Retired || launch.EndedAt == nil {
+		return false
+	}
+	if a.TeamIssue != "" && a.TeamIssue != w.Issue && launch.ScopeEndedAt == nil {
+		return false
+	}
+	return !launch.EndedAt.Before(*slot.ClosedAt)
 }
 
 // ReadTaskRoles fills the snapshot's displayed roles, including cancelled tasks
