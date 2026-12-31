@@ -2,11 +2,13 @@ import { Icon, ToggleIconButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { pageInkFill, pageLineBorder, pageMutedText, pageQuietText } from "../theme/shell-classes";
+import { dsGhostControl, dsPageGhostControl } from "./design-controls";
 import { heldPress } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 export function PinButton({
   busy,
+  inCard = false,
   label,
   onClick,
   pinned,
@@ -14,6 +16,7 @@ export function PinButton({
   title,
 }: {
   busy?: string;
+  inCard?: boolean;
   label: string;
   onClick: () => void;
   pinned: boolean;
@@ -21,7 +24,8 @@ export function PinButton({
   title?: string;
 }): ReactNode {
   const press = heldPress(busy !== undefined, onClick);
-  if (useTooltips()) {
+  const tooltips = useTooltips();
+  if (tooltips && !inCard) {
     return (
       <ToggleIconButton
         aria-description={busy}
@@ -41,10 +45,18 @@ export function PinButton({
     <button
       aria-description={busy}
       aria-label={label}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
-        quiet ? "" : "md:min-h-8 md:min-w-8"
-      } ${pinned ? pageInkFill : resting}`}
+      className={
+        inCard
+          ? tooltips
+            ? dsGhostControl
+            : dsPageGhostControl
+          : `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
+              quiet ? "" : "md:min-h-8 md:min-w-8"
+            } ${pinned ? pageInkFill : resting}`
+      }
+      data-card-pin={inCard ? "" : undefined}
       {...press}
+      title={tooltips ? (busy ?? title ?? label) : undefined}
       type="button"
     >
       <Icon filled={pinned} name="pin" />
