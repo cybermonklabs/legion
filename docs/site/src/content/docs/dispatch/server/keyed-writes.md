@@ -4,7 +4,7 @@ title: Keyed writes
 ## Keyed writes
 
 A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it until Dispatch stores a refusal, which only a new key gets past, and new for every new one.
-On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber: each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
+On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already.
 A repeat that is answered from a stored answer does not run the handler again.
 A refusal that the route's caller gate gives comes before the key is claimed, so Dispatch keeps nothing for it and judges a repeat under the same key again.
 
@@ -25,11 +25,12 @@ Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first ans
 Dispatch knows the first sender by its session or by its personal token.
 A repeated mark of a question answers `404` once its sender no longer sees the question.
 The repeat of a stopped command run reads the run anew.
+The repeat of a started command run answers `404 GOING_RUN_NOT_FOUND` once its sender may no longer read the run, as a read of it does.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
 It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
 Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
 Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
-The kept refusal of a result, a carry or a dry run of one gives them its status with the code `ANSWER_NOT_KEPT`, because its own code alone can tell that a hidden parent has such a check.
+The kept refusal of a result or a carry, and the kept answer of each dry run of one, gives them its status with the code `ANSWER_NOT_KEPT`, because it can tell that a hidden parent has such a check.
 A kept `404` keeps its words for everybody.
 A kept refusal of a change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list.
 A limited member never sees every project, so these rules hold for them while no project is private too.

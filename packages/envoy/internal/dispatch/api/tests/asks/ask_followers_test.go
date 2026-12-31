@@ -66,7 +66,6 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"thread-v1-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"thread-v2-follow", http.MethodPut, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusOK},
 		{"thread-v2-unfollow", http.MethodDelete, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
-		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 	} {
@@ -261,32 +260,30 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 		{"person", http.StatusNotFound, "ISSUE_NOT_FOUND"},
 		{"named", http.StatusForbidden, "PROJECT_SCOPE"},
 	} {
-		for _, version := range []string{"v1", "v2"} {
-			t.Run(token.name+"/"+version, func(t *testing.T) {
-				key := token.name + "-" + version + "-hidden-subscription"
-				unsubscribe := func(issue string) *httptest.ResponseRecorder {
-					target := "/api/" + version + "/issues/" + issue + "/subscribers/session-other"
-					request := caller.Presenting(t, http.MethodDelete, target, token.name, body)
-					request.Header.Set(contracts.IdempotencyKeyHeader, key)
-					return rig.Serve(request)
-				}
-				response := unsubscribe(issue.Key)
-				if response.Code != token.status || apitest.ResponseCode(t, response) != token.code {
-					t.Fatalf("status=%d body=%s, want %d %s before session refusal", response.Code, response.Body.String(), token.status, token.code)
-				}
-				missing := unsubscribe(apitest.BrokerTestProject + "-9999")
-				if want := strings.ReplaceAll(missing.Body.String(), apitest.BrokerTestProject+"-9999", issue.Key); missing.Code != response.Code || want != response.Body.String() {
-					t.Errorf("the hidden issue answers %d %s, and a missing one %d %s, want one answer",
-						response.Code, response.Body.String(), missing.Code, missing.Body.String())
-				}
-				if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
-					t.Errorf("the visibility refusal echoed key %q", echo)
-				}
-				if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
-					t.Errorf("the visibility refusal stored %d keys, want none", rows)
-				}
-			})
-		}
+		t.Run(token.name, func(t *testing.T) {
+			key := token.name + "-hidden-subscription"
+			unsubscribe := func(issue string) *httptest.ResponseRecorder {
+				target := "/api/v2/issues/" + issue + "/subscribers/session-other"
+				request := caller.Presenting(t, http.MethodDelete, target, token.name, body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+			response := unsubscribe(issue.Key)
+			if response.Code != token.status || apitest.ResponseCode(t, response) != token.code {
+				t.Fatalf("status=%d body=%s, want %d %s before session refusal", response.Code, response.Body.String(), token.status, token.code)
+			}
+			missing := unsubscribe(apitest.BrokerTestProject + "-9999")
+			if want := strings.ReplaceAll(missing.Body.String(), apitest.BrokerTestProject+"-9999", issue.Key); missing.Code != response.Code || want != response.Body.String() {
+				t.Errorf("the hidden issue answers %d %s, and a missing one %d %s, want one answer",
+					response.Code, response.Body.String(), missing.Code, missing.Body.String())
+			}
+			if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
+				t.Errorf("the visibility refusal echoed key %q", echo)
+			}
+			if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+				t.Errorf("the visibility refusal stored %d keys, want none", rows)
+			}
+		})
 	}
 }
 

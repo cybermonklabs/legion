@@ -23,7 +23,7 @@ func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 
 func publishRoleHolders(t *testing.T, p *dispatchProcess, project, issue string, holders []map[string]string) {
 	t.Helper()
-	answer := p.send(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders",
+	answer := p.send(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set",
 		roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": holders}), roleHolderAgent())
 	if answer.status != http.StatusOK {
 		t.Fatalf("the daemon of %s publishes %v on %s: %s", project, holders, issue, answer)
