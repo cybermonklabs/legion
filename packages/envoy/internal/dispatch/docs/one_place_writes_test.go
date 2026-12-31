@@ -200,6 +200,27 @@ func TestAnAcceptCutsNoWordInTwo(t *testing.T) {
 		d.run(t, []onePlaceStep{{[]onePlaceEdit{deleteWords(1, " sky")},
 			onePlaceWant{drawn: "Intro. | A [blue] skyline. | Tail.", quote: "blue"}}})
 	})
+	for _, row := range []struct{ name, line, quote, deleted, left string }{
+		{"signs after the letters", "We use C C++ here.", "use C", "C ", "We C++ here."},
+		{"a percent sign after the digits", "Cut it by 10 10% now.", "by 10", "10 ", "Cut it 10% now."},
+		{"a minus before the digits", "It costs -5 5 points now.", "5 points", " 5", "It costs -5 now."},
+		{"a raised digit after the letter", "Take 5 m m\u00b2 here.", "5 m", "m ", "Take m\u00b2 here."},
+		{"a hard line break before the word", "A blue sky\\\nsky is grey.", "blue sky", " sky", "A sky is grey."},
+	} {
+		for _, settled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("a deletion beside %s, settled before the accept %t", row.name, settled), func(t *testing.T) {
+				d := newOnePlaceDocument(t, service, "Intro.\n\n"+row.line+"\n\nTail.\n", row.quote, onePlaceDelete)
+				d.peerEdits(t, deleteWords(1, row.deleted))
+				if settled {
+					d.settle(t)
+				}
+				if err := d.accept(bob); err != nil {
+					t.Fatalf("accept the delete: %v", err)
+				}
+				d.requireDrawnUntilSettled(t, "after the accept", "Intro. | "+row.left+" | Tail.")
+			})
+		}
+	}
 }
 
 func TestACopyBetweenTheHalvesOfASplitParagraphIsNotTheComments(t *testing.T) {
