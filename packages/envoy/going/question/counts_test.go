@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/going"
 )
 
 func factsOf(run *fakeRun) string {
@@ -217,6 +219,56 @@ func TestTheOpenAsksOfTheProjectAQuestionIsAboutAreReadAndCited(t *testing.T) {
 			t.Errorf("a project with %d open asks: read them %v, want both asks in the facts:\n%s", open, read, facts)
 		case open == 0 && read:
 			t.Errorf("a project with no open ask had its asks read: %v", run.steps)
+		}
+	}
+}
+
+func TestAChartByStatusOfMoreIssuesThanDispatchReadsCountsEachStatus(t *testing.T) {
+	counts := map[string]int{"todo": 600, "done": 300, "triage": 31}
+	for _, c := range []struct {
+		name  string
+		total int
+		each  bool
+	}{
+		{name: "more issues than the pages Dispatch reads", total: 931, each: true},
+		{name: "control: a read of them all", total: 150},
+	} {
+		run := opsRun(c.total, "Here is the chart.")
+		if !c.each {
+			run.reads["/api/v2/issues?limit=200&offset=0&project=OPS"] = fmt.Sprintf(`{"items":[%s],"total":%d}`, manyIssues(1, c.total), c.total)
+		}
+		for _, status := range statuses {
+			run.reads["/api/v2/issues?limit=1&offset=0&project=OPS&status="+status] = fmt.Sprintf(`{"items":[],"total":%d}`, counts[status])
+		}
+		run.yes = map[string]bool{aspectListing: true, aspectChart: true}
+		run.picks = map[string]string{pickShape: shapeChart, pickGroup: "status", pickLabel: "any", pickAssignee: "any", pickStatus: "any", pickScope: "OPS", pickSpan: "none"}
+		answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: "chart of the issues of OPS by status", Now: noon})
+		if err != nil {
+			t.Fatal(err)
+		}
+		counted := slices.ContainsFunc(readPaths(run), func(path string) bool { return strings.Contains(path, "&status=") })
+		if counted != c.each {
+			t.Errorf("%s: each status is counted %t, want %t: %v", c.name, counted, c.each, readPaths(run))
+		}
+		if !c.each {
+			if len(answered.Blocks) != 1 {
+				t.Errorf("%s: drew %+v, want one block of the rows read", c.name, answered.Blocks)
+			}
+			continue
+		}
+		if len(answered.Blocks) != 1 || answered.Blocks[0].Kind != going.BlockChart {
+			t.Errorf("%s: drew %+v, want one chart:\n%.2000s", c.name, answered.Blocks, factsOf(run))
+			continue
+		}
+		drawn := map[string]string{}
+		for _, row := range answered.Blocks[0].Rows {
+			drawn[fmt.Sprint(row["status"])] = fmt.Sprint(row[countColumn])
+		}
+		if want := map[string]string{"todo": "600", "done": "300", "triage": "31"}; !maps.Equal(drawn, want) {
+			t.Errorf("%s: the chart draws %v, want %v", c.name, drawn, want)
+		}
+		if facts := factsOf(run); strings.Contains(facts, "no count of them all") || strings.Contains(facts, "rows Dispatch read, not all of them") {
+			t.Errorf("%s: the facts say the chart is of some of the issues:\n%.2000s", c.name, facts)
 		}
 	}
 }
