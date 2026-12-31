@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -34,7 +35,8 @@ type unopenableBlock struct {
 	path               string
 	ended, held, spans string
 	message, origin    string
-	lane               string
+	lane, cursor       string
+	cursorAt           uint64
 	kept               []bus.KeptPosition
 	first, holds       uint64
 	url                string
@@ -71,7 +73,7 @@ func startUnopenableBlock(t *testing.T) unopenableBlock {
 		}
 		t.Fatalf("%s has not rolled to block %s", bus.Stream, block)
 	}
-	b := unopenableBlock{path: filepath.Join(blocks, "2.blk"), ended: unreadableSubject(), held: unreadableSubject(), spans: unreadableSubject(), message: uuid.NewString(), lane: bus.KeptRoleSubject(nextKeptRole), url: url}
+	b := unopenableBlock{path: filepath.Join(blocks, "2.blk"), ended: unreadableSubject(), held: unreadableSubject(), spans: unreadableSubject(), message: uuid.NewString(), lane: bus.KeptRoleSubject(nextKeptRole), cursor: bus.KeptRoleCursorSubject(nextKeptRole), url: url}
 	b.origin = bus.DirectSendReceiptPrefix + "origin." + unopenableSendSession + "." + b.message + ".1"
 	keep := func() {
 		t.Helper()
@@ -88,6 +90,7 @@ func startUnopenableBlock(t *testing.T) unopenableBlock {
 	b.holds = store(b.held, 1)
 	store(b.origin, 1)
 	keep()
+	b.cursorAt = store(b.cursor, 1)
 	rollTo("3.blk")
 	store(b.spans, 1)
 	keep()
@@ -294,6 +297,82 @@ func TestAMessageThatLeavesAfterItsBlockCouldNotOpenIsAbsent(t *testing.T) {
 	stored, err := client.StoredMessageAt(testwait.Context(t), block.spans, block.first)
 	if got := bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter); !errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || got != 0 {
 		t.Errorf("StoredMessageAt of a message that left after its block could not open = %+v, %v with %d counted; want nats.ErrMsgNotFound, uncounted", stored, err, got)
+	}
+}
+
+func TestAKeptWalkFindsItsWayPastABlockTheServerCannotOpen(t *testing.T) {
+	t.Parallel()
+	block := startUnopenableBlock(t)
+	client, err := bus.Connect([]string{block.url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	before, inside, behind := block.kept[0].Sequence, block.kept[1].Sequence, block.kept[2].Sequence
+	if stored, err := client.NextKeptOfAnyRole(ctx, before+1); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the search from behind the message at %d answered the one at %d (%v), want bus.ErrUnreadableSubject", before, stored.Sequence, err)
+	}
+
+	through, err := client.UnreadKeptThrough(ctx, before+1, behind)
+
+	if err != nil || through < inside || through >= behind {
+		t.Fatalf("the server answers no search from %d through %d (%v), want an end at or behind the message at %d in the block and before the one at %d", before+1, through, err, inside, behind)
+	}
+	if stored, err := client.NextKeptOfAnyRole(ctx, through+1); err != nil || stored.Sequence != behind {
+		t.Errorf("the search from behind the block, at %d, answered the message at %d (%v), want the one at %d", through+1, stored.Sequence, err, behind)
+	}
+	count, err := client.CountKept(ctx)
+	if err != nil || count.Subjects[block.lane] != 3 {
+		t.Errorf("the server counts %d messages on %s (%v), want 3, the one in the block among them", count.Subjects[block.lane], block.lane, err)
+	}
+	bus.RestorePermissions(t, block.path)
+	if answers, err := client.AnswersKeptSearch(ctx, before+1); err != nil || !answers {
+		t.Errorf("once the block opens the server answers a search from %d: %t (%v), want an answer", before+1, answers, err)
+	}
+}
+
+func TestTheStreamNamesTheSequenceOfACursorThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	block := startUnopenableBlock(t)
+	client, err := bus.Connect([]string{block.url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	if read, err := client.ReadKeptRoleCursorAt(ctx, nextKeptRole, block.cursor); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the cursor in a block that the server cannot open read as %+v (%v), want bus.ErrUnreadableSubject", read, err)
+	}
+
+	sequence, stored, err := client.UnreadCursorSequence(ctx, block.cursor)
+
+	if err != nil || stored || sequence != block.cursorAt {
+		t.Fatalf("the stream names %d as the cursor's sequence, stored a new one: %t (%v); want the record at %d and nothing stored", sequence, stored, err, block.cursorAt)
+	}
+	next, err := client.PublishCursorAt(ctx, block.cursor, []byte(`{"kept":1}`), sequence)
+	if err != nil || next <= sequence {
+		t.Errorf("the write over the unread cursor at %d is stored at %d (%v), want it behind", sequence, next, err)
+	}
+	if read, err := client.ReadKeptRoleCursorAt(ctx, nextKeptRole, block.cursor); err != nil || read.Cursor.Kept != 1 {
+		t.Errorf("the cursor behind the block read as %+v (%v), want the one just written", read, err)
+	}
+	empty := bus.KeptRoleCursorSubject("never-walked")
+	if sequence, stored, err := client.UnreadCursorSequence(ctx, empty); err != nil || !stored || sequence <= next {
+		t.Errorf("a lane with no cursor answered the sequence %d, stored: %t (%v); want the zero cursor stored", sequence, stored, err)
+	}
+	if read, err := client.ReadKeptRoleCursorAt(ctx, "never-walked", empty); err != nil || !reflect.DeepEqual(read.Cursor, bus.KeptRoleCursor{}) {
+		t.Errorf("the lane that had no cursor now has %+v (%v), want the zero cursor", read.Cursor, err)
+	}
+}
+
+func TestAServerThatOpensTheBlockForTheSequenceNamesNoCursor(t *testing.T) {
+	t.Parallel()
+	subject := bus.KeptRoleCursorSubject(nextKeptRole)
+	url, _ := testnats.StartRefusingAtZero(t, subject)
+	client := bustest.HeldClient(t, url)
+	if sequence, stored, err := client.UnreadCursorSequence(testwait.Context(t), subject); !errors.Is(err, bus.ErrUnreadableSubject) || stored || sequence != 0 {
+		t.Errorf("a refusal at sequence 0 answered the sequence %d, stored: %t (%v); want none and bus.ErrUnreadableSubject", sequence, stored, err)
 	}
 }
 
