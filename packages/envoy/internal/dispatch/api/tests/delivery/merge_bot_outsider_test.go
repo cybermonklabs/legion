@@ -21,6 +21,8 @@ const (
 	vaultRankedPull   = 907101
 	hubRankedPull     = 907102
 	vaultUnrankedPull = 907103
+	hubLeftPull       = 907104
+	vaultLeftPull     = 907105
 )
 
 func outsiderPullHead(number int) string { return fmt.Sprintf("head-%d", number) }
@@ -38,6 +40,8 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		{Number: vaultRankedPull, Head: outsiderPullHead(vaultRankedPull), Rank: outsiderRank("VAULT-1", "VAULT")},
 		{Number: hubRankedPull, Head: outsiderPullHead(hubRankedPull), Rank: outsiderRank("HUB-1", "HUB")},
 	}
+	underVault := outsiderRank("HUB-2", "HUB")
+	underVault.Ranked.Effective = outsiderRank("VAULT-1", "VAULT").Ranked.Own
 	queued := func(at time.Time, sha string, numbers ...int) mergebot.QueueRead {
 		read := shadowQueueRead(at, sha, numbers...)
 		for i, number := range numbers {
@@ -55,33 +59,46 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 			Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base1", Size: 4, Mode: mergebot.ModePrint, Members: members,
 			LeftOut: []mergebot.LeftOut{
 				{Number: vaultUnrankedPull, Head: outsiderPullHead(vaultUnrankedPull), Reason: mergebot.LeftOutCheckNotPassed, Check: "the wombat check of VAULT-1"},
+				{Number: hubLeftPull, Head: outsiderPullHead(hubLeftPull), Rank: underVault, Reason: mergebot.LeftOutCheckNotPassed, Check: "the plum check"},
+				{Number: vaultLeftPull, Head: outsiderPullHead(vaultLeftPull), Rank: outsiderRank("VAULT-3", "VAULT"), Reason: mergebot.LeftOutCheckNotPassed, Check: "the ocelot check"},
 			},
 		}},
 		reads: []mergebot.QueueRead{
 			queued(shadowAt(0, 59), "g1", vaultRankedPull, hubRankedPull),
 			queued(shadowAt(2, 59), "g2", vaultUnrankedPull),
+			queued(shadowAt(4, 59), "g3", vaultRankedPull, hubRankedPull),
+			queued(shadowAt(6, 59), "g4", vaultRankedPull, hubRankedPull),
+			queued(shadowAt(8, 59), "g5", vaultRankedPull, hubRankedPull),
 		},
 		outcomes: []mergebot.Outcome{
 			ended(vaultRankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(1, 30), 101, "//vault:narwhal_test"),
-			ended(hubRankedPull, mergebot.OutcomeLeftOther, shadowAt(1, 30), 101, ""),
 			ended(vaultUnrankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(3, 30), 102, "//vault:wombat_test"),
+			ended(hubRankedPull, mergebot.OutcomeLeftOwnFailure, shadowAt(7, 30), 104, "//hub:plum_test"),
 		},
 		causes: []mergebot.RunCause{
 			{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(1, 30), Verdict: "leaves", Named: []int{vaultRankedPull}, Tests: []string{"//vault:narwhal_test"}},
 			{Repo: shadowRepo, Run: 102, Attempt: 1, GroupSHA: "g2", At: shadowAt(3, 30), Verdict: "leaves", Named: []int{vaultUnrankedPull}, Tests: []string{"//vault:wombat_test"}},
+			{Repo: shadowRepo, Run: 103, Attempt: 1, GroupSHA: "g3", At: shadowAt(5, 30), Verdict: "leaves", Named: []int{vaultRankedPull, hubRankedPull}, Tests: []string{"//shared:manatee_test"}},
+			{Repo: shadowRepo, Run: 104, Attempt: 1, GroupSHA: "g4", At: shadowAt(7, 30), Verdict: "leaves", Named: []int{hubRankedPull}, Tests: []string{"//hub:plum_test"}},
+			{Repo: shadowRepo, Run: 105, Attempt: 1, GroupSHA: "g5", At: shadowAt(9, 30), Verdict: "runs_again", Tests: []string{"//shared:dugong_test"}},
 		},
-		bases: map[string]string{"g1": "base1", "g2": "base2"},
+		bases: map[string]string{"g1": "base1", "g2": "base2", "g3": "base1", "g4": "base1", "g5": "base1"},
 	}
+	queueBranch := fmt.Sprintf("gh-readonly-queue/main/pr-%d-base1", hubRankedPull)
 	handler, database := shadowServer(t, records, []shadowRun{
-		{id: 101, sha: "g1", branch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-base1", hubRankedPull), created: shadowAt(1, 0), conclusion: "failure"},
+		{id: 101, sha: "g1", branch: queueBranch, created: shadowAt(1, 0), conclusion: "failure"},
 		{id: 102, sha: "g2", branch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-base2", vaultUnrankedPull), created: shadowAt(3, 0), conclusion: "failure"},
-	}, nil)
+		{id: 103, sha: "g3", branch: queueBranch, created: shadowAt(5, 0), conclusion: "failure"},
+		{id: 104, sha: "g4", branch: queueBranch, created: shadowAt(7, 0), conclusion: "failure"},
+		{id: 105, sha: "g5", branch: queueBranch, created: shadowAt(9, 0), conclusion: "failure"},
+	}, []shadowRun{{id: 201, sha: "s1", branch: "automation/merge-bot/" + uuid.NewString() + "/1", created: shadowAt(10, 0), conclusion: "success"}})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "HUB", "VAULT")
 	for _, pull := range []struct {
 		number         int
 		project, title string
-	}{{vaultRankedPull, "VAULT", "Quokka ledger"}, {hubRankedPull, "HUB", "Plum harvest"}, {vaultUnrankedPull, "VAULT", "Axolotl outage"}} {
+	}{{vaultRankedPull, "VAULT", "Quokka ledger"}, {hubRankedPull, "HUB", "Plum harvest"}, {vaultUnrankedPull, "VAULT", "Axolotl outage"},
+		{hubLeftPull, "HUB", "Damson tart"}, {vaultLeftPull, "VAULT", "Kakapo census"}} {
 		issue := apitest.CreatedIssue(t, "file "+pull.title, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": pull.project, "title": pull.title, "force": true}, "alice")).Key
 		apitest.WriteHeadOnBase(t, database, shadowRepo, pull.number, outsiderPullHead(pull.number), "open", issue, "main")
@@ -114,16 +131,22 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 }
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages: a batch holds a pull request of
-// VAULT's and one of HUB's, and leaves out a second one of VAULT's whose rank the pass had not read; the
-// staging, the journal, the tested trees and the shadow report hold them too. Once VAULT is private,
-// bob, whom its list does not name, finds on none of the five pages VAULT's key, a title, or the test or
-// check that one of its pull requests failed, and still finds HUB's. Alice, whom the list names, is
-// answered the bytes of before, and so is bob while VAULT is public.
+// VAULT's and one of HUB's, and leaves out two more of VAULT's, one whose rank the pass had not read, and
+// one of HUB's that ranks by an issue of VAULT's; the staging, the journal, the tested trees and the
+// shadow report hold them too. Once VAULT is private, bob, whom its list does not name, finds on none of
+// the five pages VAULT's key, a title, or a test or check that one of its pull requests failed. A test
+// that a run lays to pull requests of both projects, or to none of its members, is one of VAULT's. HUB's
+// own tests and checks stay as often as before, and so do the numbers of VAULT's pull requests. Alice,
+// whom the list names, is answered the bytes of before, and so is bob while VAULT is public.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T) {
 	t.Parallel()
 	handler, makeVault := mergeBotOutsiderHandler(t)
 	routes := []string{"groups", "staging", "journal", "tree-checks", "shadow"}
-	markers := []string{"VAULT", "vault", "Quokka", "Axolotl", "narwhal", "wombat"}
+	markers := []string{"VAULT", "vault", "Quokka", "Axolotl", "Kakapo", "narwhal", "wombat", "ocelot", "manatee", "dugong"}
+	kept := []string{"plum"}
+	for _, number := range []int{vaultRankedPull, vaultUnrankedPull, vaultLeftPull} {
+		kept = append(kept, fmt.Sprintf(`"number":%d`, number))
+	}
 	read := func(login string) map[string]string {
 		t.Helper()
 		answers := map[string]string{}
@@ -147,9 +170,10 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 
 	before := read("alice")
 	for route, words := range map[string][]string{
-		"groups":  {"VAULT-1", "the wombat check"},
-		"staging": {"dispatch://VAULT-1/comment/comment-one", "//vault:narwhal_test", "//vault:wombat_test"},
-		"shadow":  {"VAULT-1", "the wombat check", "//vault:narwhal_test", "//vault:wombat_test"},
+		"groups":  {"VAULT-1", "the wombat check", "the ocelot check", "the plum check"},
+		"staging": {"dispatch://VAULT-1/comment/comment-one", "//vault:narwhal_test", "//vault:wombat_test", "//hub:plum_test"},
+		"shadow": {"VAULT-1", "the wombat check", "the ocelot check", "the plum check", "//vault:narwhal_test", "//vault:wombat_test",
+			"//shared:manatee_test", "//shared:dugong_test", "//hub:plum_test", "bot_ran_ci"},
 		"journal": {outsiderPullHead(vaultRankedPull)}, "tree-checks": {outsiderPullHead(vaultRankedPull)},
 	} {
 		for _, word := range words {
@@ -168,6 +192,11 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		}
 		if !strings.Contains(body, outsiderPullHead(hubRankedPull)) {
 			t.Errorf("%s no longer shows bob HUB's pull request: %s", route, body)
+		}
+		for _, word := range kept {
+			if got, want := strings.Count(body, word), strings.Count(before[route], word); got != want {
+				t.Errorf("%s shows bob %q %d times, want %d as before: %s", route, word, got, want, body)
+			}
 		}
 	}
 
