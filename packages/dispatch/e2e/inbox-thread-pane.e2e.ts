@@ -181,7 +181,7 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     await openFootConversation(pane);
     const reply = pane.locator("[data-foot-replies] [data-inbox-thread-turn]").last();
     for (const [part, space] of [
-      [reply.locator("p").first(), "12px"],
+      [reply.locator("p", { hasText: "gives up" }), "12px"],
       [reply.getByText("It tries:", { exact: true }), "14px"],
       [reply.getByRole("list"), "14px"],
       [reply.getByRole("listitem").first(), "3.5px"],
