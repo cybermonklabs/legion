@@ -5,11 +5,14 @@ export interface DispatchLogLine {
 }
 
 export function dispatchJsonLogLine(line: string): DispatchLogLine | undefined {
-  return dispatchLogLine(line);
+  const { severity, message, ...fields } = jsonObject(line) ?? {};
+  return typeof severity === "string" && typeof message === "string"
+    ? { fields, message, severity }
+    : undefined;
 }
 
 export function dispatchLogLine(line: string): DispatchLogLine | undefined {
-  if (line.startsWith("{")) return jsonLogLine(line);
+  if (line.startsWith("{")) return dispatchJsonLogLine(line) ?? slogLine(jsonObject(line) ?? {});
   if (!SLOG_TEXT_LINE.test(line)) return undefined;
   const fields: Record<string, string> = Object.create(null);
   for (const [, key, value] of line.matchAll(SLOG_TEXT_FIELD)) {
@@ -26,19 +29,17 @@ const SLOG_TEXT_LINE = new RegExp(
 );
 const SLOG_TEXT_FIELD = new RegExp(`(?:^| )([^ "=]+)=(${TEXT_VALUE})`, "g");
 
-function jsonLogLine(line: string): DispatchLogLine | undefined {
+function jsonObject(line: string): Readonly<Record<string, unknown>> | undefined {
+  if (!line.startsWith("{")) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
   } catch {
     return undefined;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-  const { severity, message, ...fields } = parsed as Record<string, unknown>;
-  if (typeof severity === "string" && typeof message === "string") {
-    return { fields, message, severity };
-  }
-  return slogLine(parsed as Record<string, unknown>);
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : undefined;
 }
 
 function slogLine(line: Readonly<Record<string, unknown>>): DispatchLogLine | undefined {
@@ -69,6 +70,7 @@ const DAMAGED_JSON_STATUS = /(?<!\\)"status"\s*:\s*(?:"[45]\d\d"|[45]\d\d\b)/;
 const DAMAGED_TEXT_ERROR = /\blevel=(?:"ERROR"|ERROR\b)/;
 const DAMAGED_TEXT_WARNING = /\blevel=(?:"WARN(?:ING)?"|WARN(?:ING)?\b)/;
 const DAMAGED_TEXT_STATUS = /\bstatus=(?:"[45]\d\d"|[45]\d\d\b)/;
+const JSON_TEXT_MEMBER = /(?<!\\)"[^"\\]+":"(?:[^"\\]|\\.)*"(?=[,}])/g;
 
 function refusedStatus(value: unknown): boolean {
   const status = wholeNumber(value);
@@ -84,16 +86,13 @@ export function dispatchLogLineRefusal(line: string): boolean {
       refusedStatus(parsed.fields.status)
     );
   }
-  if (line.startsWith("{")) {
-    return (
-      DAMAGED_JSON_ERROR.test(line) ||
-      (DAMAGED_JSON_WARNING.test(line) && REFUSAL_WARNING_TOPIC.test(line)) ||
-      DAMAGED_JSON_STATUS.test(line)
-    );
-  }
+  const text = line.replace(JSON_TEXT_MEMBER, "");
   return (
-    DAMAGED_TEXT_ERROR.test(line) ||
-    (DAMAGED_TEXT_WARNING.test(line) && REFUSAL_WARNING_TOPIC.test(line)) ||
-    DAMAGED_TEXT_STATUS.test(line)
+    DAMAGED_JSON_ERROR.test(line) ||
+    DAMAGED_TEXT_ERROR.test(text) ||
+    ((DAMAGED_JSON_WARNING.test(line) || DAMAGED_TEXT_WARNING.test(text)) &&
+      REFUSAL_WARNING_TOPIC.test(line)) ||
+    DAMAGED_JSON_STATUS.test(line) ||
+    DAMAGED_TEXT_STATUS.test(text)
   );
 }
