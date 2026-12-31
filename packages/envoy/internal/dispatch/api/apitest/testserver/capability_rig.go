@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func CapabilityFixture(t *testing.T) storetest.Filled {
@@ -139,7 +140,7 @@ func NewCapabilityServingRig(t *testing.T, options TestServerOptions, cookie boo
 	rig := NewBrokerTokenRigOn(t, options, broker...)
 	if wire != nil {
 		apitest.CapabilityWires.Store(rig, wire)
-		t.Cleanup(func() { apitest.CapabilityWires.Delete(rig) })
+		testcleanup.Add(t, func() { apitest.CapabilityWires.Delete(rig) })
 	}
 	return rig
 }
