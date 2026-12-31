@@ -68,10 +68,13 @@ const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.iss
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
 	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
-	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, ''), c.github_role,
-	coalesce(d.github_lease_role, '')`
+	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed, c.exhausted_at, c.end_cause`
+// claimColumns adds to claimColumnsBeforeBootRelaunch the columns that migrations from
+// 20261230195906_claims_boot_relaunch_owed on add. LiveClaimsTx reads a database from before that
+// migration with a constant in place of each, in this order.
+const claimColumns = claimColumnsBeforeBootRelaunch +
+	`, c.github_role, coalesce(d.github_lease_role, ''), c.boot_relaunch_owed, c.exhausted_at, c.end_cause`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -811,7 +814,7 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if hasBootRelaunch {
 		return nil, err
 	}
-	return read(claimColumnsBeforeBootRelaunch + `, false, null::timestamptz, null::jsonb` + claimFrom)
+	return read(claimColumnsBeforeBootRelaunch + `, null::jsonb, ''::text, false, null::timestamptz, null::jsonb` + claimFrom)
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
