@@ -17,6 +17,7 @@ import {
   isHeldByRemoval,
   isPartOf,
   joined,
+  type NamedChanges,
   type PendingChange,
   readyChanges,
   wordsOnceSaved,
@@ -100,7 +101,7 @@ export interface LostList {
   readonly isGone?: true;
 }
 
-export interface Follows extends NewsQueue {
+export interface Follows extends NewsQueue, NamedChanges {
   readonly session: string;
   readonly base?: SessionListBase;
   /** The list that the answer to the newest call named. It outlives the base, since the end of the session names it. */
@@ -110,7 +111,6 @@ export interface Follows extends NewsQueue {
   readonly debtCount: number;
   readonly under: ListRights;
   readonly projects: SessionProjects;
-  readonly changes: ReadonlyMap<string, PendingChange>;
   readonly isNew: boolean;
   readonly version: number;
   readonly calls: number;
@@ -165,6 +165,8 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
         ? {}
         : { pathChangeSaved: options.pathChangeSaved }),
       changes: new Map(),
+      named: new Map(),
+      leftOut: new Map(),
       saved: new Map(),
       refusals: new Map(),
       isNew: options.isNew,
@@ -197,16 +199,16 @@ const isTooLong = ({ topic }: TopicChange): boolean =>
   new TextEncoder().encode(JSON.stringify([topic])).length > LIST_BYTES;
 
 export function change(state: Follows, words: readonly TopicChange[]): Follows {
+  const topics = words.map(({ topic }) => topic);
   const next = {
     ...state,
-    refusals: withoutTopics(
-      state.refusals,
-      words.map(({ topic }) => topic)
-    ),
+    refusals: withoutTopics(state.refusals, topics),
     changes: joined(
       state.changes,
-      words.filter((word) => !isTooLong(word))
+      words.filter((word) => !isTooLong(word)),
+      state.leftOut
     ),
+    leftOut: withoutTopics(state.leftOut, topics),
   };
   const none = words.filter(isTooLong);
   const follows = none.filter(({ kind }) => kind === "follow");
