@@ -283,7 +283,7 @@ func (world *outsiderViewWorld) merge(t *testing.T, pull outsiderMerge) {
 
 func (world *outsiderViewWorld) fail(t *testing.T, message string) {
 	t.Helper()
-	apitest.SeedExec(t, world.rig.Database, "the last error of the deliveries", `update delivery_settings set last_error = $1`, message)
+	apitest.SeedExec(t, world.rig.Database, "the last error and event of the deliveries", `update delivery_settings set last_error = $1, last_event_at = now()`, message)
 }
 
 func (world *outsiderViewWorld) makeVault(t *testing.T, visibility string) {
@@ -591,10 +591,14 @@ func requireTheFixedError(t *testing.T, what string, body json.RawMessage) {
 	t.Helper()
 	var view struct {
 		Freshness struct {
-			LastError string `json:"last_error"`
+			LastEventAt *time.Time `json:"last_event_at"`
+			LastError   string     `json:"last_error"`
 		} `json:"freshness"`
 	}
 	if err := json.Unmarshal(body, &view); err != nil || view.Freshness.LastError != "The last delivery reconcile failed." {
 		t.Errorf("%s gives the last error as %q (%v), want the fixed sentence that there is one", what, view.Freshness.LastError, err)
+	}
+	if view.Freshness.LastEventAt != nil {
+		t.Errorf("%s gives the last event's time %s, want none", what, view.Freshness.LastEventAt)
 	}
 }

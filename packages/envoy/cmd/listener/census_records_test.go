@@ -522,7 +522,7 @@ func TestAWriteAfterTheReadLimitsCloseLeavesTheClosedRecordToTheReader(t *testin
 
 			logs := &cmdtest.LockedBuffer{}
 			socket := &relaySocket{
-				sockets: &relaySockets{records: newTestCensusRecords(t, logs), logger: logging.NewWithWriter("test", io.Discard), writeWait: relaySocketWriteWait, now: time.Now},
+				sockets: &relaySockets{records: newTestCensusRecords(t, logs), logger: logging.NewWithWriter("test", io.Discard), writeWait: relaySocketWriteWait, writeControl: (*websocket.Conn).WriteControl, now: time.Now},
 				conn:    conn, session: "ses_census_limit_write", caller: &relayCaller{},
 				replies: map[string]time.Time{}, done: make(chan struct{}), pumped: make(chan struct{}), wake: make(chan struct{}, 1),
 			}

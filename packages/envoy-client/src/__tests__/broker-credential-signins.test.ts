@@ -29,7 +29,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { span } from "@legion/test-fixtures/wait";
 import { keyedLayer } from "../../test/keyed-layer";
-import { leastAnswerFor } from "../../test/route-answers";
+import { leastAnswerFor, problemAnswer } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
@@ -417,6 +417,89 @@ test("a write whose person signs out between two attempts ends unsettled, presen
   ]);
   expect(asked[0]?.authorization).toBe(`DPoP ${broker.trades[1]?.token}`);
 });
+
+// A close with include_children or unlink_children commits each child's step for good before the
+// named issue's checks can refuse it, so a 503 close refusal is not an answer that wrote nothing.
+// Dispatch keys a resend by login, so another login's resend would run the steps again under a new
+// request and leave the committed child out of its answer. A close of the named issue alone writes
+// nothing when its checks refuse it, so its next attempt may present another login.
+test.each([
+  ["include_children", 1, { key: "DSP-2", status: "done", parent: "DSP-1" }],
+  ["unlink_children", 1, { key: "DSP-2", status: "in_progress", parent: null }],
+  ["no option", 2, undefined],
+] as const)(
+  "a close with %s that Dispatch refuses with 503 ISSUE_CHECKS_CHANGED, whose person signs out before the next attempt, sends %d request(s)",
+  async (option, requests, child) => {
+    const broker = signInBroker();
+    const issuer = await issuerFor();
+    const revoked = await signedIn(PERSON, { client_id: CLIENT_ID });
+    const asked: { readonly authorization: string; readonly key: string }[] = [];
+    let signins = "";
+    let renewed: SignInRecord | undefined;
+    const dispatch = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const key = request.headers.get("Idempotency-Key") ?? "";
+        asked.push({ authorization: request.headers.get("Authorization") ?? "", key });
+        if (asked.length === 1) {
+          await rm(signInPath(signins, (renewed as SignInRecord).person));
+          const refusal = problemAnswer(503, {
+            code: "ISSUE_CHECKS_CHANGED",
+            error:
+              "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.",
+            ...(child === undefined ? {} : { changed: [child] }),
+          });
+          refusal.headers.set("Idempotency-Key", key);
+          return refusal;
+        }
+        return Response.json(
+          { key: "DSP-1", status: "done", due_date: null },
+          { headers: { "Idempotency-Key": key } }
+        );
+      },
+    });
+    servers.push(dispatch);
+    const pod = await signedInPod(broker.url, `http://127.0.0.1:${dispatch.port}`, issuer.url, [
+      revoked,
+    ]);
+    signins = pod.signins;
+    broker.revoked.add(revoked.thumbprint);
+    const client = await dispatchOf(pod.env, "ses_01a9");
+    expect(await refusalOf(client.listAllIssues({}))).toContain("agent-secrets login");
+    renewed = await signedIn(PERSON, { client_id: CLIENT_ID });
+    await writeSignIn(signins, renewed);
+
+    const close = { status: "done", actor: { kind: "session", id: "ses_01a9" } } as const;
+    const sent: Promise<unknown> = {
+      include_children: () =>
+        client.changeIssueStatus("DSP-1", { ...close, include_children: true }),
+      unlink_children: () => client.changeIssueStatus("DSP-1", { ...close, unlink_children: true }),
+      "no option": () => client.updateIssue("DSP-1", close),
+    }[option]();
+    const error = await sent.then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
+
+    const machine = broker.trades.find(
+      (trade) => trade.form.get("subject_token_type") === SUBJECT_TOKEN_TYPE_KUBERNETES
+    );
+    expect(asked.map((one) => one.authorization)).toEqual(
+      [`DPoP ${broker.trades[1]?.token}`, `DPoP ${machine?.token}`].slice(0, requests)
+    );
+    expect(new Set(asked.map((one) => one.key)).size).toBe(1);
+    if (requests === 2) {
+      expect(error).toBeUndefined();
+      return;
+    }
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).key).toBe(asked[0]?.key as string);
+    expect((error as DispatchWriteUnsettledError).last.message).toContain(
+      "would present as another identity"
+    );
+  }
+);
 
 test("a new sign-in closes the client it replaces, so a client whose trades were failing trades no more", async () => {
   useRowGuard(HANG_GUARD_MS);

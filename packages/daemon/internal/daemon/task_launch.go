@@ -1188,13 +1188,15 @@ func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 
 // waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
 // is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
+// A start that only the pod's unsent reports hold back waits for no round: it replaces the pod itself, once they
+// have an answer.
 func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
 	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		return false
 	}
 	awaited, _ := m.AwaitsPod()
 	pods, ok := rt.(runtime.IssuePodReader)
-	if awaited == nil || !ok {
+	if awaited == nil || !ok || m.AwaitsReports() {
 		return false
 	}
 	live, read := pods.IssuePod(c.Issue)

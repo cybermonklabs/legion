@@ -75,6 +75,7 @@ So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 Both tests in `//tools/testservices/sandboxcanary` use `no-remote` to check the runner's own sandbox and its mounted `/etc/hosts`. They must not use an executor's sandbox or a remote test result. Unlike `local`, `no-remote` keeps the sandbox enabled.
+`//packages/daemon/internal/memoryguard:memoryguard_real_child_test` uses `no-remote` because an executor starts each test at `oom_score_adj` 1000, the highest score, so the test could not see the guard raise it.
 `//docs/site:build` uses `no-remote` too, because no run has shown that its browser and PostgreSQL fit an executor; `test_tags` would drop a `no-remote-exec` it was given, and `docs/site/BUILD.bazel` stops loading if the tag goes.
 The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `test_tags` (`bazel/sh/deadline.bzl`, which `bazel/sh/defs.bzl` re-exports) adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.
 A test that traces a program, as strace does, is tagged `requires-ptrace`: no capability above promises `ptrace`, and an executor's seccomp filter can refuse it.

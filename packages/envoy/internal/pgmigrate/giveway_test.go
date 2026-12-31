@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,9 +108,13 @@ func requireStillBuilding(t *testing.T, ctx context.Context, conn *pgx.Conn, pid
 }
 
 func giveWayLines(records *logtest.Recorder) []map[string]string {
+	return warnings(records, "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it")
+}
+
+func warnings(records *logtest.Recorder, start string) []map[string]string {
 	var lines []map[string]string
 	for _, record := range records.Records() {
-		if record.Level != slog.LevelWarn || record.Message != "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it" {
+		if record.Level != slog.LevelWarn || !strings.HasPrefix(record.Message, start) {
 			continue
 		}
 		attrs := map[string]string{}
@@ -570,126 +574,22 @@ func TestTheWatchCancelsNoBuildThatAWaitForOlderSnapshotsMeets(t *testing.T) {
 	requireStillBuilding(t, ctx, admin, sPID, scanned)
 }
 
-func TestADeadlockWithAProcessThatNoLongerExistsIsRetried(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	url := testpg.URL(t)
-	runner := connect(t, ctx, url)
-	ended := connect(t, ctx, url)
-	endedPID := ended.PgConn().PID()
-	if err := ended.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, fmt.Sprintf("session %d to leave pg_stat_activity", endedPID), func() (bool, bool) {
-		var listed bool
-		if err := runner.QueryRow(ctx, "select exists(select 1 from pg_stat_activity where pid = $1)", endedPID).Scan(&listed); err != nil {
-			t.Fatal(err)
-		}
-		return !listed, !listed
-	})
-	otherPID := applicationSession(t, ctx, url, "other", giveWayKey).PgConn().PID()
-	deadlock := func(pid uint32) (*pgconn.PgError, error) {
-		pgErr := &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected", Detail: fmt.Sprintf(
-			"Process %d waits for ShareUpdateExclusiveLock on relation 16384 of database 16385; blocked by process %d.\n"+
-				"Process %d waits for ShareLock on virtual transaction 4/12; blocked by process %d.",
-			runner.PgConn().PID(), pid, pid, runner.PgConn().PID())}
-		return pgErr, fmt.Errorf("migration 0002_drop.up.sql: %w", pgErr)
-	}
-
-	pgErr, err := deadlock(endedPID)
-	drop := LockTimeoutError{Migration: "0002_drop.up.sql"}
-	got := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey}.giveWayDeadlock(ctx, runner, runner.PgConn().PID(), drop, err)
-	var gaveWay *GiveWayDeadlockError
-	if !errors.As(got, &gaveWay) {
-		t.Fatalf("under GiveWayTo the deadlock is %v, want a *GiveWayDeadlockError", got)
-	}
-	if gaveWay.Migration != "0002_drop.up.sql" || !slices.Equal(gaveWay.PIDs, []uint32{endedPID}) || gaveWay.Err != pgErr {
-		t.Fatalf("*GiveWayDeadlockError = %+v, want migration 0002_drop.up.sql, PIDs [%d] and Postgres's error", gaveWay, endedPID)
-	}
-	if got := (Locking{}).giveWayDeadlock(ctx, runner, runner.PgConn().PID(), drop, err); got != err {
-		t.Fatalf("without GiveWayTo the deadlock is %v, want the error itself", got)
-	}
-
-	_, err = deadlock(otherPID)
-	if got := (Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey}).giveWayDeadlock(ctx, runner, runner.PgConn().PID(), drop, err); got != err {
-		t.Fatalf("a deadlock with a live session of another application is %v, want the error itself", got)
-	}
-}
-
-// A marked drop's deadlock whose detail names no process the runner reads, here Postgres's German
-// detail, is retried while a session of GiveWayTo stands in the current database, idle and holding
-// no relation lock: giveWayDeadlock answers a *GiveWayDeadlockError naming S, whether S holds
-// GiveWayKey or took it and freed it, as the job's session does after its round's last build and
-// before it closes. It answers the error itself where S is of another application though it holds
-// the key, and under a zero Locking. The control of the row of the freed key is a
-// giveWaySessionsQuery that also tests the key (giveWayJobSession), which answers the error itself.
-func TestADeadlockWhoseDetailIsInAnotherLanguageIsRetriedWhileASessionOfGiveWayToStands(t *testing.T) {
-	t.Parallel()
-	giveWay := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey}
-	for _, row := range []struct {
-		name        string
-		application string
-		freesKey    bool
-		locking     Locking
-		retried     bool
-	}{
-		{"an idle session of GiveWayTo that holds the key and no relation lock", giveWayApplication, false, giveWay, true},
-		{"a session of GiveWayTo that freed the key before it closes", giveWayApplication, true, giveWay, true},
-		{"a session of another application that holds the key", "other", false, giveWay, false},
-		{"a session of the job's name that holds the key under a zero Locking", giveWayApplication, false, Locking{}, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			url := testpg.URL(t)
-			s := applicationSession(t, ctx, url, row.application, giveWayKey)
-			if row.freesKey {
-				var freed bool
-				if err := s.QueryRow(ctx, "select pg_advisory_unlock($1)", giveWayKey).Scan(&freed); err != nil || !freed {
-					t.Fatalf("free S's key = %t, %v; want true", freed, err)
-				}
-			}
-			runner := connect(t, ctx, url)
-			runnerPID, sPID := runner.PgConn().PID(), s.PgConn().PID()
-			pgErr := &pgconn.PgError{Severity: "FEHLER", Code: "40P01", Message: "Verklemmung (Deadlock) entdeckt", Detail: fmt.Sprintf(
-				"Prozess %d wartet auf ShareUpdateExclusiveLock-Sperre auf Relation 16384 der Datenbank 16385; blockiert von Prozess %d.\n"+
-					"Prozess %d wartet auf ShareLock-Sperre auf virtuelle Transaktion 4/12; blockiert von Prozess %d.",
-				runnerPID, sPID, sPID, runnerPID)}
-			err := fmt.Errorf("migration 0002_drop.up.sql: %w", pgErr)
-			got := row.locking.giveWayDeadlock(ctx, runner, runnerPID, LockTimeoutError{Migration: "0002_drop.up.sql"}, err)
-			if !row.retried {
-				if got != err {
-					t.Fatalf("the deadlock is %v, want the error itself: no session of the Locking's GiveWayTo stands", got)
-				}
-				return
-			}
-			var gaveWay *GiveWayDeadlockError
-			if !errors.As(got, &gaveWay) || gaveWay.Migration != "0002_drop.up.sql" || !slices.Equal(gaveWay.PIDs, []uint32{sPID}) || gaveWay.Err != pgErr {
-				t.Fatalf("the deadlock is %#v, want a *GiveWayDeadlockError of 0002_drop.up.sql naming S, %d, and Postgres's error: S is a session of %s", got, sPID, giveWayApplication)
-			}
-		})
-	}
-}
-
-func slowDeadlockCheck(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+func deadlockCheckAfter(t *testing.T, ctx context.Context, conn *pgx.Conn, bound time.Duration) {
 	t.Helper()
 	var maySet bool
 	if err := conn.QueryRow(ctx, "select has_parameter_privilege('deadlock_timeout', 'SET')").Scan(&maySet); err != nil {
 		t.Fatal(err)
 	}
 	if !maySet {
-		t.Logf("this login may not set deadlock_timeout: session %d keeps the server's, and the runner's check comes first only by the lead of its wait over that session's", conn.PgConn().PID())
+		t.Logf("this login may not set deadlock_timeout: session %d keeps the server's, and the runner's check comes first only by the lead of its wait over the other session's", conn.PgConn().PID())
 		return
 	}
-	if _, err := conn.Exec(ctx, "select set_config('deadlock_timeout', '10s', false)"); err != nil {
+	if _, err := conn.Exec(ctx, "select set_config('deadlock_timeout', $1, false)", fmt.Sprintf("%dms", bound.Milliseconds())); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// requireRetriedAfterDeadlock checks a run whose first attempt lost a deadlock: RetryLockTimeouts
-// tries every such attempt again, and the first attempt's error is a *GiveWayDeadlockError naming
-// pid only where gaveWay holds.
-func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error, pid uint32, gaveWay bool) *GiveWayDeadlockError {
+func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error) {
 	t.Helper()
 	var pgErr *pgconn.PgError
 	if len(attempts) == 0 || !errors.As(attempts[0], &pgErr) || pgErr.Code != "40P01" {
@@ -699,37 +599,22 @@ func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error, pid 
 	if err != nil || len(attempts) != 2 {
 		t.Fatalf("RetryLockTimeouts = %v after %d attempts, want nil after two: it tries an attempt that lost a deadlock again", err, len(attempts))
 	}
-	var named *GiveWayDeadlockError
-	if !gaveWay {
-		if errors.As(attempts[0], &named) {
-			t.Fatalf("the run's first attempt = %v, want the plain 40P01: session %d is not a session of GiveWayTo", attempts[0], pid)
-		}
-		return nil
-	}
-	if !errors.As(attempts[0], &named) || !slices.Equal(named.PIDs, []uint32{pid}) {
-		t.Fatalf("the run's first attempt = %v, want a *GiveWayDeadlockError naming session %d", attempts[0], pid)
-	}
-	return named
 }
 
 //nolint:paralleltest // which backend Postgres picks as the deadlock's victim depends on whose deadlock_timeout check runs first, and other tests' load on the server would change that order
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
-	for _, row := range []struct {
-		application string
-		gaveWay     bool
-	}{
-		{giveWayApplication, true},
-		{"other", false},
-	} {
-		t.Run(row.application, func(t *testing.T) {
+	for _, application := range []string{giveWayApplication, "other"} {
+		t.Run(application, func(t *testing.T) {
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
 			ctx := context.Background()
 			url := testpg.URL(t)
 			admin := connect(t, ctx, url)
 			if _, err := admin.Exec(ctx, "create table t (c int); insert into t select generate_series(1, 10); create index t_other on t (c)"); err != nil {
 				t.Fatal(err)
 			}
-			s := applicationSession(t, ctx, url, row.application, giveWayKey)
-			slowDeadlockCheck(t, ctx, s)
+			s := applicationSession(t, ctx, url, application, giveWayKey)
+			deadlockCheckAfter(t, ctx, s, 20*time.Second)
 			writerConn := connect(t, ctx, url)
 			writer, err := writerConn.Begin(ctx)
 			if err != nil {
@@ -752,6 +637,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 				return waits, waits
 			})
 			runner := connect(t, ctx, url)
+			deadlockCheckAfter(t, ctx, runner, 3*time.Second)
 			runnerPID := runner.PgConn().PID()
 			drop := Migration{Version: 2, Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists t_other", NonTransactional: true}
 			locking := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, Deadline: giveUp(t)}.ForRun()
@@ -785,13 +671,20 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			if builtErr != nil {
 				t.Fatalf("S's build = %v, want it to finish once the drop has aborted", builtErr)
 			}
-			if got := indexState(t, ctx, admin, "t_s"); !got.Valid {
-				t.Fatalf("t_s = %+v, want it valid", got)
-			}
 			awaitRetryPause(t, fake, done, "the pause after the lost deadlock", fake.Now().Add(LockTimeoutRetryPause))
 			fake.Advance(LockTimeoutRetryPause)
 			err = testwait.Receive(t, "the run's drop to return", done)
-			requireRetriedAfterDeadlock(t, err, attempts, sPID, row.gaveWay)
+			requireRetriedAfterDeadlock(t, err, attempts)
+			lost := warnings(records, "pgmigrate: a migration lost a deadlock")
+			if len(lost) != 1 || lost[0]["attempt"] != "1" || lost[0]["reason"] == "" {
+				t.Fatalf("the run's lines about its lost deadlock are %v, want one, of attempt 1 with its reason", lost)
+			}
+			if bound, named := lost[0]["lock_timeout"]; named {
+				t.Errorf("the line about the lost deadlock names lock_timeout %s, but no timeout ended the attempt", bound)
+			}
+			if got := indexState(t, ctx, admin, "t_s"); !got.Valid {
+				t.Fatalf("t_s after the retried drop of t_other = %+v, want it still valid", got)
+			}
 			if got := indexState(t, ctx, admin, "t_other"); got != (relation{}) {
 				t.Fatalf("t_other = %+v, want it dropped", got)
 			}
@@ -803,30 +696,23 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) {
 	type shape struct {
 		name, sql, jHolds, waitedOn, jThen string
-		bound                              func(Locking) time.Duration
 	}
 	for _, at := range []shape{
 		{"first lock", "alter table a add column x int; alter table t add column y int",
-			"lock table t in share update exclusive mode", "t", "lock table a in share update exclusive mode", Locking.firstLockTimeout},
+			"lock table t in share update exclusive mode", "t", "lock table a in share update exclusive mode"},
 		{"statement", "alter table t add column y int; insert into a values (1)",
-			"lock table a in share mode", "a", "lock table t in share update exclusive mode", Locking.timeout},
+			"lock table a in share mode", "a", "lock table t in share update exclusive mode"},
 	} {
-		for _, row := range []struct {
-			application string
-			gaveWay     bool
-		}{
-			{giveWayApplication, true},
-			{"other", false},
-		} {
-			t.Run(at.name+"/"+row.application, func(t *testing.T) {
+		for _, application := range []string{giveWayApplication, "other"} {
+			t.Run(at.name+"/"+application, func(t *testing.T) {
 				ctx := context.Background()
 				url := testpg.URL(t)
 				admin := connect(t, ctx, url)
 				if _, err := admin.Exec(ctx, "create table a (c int); create table t (c int)"); err != nil {
 					t.Fatal(err)
 				}
-				j := applicationSession(t, ctx, url, row.application, giveWayKey)
-				slowDeadlockCheck(t, ctx, j)
+				j := applicationSession(t, ctx, url, application, giveWayKey)
+				deadlockCheckAfter(t, ctx, j, 20*time.Second)
 				jTx, err := j.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -836,7 +722,8 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 					t.Fatal(err)
 				}
 				runner := connect(t, ctx, url)
-				runnerPID, jPID := runner.PgConn().PID(), j.PgConn().PID()
+				deadlockCheckAfter(t, ctx, runner, FirstLockTimeout*3/4)
+				runnerPID := runner.PgConn().PID()
 				migration := Migration{Version: 2, Name: "0002_two.up.sql", SQL: at.sql}
 				locking := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, Deadline: giveUp(t)}.ForRun()
 				var watchStopped <-chan struct{}
@@ -894,9 +781,7 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 				awaitRetryPause(t, fake, done, "the pause after the lost deadlock", fake.Now().Add(LockTimeoutRetryPause))
 				fake.Advance(LockTimeoutRetryPause)
 				err = testwait.Receive(t, "the run to return", done)
-				if gaveWay := requireRetriedAfterDeadlock(t, err, attempts, jPID, row.gaveWay); gaveWay != nil && gaveWay.Timeout != at.bound(locking) {
-					t.Fatalf("the first attempt's *GiveWayDeadlockError has the bound %v, want the %s's, %v", gaveWay.Timeout, at.name, at.bound(locking))
-				}
+				requireRetriedAfterDeadlock(t, err, attempts)
 			})
 		}
 	}

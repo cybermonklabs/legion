@@ -834,6 +834,25 @@ test.each([
   }
 );
 
+test("a kept upload that the browser's store will not remove is not taken up once another person is signed in", async () => {
+  await onFakeClock(async () => {
+    const { after, files, key, read, send, tab } = await uploadBeingRead();
+    try {
+      tab.storage.removeItem = () => undefined;
+      after.signedIn("bob");
+      expect(tab.kept(key)).toBeDefined();
+      read.resolve(spec);
+      await settle();
+      expect(after.rows()).toEqual([]);
+      expect(files.rows.has(key)).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 test("a kept upload whose file is read during a lapse waits, and its person's next sign-in sends it", async () => {
   await onFakeClock(async () => {
     const { after, key, read, send, tab } = await uploadBeingRead();

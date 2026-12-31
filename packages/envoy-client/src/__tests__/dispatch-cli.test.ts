@@ -1038,6 +1038,12 @@ describe("the dispatch CLI", () => {
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
+          if (path === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
+            const body = await request.json();
+            expect(body.status).toBe("done");
+            expect(body.dry_run === true, "the preview comes before the reason").toBe(!collected);
+            return Response.json(collected ? { ...issue, status: "done" } : { issue, changed: [] });
+          }
           if (path === `/api/v1/artifacts/${artifactId}`) {
             return Response.json({
               id: artifactId,
@@ -1047,12 +1053,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (/^\/api\/v[12]\/issues\/DSP-1$/.test(path)) {
-            return Response.json({
-              ...issue,
-              ...(request.method === "PATCH" ? { status: "done" } : {}),
-            });
-          }
+          if (path === "/api/v1/issues/DSP-1") return Response.json(issue);
           throw new Error(`unexpected ${request.method} ${path}`);
         }) as typeof fetch;
         const argv =

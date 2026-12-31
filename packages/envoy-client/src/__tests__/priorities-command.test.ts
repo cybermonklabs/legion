@@ -211,6 +211,12 @@ const server = Bun.serve({
       return Response.json({ id: "message-1", issue_key: "DSP-1" });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
+      if (body.dry_run === true) {
+        if (body.status !== "done") {
+          throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
+        }
+        return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
+      }
       if (patchRefusal !== undefined) return Response.json(patchRefusal, { status: 409 });
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
@@ -354,6 +360,14 @@ describe("the priorities an issue advances", () => {
     expect(stdout).toContain(
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
     );
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "PATCH /api/v2/issues/DSP-1",
+      "POST /api/v1/issues/DSP-1/messages",
+      "PATCH /api/v2/issues/DSP-1",
+    ]);
+    expect(requests[1]?.body).toMatchObject({ status: "done", dry_run: true });
+    expect(requests[3]?.body).not.toHaveProperty("dry_run");
   });
 
   test("another refusal of the update reads as Dispatch wrote it", async () => {

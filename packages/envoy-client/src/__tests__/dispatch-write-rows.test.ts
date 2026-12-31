@@ -125,6 +125,11 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.claimIssue("ACME-1", { actor }),
   },
   {
+    method: "releaseIssueClaim",
+    route: "DELETE /api/v2/issues/{key}/claim",
+    call: (client) => client.releaseIssueClaim("ACME-1", { actor }),
+  },
+  {
     method: "ask",
     route: "POST /api/v2/issues/{key}/asks",
     call: (client) => client.ask("ACME-1", { question: "Which?", actor }),

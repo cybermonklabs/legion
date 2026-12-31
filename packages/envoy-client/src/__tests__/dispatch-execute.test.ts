@@ -3804,7 +3804,8 @@ describe("executeDispatchTool", () => {
     const released = await run({ issue: "DSP-1", release: true });
     expect(calls[1]?.method).toBe("DELETE");
     expect(calls[1]?.pathname).toBe("/api/v2/issues/DSP-1/claim");
-    expect(calls[1]?.key).toBeNull();
+    expect(calls[1]?.key).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(calls[1]?.key).not.toBe(calls[0]?.key);
     expect(calls[1]?.body).toEqual({
       actor: expect.objectContaining({ kind: "session", id: "session-one" }),
     });
@@ -6875,19 +6876,35 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow(/title is 1 characters over the 1000-character limit \(1001\/1000\)/);
   });
 
+  const closeRead = "GET /api/v1/issues/ACME-175";
+  const closeNote = "POST /api/v1/issues/ACME-175/messages";
+  const closePatch = "PATCH /api/v2/issues/ACME-175";
+  const closePreview = `${closePatch} as a dry run`;
+
   function closingServer(
     answers: { message: () => Response; patch: () => Response },
     closedAt: string | null = null
   ) {
-    const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
+    const requests: Array<{
+      method: string;
+      pathname: string;
+      body?: { readonly status?: unknown; readonly dry_run?: unknown };
+    }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
       const method = init?.method ?? "GET";
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
       requests.push({
         method,
         pathname,
-        ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
+        ...(body === undefined ? {} : { body }),
       });
+      if (`${method} ${pathname}` === closePatch && body?.dry_run === true) {
+        if (body.status !== "done") {
+          throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
+        }
+        return response({ issue: { key: "ACME-175", status: "done" }, changed: [] });
+      }
       if (pathname === "/api/v1/issues/ACME-175/messages") return answers.message();
       if (!ISSUE_PATH.test(pathname)) {
         throw new Error(`unexpected request: ${method} ${pathname}`);
@@ -6908,7 +6925,15 @@ describe("executeDispatchTool", () => {
     };
     const judged = (given: Response) =>
       (given.headers.get("Content-Type") ?? "").includes("application/json");
-    return { requests, fetchImpl: keyedLayer(fetchImpl, { judged }) as typeof fetch };
+    return {
+      requests,
+      requestOrder: () =>
+        requests.map(
+          ({ method, pathname, body }) =>
+            `${method} ${pathname}${body?.dry_run === true ? " as a dry run" : ""}`
+        ),
+      fetchImpl: keyedLayer(fetchImpl, { judged }) as typeof fetch,
+    };
   }
 
   const errorAnswer = (status: number, code: string, error: string) =>
@@ -6994,17 +7019,18 @@ describe("executeDispatchTool", () => {
 
     const result = await closeCall(server.fetchImpl);
 
-    expect(server.requests.map(({ method, pathname }) => `${method} ${pathname}`)).toEqual([
-      "GET /api/v1/issues/ACME-175",
-      "POST /api/v1/issues/ACME-175/messages",
-      "PATCH /api/v2/issues/ACME-175",
-    ]);
+    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
     expect(server.requests[1]?.body).toMatchObject({
+      status: "done",
+      dry_run: true,
+      actor: { kind: "session", id: "session-42" },
+    });
+    expect(server.requests[2]?.body).toMatchObject({
       body: "Shipped in owner/repo#7.",
       actor: { kind: "session", id: "session-42" },
     });
-    expect(server.requests[2]?.body).toMatchObject({ status: "done" });
-    expect(server.requests[2]?.body).not.toHaveProperty("reason");
+    expect(server.requests[3]?.body).toMatchObject({ status: "done" });
+    expect(server.requests[3]?.body).not.toHaveProperty("reason");
     expect(result.text).toStartWith(
       "ACME-175: reason posted as message message-7 (dispatch://ACME-175/message/message-7); status retro -> done"
     );
@@ -7026,7 +7052,7 @@ describe("executeDispatchTool", () => {
     await expect(closeCall(server.fetchImpl)).rejects.toThrow(
       "FORBIDDEN: token may not write to ACME; the reason was not posted, so the close was not sent"
     );
-    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
+    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -7053,9 +7079,7 @@ describe("executeDispatchTool", () => {
     expect((refused as Error).message).toBe(
       "ISSUE_CLOSED: issue is closed; ACME-175 closed at 2026-10-20T12:00:00Z, so the reason was not posted and the close was not sent"
     );
-    expect(server.requests.map(({ method, pathname }) => `${method} ${pathname}`)).toEqual([
-      "GET /api/v1/issues/ACME-175",
-    ]);
+    expect(server.requestOrder()).toEqual([closeRead]);
   });
 
   const gatewayPage = (status: number, statusText: string) =>
@@ -7174,9 +7198,10 @@ describe("executeDispatchTool", () => {
       );
 
       expect(failure).toBe(expected);
-      expect(server.requests.map(({ method }) => method)).toEqual([
-        "GET",
-        ...Array<string>(attempts).fill("POST"),
+      expect(server.requestOrder()).toEqual([
+        closeRead,
+        closePreview,
+        ...Array<string>(attempts).fill(closeNote),
       ]);
     }
   });
@@ -7194,7 +7219,7 @@ describe("executeDispatchTool", () => {
         "posts its reason again, so fix what refused the close, then retry with a reason that " +
         "points at message message-7"
     );
-    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
+    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
 
     const gateway = closingServer({
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),
@@ -7209,6 +7234,7 @@ describe("executeDispatchTool", () => {
         "Retrying this call posts its reason again, so fix what refused the close, then retry with " +
         "a reason that points at message message-7"
     );
+    expect(gateway.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -7233,10 +7259,11 @@ describe("executeDispatchTool", () => {
           "Retrying this call posts its reason again, so retry with a reason that points at " +
           "message message-7"
       );
-      expect(server.requests.map(({ method }) => method)).toEqual([
-        "GET",
-        "POST",
-        ...Array<string>(5).fill("PATCH"),
+      expect(server.requestOrder()).toEqual([
+        closeRead,
+        closePreview,
+        closeNote,
+        ...Array<string>(5).fill(closePatch),
       ]);
     }
   });
@@ -7289,10 +7316,11 @@ describe("executeDispatchTool", () => {
       expect(failure.message).toBe(expected);
       expect(failure.message).not.toContain("did not close");
       expect(failure.message).not.toContain("a retry may succeed");
-      expect(server.requests.map(({ method }) => method)).toEqual([
-        "GET",
-        "POST",
-        ...Array<string>(attempts).fill("PATCH"),
+      expect(server.requestOrder()).toEqual([
+        closeRead,
+        closePreview,
+        closeNote,
+        ...Array<string>(attempts).fill(closePatch),
       ]);
     }
   });
@@ -7306,7 +7334,7 @@ describe("executeDispatchTool", () => {
     });
     const landing = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
     expect(landing).toBeInstanceOf(DispatchWriteLandedError);
-    expect(closed.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
+    expect(closed.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
 
     const reasoned = closingServer({
       message: committed,
@@ -7323,7 +7351,7 @@ describe("executeDispatchTool", () => {
         "the closing reason, so the close was not sent: read the issue's messages for it, then " +
         "close with a reason that points at it, since retrying this call posts its reason again."
     );
-    expect(reasoned.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
+    expect(reasoned.requestOrder()).toEqual([closeRead, closePreview, closeNote]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -7365,6 +7393,12 @@ describe("executeDispatchTool", () => {
       expect(failure).toBe(expected);
       expect(failure).not.toContain("did not close");
       asked(patches);
+      expect(server.requestOrder()).toEqual([
+        closeRead,
+        closePreview,
+        closeNote,
+        ...Array<string>(patches).fill(closePatch),
+      ]);
     }
   });
 

@@ -25,6 +25,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "claimIssue",
   "deleteArtifact",
   "followAsk",
+  "releaseIssueClaim",
   "reportUnsubscribeRequest",
   "reportWorkflowRun",
   "resolveAsk",
