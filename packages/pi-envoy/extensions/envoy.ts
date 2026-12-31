@@ -8997,7 +8997,7 @@ function installReconcile(
       const key = listenerRoleKey(item.role);
       if (wanted !== undefined && listenerRoleKey(wanted) === key) continue;
       const { until } = item;
-      const mayLand = until !== undefined && Date.now() < until;
+      const mayLand = until !== undefined;
       const claimedBy =
         item.left_by === own || until !== undefined
           ? item.left_by
@@ -9013,7 +9013,7 @@ function installReconcile(
         leftBy: claimedBy === own || claimedBy === item.left_by ? claimedBy : undefined,
         unanswered: until !== undefined,
       });
-      if (!given && !mayLand) owed.push(item);
+      if (!given || mayLand) owed.push(item);
     }
     return owed;
   };
