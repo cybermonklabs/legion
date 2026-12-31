@@ -254,6 +254,12 @@ func (l *ownerStepsClientLive) plannedChecks(planned string) {
 	l.check("client-return-to", func() {
 		failure := l.client(tester.worker, "handoff_complete", l.completion(tester, "a criterion fails", "fail", l.reportOf(planned, "test"), "a"), clientCall{})
 		failed = l.receiptOf(failure, tester, aReceipt.Commit)
+		// The uncancelled tester's failure is Dispatch's accepted result, not historical evidence.
+		// The cancelled part requires historical for a cancelled task's late report; this check
+		// fails if Dispatch marks every tester report historical while it still records results.
+		if failed.Status != report.Accepted {
+			t.Fatalf("Dispatch answered the uncancelled tester's failure with status %q, want %s: %+v", failed.Status, report.Accepted, failed)
+		}
 		tester.worker.endTurn()
 		var returned dispatch.WorkflowSnapshot
 		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's failure to return a", func() bool {
@@ -268,8 +274,8 @@ func (l *ownerStepsClientLive) plannedChecks(planned string) {
 		if fixer.start.Run != repair.ID || fixer.worker.session != implementer.worker.session || !strings.Contains(fixer.message, "a criterion fails") {
 			t.Fatalf("a did not return to its own session with the finding: first %+v, again %+v, prompt %q", implementer.start, fixer.start, fixer.message)
 		}
-		l.note("the tester's handoff_complete {verdict fail, failed_tasks [a]} through the current client: receipt %s; a's attempt %s follows %s with that finding, and a's session %s took it",
-			failed.ID, fixer.start.Run, implementer.start.Run, fixer.worker.session)
+		l.note("the tester's handoff_complete {verdict fail, failed_tasks [a]} through the current client: receipt %s, status %s; a's attempt %s follows %s with that finding, and a's session %s took it",
+			failed.ID, failed.Status, fixer.start.Run, implementer.start.Run, fixer.worker.session)
 	})
 }
 
