@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package freezetest
 
 import (
@@ -13,10 +15,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type Process struct {
@@ -117,16 +120,23 @@ func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func field(line, key string) string { value, _ := horizontest.Field(line, key); return value }
+func field(line, key string) string {
+	parsed := dispatchlog.ServerLinesEitherForm(line + "\n")
+	if len(parsed) != 1 {
+		return ""
+	}
+	value, _ := parsed[0].Field(key)
+	return value
+}
+
 func lines(raw, message, table string) []string {
 	result := []string{}
-	for line := range strings.Lines(raw) {
-		if !strings.HasSuffix(line, "\n") {
+	for _, line := range dispatchlog.ServerLinesEitherForm(raw) {
+		if line.Message != message {
 			continue
 		}
-		line = strings.TrimSuffix(line, "\n")
-		if field(line, "msg") == message && (table == "" || field(line, "table") == table) {
-			result = append(result, line)
+		if value, _ := line.Field("table"); table == "" || value == table {
+			result = append(result, line.Raw)
 		}
 	}
 	return result
@@ -315,7 +325,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if err = letSitIdle(ctx, holder); err != nil {
 			return err
 		}
-		// Each statement spells its table, so the code rules read which table it writes.
 		for _, row := range []struct{ table, statement string }{
 			{"freeze_proof.first", `delete from freeze_proof.first where id = 1`},
 			{"freeze_proof.second", `delete from freeze_proof.second where id = 1`},
@@ -625,7 +634,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}
 	if err = h.wait(ctx, "the freeze backend queued behind wraparound autovacuum", func() (bool, error) {
 		var queued bool
-		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
+		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and split_part(a.application_name, ' ', 1)=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
 		return queued, err
 	}); err != nil {
 		return err
@@ -689,8 +698,12 @@ func (h Harness) two(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	defer guard.Close(ctx)
-	if _, err = guard.Exec(ctx, `select pg_advisory_lock($1, 0)`, hnswfreeze.WorkNamespace); err != nil {
+	defer func() {
+		_ = guard.Close(ctx)
+		advisorystore.ReportClosed(guard)
+	}()
+	work := advisorystore.LockHNSWFreezeWork(advisorystore.Exclusive)
+	if _, err = work.Exec(ctx, guard); err != nil {
 		return err
 	}
 	tx, err := h.DB.Pool.Begin(ctx)
@@ -714,13 +727,13 @@ func (h Harness) two(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, b.Stop()) }()
-	if _, err = guard.Exec(ctx, `select pg_advisory_unlock($1, 0)`, hnswfreeze.WorkNamespace); err != nil {
+	if _, err = work.Unlock().Try(ctx, guard); err != nil {
 		return err
 	}
 	if err = h.wait(ctx, "one vacuum queued on the fixture lock", func() (bool, error) {
 		var count int
 		err := h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity a join pg_locks l on l.pid=a.pid
-			where a.datname=current_database() and a.application_name=$1
+			where a.datname=current_database() and split_part(a.application_name, ' ', 1)=$1
 			and l.relation='freeze_proof.first'::regclass and not l.granted`, hnswfreeze.ApplicationName).Scan(&count)
 		return count == 1, err
 	}); err != nil {
@@ -740,7 +753,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 	}
 	var count int
 	if err = h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database()
-		and application_name=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
+		and split_part(application_name, ' ', 1)=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
 		return err
 	}
 	if count != 1 {

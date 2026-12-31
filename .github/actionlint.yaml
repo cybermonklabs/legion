@@ -18,3 +18,8 @@ paths:
   .github/workflows/{release,worker-image,release-envoy-listener,release-envoy-infra,aws-provider}.yaml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/ci-replaced-head.yaml:
+    ignore:
+      # The one job never runs on purpose: the run only joins the replaced head's concurrency group
+      # (.github/scripts/ci_concurrency_test.py, CancellerShapeTest).
+      - 'constant expression "false" in condition'

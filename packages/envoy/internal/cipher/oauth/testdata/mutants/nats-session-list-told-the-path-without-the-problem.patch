@@ -1,0 +1,16 @@
+# nats-session-list-told-the-path-without-the-problem: a token request whose session's list cannot be read is told the path and no problem.
+# package: ./internal/cipher/oauth/
+# must fail: TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds/a_list_that_cannot_be_read
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -62,7 +62,9 @@
+ 	var differs []string
+ 	if err == nil && answered && told.Path == sessionpath.Native && told.Problem == "" {
+ 		list := sessionlist.List{Access: claims.ProjectScope, Projects: claims.Projects, Identity: asked.Holder}
+-		told.Problem, differs, err = p.listProblem(read, claims.Session, list)
++		if problem, parts, unread := p.listProblem(read, claims.Session, list); unread == nil {
++			told.Problem, differs = problem, parts
++		}
+ 	}
+ 	cancel()
+ 	if err != nil {

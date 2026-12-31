@@ -1,0 +1,18 @@
+# nats-session-path-number-counted-from-the-path: the number is worked out from the stored path alone, so a session that moved there and back reads as one that never moved.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange/moved-there-and-back
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -116,10 +116,10 @@
+ }
+ 
+ func (n rowAndNewestChange) place() *int64 {
+-	if n.newest == nil {
++	if path, _ := n.path(); path != Native {
+ 		return new(int64)
+ 	}
+-	return &n.newest.Place
++	return new(int64(1))
+ }
+ 
+ func (s Store) selectRowAndNewestChange() string {

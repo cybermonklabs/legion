@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 const (
@@ -16,10 +17,6 @@ const (
 	seedLinkBlocks   = 100
 	seedDismissBatch = 500
 	seedAnswerOption = "Continue"
-
-	// askQuestionUnits is the most UTF-16 code units an ask's create takes for its question
-	// (maxAskInputUnits of the API).
-	askQuestionUnits = 1000
 )
 
 func seedReaderLogin(i int) string { return fmt.Sprintf("person-load-reader-%02d", i) }
@@ -60,10 +57,13 @@ func (a *plannedAsk) writeRequests() int {
 	if a.answers.count == 0 && a.turn == "" {
 		n++
 	}
+	if a.overCap() {
+		n++
+	}
 	return n
 }
 
-func (a *plannedAsk) overCap() bool { return a.question > askQuestionUnits }
+func (a *plannedAsk) overCap() bool { return a.question > asking.MaxQuestionUnits }
 
 type plannedCommentThread struct {
 	count        rankedCount

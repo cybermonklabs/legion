@@ -2,8 +2,10 @@ package githubrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"testing"
@@ -45,12 +47,12 @@ func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T)
 	callers, holds := accumulator.Take("7")
 	want := []CallerCalls{
 		{Caller: "ci_reconcile", Calls: []CallCount{
-			{Resource: Core, StatusClass: "2xx", Count: 3},
-			{Resource: Core, StatusClass: Status304, Count: 2},
+			{Resource: Core, Method: http.MethodGet, StatusClass: "2xx", Count: 3},
+			{Resource: Core, Method: http.MethodGet, StatusClass: Status304, Count: 2},
 			{Resource: Core, StatusClass: StatusRefused, Count: 2},
-			{Resource: None, StatusClass: StatusError, Count: 1},
+			{Resource: None, Method: http.MethodGet, StatusClass: StatusError, Count: 1},
 		}},
-		{Caller: "ci_workflow_file", Calls: []CallCount{{Resource: GraphQL, StatusClass: "5xx", Count: 1}}},
+		{Caller: "ci_workflow_file", Calls: []CallCount{{Resource: GraphQL, Method: http.MethodGet, StatusClass: "5xx", Count: 1}}},
 		{Caller: "rate_reading", Calls: []CallCount{}},
 	}
 	if !reflect.DeepEqual(callers, want) {
@@ -72,6 +74,73 @@ func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T)
 		if recorded.Status == http.StatusNotModified || recorded.StatusClass == StatusRefused {
 			t.Fatalf("the recorder was told of a 304 or a refused call: %+v", recorded)
 		}
+	}
+}
+
+func TestAttributionPreservesOutboundMethodsAndRequestCount(t *testing.T) {
+	wire := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case wire <- r.Method + " " + r.URL.Path:
+		default:
+			t.Error("unexpected extra GitHub request")
+		}
+		w.Header().Set("X-RateLimit-Resource", Core)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	counter := NewCounter()
+	const token = "fixture-installation-token"
+	counter.Register(token, "7")
+	accumulator := NewAccumulator()
+	counter.SetAccumulator(accumulator, false)
+	for _, client := range []*http.Client{server.Client(), {Transport: counter.Transport(server.URL, server.Client().Transport)}} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			ctx := WithCaller(t.Context(), "outbox")
+			request, err := http.NewRequestWithContext(ctx, method, server.URL+"/repos/acme/widgets/pulls/1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+token)
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+		}
+		if len(wire) != 2 {
+			t.Fatalf("got %d outbound requests, want 2", len(wire))
+		}
+		if got := <-wire; got != "GET /repos/acme/widgets/pulls/1" {
+			t.Errorf("first outbound request = %s", got)
+		}
+		if got := <-wire; got != "PATCH /repos/acme/widgets/pulls/1" {
+			t.Errorf("second outbound request = %s", got)
+		}
+	}
+
+	callers, _ := accumulator.Take("7")
+	data, err := json.Marshal(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report []struct {
+		Caller string
+		Calls  []struct {
+			Method string
+			Count  int
+		}
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report) != 1 || report[0].Caller != "outbox" || len(report[0].Calls) != 2 {
+		t.Fatalf("got %s, want one outbox GET and one outbox PATCH", data)
+	}
+	got := report[0].Calls
+	if got[0].Method != http.MethodGet || got[0].Count != 1 || got[1].Method != http.MethodPatch || got[1].Count != 1 {
+		t.Fatalf("got %s, want one outbox GET and one outbox PATCH", data)
 	}
 }
 

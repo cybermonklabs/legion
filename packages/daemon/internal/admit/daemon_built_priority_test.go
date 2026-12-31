@@ -38,7 +38,7 @@ func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
 		}
 	})
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1, Seq: 2, TodoMoveSeq: 2}, engine, admission); err != nil {
 		t.Fatalf("consume the hand-over: %v", err)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Priority != record.P1 {
@@ -61,7 +61,7 @@ func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			admission := New(record.NewStore(), nil, 1, testProject, nil)
-			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Priority: record.P2}}, 10)
+			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Priority: record.P2}}, intake.BarrierAt(heldSource, 10))
 			admission.refreshHeldSummary(tc.event)
 			held, ok := stillHeld(admission)["LEGION-1"]
 			if !ok {
@@ -98,7 +98,7 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 				t.Fatalf("seed fence: %v", err)
 			}
 		})
-		if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1}, priorityEngine(), admission); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover", intake.Handover{Issue: child, Tree: root, Generation: 1, Seq: 2, TodoMoveSeq: 2}, priorityEngine(), admission); err != nil {
 			t.Fatalf("consume the hand-over: %v", err)
 		}
 		if got := issue(t, pool, child); got.Generation != 2 || got.Priority != record.NoPriority || got.Resolved != inherited {
@@ -120,7 +120,7 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 	} {
 		t.Run("a held summary: "+tc.name, func(t *testing.T) {
 			admission := New(record.NewStore(), nil, 1, testProject, nil)
-			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Resolved: inherited}}, 10)
+			admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 5, Resolved: inherited}}, intake.BarrierAt(heldSource, 10))
 			admission.refreshHeldSummary(tc.event)
 			held, ok := stillHeld(admission)["LEGION-1"]
 			if !ok {

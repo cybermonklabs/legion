@@ -4,7 +4,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { writeTriggerPick } from "../agent-view/ReferenceTriggers";
-import { appendToDraft, HOST_WRITES_ATTRIBUTE, replaceInTextarea } from "./textarea-edit";
+import {
+  appendToDraft,
+  HOST_WRITES_ATTRIBUTE,
+  replaceInTextarea,
+  takeNormalized,
+} from "./textarea-edit";
 import {
   announce,
   box,
@@ -365,6 +370,19 @@ test("a paste is one undo step of its own between two typed runs", async () => {
   await user.keyboard(UNDO);
   expect(box().value).toBe("");
 });
+
+test.each(["forward", "backward"] as const)(
+  "a text the host rewrites keeps its %s selection around the same words",
+  (direction) => {
+    const field = document.createElement("textarea");
+    field.value = "one\n  two\nthree";
+    field.setSelectionRange(6, 9, direction);
+    expect(takeNormalized(field, (text) => text.replace(/\s*\n\s*/gu, " "))).toBe("one two three");
+    expect(field.value).toBe("one two three");
+    expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe("two");
+    expect(field.selectionDirection).toBe(direction);
+  }
+);
 
 test("a paste whose line break the host reads as a space is one undo step, which the host's write keeps", async () => {
   const user = userEvent.setup();

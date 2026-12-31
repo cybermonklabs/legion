@@ -14,6 +14,7 @@ paths:
   - packages/envoy/internal/dispatch/bytelru
   - packages/envoy/internal/dispatch/githubauthority
   - packages/envoy/internal/dispatch/memorybudget
+  - packages/envoy/internal/dispatch/processor
   - packages/envoy/internal/dispatch/reponame
   - packages/envoy/internal/dispatch/retry
   - packages/envoy/internal/dispatch/reviewbasis
@@ -25,8 +26,6 @@ paths:
   - packages/envoy/internal/dispatch/subjectnames/subjectnamestest
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/dispatchwire
-  - packages/envoy/dispatchwire/blocks
-  - packages/envoy/dispatchwire/doctree
   - packages/envoy/dispatchwire/events
   - packages/envoy/dispatchwire/report
   - packages/envoy/dispatchbody/lineending

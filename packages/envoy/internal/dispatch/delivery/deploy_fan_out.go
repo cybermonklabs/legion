@@ -80,15 +80,11 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	}
 	recorded := make([]model.Event, 0, len(owners))
 	for _, owner := range owners {
-		owner.Type, owner.Actor = "deploy.recorded", deploy.RecordedBy
-		owner.Payload = struct {
-			Repo       string    `json:"repo"`
-			Program    string    `json:"program"`
-			Commit     string    `json:"commit"`
-			DeployedAt time.Time `json:"deployed_at"`
-			Source     string    `json:"source"`
-		}{deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.Source}
-		event, err := broker.Append(ctx, tx, owner)
+		payload := model.DeployRecordedEventPayload{
+			Repo: deploy.Repo, Program: deploy.Program, Commit: deploy.Commit,
+			DeployedAt: deploy.DeployedAt, Source: deploy.Source,
+		}
+		event, err := broker.Append(ctx, tx, model.DeployRecorded.New(owner, deploy.RecordedBy, payload))
 		if err != nil {
 			return 0, false, err
 		}

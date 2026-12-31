@@ -94,6 +94,32 @@ func TestCensusCommandHelpAndMalformedArgumentsStillReportOneReason(t *testing.T
 	}
 }
 
+func TestCensusCommandReadsInputsAfterAWholeCommitID(t *testing.T) {
+	for _, row := range []struct {
+		name, commit string
+		code         ReasonCode
+	}{
+		{"SHA-1", strings.Repeat("a", 40), ReasonReadFailed},
+		{"SHA-256", strings.Repeat("a", 64), ReasonReadFailed},
+		{"short SHA-256", strings.Repeat("a", 63), ReasonInvalidInput},
+		{"long SHA-256", strings.Repeat("a", 65), ReasonInvalidInput},
+		{"uppercase SHA-256", strings.Repeat("A", 64), ReasonInvalidInput},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := censusCommandArgs()
+			args[slices.Index(args, "--commit")+1] = row.commit
+			args[slices.Index(args, "--kubeconfig")+1] = t.TempDir() + "/absent-kubeconfig"
+			var stdout, stderr bytes.Buffer
+			require.Zero(t, Command(t.Context(), args, &stdout, &stderr))
+			envelope := commandEnvelope(t, stdout.String())
+			require.Equal(t, `"`+row.commit+`"`, string(envelope["commit"]))
+			var reason Reason
+			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
+			require.Equal(t, row.code, reason.Code)
+		})
+	}
+}
+
 type censusBrokenWriter struct{ short bool }
 
 func (writer censusBrokenWriter) Write(data []byte) (int, error) {

@@ -1,7 +1,9 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
 load(":cipher_reference.bzl", "cipher_reference", "cipher_refusals_test")
+load(":tags.bzl", "require_tag")
 
 bun_script_test(
     name = "typecheck",
@@ -80,6 +82,8 @@ bun_script_test(
         "//packages/envoy-client:docs_reference_inputs",
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/internal/dispatch/api:go_files",
+        "//packages/envoy/internal/dispatch/api/apicode:go_files",
+        "//packages/envoy/internal/dispatch/api/platform:go_files",
         "//packages/envoy/internal/dispatch/delivery:go_files",
         "//packages/envoy/internal/dispatch/processes:go_files",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -106,6 +110,7 @@ bun_script_test(
     services = ["postgres_bun"],
     store_in_copy = True,
     tags = [
+        "no-remote",
         "resources:memory:3800",
         "x86_64",
     ],
@@ -115,6 +120,11 @@ bun_script_test(
         "playwright_chromium",
         "postgresql_server",
     ],
+)
+
+require_tag(
+    tag = "no-remote",
+    target = "build",
 )
 
 static_binaries(
@@ -146,6 +156,12 @@ cipher_reference(
     name = "broker_reference",
     srcs = _BROKER_SRCS,
     deps = _BROKER_COMMANDS,
+)
+
+build_test(
+    name = "broker_reference_test",
+    size = "small",
+    targets = [":broker_reference"],
 )
 
 cipher_refusals_test(

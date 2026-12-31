@@ -67,6 +67,22 @@ test("fields that share a hint outside them are each described by it, after thei
   ]);
 });
 
+test("a field whose refusal is said outside it is invalid and described by those words", () => {
+  render(
+    <>
+      <Field describedBy="refusal" invalid label="Repository">
+        <Input />
+      </Field>
+      <p id="refusal" role="alert">
+        Write it as owner/name.
+      </p>
+    </>
+  );
+  const input = screen.getByRole("textbox", { name: "Repository" });
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(input.getAttribute("aria-describedby")).toBe("refusal");
+});
+
 test("mono draws the value of an input and a textarea in the monospace font, and only then", () => {
   render(
     <>
@@ -98,6 +114,35 @@ test("an input ends a value longer than its box with an ellipsis", () => {
   );
   const input = screen.getByRole("textbox", { name: "Path" });
   expect(input.classList.contains("text-ellipsis")).toBe(true);
+});
+
+test("an input that is off is drawn at half strength", () => {
+  render(
+    <Field label="Name">
+      <Input disabled />
+    </Field>
+  );
+  expect(screen.getByLabelText("Name").classList.contains("disabled:opacity-50")).toBe(true);
+});
+
+test("an input with a list of suggestions keeps the browser's arrow unless it is told to hide it", () => {
+  render(
+    <>
+      <Field label="Repository">
+        <Input list="repositories" listArrowHidden />
+      </Field>
+      <Field label="Owner">
+        <Input list="owners" />
+      </Field>
+    </>
+  );
+  const arrow = "[&::-webkit-calendar-picker-indicator]:";
+  const read = (label: string) =>
+    ["hidden", "w-0"].filter((look) =>
+      screen.getByLabelText(label).classList.contains(`${arrow}${look}`)
+    );
+  expect(read("Repository")).toEqual(["hidden", "w-0"]);
+  expect(read("Owner")).toEqual([]);
 });
 
 test("a placeholder takes the empty state's colour, not the value's", () => {

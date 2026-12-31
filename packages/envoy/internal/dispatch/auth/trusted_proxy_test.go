@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 func forwardedRequest(peer string, forwarded []string) *http.Request {
@@ -67,10 +67,10 @@ func TestAConfiguredPeerIsReadByForwardedClient(t *testing.T) {
 		{"an IPv4 client written as IPv6", "192.0.2.10:443", []string{"::ffff:203.0.113.7, 10.0.0.9"}, "203.0.113.7", nil},
 		{"an IPv6 client, by its /64", "192.0.2.10:443", []string{"2001:db8:7:1::9, 10.0.0.9"}, "2001:db8:7:1::/64", nil},
 		{"a peer written as IPv4-mapped IPv6", "[::ffff:192.0.2.10]:443", []string{"203.0.113.7, 10.0.0.9"}, "203.0.113.7", nil},
-		{"one entry", "192.0.2.10:443", []string{"203.0.113.7"}, "", netaddr.ErrForwardedEntries},
-		{"two lines", "192.0.2.10:443", []string{"198.51.100.8", "203.0.113.7, 10.0.0.9"}, "", netaddr.ErrForwardedLines},
-		{"no header", "192.0.2.10:443", nil, "", netaddr.ErrForwardedLines},
-		{"a second-to-last entry that is no address", "192.0.2.10:443", []string{"not-an-address, 10.0.0.9"}, "", netaddr.ErrForwardedAddress},
+		{"one entry", "192.0.2.10:443", []string{"203.0.113.7"}, "", cipheraddr.ErrForwardedEntries},
+		{"two lines", "192.0.2.10:443", []string{"198.51.100.8", "203.0.113.7, 10.0.0.9"}, "", cipheraddr.ErrForwardedLines},
+		{"no header", "192.0.2.10:443", nil, "", cipheraddr.ErrForwardedLines},
+		{"a second-to-last entry that is no address", "192.0.2.10:443", []string{"not-an-address, 10.0.0.9"}, "", cipheraddr.ErrForwardedAddress},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got, err := ResolveForwardedAddress(forwardedRequest(row.peer, row.forwarded), configured)

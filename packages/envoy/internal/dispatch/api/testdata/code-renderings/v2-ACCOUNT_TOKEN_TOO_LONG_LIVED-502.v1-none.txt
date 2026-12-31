@@ -1,0 +1,2 @@
+v2 problem v2 ACCOUNT_TOKEN_TOO_LONG_LIVED 502, v1 none	502	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#account_token_too_long_lived","title":"Bad Gateway","status":502,"detail":"m","code":"ACCOUNT_TOKEN_TOO_LONG_LIVED","error":"m"}
+v2 v2 ACCOUNT_TOKEN_TOO_LONG_LIVED 502, v1 none	502	application/json	{}	{"code":"ACCOUNT_TOKEN_TOO_LONG_LIVED","error":"m"}

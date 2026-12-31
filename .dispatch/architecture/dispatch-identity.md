@@ -4,6 +4,7 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
+  dispatch-api: build
   dispatch-auth: build
   dispatch-lib: build
   dispatch-platform: build
@@ -18,13 +19,12 @@ paths:
   - packages/envoy/internal/dispatch/model/identity_model.go
   - packages/envoy/internal/dispatch/api/apicode/identity_codes.go
   - packages/envoy/internal/dispatch/api/apicode/identity_conditions.go
-  - packages/envoy/dispatchwire/identity
-  - packages/envoy/dispatchwire/events/identity.go
   - packages/envoy/cmd/dispatch/settings_identity.go
   - packages/envoy/cmd/dispatch/settings_auth.go
   - packages/envoy/cmd/dispatch/settings_identity_test.go
   - packages/envoy/cmd/dispatch/settings_auth_test.go
   - packages/envoy/internal/dispatch/api/deps_identity.go
-  - packages/envoy/internal/dispatch/api/testserver_identity_test.go
+  - packages/envoy/internal/dispatch/api/core/deps_identity.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_identity.go
   - packages/envoy/cmd/dispatch/signin.go
 ---

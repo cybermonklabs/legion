@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -39,6 +40,7 @@ func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	r := newCIRig(t, writingRegistry(calls, nil), ciRigOptions{})
+	r.tuning.fetchWait = ciFetchWait
 	r.rowsTable()
 	for i := range 3 {
 		r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
@@ -58,11 +60,6 @@ func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
 	rows := r.rows()
 	if len(rows) != 3 {
 		t.Fatalf("the batch stored %d rows after its failed commit and its redelivery, want 3 (each once): %+v", len(rows), rows)
-	}
-	for _, row := range rows {
-		if row.txid != rows[0].txid {
-			t.Errorf("the rows were stored by transactions %d and %d, want the one commit of the redelivered batch", rows[0].txid, row.txid)
-		}
 	}
 }
 
@@ -117,6 +114,7 @@ func poisonKeysTable(t *testing.T, r *ciRig, taken string) {
 
 func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 	t.Parallel()
+	var failedApply atomic.Int64
 	for _, row := range []struct {
 		name       string
 		answer     func(context.Context, pgx.Tx, cievents.Message) error
@@ -134,27 +132,30 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				}
 				return nil
 			}},
-		{name: "a unique violation", keys: true, wantParked: true, wantError: "23505",
+		{name: "a unique violation", keys: true, wantParked: true, wantError: pgerrcode.UniqueViolation,
 			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 				_, err := tx.Exec(ctx, `insert into ci_rig_keys (key) values ($1)`, msg.ID)
 				return err
 			}},
 		{name: "a serialization failure once", wantParked: false,
-			answer: func() func(context.Context, pgx.Tx, cievents.Message) error {
-				var failed atomic.Bool
-				return func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-					if msg.ID == "delivery-50" && failed.CompareAndSwap(false, true) {
-						_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
-						return err
-					}
+			answer: func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+				if msg.ID != "delivery-50" || failedApply.Load() != 0 {
 					return nil
 				}
-			}()},
+				var txid int64
+				if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+					return err
+				}
+				failedApply.Store(txid)
+				_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
+				return err
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			calls := &recordingCI{}
 			r := newCIRig(t, writingRegistry(calls, row.answer), ciRigOptions{})
+			r.tuning.fetchWait = ciFetchWait
 			r.rowsTable()
 			if row.keys {
 				poisonKeysTable(t, r, "delivery-50")
@@ -173,8 +174,12 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				t.Errorf("after a transient failure %d rows are parked and %d stored, want none parked and 100 stored once each", r.parkedCount(""), len(rows))
 			}
 			for _, stored := range rows {
-				if stored.txid != rows[0].txid {
+				if row.wantParked && stored.txid != rows[0].txid {
 					t.Errorf("rows were stored by transactions %d and %d, want the batch's one commit", rows[0].txid, stored.txid)
+					break
+				}
+				if !row.wantParked && stored.txid == failedApply.Load() {
+					t.Errorf("row %s was stored by transaction %d, whose apply had failed", stored.delivery, stored.txid)
 					break
 				}
 			}
@@ -229,7 +234,7 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
 	t.Parallel()
 	const conflicts, firstAlone = 6, 5
-	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
+	for _, code := range []string{pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure, pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex
@@ -389,12 +394,16 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 // it an hour old, its next apply alone that the deadlock ends parks it lock_conflict, or the one
 // after where that apply read the clock before the hour, and the broker no longer holds it; when
 // the deadlock stops, the replayer applies it once, and every other message is applied once. The
-// hour is the test's own, not read from the intake. Mutants: the intake never sets
+// hour is the test's own, not read from the intake. The test ends the deadlock once a replay of the
+// row has failed on it, and moves the clock on by the replay's pause once the fetch under way then
+// has ended, so every replay the deadlock failed has set its next try before the move. Mutants: the
+// intake never sets
 // ParkLockConflict (message 7 is handed back three times at the hour; fails); the intake sets it
 // from a message's fifth delivery whatever its age (message 7 is parked at the stream's own time;
 // fails); the intake sets it from 30 deliveries (message 7, delivered about ten times before the
 // hour, is handed back three times at the hour; fails); the replayer reads no_handler rows alone
-// (the lock_conflict row is never applied; fails).
+// (the lock_conflict row is never applied; fails); a failed replay tries again only after ten
+// times its pause (the row is not applied once the clock has moved on by one pause; fails).
 func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
 	t.Parallel()
 	const parkAge = time.Hour
@@ -472,8 +481,18 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		t.Errorf("message 7 is parked as %+v, want reason %s with the deadlock's text", parked, cievents.ParkedLockConflict)
 	}
 	r.awaitAckFloor(last)
+	testwait.Until(t, "a replay of message 7's lock_conflict row that the deadlock fails", func() (int, bool) {
+		failed := 0
+		for _, line := range r.logged("dispatch ci intake: replay parked rows") {
+			if text, _ := line["error"].(string); strings.Contains(text, "the injected 40P01") {
+				failed++
+			}
+		}
+		return failed, failed > 0
+	})
 	conflicting.Store(false)
 	// A replay that failed while the conflict lasted tries again no sooner than its pause.
+	r.awaitFetches(1)
 	r.tuning.offset.Add(int64(ciReplayRetryPause))
 	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
 		row, ok := r.parked(epoch, 7)

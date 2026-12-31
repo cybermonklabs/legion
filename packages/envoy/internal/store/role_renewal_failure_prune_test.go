@@ -45,7 +45,7 @@ func TestARenewalFailureRecordIsPrunedOnAPodThatRunsNoReaper(t *testing.T) {
 	settle(rig)
 
 	recorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(holder, cause)
+	rig.reg.RecordRenewalFailures(holder, cause, rig.reg.CopiedRoles(holder), nil)
 	held := renewalFailureKey{role: role, sessionID: holder}
 	if got := recordedRenewalFailures(rig.reg); !slices.Equal(got, []renewalFailureKey{held}) {
 		t.Fatalf("the record holds %v after %s's failed registration, want only %v", got, holder, held)
@@ -53,7 +53,7 @@ func TestARenewalFailureRecordIsPrunedOnAPodThatRunsNoReaper(t *testing.T) {
 
 	rig.clock.Set(recorded.Add(window))
 	otherRecorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(other, cause)
+	rig.reg.RecordRenewalFailures(other, cause, rig.reg.CopiedRoles(other), nil)
 	requireRenewalFailure(t, rig.reg, otherRole, other, otherRecorded, cause)
 	young := renewalFailureKey{role: otherRole, sessionID: other}
 	if got := recordedRenewalFailures(rig.reg); !slices.Equal(got, []renewalFailureKey{young}) {
@@ -79,7 +79,7 @@ func TestTheRoleClaimReaperPrunesTheRenewalFailureRecordWithNoReadBeforeIt(t *te
 	settle(rig)
 
 	recorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(holder, cause)
+	rig.reg.RecordRenewalFailures(holder, cause, rig.reg.CopiedRoles(holder), nil)
 	held := renewalFailureKey{role: role, sessionID: holder}
 	if got := recordedRenewalFailures(rig.reg); !slices.Equal(got, []renewalFailureKey{held}) {
 		t.Fatalf("the record holds %v after %s's failed registration, want only %v", got, holder, held)

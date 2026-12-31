@@ -11,11 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -35,12 +39,15 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
@@ -112,7 +119,15 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	if got := strings.TrimSpace(string(pinned)); got != tool.version {
 		return "", fmt.Errorf("%s/go.mod pins %s %s, and this test runs %s", tool.module, tool.path, got, tool.version)
 	}
-	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
+	args := []string{"-C", module, "build", "-o", path}
+	if tool.path == natsServerTool.path {
+		stamp, err := testgo.Output(exec.CommandContext(ctx, "bash", filepath.Join(module, "scripts", "nats-server-stamp.sh")))
+		if err != nil {
+			return "", fmt.Errorf("the flags of nats-server's stamp: %v", err)
+		}
+		args = append(args, strings.Split(strings.TrimSpace(string(stamp)), "\n")...)
+	}
+	build := exec.CommandContext(ctx, "go", append(args, tool.pkg)...)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 	if _, err := testgo.Output(build); err != nil {
 		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
@@ -166,6 +181,7 @@ type clusteredHubRender struct {
 	release, namespace string
 	manifests          []map[string]any
 	natsConf, authConf string
+	configMap          string
 }
 
 var (
@@ -210,8 +226,15 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 		keys: keys, settings: settings, archive: archive, release: release, namespace: namespace,
 		manifests: helmTemplate(t, archive, release, namespace, chartValues(t, m)),
 	}
-	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
-	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
+	r.configMap = release + "-config"
+	r.natsConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", "nats.conf").(string)
+	for _, made := range m.Registrations() {
+		if made.Type == configMapType && made.Name == release+"-file" {
+			file := inputsOf(made)
+			r.manifests, r.configMap = append(r.manifests, file), dig(t, file, "metadata", "name").(string)
+		}
+	}
+	r.authConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", clusteredHubAuthConfKey).(string)
 	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
 		helmTool.version, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
@@ -300,6 +323,107 @@ func stringList(t *testing.T, v any) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func TestClusteredNatsHubChartRendersWaitingItemsMetrics(t *testing.T) {
+	t.Parallel()
+	keys := newLiveHubKeys(t)
+	accounts := accountLayoutArgs()
+	accounts.AccountLayout = string(natslayout.StepFirstHold)
+	for _, row := range []struct {
+		name, account, volume string
+		args                  *gcp.ClusteredNatsHubArgs
+	}{
+		{"without accounts", "$G", "config", liveHubArgs(keys)},
+		{"with accounts", "JETSTREAM", hubfile.OwnVolume, accounts},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := row.args
+			args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
+			render := renderClusteredHubArgs(t, keys, args)
+			container := render.container(t, "waiting-items-metrics")
+			require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
+			require.Equal(t, []string{"/usr/local/bin/envoy-infra"}, stringList(t, container["command"]))
+			require.Equal(t, []string{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", row.account, "--listen", ":7778"}, stringList(t, container["args"]))
+			require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778}}, container["ports"])
+			require.Equal(t, "25m", dig(t, container, "resources", "requests", "cpu"))
+			require.Equal(t, "64Mi", dig(t, container, "resources", "limits", "memory"))
+			require.Equal(t, true, dig(t, container, "securityContext", "readOnlyRootFilesystem"))
+			require.Equal(t, true, dig(t, container, "securityContext", "runAsNonRoot"))
+			require.NotContains(t, container, "env")
+			require.NotContains(t, container, "volumeMounts")
+			requireTheChartMountsTheHubsFile(t, render, row.volume)
+		})
+	}
+}
+
+// hubfile finds the hub's file only by the volume's name, one for each form of the file. So the servers
+// must run what that volume holds, and a chart that mounts it in another form would make each read refuse
+// every hub. The test's server names each object's namespace, as the API server does and the chart does not.
+func TestTheHubsFileIsTheOneThatTheChartMounts(t *testing.T) {
+	t.Parallel()
+	accounts := accountLayoutArgs()
+	accounts.AccountLayout = string(natslayout.StepFirstHold)
+	accounts.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: "nats-websocket-tls"}
+	for _, row := range []struct {
+		name   string
+		volume string
+		render func(t *testing.T) *clusteredHubRender
+	}{
+		{"without accounts", "config", renderClusteredHub},
+		{"with accounts", hubfile.OwnVolume, func(t *testing.T) *clusteredHubRender { return renderClusteredHubArgs(t, liveHubKeys{}, accounts) }},
+	} {
+		t.Run(row.name, func(t *testing.T) { requireTheChartMountsTheHubsFile(t, row.render(t), row.volume) })
+	}
+}
+
+func requireTheChartMountsTheHubsFile(t *testing.T, r *clusteredHubRender, volume string) {
+	t.Helper()
+	server := r.container(t, "nats")
+	args := stringList(t, server["args"])
+	at := slices.Index(args, "--config")
+	require.True(t, at >= 0 && at+1 < len(args), "the server is given its file by --config: %q", args)
+	mounted := map[string]any{"name": volume, "mountPath": path.Dir(args[at+1])}
+	require.Contains(t, server["volumeMounts"], mounted, "the server's file is in the volume that hubfile reads")
+	reloader := r.container(t, "reloader")
+	require.Contains(t, reloader["volumeMounts"], mounted, "the reloader watches the server's file")
+	watched := stringList(t, reloader["args"])
+	for i, arg := range watched[:len(watched)-1] {
+		if arg != "-config" {
+			continue
+		}
+		require.True(t, slices.ContainsFunc(reloader["volumeMounts"].([]any), func(mount any) bool {
+			within := strings.HasPrefix(watched[i+1], mount.(map[string]any)["mountPath"].(string)+"/")
+			return within && slices.ContainsFunc(server["volumeMounts"].([]any), func(servers any) bool { return reflect.DeepEqual(mount, servers) })
+		}), "the reloader has %s in the volume and at the path that the server has", watched[i+1])
+	}
+	served := func(kind, name string) map[string]any {
+		object := maps.Clone(r.one(t, kind, name))
+		metadata := maps.Clone(object["metadata"].(map[string]any))
+		metadata["namespace"] = r.namespace
+		object["metadata"] = metadata
+		return object
+	}
+	objects := map[string]map[string]any{
+		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: served("StatefulSet", r.release),
+		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + r.configMap:       served("ConfigMap", r.configMap),
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		object, held := objects[request.URL.Path]
+		if !held {
+			http.NotFound(w, request)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(object)
+	}))
+	t.Cleanup(api.Close)
+	client, err := kubeclient.Open(fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, api.URL))
+	require.NoError(t, err)
+	file, err := hubfile.Now(testwait.Context(t), client, r.namespace, r.release)
+	require.NoError(t, err)
+	require.Equal(t, hubfile.File{ConfigMap: r.configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, file)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -809,14 +933,6 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
-// One attempt gives a server a second to answer (nats.go's Timeout, which bounds each reconnect
-// attempt too, so a stopped server holds a reconnect no longer than that); the first connect tries
-// again after an attempt that ran out of time, its own second or the server's authentication
-// timeout (an -ERR the server sends a client whose CONNECT it took too late), until the test
-// binary's deadline, so a server a loaded machine answers late costs an attempt, not the test. Any
-// other refusal fails at once, and so does an attempt on several URLs of which one ran out of time
-// and a later one refused the dial: nats.go then reports ErrNoServers (nats.go v1.55.0, connect),
-// which says nothing of time. Every caller passes servers that have agreed their mesh, or one URL.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	servers := strings.Join(urls, ",")

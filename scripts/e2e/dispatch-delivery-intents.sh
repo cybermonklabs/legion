@@ -2,7 +2,7 @@
 # The live proof that every mention, direct message and broadcast Dispatch commits is delivered
 # exactly once, from the delivery intent its own write committed, however the server dies around
 # it. It runs the real stack in the pod: a NATS server of the run's own
-# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the buckets a listener copies
+# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the operator-managed buckets
 # (internal/testnats/cmd/fixturebuckets), the real Envoy listener built from this checkout
 # (packages/envoy/cmd/listener) rather than the harness's fake one, the dev OIDC issuer that gives
 # Dispatch the identity a listener takes a role-marked send from (lib/dispatch-identity.sh), and
@@ -256,9 +256,9 @@ if [ -n "$binaries" ]; then
 else
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
     fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
   # The server is built from this checkout, or from the commit --build-from names and from nothing
   # else: a run that measures another build's numbers never compiles this checkout's server.
@@ -294,10 +294,9 @@ await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
-# No listener creates a bucket it copies: the run provisions its own server with them before the
-# listener starts, which otherwise waits for them and answers /healthz 503 "waiting" meanwhile.
+# Provision the operator-managed buckets so the listener can start serving.
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
-note "JetStream on $nats_url, holding the buckets a listener copies"
+note "JetStream on $nats_url, holding the operator-managed buckets"
 pass
 
 begin identity
@@ -374,6 +373,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }
