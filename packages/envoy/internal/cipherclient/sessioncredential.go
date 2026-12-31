@@ -277,13 +277,7 @@ func closeCredentialRequest(r *http.Request) {
 }
 
 func credentialRequestOrigin(r *http.Request) string {
-	origin := credentialOrigin(r.URL)
-	if origin != "" && r.Host != "" && r.Host != r.URL.Host {
-		if credentialOrigin(&url.URL{Scheme: r.URL.Scheme, Host: r.Host}) != origin {
-			return ""
-		}
-	}
-	return origin
+	return credentialOrigin(r.URL)
 }
 
 func credentialOrigin(u *url.URL) string {
