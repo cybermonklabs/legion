@@ -65,7 +65,7 @@ func (n *taskwayNotices) restOf(ctx context.Context, token claim.Token, run task
 		return agentRest{}, fmt.Errorf("read the last ended turn of %s: %w", token, err)
 	}
 	present := n.stands(token, state)
-	rest := agentRest{state: state, end: end, known: present && (saved || state.Ended == "")}
+	rest := agentRest{state: state, end: end, known: present && saved && state.Ended != ""}
 	itself := end.Reason == launcherwire.EndReasonCompleted || end.Reason == launcherwire.EndReasonInterrupted
 	if !saved || !itself || state.Turn != "" || !present {
 		n.atRest(token, "")
