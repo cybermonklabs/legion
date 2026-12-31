@@ -111,6 +111,8 @@ func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	return bus.TakenFrameDedupeKey(dedupeKey, source, seq)
 }
 
+const takenFrameKeyPrefix = "agent.takeover."
+
 func takenFrameOriginal(item contracts.Envelope, stored bus.StoredMessage, role string) contracts.Envelope {
 	key, _, ok := bus.KeptFrameOriginal(stored, item, role)
 	if !ok || key == "" {
