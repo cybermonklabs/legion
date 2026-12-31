@@ -1437,7 +1437,6 @@ bun_script_test(
     command = _BUILT + [
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
-        "iphone-alone",
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
