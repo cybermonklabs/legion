@@ -172,7 +172,7 @@ func (s groupState) anew(change GroupChange) (roles.Group, error) {
 	case s.key == bus.RoleGroupSmall && change.Roles == nil:
 		missing = "its roles, also if it has none"
 	default:
-		return record, outsideAMove(s.key, record)
+		return record, nil
 	}
 	return roles.Group{}, fmt.Errorf("no record of %s counts: in bucket %s, %s; in bucket %s, %s. To write it again, name %s",
 		s.key, groupBuckets[0], s.read[0].differs(s.counts), groupBuckets[1], s.read[1].differs(s.counts), missing)
