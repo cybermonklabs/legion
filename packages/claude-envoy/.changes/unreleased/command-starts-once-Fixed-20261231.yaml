@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Two terminals that resume one Claude Code conversation right after a kill no longer both run a
+  command that the killed session had taken: one runs it, and the other one never does.
+  While the first one runs it, the other one gives no answer, and a saved result ends the command in
+  both. The other one says that the result is not known where the first one has ended without one, and
+  at once where the saved start names no process or one that cannot be read.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-8612

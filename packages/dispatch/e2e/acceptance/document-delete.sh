@@ -527,7 +527,7 @@ row_name_free() {
 row_session_refused() {
   tree
   upload "issue:$key" "Spare notes"
-  request person POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "document-delete $row $stamp" '{name: $n, scopes: ["read"]}')"
+  request person POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "document-delete $row $stamp" '{name: $n, scopes: ["read"]}')"
   want_status 201 "$row" "$person mints a read-only token"
   jq -er '.token' "$work/body" >"$rowdir/read-only" || fail "$row" "$person mints a read-only token" "$(body)"
   printf 'Authorization: Bearer %s\n' "$(<"$rowdir/read-only")" >"$rowdir/read-only.auth"
@@ -1105,7 +1105,6 @@ live_reads() {
       "v2-issue-references|kept|agent|/api/v2/issues/$key/references"
       "comment|same|agent|/api/v1/comments/$comment"
       "v2-comment|same|agent|/api/v2/comments/$comment"
-      "people-nodes|kept|person|/api/v1/people/$person/nodes"
       "v2-nodes|kept|person|/api/v2/nodes?person=$person"
     )
   fi

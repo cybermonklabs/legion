@@ -27,7 +27,7 @@ func init() {
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
-		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
+		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/github-account",
 		"/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
@@ -188,18 +188,9 @@ func init() {
 		}
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		ReadRowDrives["GET "+version+"/projects/{key}/access"] = apitest.RowDrive{
-			Target:    version + "/projects/$project/access",
-			Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
-		}
 		ReadRowDrives["GET "+version+"/projects/{key}/privacy-state"] = apitest.RowDrive{
 			Target:     version + "/projects/$project/privacy-state",
 			FromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
-			Status:     http.StatusForbidden,
-		}
-		ReadRowDrives["GET "+version+"/members"] = apitest.RowDrive{
-			Target:     version + "/members",
-			FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
 			Status:     http.StatusForbidden,
 		}
 		for _, answer := range []struct{ pattern, target string }{
@@ -212,6 +203,12 @@ func init() {
 				Status:     http.StatusForbidden,
 			}
 		}
+	}
+	read("/projects/{key}/access", "/projects/$project/access", `\bfrom\s+project_access\s+listed\b`)
+	ReadRowDrives["GET /api/v2/members"] = apitest.RowDrive{
+		Target:     "/api/v2/members",
+		FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
+		Status:     http.StatusForbidden,
 	}
 	ReadRowDrives["GET /api/v2/access/projects/{key}/repositories"] = apitest.RowDrive{
 		Target:     "/api/v2/access/projects/$project/repositories",
