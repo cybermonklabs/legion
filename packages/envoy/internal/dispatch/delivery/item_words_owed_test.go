@@ -356,6 +356,19 @@ func TestAnEventReadsOnlyACommitListThatProvesItselfWhole(t *testing.T) {
 	}
 }
 
+func TestAnEventWithACutListKeepsTheKeysOfItsCommits(t *testing.T) {
+	t.Parallel()
+	commits := slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit)
+	commits[0] = "feat: work after " + hiddenIssue
+	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: commits, merged: true})
+	p.event(t, "closed")
+	var kept []string
+	if err := p.pool.QueryRow(t.Context(), `select own_issue_keys from pull_request_items where repo = $1 and number = $2`,
+		gadgetsRepo, unreadRemovalNumber).Scan(&kept); err != nil || !slices.Contains(kept, hiddenIssue) {
+		t.Errorf("an event with a full list, one commit of which names %s, keeps the keys %v, %v", hiddenIssue, kept, err)
+	}
+}
+
 func TestStoredCommitKeysProveNothingThatTheItemHasNotRead(t *testing.T) {
 	t.Parallel()
 	commits := slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit+1)

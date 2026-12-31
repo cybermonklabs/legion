@@ -80,11 +80,11 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from ` + source.saved + ` s cross join norm n
     where s.repo = n.repo and s.number = ` + source.number + ` and ` + itemClaimInputsWhole + `
 ), kept as materialized (
-    select i.own_issue_keys, i.own_claims_unread as unread, i.own_words_unread as words_unread, true as observed
+    select i.own_issue_keys, i.own_cited_issues, i.own_claims_unread as unread, i.own_words_unread as words_unread, true as observed
     from public.pull_request_items i cross join norm n
     where i.repo = n.repo and i.number = ` + source.number + `
     union all
-    select m.own_issue_keys, m.own_unread, m.own_words_unread, m.head_sha is not null
+    select m.own_issue_keys, m.own_cited_issues, m.own_unread, m.own_words_unread, m.head_sha is not null
     from public.pull_request_item_claim_marks m cross join norm n
     where m.repo = n.repo and m.number = ` + source.number + `
 ), words as materialized (
@@ -114,7 +114,9 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     cross join (
         select cited_issues, false as late from words
         union all
-        select attribution_cited_issues, true from deliveries where unread` + incompleteCited + `
+        select attribution_cited_issues, true from deliveries where unread
+        union all
+        select own_cited_issues, true from kept` + incompleteCited + `
     ) w
     cross join lateral unnest(public.pull_request_item_cited_keys(n.repo, w.cited_issues)) k(issue_key)
     group by k.issue_key
@@ -224,6 +226,8 @@ select
         where not exists (select from public.issues i where i.key = r.issue_key) order by r.issue_key) as unfound_issue_keys,
     array(select distinct ` + store.GitHubItemNamed("c.url") + ` from (
             select d.attribution_cited_issues as urls from deliveries d
+            union all
+            select kept.own_cited_issues from kept
             union all
             select array(select jsonb_array_elements_text(s.own_inputs->'inputs'->'CitedIssues')) from saved s
             where jsonb_typeof(s.own_inputs->'inputs'->'CitedIssues') = 'array'

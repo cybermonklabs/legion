@@ -146,10 +146,11 @@ func refuseItemWords(ctx context.Context, tx pgx.Tx, item, settle string, number
 const (
 	refreshItemClaims = `select refresh_pull_request_item_claims($1, $2)`
 	markItemClaims    = `insert into pull_request_item_claim_marks (repo, number) values ($1, $2)`
-	keepItemKeys      = `
+	keepItemWords     = `
 		select maintain_pull_request_item_claims(jsonb_build_array(jsonb_build_object(
-			'repo', $1::text, 'number', $2::integer, 'head_sha', '', 'own_issue_keys', $3::text[])), true)
-		where $4 or not exists (select from pull_request_items where repo = $1 and number = $2 and own_issue_keys @> $3)`
+			'repo', $1::text, 'number', $2::integer, 'head_sha', '', 'own_issue_keys', $3::text[], 'own_cited_issues', $4::text[])), true)
+		where $5 or not exists (select from pull_request_items
+			where repo = $1 and number = $2 and own_issue_keys @> $3 and own_cited_issues @> $4)`
 	itemWordsEdited = `
 		select exists (select from pull_request_items
 			where repo = $1 and number = $2 and own_inputs->>'read_inputs_digest' is distinct from '` + editedWordsDigest + `'
@@ -161,7 +162,7 @@ const (
 	editedWordsDigest = "edited"
 )
 
-func keepReadKeys(ctx context.Context, tx pgx.Tx, item string, head PullRequestHead) error {
+func keepReadWords(ctx context.Context, tx pgx.Tx, item string, head PullRequestHead) error {
 	inputs := head.itemEvidence.ownInputs(itemAnswerOf(head, false).head).Inputs
 	encoded, err := json.Marshal(inputs)
 	if err != nil {
@@ -181,11 +182,11 @@ func keepReadKeys(ctx context.Context, tx pgx.Tx, item string, head PullRequestH
 			return err
 		}
 	}
-	keys := slices.Concat(inputs.TitleKeys, inputs.BodyTrailerKeys)
-	if len(keys) == 0 && !edited {
+	keys := slices.Concat(inputs.TitleKeys, inputs.BodyTrailerKeys, inputs.CommitKeys, inputs.CommitTrailerKeys)
+	if len(keys) == 0 && len(inputs.CitedIssues) == 0 && !edited {
 		return nil
 	}
-	_, err = tx.Exec(ctx, keepItemKeys, item, head.Number, nonNil(keys), edited)
+	_, err = tx.Exec(ctx, keepItemWords, item, head.Number, nonNil(keys), inputs.CitedIssues, edited)
 	return err
 }
 
@@ -193,7 +194,7 @@ func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error 
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
 	whole := evidence != nil && evidence.whole
 	if evidence != nil && !whole {
-		if err := keepReadKeys(ctx, tx, item, head); err != nil {
+		if err := keepReadWords(ctx, tx, item, head); err != nil {
 			return err
 		}
 	}
@@ -227,7 +228,8 @@ func storeItemWords(ctx context.Context, tx pgx.Tx, repo string, number int, wor
 		update pull_request_items i
 		set own_inputs = $4::jsonb || jsonb_build_object('read_inputs_digest', h.read_inputs_digest),
 			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null,
-			own_issue_keys = case when i.own_claims_unread or i.own_words_unread is true then i.own_issue_keys else '{}' end
+			own_issue_keys = case when i.own_claims_unread or i.own_words_unread is true then i.own_issue_keys else '{}' end,
+			own_cited_issues = case when i.own_claims_unread or i.own_words_unread is true then i.own_cited_issues else '{}' end
 		from pull_request_heads h
 		where i.repo = $1 and i.number = $3 and h.repo = $2 and h.number = $3
 			and h.head_sha = $5 and h.base_ref = $6 and h.head_ref = $7 and h.title = $8 and h.event_at is not distinct from $9::timestamptz`,

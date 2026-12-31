@@ -18,7 +18,9 @@ create table public.pull_request_items (
     unfound_issue_keys text[] not null default '{}',
     -- Each GitHub issue that the words cite, as owner/name/issues/7. A link that is made or removed later finds the pull request by them.
     cited_addresses text[] not null default '{}',
+    -- What reads that were not whole named and cited. The whole read takes both back.
     own_issue_keys text[] not null default '{}',
+    own_cited_issues text[] not null default '{}',
     own_claims_unread boolean not null default false,
     own_words_unread boolean,
     -- The last whole read of the words, and the commit of a later head whose words are still to be read.
@@ -76,6 +78,7 @@ create table public.pull_request_item_claim_marks (
     head_ref text,
     read_via text,
     own_issue_keys text[] not null default '{}',
+    own_cited_issues text[] not null default '{}',
     own_unread boolean not null default false,
     own_words_unread boolean
 );
@@ -103,6 +106,7 @@ declare
     v_seen_ids bigint[];
     v_writes jsonb;
     v_left text[];
+    v_whole boolean;
 begin
     perform pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower(v_repo) || '#' || number::text, 0)) from (values (p_number)) pr(number);
     select array_agg(m.id), coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb) || p_writes into v_seen_ids, v_writes
@@ -166,28 +170,32 @@ begin
         and not exists (select from public.pull_request_item_heads held
             where held.repo = i.repo and held.number = i.number and held.head_sha = i.head_sha and held.read_via = through.read_via)
     on conflict do nothing;
-    update public.pull_request_items i
-    set own_issue_keys = case
-            -- The write that left these keys can be the one that read the pull request whole.
-            when not i.own_claims_unread and i.own_words_unread is not true
-                and not exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean, own_words_unread boolean) where w.own_unread or w.own_words_unread)
-                and exists (
-                    select from public.pull_request_items s
-                    join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
-                    where s.repo = v_repo and s.number = p_number and (s.own_inputs->>'version')::integer = 1
+    -- The write that left these keys and citations can be the one that read the pull request whole.
+    v_whole := exists (
+            select from public.pull_request_items s
+            join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
+            where s.repo = v_repo and s.number = p_number and not s.own_claims_unread and s.own_words_unread is not true and (s.own_inputs->>'version')::integer = 1
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'
-                    group by s.repo having not bool_or((h.head_sha is distinct from s.own_inputs->>'head_sha'
+            group by s.repo having not bool_or((h.head_sha is distinct from s.own_inputs->>'head_sha'
             or h.base_ref is distinct from s.own_inputs->>'base_ref'
             or h.head_ref is distinct from s.own_inputs->>'head_ref'
             or h.title is distinct from s.own_inputs->>'title'
             or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')))
-            then '{}'::text[]
+        and not exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean, own_words_unread boolean) where w.own_unread or w.own_words_unread);
+    update public.pull_request_items i
+    set own_issue_keys = case when v_whole then '{}'::text[]
             else array(select distinct k.key from (
                 select unnest(i.own_issue_keys) as key
                 union all
                 select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
             ) k order by k.key) end,
+        own_cited_issues = case when v_whole then '{}'::text[]
+            else array(select distinct c.url from (
+                select unnest(i.own_cited_issues) as url
+                union all
+                select unnest(w.own_cited_issues) from jsonb_to_recordset(v_writes) w(own_cited_issues text[])
+            ) c order by c.url) end,
         own_claims_unread = i.own_claims_unread
             or exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread),
         own_words_unread = case
@@ -201,8 +209,8 @@ begin
             when exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread) then null
             else i.item_claims_retry_after end
     where i.repo = v_repo and i.number = p_number
-        and exists (select from jsonb_to_recordset(v_writes) w(own_issue_keys text[], own_unread boolean, own_words_unread boolean)
-            where cardinality(w.own_issue_keys) > 0 or w.own_unread or w.own_words_unread is not null);
+        and exists (select from jsonb_to_recordset(v_writes) w(own_issue_keys text[], own_cited_issues text[], own_unread boolean, own_words_unread boolean)
+            where cardinality(w.own_issue_keys) > 0 or cardinality(w.own_cited_issues) > 0 or w.own_unread or w.own_words_unread is not null);
     with owed as (
         select (array_agg(h.head_sha order by h.repo) filter (where (h.head_sha is distinct from s.own_inputs->>'head_sha'
             or h.base_ref is distinct from s.own_inputs->>'base_ref'
@@ -233,10 +241,11 @@ begin
     if p_writer then
         v_marked := coalesce(nullif(current_setting('dispatch.pull_request_item_writers', true), ''), '[]')::jsonb;
     end if;
-    insert into public.pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via, own_issue_keys, own_unread, own_words_unread)
-    select distinct w.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
+    insert into public.pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via, own_issue_keys, own_cited_issues, own_unread, own_words_unread)
+    select distinct w.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]),
+        coalesce(w.own_cited_issues, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
     from jsonb_to_recordset(p_writes) w(repo text, number integer, head_sha text, head_ref text, read_via text,
-        own_issue_keys text[], own_unread boolean, own_words_unread boolean)
+        own_issue_keys text[], own_cited_issues text[], own_unread boolean, own_words_unread boolean)
     where w.repo <> '' and w.number > 0 and not (v_marked ? (w.repo || '#' || w.number::text));
     for r in
         select item.repo, item.number, item.writes
@@ -421,11 +430,11 @@ with norm as (
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'
 ), kept as materialized (
-    select i.own_issue_keys, i.own_claims_unread as unread, i.own_words_unread as words_unread, true as observed
+    select i.own_issue_keys, i.own_cited_issues, i.own_claims_unread as unread, i.own_words_unread as words_unread, true as observed
     from public.pull_request_items i cross join norm n
     where i.repo = n.repo and i.number = p_number
     union all
-    select m.own_issue_keys, m.own_unread, m.own_words_unread, m.head_sha is not null
+    select m.own_issue_keys, m.own_cited_issues, m.own_unread, m.own_words_unread, m.head_sha is not null
     from public.pull_request_item_claim_marks m cross join norm n
     where m.repo = n.repo and m.number = p_number
 ), words as materialized (
@@ -459,6 +468,8 @@ with norm as (
         select cited_issues, false as late from words
         union all
         select attribution_cited_issues, true from deliveries where unread
+        union all
+        select own_cited_issues, true from kept
     ) w
     cross join lateral unnest(public.pull_request_item_cited_keys(n.repo, w.cited_issues)) k(issue_key)
     group by k.issue_key
@@ -568,6 +579,8 @@ select
         where not exists (select from public.issues i where i.key = r.issue_key) order by r.issue_key) as unfound_issue_keys,
     array(select distinct regexp_replace(substring(lower(c.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from (
             select d.attribution_cited_issues as urls from deliveries d
+            union all
+            select kept.own_cited_issues from kept
             union all
             select array(select jsonb_array_elements_text(s.own_inputs->'inputs'->'CitedIssues')) from saved s
             where jsonb_typeof(s.own_inputs->'inputs'->'CitedIssues') = 'array'

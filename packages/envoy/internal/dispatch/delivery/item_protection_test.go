@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -604,18 +605,21 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	}
 }
 
-func TestAStoredReadWithACutListKeepsTheNewKeysOfTheTitleAndTheBody(t *testing.T) {
+func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
 	t.Parallel()
 	const number = 895
-	for _, tc := range []struct{ name, title, body string }{
-		{"the body", "Work", "The work.\n\nDispatch: " + hiddenIssue},
-		{"the title", "Work on " + hiddenIssue, ""},
+	for _, tc := range []struct{ name, title, body, commit string }{
+		{"the body", "Work", "The work follows " + hiddenIssue + ".", "feat: work"},
+		{"the title", "Work of GDGT-501 after " + hiddenIssue, "", "feat: work"},
+		{"a commit", "Work", "", "feat: work after " + hiddenIssue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newItemProtectionRig(t)
 			fake := newFakeGitHub(t)
-			pull, cut := firstSourcePull{title: "Work", branch: strings.ToLower(rig.own) + "-work", commits: []string{"feat: work"}}, false
+			credits := "\n\nDispatch: " + rig.own
+			pull, cut := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work" + credits}}, false
+			var listed atomic.Int32
 			fake.handle("GET /repos/acme/gadgets/pulls/895", func(w http.ResponseWriter, _ *http.Request) {
 				payload := firstSourcePullJSON(number, pull)
 				if cut {
@@ -624,6 +628,7 @@ func TestAStoredReadWithACutListKeepsTheNewKeysOfTheTitleAndTheBody(t *testing.T
 				mustEncode(t, w, payload)
 			})
 			fake.handle("GET /repos/acme/gadgets/pulls/895/commits", func(w http.ResponseWriter, _ *http.Request) {
+				listed.Add(1)
 				mustEncode(t, w, firstSourceCommitsJSON(number, pull))
 			})
 			client, attributor := fake.newTestClient(), NewAttributor()
@@ -640,13 +645,17 @@ func TestAStoredReadWithACutListKeepsTheNewKeysOfTheTitleAndTheBody(t *testing.T
 			}
 			pull.title, pull.body, cut = tc.title, tc.body, true
 			pull.updated = firstSourceMerged.Add(90 * time.Minute).Format(time.RFC3339)
-			pull.commits = slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit)
+			pull.commits = slices.Repeat([]string{tc.commit + credits}, pullRequestCommitsLimit)
+			before := listed.Load()
 			if !hides(2 * time.Hour) {
 				t.Errorf("once %s names %s, stored with a cut list of commits, the pull request is not for readers of HIDE", tc.name, hiddenIssue)
 			}
+			if listed.Load() == before {
+				t.Fatal("the second read asked for no commits, and the case needs a list that is cut off")
+			}
 			var credited string
 			if err := rig.pool.QueryRow(rig.ctx, `select coalesce(issue_key, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&credited); err != nil || credited != rig.own {
-				t.Errorf("the pull request is credited to %q, %v; want %s, whose key its branch names", credited, err, rig.own)
+				t.Errorf("the pull request is credited to %q, %v; want %s, whose key its commits name", credited, err, rig.own)
 			}
 			if use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
 				t.Errorf("a reader without HIDE sees it: %+v", use)
@@ -849,6 +858,100 @@ func TestALaterBodyOfAPullRequestReadThroughAForkCounts(t *testing.T) {
 					t.Errorf("%s, a read of the commit is owed: %t, %v; want %t", when, owed, err, tc.owed)
 				}
 			}
+		})
+	}
+}
+
+// TestAStoredReadThatIsNotWholeKeepsItsCitations stores what was found of a pull request whose body cites a GitHub issue. An
+// issue of HIDE links that GitHub issue, before or after the read is stored. A reader without HIDE sees the pull request
+// neither as an answer nor once it is stored. A whole read of a body without the citation shows it.
+func TestAStoredReadThatIsNotWholeKeepsItsCitations(t *testing.T) {
+	t.Parallel()
+	const number, sha, cited = 943, "9439439439439439439439439439439439439439", "https://github.com/acme/gadgets/issues/60"
+	for _, tc := range []struct {
+		name                       string
+		refused, cut, branch, late bool
+	}{
+		{name: "every commit is read"},
+		{name: "GitHub refuses the commits", refused: true},
+		{name: "GitHub cuts the list of commits off", cut: true},
+		{name: "its branch names an issue", branch: true},
+		{name: "every commit is read, and the link comes later", late: true},
+		{name: "GitHub refuses the commits, and the link comes later", refused: true, late: true},
+		{name: "GitHub cuts the list of commits off, and the link comes later", cut: true, late: true},
+		{name: "its branch names an issue, and the link comes later", branch: true, late: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			fake := newFakeGitHub(t)
+			branch, commits := "work", 1
+			if tc.branch {
+				branch = strings.ToLower(rig.own) + "-work"
+			}
+			pull := parentPullJSON(number, "Work", branch, sha, "open")
+			pull["body"], pull["commits"] = "Closes "+cited+".", 1
+			if tc.cut {
+				pull["commits"], commits = pullRequestCommitsLimit+50, pullRequestCommitsLimit
+			}
+			refused := tc.refused
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			fake.handle("GET /repos/"+forkRepo+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{pull}) })
+			fake.handle("GET /repos/"+forkRepo+"/pulls/943", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+			for _, repo := range []string{forkRepo, parentRepo} {
+				fake.handle("GET /repos/"+repo+"/pulls/943/commits", func(w http.ResponseWriter, _ *http.Request) {
+					if refused {
+						http.Error(w, "{}", http.StatusForbidden)
+						return
+					}
+					mustEncode(t, w, slices.Repeat([]any{map[string]any{"sha": sha, "commit": map[string]any{"message": "feat: work"}}}, commits))
+				})
+			}
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
+			read := func() HeadAnswers {
+				t.Helper()
+				pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{}, forkRepo, sha, time.Now())
+				if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
+					t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
+				}
+				if whole := pulls.Heads[0].itemEvidence.whole; whole == (refused || commits > 1 || tc.branch) {
+					t.Fatalf("the read was of every commit: %t, which the case does not mean", whole)
+				}
+				var answers HeadAnswers
+				answers.Add(pulls)
+				if stored, err := StoreCommitPulls(rig.ctx, rig.pool, nil, pulls); err != nil || stored != 1 {
+					t.Fatalf("store the answer: %d heads, %v; want 1", stored, err)
+				}
+				rig.settle(t)
+				return answers
+			}
+			requireHidden := func(when string, answers HeadAnswers, want bool) {
+				t.Helper()
+				if use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT"}, false); use.Hidden != want {
+					t.Errorf("%s, the pull request is hidden from a reader without HIDE: %t (%+v); want %t", when, use.Hidden, use, want)
+				}
+			}
+			link := func() {
+				rig.link(t, hiddenIssue, cited)
+				rig.settle(t)
+			}
+			if !tc.late {
+				link()
+			}
+			answers := read()
+			if tc.late {
+				link()
+			}
+			requireHidden("as an answer", answers, true)
+			requireHidden("once stored", HeadAnswers{}, true)
+			if tc.branch {
+				return
+			}
+			refused, commits = false, 1
+			pull["body"], pull["commits"], pull["updated_at"] = "The work.", 1, "2026-12-10T06:13:17Z"
+			read()
+			requireHidden("once a whole read finds no citation", HeadAnswers{}, false)
 		})
 	}
 }
