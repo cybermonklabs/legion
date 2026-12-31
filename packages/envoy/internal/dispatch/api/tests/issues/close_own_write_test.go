@@ -99,6 +99,8 @@ func TestAVerifiedCloseStoresTheMoveOfAMergeThatItsChecksOrder(t *testing.T) {
 			} else {
 				apitest.SeedExec(t, rig.Database, "no result names the merge's head",
 					`delete from check_results where check_issue_key = $1 and commit_sha = $2`, rig.Issue, closeEvidenceHead)
+				apitest.SeedExec(t, rig.Database, "the stored merge is of an earlier attribution rule, so the close reads it again",
+					`update pull_request_heads set attribution_rule = $2 where repo = $1 and number = 91`, rig.repo, delivery.AttributionRuleVersion-1)
 			}
 			apitest.SeedExec(t, rig.Database, "the stored merge has the head that GitHub answers", `
 				update pull_request_heads set head_sha = $2 where repo = $1 and number = 91`, rig.repo, closeEvidenceHead)
