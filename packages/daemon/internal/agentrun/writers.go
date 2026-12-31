@@ -4,30 +4,29 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
-const updateUserMessage = "user_message_chunk"
-
 type part struct {
-	Message string `json:"message"`
-	Block   int    `json:"block,omitempty"`
+	Message string
+	Block   int
 }
 
 type written struct {
-	part
-	Blocks       int       `json:"blocks,omitempty"`
-	Conversation string    `json:"conversation"`
-	Delivery     string    `json:"delivery,omitempty"`
-	Actor        string    `json:"actor,omitempty"`
-	At           time.Time `json:"at,omitzero"`
+	Place
+	Delivery string    `json:"delivery"`
+	Actor    string    `json:"actor,omitempty"`
+	Unsure   bool      `json:"unsure,omitempty"`
+	At       time.Time `json:"at,omitzero"`
 }
 
 func (r *runner) writersFile() string {
@@ -35,11 +34,8 @@ func (r *runner) writersFile() string {
 }
 
 func (r *runner) readWriters() {
-	r.writers = make(map[part]written)
-	_, err := rows.Read(r.writersFile(), 0, []string{r.settings.Conversation}, func(line written) bool {
-		if line.Conversation == r.settings.Conversation {
-			r.writers[line.part] = line
-		}
+	_, err := rows.Read(r.writersFile(), 0, []string{`"delivery"`}, func(line written) bool {
+		r.remember(line)
 		return true
 	})
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -47,37 +43,50 @@ func (r *runner) readWriters() {
 	}
 }
 
-func (r *runner) keepWriter(message written, sought Sought) {
-	if backoff.Sleep(r.life, firstLook) != nil {
-		return
+func (r *runner) remember(line written) {
+	r.saved[line.Delivery] = true
+	if line.Row != "" {
+		r.claims[line.Row] = append(slices.DeleteFunc(r.claims[line.Row], func(other written) bool { return other.Block == line.Block }), line)
 	}
-	place, err := r.program.Place(message.Conversation, sought)
-	if err == nil && place.Message != "" {
-		message.part, message.Blocks = part{place.Message, place.Block}, place.Blocks
-		err = r.addWriter(message)
-	}
-	if err != nil {
-		r.log.Error("after a new start the clients do not see who wrote a message", "message", message.Delivery, "error", err)
+	if line.Message != "" {
+		r.writers[part{line.Message, line.Block}] = line
 	}
 }
 
-func (r *runner) addWriter(message written) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if known, found := r.writers[message.part]; found && known.Delivery != message.Delivery {
-		message.Delivery, message.Actor = "", ""
-	}
-	r.writers[message.part] = message
-	line, err := json.Marshal(message)
+func (r *runner) claim(line written) error {
+	data, err := json.Marshal(line)
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(r.writersFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := rolefile.OpenFile(r.writersFile(), unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(append(line, '\n'))
-	return errors.Join(err, file.Close())
+	_, err = file.WriteString("\n" + string(data) + "\n")
+	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
+		r.remember(line)
+	}
+	return err
+}
+
+func (r *runner) unclaimed(id string, place Place) bool {
+	return !slices.ContainsFunc(r.claims[place.Row], func(line written) bool { return line.Delivery != id && line.touches(place) })
+}
+
+func (r *runner) nameRow(conversation string, line written) {
+	if backoff.Sleep(r.life, firstLook) != nil {
+		return
+	}
+	places, err := r.program.Shows(conversation, Sought{ID: line.Row})
+	if err == nil && len(places) > 0 && places[0].Message != "" {
+		line.Message = places[0].Message
+		r.mu.Lock()
+		err = r.claim(line)
+		r.mu.Unlock()
+	}
+	if err != nil {
+		r.log.Error("after a new start the clients do not see who wrote a message", "message", line.Delivery, "error", err)
+	}
 }
 
 func (r *runner) again(update acpclient.Update) bool {
@@ -92,7 +101,7 @@ func (r *runner) again(update acpclient.Update) bool {
 		r.played = part{Message: id}
 	}
 	known := r.wrote(r.played)
-	if r.session != nil || known.Delivery == "" {
+	if r.session != nil || known.Delivery == "" || known.Unsure {
 		return false
 	}
 	r.hub.Again(update.Raw, acphub.Message{ID: known.Delivery, Actor: known.Actor}, known.At)

@@ -3,8 +3,10 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,6 +16,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 type row struct {
@@ -34,29 +39,44 @@ type row struct {
 	} `json:"payload"`
 }
 
+const lostPicture = "images."
+
+var picture = part{Type: "input_image"}
+
 type part struct {
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Picture string `json:"image_url"`
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 // Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
-func (c *Codex) Shows(id string, sought agentrun.Sought) (bool, error) {
+func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	files, err := c.files(id)
-	found := false
-	for i := len(files) - 1; i >= 0 && !found && err == nil; i-- {
-		there, seen := false, false
-		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
-			if found = seen && line.Type != "compacted"; found {
-				return false
+	var places []agentrun.Place
+	for _, file := range files {
+		if err != nil {
+			break
+		}
+		before, seen, newest := len(places), len(places), false
+		_, err = rows.Read(file, 0, marks, func(line row) bool {
+			switch {
+			case line.is(sought):
+				places, newest = append(places, line.place(sought)), true
+			case newest && line.Payload.Item.ID != "":
+				places[len(places)-1].Message, newest = line.Payload.Item.ID, false
+			case line.isMessage():
+				newest = false
+			case line.Type == "compacted":
+				seen = before
+			case line.seen():
+				before, seen = seen, len(places)
 			}
-			there = there || line.is(sought)
-			seen = there && (!sought.Seen || line.seen())
 			return true
 		})
-		found = found || seen
+		if sought.Seen {
+			places = places[:seen]
+		}
 	}
-	return found, err
+	return places, err
 }
 
 // seen says whether the model saw each message that is in the conversation before this row. At the end of a
@@ -99,9 +119,38 @@ const sessionsDir = "sessions"
 
 // Files are the files of a conversation in the home of a Codex, the oldest first.
 func Files(home, id string) ([]string, error) {
-	files, err := filepath.Glob(filepath.Join(home, sessionsDir, "*", "*", "*", "rollout-*-"+id+"*.jsonl"))
-	slices.Sort(files)
-	return files, err
+	if !claudelaunch.IsSessionID(id) {
+		return nil, fmt.Errorf("%q is no ID of a Codex conversation", id)
+	}
+	paths := []string{filepath.Join(home, sessionsDir)}
+	for range []string{"year", "month", "day", "file"} {
+		var below []string
+		for _, path := range paths {
+			names, err := rolefile.ReadNames(path)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range names {
+				below = append(below, filepath.Join(path, name))
+			}
+		}
+		paths = below
+	}
+	return slices.DeleteFunc(paths, func(path string) bool { return !Keeps(home, path, id) }), nil
+}
+
+// Keeps says whether a Codex with this home keeps the conversation in a file of this path.
+func Keeps(home, path, id string) bool {
+	below, inside := strings.CutPrefix(path, filepath.Join(home, sessionsDir)+"/")
+	return inside && filepath.Clean(path) == path && strings.Count(below, "/") == 3 && isFileOf(path, id)
+}
+
+func isFileOf(path, id string) bool {
+	name := filepath.Base(path)
+	return strings.HasPrefix(name, "rollout-") && strings.Contains(name, "-"+id) && strings.HasSuffix(name, ".jsonl")
 }
 
 func bringConversation(settings Settings) error {
@@ -112,26 +161,46 @@ func bringConversation(settings Settings) error {
 		return err
 	}
 	_, name, inside := strings.Cut(settings.ConversationFile, "/"+sessionsDir+"/")
-	if !inside || !filepath.IsLocal(name) {
-		return errors.New("it is not in the sessions of a home of Codex")
+	if !inside || !filepath.IsLocal(name) || !isFileOf(name, settings.Conversation) {
+		return errors.New("it is no file of this conversation in the sessions of a home of Codex")
 	}
-	content, err := os.ReadFile(settings.ConversationFile)
-	if errors.Is(err, os.ErrNotExist) {
+	old, err := rolefile.OpenFile(settings.ConversationFile, unix.O_RDONLY, 0)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	file := filepath.Join(settings.Home, sessionsDir, name)
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+	defer func() { _ = old.Close() }()
+	path := filepath.Join(settings.Home, sessionsDir, name)
+	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(file, content, 0o600)
+	file, err := rolefile.OpenFile(path, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, old)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return errors.Join(err, rolefile.Remove(path))
+	}
+	return nil
 }
 
 func (r row) isMessage() bool {
-	return r.Type == "response_item" && r.Payload.Role == "user" && len(r.Payload.Passed.Kinds) > 0 &&
-		strings.HasPrefix(r.Payload.Passed.Kinds[0], "user.")
+	kinds := r.Payload.Passed.Kinds
+	return r.Type == "response_item" && r.Payload.Role == "user" && len(kinds) > 0 &&
+		(strings.HasPrefix(kinds[0], "user.") || strings.HasPrefix(kinds[0], lostPicture))
+}
+
+func (r row) content() []part {
+	content := slices.Clone(r.Payload.Content)
+	for i, kind := range r.Payload.Passed.Kinds {
+		if i < len(content) && strings.HasPrefix(kind, lostPicture) {
+			content[i] = picture
+		}
+	}
+	return content
 }
 
 func (r row) is(sought agentrun.Sought) bool {
@@ -143,7 +212,7 @@ func (r row) is(sought agentrun.Sought) bool {
 	case !sought.At(r.Timestamp):
 		return false
 	}
-	want, held := written(sought.Blocks), r.Payload.Content
+	want, held := written(sought.Blocks), r.content()
 	return begins(held, want, sought.More) || r.noted() && begins(held[1:], want, sought.More)
 }
 
@@ -155,7 +224,7 @@ func (r row) place(sought agentrun.Sought) agentrun.Place {
 	place, want := agentrun.Place{Row: r.Payload.ID}, written(sought.Blocks)
 	if len(want) > 0 && len(r.Payload.Content) > len(want) {
 		place.Blocks = len(want)
-		if r.noted() && !begins(r.Payload.Content, want, true) {
+		if r.noted() && !begins(r.content(), want, true) {
 			place.Block = 1
 		}
 	}
@@ -218,7 +287,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 				}
 			}
 			if row.Item.ID != "" {
-				ends[row.Item.ID] = end{row.Item.Process, time.UnixMilli(row.Began), time.UnixMilli(row.Ended)}
+				ends[row.Item.ID] = end{process: row.Item.Process, began: time.UnixMilli(row.Began), ended: time.UnixMilli(row.Ended)}
 			}
 			switch row.Type {
 			case "function_call", "custom_tool_call":
@@ -248,6 +317,13 @@ func (c *Codex) heard(agent string) map[string]bool {
 	}
 	heard := make(map[string]bool)
 	for id, e := range ends {
+		if _, direct := calls[id]; !direct {
+			for _, made := range calls {
+				if made.script.After(e.script) && !made.script.After(e.began) {
+					e.script = made.script
+				}
+			}
+		}
 		status := list[e.process]
 		heard[jobID(id)] = status == "Exited" ||
 			status == "" && slices.ContainsFunc(answers, func(a answer) bool { return a.tells(id, e) })
@@ -255,10 +331,11 @@ func (c *Codex) heard(agent string) map[string]bool {
 	return heard
 }
 
-// end is the end of a command.
+// end is the end of a command. Script is the time when the script that started it began: the last one before the
+// command. It is zero when the model started the command with a call of its own.
 type end struct {
-	process      string
-	began, ended time.Time
+	process              string
+	began, ended, script time.Time
 }
 
 // call is a call of the model. Script is the time when it began, if it is a script. Asks are the processes whose
@@ -281,8 +358,8 @@ type answer struct {
 // tells says whether this answer told the model of the end of a command. The answer to the command's own call says
 // that it runs on, that it ended, or that a person's stop took it from the model, which waited for it. The one to a call
 // that collects its output says that it ended, or that the call failed. Both can come some milliseconds before the end.
-// What a script answers are the model's own words. It had the end when it began before the command, or collected its
-// output, and answered after the end.
+// What a script answers are the model's own words. It had the end when it started the command, or collected its output,
+// and answered after the end.
 func (a answer) tells(id string, e end) bool {
 	asked := slices.Contains(a.asks, e.process)
 	switch {
@@ -291,7 +368,7 @@ func (a answer) tells(id string, e end) bool {
 	case a.script.IsZero():
 		return a.id == id || asked && a.exited
 	default:
-		return !a.at.Before(e.ended) && (asked || !a.script.After(e.began))
+		return !a.at.Before(e.ended) && (asked || a.script.Equal(e.script))
 	}
 }
 
@@ -356,22 +433,17 @@ func written(blocks []acp.ContentBlock) []part {
 		case block.ResourceLink != nil:
 			content = append(content, part{Type: "input_text", Text: link(block.ResourceLink.Name, block.ResourceLink.Uri)})
 		case block.Image != nil:
-			content = append(content, picture(block.Image.MimeType, block.Image.Data))
+			content = append(content, picture)
 		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
 			file := block.Resource.Resource.TextResourceContents
 			content = append(content, part{Type: "input_text", Text: link("", file.Uri) + "\n<context ref=\"" + file.Uri + "\">\n" + file.Text + "\n</context>"})
 		case block.Resource != nil && block.Resource.Resource.BlobResourceContents != nil && block.Resource.Resource.BlobResourceContents.MimeType != nil:
-			file := block.Resource.Resource.BlobResourceContents
-			content = append(content, picture(*file.MimeType, file.Blob))
+			content = append(content, picture)
 		default:
 			return nil
 		}
 	}
 	return content
-}
-
-func picture(kind, data string) part {
-	return part{Type: "input_image", Picture: "data:" + kind + ";base64," + data}
 }
 
 func link(name, uri string) string {
@@ -391,6 +463,7 @@ var (
 	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
-	runsOn   = regexp.MustCompile(`Script running with cell ID ([\w:.-]+)`)
-	waits    = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
+	// Only at the start of an answer: a command can print these words too.
+	runsOn = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
+	waits  = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
 )

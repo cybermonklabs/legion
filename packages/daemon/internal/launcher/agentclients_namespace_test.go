@@ -68,7 +68,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			settings, _, err := r.m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 5, Agent: &shimwire.LauncherAgentOrder{
 				Program: shimwire.AgentProgramClaudeCode, Role: r.role,
 				RoleTextFile: filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md"),
-			}}, []string{"XDG_STATE_HOME=" + state}, dir, "", nil)
+			}}, []string{"XDG_STATE_HOME=" + state}, dir, "", &agentHost{m: r.m})
 			if err != nil {
 				t.Fatal(err)
 			}

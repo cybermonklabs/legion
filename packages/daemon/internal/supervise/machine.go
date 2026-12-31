@@ -467,9 +467,11 @@ type Deps struct {
 	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	// StopRow reads the outbox's last row id when a person or the controller stops a claim. The stop writes it
-	// as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
-	// Nil reads no row: the mark then holds back only rows up to the claim's own last start row.
+	BeforeStartCut          func(ctx context.Context, request RequestEnd)
+	BeforeProcessStart      func(ctx context.Context, c Claim)
+	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
+	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
+	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
 	StopRow func(ctx context.Context) (int64, error)
 	// LiftStop lowers the stored stop mark to 0 for a start written after the stop (Machine.liftStop). A claim
 	// write keeps the greater of the stored mark and its own, so that a save from a snapshot older than a stop
@@ -638,7 +640,12 @@ type Machine struct {
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
+	cancelRow             int64
 	startStopped          bool
+	startGeneration       uint64
+	cutStartNoProcess     uint64
+	startAttempt          string
+	cutStartAttempt       string
 	stopRow               int64
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
@@ -899,11 +906,15 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	ev = storetext.Strings(ev)
-	if request, ending := ev.(RequestEnd); ending && !endFenced(m.Published(), request) && !m.pauseEnded(request) {
+	if request, ending := ev.(RequestEnd); ending && !endFenced(m.Published(), request) && !m.pauseEnded(request) &&
+		!m.endNamesAnotherStart(request) {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
-		if m.stopStart("an end of the claim's session is waiting for its start", nil) {
+		if m.deps.BeforeStartCut != nil {
+			m.deps.BeforeStartCut(ctx, request)
+		}
+		if m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt) {
 			startCancelled(ctx)
 		}
 	}
@@ -1161,6 +1172,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	}
 	starting, started := m.startable(ctx)
 	defer started()
+	if m.deps.BeforeProcessStart != nil {
+		m.deps.BeforeProcessStart(starting, m.claim)
+	}
 	if err := m.checkProcessStart(starting); err != nil {
 		return err
 	}
@@ -1231,19 +1245,28 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		return nil
 	}
 	if starting.Err() != nil {
+		m.recordCutStartWithoutProcess(starting, err)
 		return err
 	}
-	var missing runtime.MissingCheckout
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) {
 		m.claim.State = StateQueued
 		if unwritten := m.persist(starting); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
 	}
+	var missing runtime.MissingCheckout
+	checkoutUnavailable := errors.As(err, &missing)
+	if checkoutUnavailable && missing.CheckoutMismatchRevision() == "" {
+		m.claim.State = StateQueued
+		return errors.Join(err, m.persist(ctx))
+	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
 		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+	}
+	if checkoutUnavailable {
+		m.claim.State = StateQueued
 	}
 	return errors.Join(err, m.persist(ctx))
 }
@@ -2581,7 +2604,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 		}
+		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
+		m.recordCutStartWithoutProcess(starting, err)
 		if errors.Is(err, runtime.ErrProcessStartStopped) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
@@ -2717,6 +2742,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	m.claim.State, m.claim.BootRelaunchOwed = StateLaunching, false
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.nameStart()
 	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
@@ -2805,11 +2831,11 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
-	m.cancelStart, m.startStopped = cancel, false
+	m.cancelStart, m.cancelRow, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, false, 0
 	m.startMu.Unlock()
 	return starting, func() {
 		m.startMu.Lock()
-		m.cancelStart = nil
+		m.cancelStart, m.startGeneration = nil, 0
 		m.startMu.Unlock()
 		cancel(nil)
 	}
@@ -2818,9 +2844,22 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 var ErrStartStopped = errors.New("a stop of the claim cut its start short")
 
 func (m *Machine) stopStart(why string, cause error) bool {
+	return m.stopStartBefore(why, cause, 0, "")
+}
+
+func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if m.cancelStart == nil {
+		return false
+	}
+	if row > 0 && row < m.cancelRow {
+		m.log.Info("supervise: this end comes from an outbox row older than the start in flight, so that start goes on", "why", why,
+			"row", row, "startRow", m.cancelRow)
+		return false
+	}
+	if m.namesAnotherStart(attempt) {
+		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
 		return false
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
@@ -3445,7 +3484,10 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 
 func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
 	m.finishTaskProcessEnd()
-	if !m.claim.DeathCharged && cause != runtime.DeathMissingCheckout {
+	if cause == runtime.DeathMissingCheckout {
+		return m.finishTaskLaunchFailure(ctx, runtime.OutcomeLaunchFailed)
+	}
+	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
 			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")

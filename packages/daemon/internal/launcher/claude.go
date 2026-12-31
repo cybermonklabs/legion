@@ -228,12 +228,20 @@ type keptSpan struct {
 
 type keptProgram struct {
 	name, dir string
-	find      func(dir, session string) string
+	find      func(dir, session string) (string, error)
+	keeps     func(dir, file, session string) bool
 	ordered   func(dir, directory, session string) string
 }
 
 var claudeProgram = keptProgram{
-	name: "Claude Code", dir: agentConfigDir, find: findTranscript,
+	name: "Claude Code", dir: agentConfigDir,
+	find: func(dir, session string) (string, error) {
+		return rolefile.FindBelow(filepath.Join(dir, "projects"), session+".jsonl")
+	},
+	keeps: func(dir, file, session string) bool {
+		id, err := claudelaunch.ResumeSession(dir, file)
+		return err == nil && id == session
+	},
 	ordered: func(dir, directory, session string) string {
 		return filepath.Join(dir, "projects", projectOf(directory), session+".jsonl")
 	},
@@ -243,13 +251,14 @@ var keptPrograms = map[string]keptProgram{
 	shimwire.AgentProgramClaudeCode: claudeProgram,
 	shimwire.AgentProgramCodex: {
 		name: "Codex", dir: codexHomeDir,
-		find: func(dir, session string) string {
+		find: func(dir, session string) (string, error) {
 			files, err := codex.Files(dir, session)
 			if err != nil || len(files) == 0 {
-				return ""
+				return "", err
 			}
-			return files[len(files)-1]
+			return files[len(files)-1], nil
 		},
+		keeps: codex.Keeps,
 	},
 	shimwire.AgentProgramOhMyPi: {name: "Oh My Pi"},
 }
@@ -385,7 +394,7 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 		return err
 	}
 	opening, err := ompsessions.AcquireKeeper(ctx, k.conn, *k.fence,
-		ompsessions.KeeperFiles{Phase: k.record.path, Records: k.hostRecords.path}, k.unsaved, k.captureSources)
+		ompsessions.KeeperFiles{Phase: k.record.path, Records: k.hostRecords.path}, k.unsaved, k.captureSources, k.kept(session))
 	if err != nil {
 		return err
 	}
@@ -473,6 +482,20 @@ func (k *claudeKeeper) nameTranscript(path string) {
 	k.transcript.path, k.sources.path = path, ompsessions.KeeperSourcesPath(path)
 }
 
+func (k *claudeKeeper) kept(session string) func(ompsessions.KeeperFiles) error {
+	return func(files ompsessions.KeeperFiles) error {
+		if files.Transcript == "" && files.Sources == "" {
+			return nil
+		}
+		if k.program.keeps == nil || !k.program.keeps(k.configDir, files.Transcript, session) || filepath.Clean(files.Transcript) != files.Transcript ||
+			files.Sources != "" && files.Sources != ompsessions.KeeperSourcesPath(files.Transcript) {
+			return fmt.Errorf("%w: the transcript %s and its source list %s are not a file in which %s keeps the session %s below %s and the list beside it",
+				ompsessions.ErrKeeperFiles, cmp.Or(files.Transcript, `""`), cmp.Or(files.Sources, `""`), k.program.name, session, k.configDir)
+		}
+		return nil
+	}
+}
+
 func (k *claudeKeeper) takeSeams(cfg Config) {
 	if k == nil {
 		return
@@ -489,7 +512,10 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		closeSessions(conn)
 		return nil
 	}
-	k.readLocals()
+	if err := k.readLocals(); err != nil {
+		closeSessions(conn)
+		return fmt.Errorf("keep %s session %s: %w", k.program.name, k.session, err)
+	}
 	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
 	defer cancel()
 	var refused error
@@ -543,7 +569,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k.transcript.path == "" {
 		return nil
 	}
-	if _, err := os.Lstat(k.transcript.path); k.ordered && errors.Is(err, os.ErrNotExist) {
+	if _, err := rolefile.StatFile(k.transcript.path); k.ordered && errors.Is(err, os.ErrNotExist) {
 		k.logf("the database holds no copy of %s", k.transcript.path)
 		return nil
 	}
@@ -599,7 +625,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 		return nil
 	}
 	f.saved = int64(len(row.Content))
-	if _, err := os.Lstat(f.path); f == k.transcript && k.ordered && blank(row.Content) && errors.Is(err, os.ErrNotExist) {
+	if _, err := rolefile.StatFile(f.path); f == k.transcript && k.ordered && blank(row.Content) && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	local, written, err := readHead(f.path, f.saved+1)
@@ -627,11 +653,17 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 			k.logf("%s holds %d bytes, written %s, and its saved row %d bytes, written %s; neither begins with the other: the %s is taken",
 				f.path, len(local), stamp(written), len(row.Content), stamp(row.Written), taken)
 			if localWins {
+				if whole := f.complete(local); len(whole) < len(local) {
+					return writeRestored(f.path, whole, nil)
+				}
 				return nil
 			}
 		}
+		if !f.grows {
+			rest = f.complete(rest)
+		}
 		if f == k.transcript && k.fence == nil {
-			if err := os.Remove(k.sources.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := rolefile.Remove(k.sources.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
@@ -639,7 +671,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 			return err
 		}
 	}
-	info, err := os.Lstat(f.path)
+	info, err := rolefile.StatFile(f.path)
 	if err != nil {
 		return err
 	}
@@ -652,11 +684,18 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 
 func stamp(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z") }
 
-func (k *claudeKeeper) readLocals() {
-	if k.fence == nil {
-		return
+func (k *claudeKeeper) readLocals() error {
+	if k.fence == nil || k.placeholder {
+		return nil
 	}
-	path := cmp.Or(k.transcript.path, k.find())
+	path := k.transcript.path
+	if path == "" {
+		found, err := k.find()
+		if err != nil {
+			return err
+		}
+		path = found
+	}
 	sources := ompsessions.KeeperSourcesPath(path)
 	k.locals = make(map[string]localFile)
 	for _, path := range []string{path, sources, k.hostRecords.path} {
@@ -669,6 +708,7 @@ func (k *claudeKeeper) readLocals() {
 			k.locals[path] = localFile{content: content, written: written, err: err}
 		}
 	}
+	return nil
 }
 
 func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
@@ -681,10 +721,11 @@ func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
 		f = k.hostRecords
 	}
 	rest, agrees := f.behind(row, local.content)
-	if !agrees || bytes.Equal(row, local.content) {
+	added := storable(f.complete(rest))
+	if !agrees || len(added) == 0 && bytes.HasPrefix(local.content, row) {
 		return nil, time.Time{}
 	}
-	return storable(f.complete(rest)), local.written
+	return added, local.written
 }
 
 func storable(lines []byte) []byte {
@@ -888,26 +929,11 @@ func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	}
 }
 
-func (k *claudeKeeper) find() string {
+func (k *claudeKeeper) find() (string, error) {
 	if k.program.find == nil {
-		return ""
+		return "", nil
 	}
 	return k.program.find(k.configDir, k.session)
-}
-
-func findTranscript(dir, session string) string {
-	projects := filepath.Join(dir, "projects")
-	entries, err := os.ReadDir(projects)
-	if err != nil {
-		return ""
-	}
-	for _, entry := range entries {
-		file := filepath.Join(projects, entry.Name(), session+".jsonl")
-		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
-			return file
-		}
-	}
-	return ""
 }
 
 func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
@@ -928,7 +954,7 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
 }
 
 func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
+	file, err := rolefile.OpenFile(f.path, unix.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return k.saveSources(ctx, f)
 	}
@@ -1110,7 +1136,7 @@ func (k *claudeKeeper) logf(format string, args ...any) {
 
 func writeMarker(transcript string) error {
 	path := transcript + SavedMarkerSuffix
-	marker, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_WRONLY|unix.O_CREAT, 0o600)
+	marker, err := rolefile.OpenFile(path, unix.O_WRONLY|unix.O_CREAT, 0o600)
 	if err != nil {
 		return err
 	}
@@ -1118,13 +1144,19 @@ func writeMarker(transcript string) error {
 }
 
 func writeRestored(path string, row, rest []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	staged, err := os.CreateTemp(filepath.Dir(path), ".legion-restore-*")
+	dirfd, name, err := rolefile.Walk(path)
 	if err != nil {
 		return err
 	}
+	defer rolefile.CloseWalked(dirfd)
+	staged, err := rolefile.CreateTemp(dirfd, filepath.Dir(path), ".legion-restore-")
+	if err != nil {
+		return err
+	}
+	temporary := filepath.Base(staged.Name())
 	if _, err = staged.Write(row); err == nil {
 		_, err = staged.Write(rest)
 	}
@@ -1135,16 +1167,18 @@ func writeRestored(path string, row, rest []byte) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(staged.Name(), path)
+		if err = unix.Renameat(dirfd, temporary, dirfd, name); err != nil {
+			err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
+		}
 	}
 	if err != nil {
-		_ = os.Remove(staged.Name())
+		_ = rolefile.Unlinkat(dirfd, temporary, 0)
 	}
 	return err
 }
 
 func readHead(path string, limit int64) (head []byte, written time.Time, err error) {
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY, 0)
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
 	if err != nil {
 		return nil, time.Time{}, err
 	}

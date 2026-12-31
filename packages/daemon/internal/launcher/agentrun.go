@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -33,8 +34,8 @@ import (
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex, shimwire.AgentProgramOhMyPi}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
-	if m.runAgent != nil {
-		return m.runAgent
+	if m.cfg.runAgent != nil {
+		return m.cfg.runAgent
 	}
 	return agentrun.Run
 }
@@ -238,9 +239,9 @@ func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env 
 // modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
 // its settings lies in dir, the private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, h.runIn(claude.Directory))
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(claude.Directory))
 	if route.File != "" {
-		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
+		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
 	}
 	return route, env, err
 }
@@ -555,6 +556,13 @@ func (m *manager) clientsSocket() string {
 	return filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile)
 }
 
+func (m *manager) roleDir(generation uint64, dir string) string {
+	if m.namespaced {
+		return generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+	}
+	return dir
+}
+
 // agentSettings gives the run's settings and its program. sessions is the URL by which the launcher itself
 // reaches the session database of this generation, or empty where it serves none. host runs a command as the
 // role, for a program whose model key a command prints.
@@ -568,10 +576,7 @@ func (m *manager) agentSettings(
 		return agentrun.Settings{}, nil, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
 	socket := filepath.Join(dir, agentSocketFile)
-	roleDir := dir
-	if m.namespaced {
-		roleDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation)
-	}
+	roleDir := m.roleDir(command.Generation, dir)
 	roleSocket := filepath.Join(roleDir, agentSocketFile)
 	roleText, err := launcherPath("the text of the role", order.RoleTextFile, roleDir, dir)
 	if err != nil {
@@ -600,11 +605,11 @@ func (m *manager) agentSettings(
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
+		kept = append(kept, onRealRoot(m.cfg.RolesDir, filepath.Dir(clients)), besideStateOf(settings))
 	}
 	for _, each := range kept {
-		if err := os.MkdirAll(each, 0o700); err != nil {
-			return agentrun.Settings{}, nil, err
+		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
+			return agentrun.Settings{}, nil, journal.Refusal(fmt.Errorf("make the directory %s: %w", each, err))
 		}
 	}
 	servers := make([]acp.McpServer, 0, len(order.ToolServers))
@@ -645,6 +650,9 @@ func (m *manager) agentSettings(
 		var gateway codex.Gateway
 		if order.ModelGateway != nil {
 			gateway = codex.Gateway(*order.ModelGateway)
+		}
+		if file := order.ConversationFile; file != "" && !strings.HasPrefix(filepath.Clean(file), filepath.Clean(state)+"/") {
+			return agentrun.Settings{}, nil, fmt.Errorf("the file of the conversation, %s, is not in %s, the state directory of the role", file, state)
 		}
 		env = shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable)
 		prepared, err := codex.Prepare(codex.Settings{

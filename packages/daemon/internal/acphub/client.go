@@ -302,7 +302,7 @@ func (c *client) written(asked request) (Message, *acp.RequestError) {
 	case params.SessionID != h.session:
 		return Message{}, noSession(params.SessionID)
 	case !c.writes:
-		return Message{}, acp.NewRequestError(legionacp.CodeNotAuthorized, "Not authorized", map[string]string{"error": "this connection only watches"})
+		return Message{}, acp.NewRequestError(legionacp.CodeNotAuthorized, "Not authorized", map[string]string{"reason": legionacp.ReasonWatchOnly, "error": "this connection only watches"})
 	case c.actor != "" && cmp.Or(message.Actor, c.actor) != c.actor:
 		return Message{}, invalid(errors.New("this connection is for " + c.actor))
 	}

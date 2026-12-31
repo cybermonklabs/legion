@@ -274,6 +274,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TaskText:             p.taskText,
 		ReportTaskText:       p.reportTaskText,
 		TaskClaim:            st.HasTaskClaim,
+		BeforeStartCut:       p.beforeStartCut,
+		BeforeProcessStart:   p.beforeProcessStart,
 		TaskStartDue:         p.taskStartDue,
 		TaskProcessHeld:      st.TaskProcessHeld,
 		TaskSessionOwed:      st.TaskSessionOwed,
@@ -556,15 +558,15 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	return nil
 }
 
-// outboxStopRow reads, for a person's or the controller's stop, the last id the outbox's sequence handed out,
-// written or still in a transaction: a start row at or below it was queued before the stop and does not start
-// the stopped claim (supervise.Deps.StopRow, spec R36).
+// outboxStopRow takes, for a person's or the controller's stop, an id of its own from the outbox's sequence,
+// past every id the sequence handed out before it: a start row at or below it was queued before the stop and
+// does not start the stopped claim (supervise.Deps.StopRow, spec R36).
 func outboxStopRow(st *store.Store) func(context.Context) (int64, error) {
 	return func(ctx context.Context) (int64, error) {
-		return store.ReadOnly(ctx, st.Pool(), "read the outbox's last row id for a stop", func(ctx context.Context, tx pgx.Tx) (int64, error) {
-			var row int64
-			err := tx.QueryRow(ctx, `select coalesce(pg_sequence_last_value(pg_get_serial_sequence('outbox', 'id')::regclass), 0)`).Scan(&row)
-			return row, err
+		var row int64
+		err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `select nextval(pg_get_serial_sequence('outbox', 'id')::regclass)`).Scan(&row)
 		})
+		return row, err
 	}
 }

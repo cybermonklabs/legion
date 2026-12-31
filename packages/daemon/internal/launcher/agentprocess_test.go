@@ -2,7 +2,9 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +28,31 @@ func agentManager(t *testing.T) *manager {
 	return m
 }
 
+func TestTheClientsSocketHasItsDirectoryBehindASymlinkOfTheImage(t *testing.T) {
+	t.Parallel()
+	image := shortTempDir(t)
+	if err := errors.Join(os.MkdirAll(filepath.Join(image, "run", "roles"), 0o755), os.Symlink("run", filepath.Join(image, "var-run"))); err != nil {
+		t.Fatal(err)
+	}
+	m := agentManager(t)
+	m.role, m.cfg.RolesDir = "tester", filepath.Join(image, "var-run", "roles")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "role.md"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, _, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(dir, "role.md"),
+	}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir, "", &agentHost{m: m})
+	if err != nil {
+		t.Fatalf("an agent whose roles directory lies behind a symlink of the image does not start: %v", err)
+	}
+	listener, err := net.Listen("unix", settings.Clients)
+	if err != nil {
+		t.Fatalf("nobody can join the agent at %s: %v", settings.Clients, err)
+	}
+	_ = listener.Close()
+}
+
 func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	t.Parallel()
 	m := agentManager(t)
@@ -43,7 +70,7 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	command := shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(role, "role.md"),
 	}}
-	settings, program, err := m.agentSettings(t.Context(), command, []string{"XDG_STATE_HOME=" + state}, dir, "", nil)
+	settings, program, err := m.agentSettings(t.Context(), command, []string{"XDG_STATE_HOME=" + state}, dir, "", &agentHost{m: m})
 	if err != nil {
 		t.Fatalf("the launcher does not read the text of the role in its own view: %v", err)
 	}
@@ -51,7 +78,7 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 		t.Errorf("the runner listens at %s, want the launcher's own path %s", settings.Socket, filepath.Join(dir, agentSocketFile))
 	}
 	command.Agent.RoleTextFile = generationDir(filepath.Join("/var/run/legion", RolePrivateDir), 8) + "/role.md"
-	if _, _, err := m.agentSettings(t.Context(), command, []string{"XDG_STATE_HOME=" + state}, dir, "", nil); err == nil {
+	if _, _, err := m.agentSettings(t.Context(), command, []string{"XDG_STATE_HOME=" + state}, dir, "", &agentHost{m: m}); err == nil {
 		t.Error("a start whose text of the role lies outside this role's own files of this generation was taken")
 	}
 	environment := program.Command().Environment
@@ -95,7 +122,7 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	}
 	if _, _, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: "another", Role: "tester", RoleTextFile: role,
-	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "", nil); err == nil || !strings.Contains(err.Error(), `"another"`) {
+	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "", &agentHost{m: m}); err == nil || !strings.Contains(err.Error(), `"another"`) {
 		t.Errorf("a program that the launcher does not know: %v, want an error that names it", err)
 	}
 }
@@ -108,12 +135,24 @@ func TestCodexGetsItsModelAndItsConversationFromTheOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	rollout := filepath.Join("sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
-	old := filepath.Join(t.TempDir(), rollout)
+	old := filepath.Join(state, codexHomeDir, "claim", "1", rollout)
 	write(t, old, "{}\n", time.Now())
-	_, program, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/codex-acp"}, Agent: &shimwire.LauncherAgentOrder{
-		Program: shimwire.AgentProgramCodex, Role: "tester", RoleTextFile: role, Conversation: codexThread, ConversationFile: old,
+	order := &shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramCodex, Role: "tester", RoleTextFile: role, Conversation: codexThread,
 		Model: "gpt-example", Effort: "xhigh", ModelGateway: &shimwire.LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"},
-	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "", nil)
+	}
+	prepare := func(file string) (agentrun.Program, error) {
+		order.ConversationFile = file
+		_, program, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/codex-acp"}, Agent: order},
+			[]string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "", &agentHost{m: m})
+		return program, err
+	}
+	for _, other := range []string{filepath.Join(t.TempDir(), rollout), filepath.Join(state+"-of-another-role", rollout), state + "/../other/" + rollout} {
+		if _, err := prepare(other); err == nil || !strings.Contains(err.Error(), "is not in "+state) {
+			t.Errorf("the start with the conversation file %s = %v, want its refusal: it is not in the state directory of the role", other, err)
+		}
+	}
+	program, err := prepare(old)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +200,7 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 			env = append(env, "HOME="+t.TempDir(), ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+role)
 			active.sessions = sessions
 			programs := make(chan agentrun.Program, 1)
-			m.runAgent = func(_ context.Context, _ agentrun.Settings, program agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
+			m.cfg.runAgent = func(_ context.Context, _ agentrun.Settings, program agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
 				programs <- program
 				return nil
 			}
@@ -173,11 +212,11 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 				t.Fatalf("the run gave the runner no program: %v", err)
 			}
 			shown, err := program.Shows(conversation, agentrun.Sought{ID: "205cda59"})
-			if sessions != "" && (!shown || err != nil) {
-				t.Errorf("the message is shown: %t (%v), want true", shown, err)
+			if sessions != "" && (len(shown) != 1 || err != nil) {
+				t.Errorf("the message is shown at %+v (%v), want one place", shown, err)
 			}
 			if sessions == "" && err == nil {
-				t.Errorf("the launcher read the database by the URL that only the role can use: shown %t", shown)
+				t.Errorf("the launcher read the database by the URL that only the role can use: shown at %+v", shown)
 			}
 		})
 	}

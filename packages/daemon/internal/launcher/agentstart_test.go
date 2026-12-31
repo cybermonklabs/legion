@@ -39,7 +39,7 @@ func agentOrder(t *testing.T) (*manager, shimwire.LauncherStart, []string, strin
 }
 
 func heldRunner(m *manager, run func(context.Context, agentrun.Host, agentrun.Daemon) error) {
-	m.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
 		return run(ctx, host, daemon)
 	}
 }
@@ -445,7 +445,7 @@ func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
 	const told = envoySessionVariable + "=a-session-of-the-old-way"
 	const kept = "ENVOY_SESSION_ROLE=tester"
 	env = append(env, told, kept)
-	settings, program, err := m.agentSettings(t.Context(), command, env, dir, "", nil)
+	settings, program, err := m.agentSettings(t.Context(), command, env, dir, "", &agentHost{m: m})
 	if err != nil {
 		t.Fatal(err)
 	}

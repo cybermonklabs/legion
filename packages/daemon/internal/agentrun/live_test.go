@@ -68,9 +68,11 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 		"runs, and that is right. "}
 	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, " + task}
 	secondTask := liveJob{"a second task of a subagent", "Call your tool followup_task once, for the subagent that you started last, " + task}
+	commands := []liveCase{{command, whileIdle}, {command, inLastAnswer}, {command, inLaterTurn}, {command, afterStop}}
 	for model, cases := range map[string][]liveCase{
-		"gpt-5.4-nano": {{command, whileIdle}, {command, inLastAnswer}, {command, inLaterTurn}, {command, afterStop}},
-		"gpt-6-luna":   {{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}},
+		"gpt-5.4-nano": commands,
+		// It calls its tools from a script.
+		"gpt-6-luna":   slices.Concat(commands, []liveCase{{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}}),
 		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
 	} {
 		t.Run(model, func(t *testing.T) {
@@ -103,14 +105,14 @@ func (r *liveRun) diesAlone(t *testing.T) {
 	before, known := len(r.daemon.ends()), len(r.seen.threads())
 	r.liveTurn(t, "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message "+
 		"\"Answer with the word READY only.\" Do not wait for it, and never start it again. Then call your tool exec_command with the cmd "+
-		"`sleep 25` and with yield_time_ms 30000.")
-	eventually(t, 2*time.Minute, "the model did not start `sleep 25`, or its subagent did not end before that", func() bool {
-		return r.seen.command("sleep 25") && len(r.seen.threads()) > known && !r.seen.subagent()
+		"`sleep 24` and with yield_time_ms 30000.")
+	eventually(t, 2*time.Minute, "the model did not start `sleep 24`, or its subagent did not end before that", func() bool {
+		return r.seen.command("sleep 24") && len(r.seen.threads()) > known && !r.seen.subagent()
 	})
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
 	}
-	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 25`")
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 24`")
 }
 
 // tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
@@ -154,9 +156,10 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	before := len(r.daemon.ends())
 	// Nobody can know the job's output before it ends: the kernel makes it then.
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	seconds, then := "30", "Now end your turn at once."
+	// The subagent can wait 30 seconds with one call, and answers with nothing when its command takes longer.
+	seconds, then := "25", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
-		seconds, then = "6", "After that one call, call no other tool: end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
+		seconds, then = "6", "Now, after that one call, call no other tool. Answer this message at once with a text: all the numbers from 1 to 600, each spelled out in English words on a line of its own. Leave none out, and say nothing about the command."
 	}
 	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	over := func() bool { return len(r.daemon.ends()) > before }
@@ -164,7 +167,7 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 		"write exactly that output into the file %s with one call of exec_command with yield_time_ms 30000, and then end your turn. ", command, file)
 	runs := func() bool { return seen.command(command) || tc.job.name != "a command" && seen.subagent() }
 	if tc.ends == afterStop || tc.ends == byStop {
-		turn := r.liveTurn(t, ask+"Then call exec_command with the cmd `sleep 300` and with yield_time_ms 30000.")
+		turn := r.liveTurn(t, ask+"Now, right after that one call and before you end this turn, call exec_command with the cmd `sleep 300` and with yield_time_ms 30000.")
 		eventually(t, time.Minute, "the model did not start the job and `sleep 300`",
 			func() bool { return runs() && seen.command("sleep 300") })
 		answer := send(r, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn},

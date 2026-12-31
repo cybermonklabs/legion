@@ -331,24 +331,22 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 		r.mu.Lock()
 		past := r.past
 		r.mu.Unlock()
-		shown, read := r.shows(t.conversation, sought)
+		shown, read := r.find(&sent{id: it.id, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), note: it.quiet, sought: []Sought{sought}})
 		if shown || over && it.quiet && t.answered() {
 			r.mu.Lock()
 			r.went(it)
-			r.hub.MessageState(it.id, legionacp.MessageSaved)
-			r.mu.Unlock()
-			if shown {
-				r.keepWriter(written{Conversation: t.conversation, Delivery: it.id, Actor: legionacp.ActorLegion, At: sought.Since.Add(time.Millisecond)}, sought)
+			if !shown {
+				r.hub.MessageState(it.id, legionacp.MessageSaved)
 			}
+			r.mu.Unlock()
 			return true
 		}
 		if !over || !read || !inside {
 			return false
 		}
-		unseen := sought
-		unseen.Seen = false
-		shown, read = r.shows(t.conversation, unseen)
-		return read && (!shown || r.pointTo(it, past))
+		unread := &sent{id: it.id, conversation: t.conversation, sought: []Sought{sought}}
+		unread.sought[0].Seen = false
+		return r.locate(unread) && (len(unread.places) == 0 || r.pointTo(it, past))
 	})
 }
 
@@ -361,13 +359,17 @@ func (r *runner) pointTo(it *item, past int) bool {
 	if !r.starts() || r.past != past {
 		return false
 	}
-	blocks := []acp.ContentBlock{acp.TextBlock("What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on.")}
+	blocks := unreadPrompt()
 	if err := r.begin(journal.KindWork, it.id, blocks); err != nil {
 		r.log.Error("the turn for the end of a job did not start", "job", it.id, "error", err)
 		return false
 	}
 	it.blocks = blocks
 	return true
+}
+
+func unreadPrompt() []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock("What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on.")}
 }
 
 // answered says whether the model answered the prompt of this turn, which is over. The model had the
@@ -381,7 +383,7 @@ func (r *runner) settled(it *item) bool {
 	if message.State == journal.MessageStarted {
 		return true
 	}
-	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message, legionacp.ActorLegion) {
+	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message) {
 		return false
 	}
 	r.mu.Lock()

@@ -70,6 +70,21 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
+// ForAPerson says what a person has to do when a start is refused because of what lies at a path of
+// the journal or of the saved requests.
+const ForAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
+
+// Refusal adds ForAPerson to err when what lies at the path is the cause: a wrong kind of file, or
+// content that cannot be read as what it should be. Any other error of the system, such as a full
+// disk, stays as it is, because the file at the path can be good.
+func Refusal(err error) error {
+	var system syscall.Errno
+	if errors.As(err, &system) && system != syscall.ENOTDIR && system != syscall.EISDIR {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, ForAPerson)
+}
+
 // Conversation is the conversation of the agent, and the directory that it works in. New says that a
 // launcher with this journal began it, with nothing of another conversation in it.
 type Conversation struct {
@@ -265,13 +280,26 @@ const (
 // proof. For another one, it is the last turn that was started for the message, if there was one, and
 // Window is where the conversation can show the prompt of that turn. Dropped says that no turn starts for
 // it by itself: a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and
-// no turn completed since. Went is when a message without a proof went to the program first.
+// no turn completed since, or its own turn failed and gets no new try. Went is when the message went to the
+// program first, and Actor is who sent it: a message whose turn completed keeps both, and its Window,
+// because the conversation can show it later than the end.
+//
+// The other fields are only of messages of clients. Unread says of a started message that it went into a
+// turn, and that nobody knows yet whether the model read it there. Alone says that a turn ended without a
+// proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
+// its own the program or the launcher did not survive. Unsure says that another message with the same words
+// had no proof either when the launcher started, so nobody can tell which row is whose.
 type Message struct {
 	State   MessageState
 	Turn    string
+	Actor   string
 	Proof   launcherwire.Proof
 	Window  Window
 	Dropped bool
+	Unread  bool
+	Alone   bool
+	Lost    int
+	Unsure  bool
 	Went    time.Time
 }
 
@@ -290,6 +318,7 @@ type Window struct {
 // changes the journal in one step.
 type Journal struct {
 	path string
+	dir  *os.File
 	now  func() time.Time
 	disk disk
 
@@ -319,10 +348,14 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
-		disk: disk{create: createPrivate, sync: fsync, rename: os.Rename},
+		disk: disk{create: createPrivate, sync: fsync, rename: renameIn},
 	}
 	if err := j.load(dir, flock); err != nil {
-		return nil, fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		err = fmt.Errorf("open the journal %s: %w", j.path, errors.Join(err, j.Close()))
+		if errors.Is(err, ErrInUse) || errors.Is(err, errOtherVersion) {
+			return nil, err
+		}
+		return nil, Refusal(err)
 	}
 	return j, nil
 }
@@ -333,12 +366,16 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 func (j *Journal) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	held := j.lock
-	j.lock, j.closed = nil, true
-	if held == nil {
-		return nil
+	held, dir := j.lock, j.dir
+	j.lock, j.dir, j.closed = nil, nil, true
+	var err error
+	if dir != nil {
+		err = dir.Close()
 	}
-	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close())
+	if held == nil {
+		return err
+	}
+	return errors.Join(syscall.Flock(int(held.Fd()), syscall.LOCK_UN), held.Close(), err)
 }
 
 // Locked says whether the journal holds its lock. An open journal without one lies on a file system
@@ -470,9 +507,11 @@ func (j *Journal) ClearLaunch() error {
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
 // runs go, except those of the launch that the agent still has and the newest end of the present
 // conversation, which the launcher tells to a client that follows it. An open turn stays open:
-// the caller reads it first, and ends it as interrupted.
+// the caller reads it first, and ends it as interrupted. Messages of clients that have the same words and
+// no proof are unsure from then on.
 func (j *Journal) NewRun(run string) error {
 	return j.change(func(s *state, now time.Time) error {
+		s.doubt()
 		if s.Run == run {
 			return nil
 		}
@@ -484,7 +523,7 @@ func (j *Journal) NewRun(run string) error {
 			}
 			return end.Conversation != s.Conversation.ID || end.Number != newest
 		})
-		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.old(now) })
+		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return !m.Own && m.old(now) })
 		return nil
 	})
 }
@@ -505,10 +544,13 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // BeginTurn records a new open turn before the launcher starts it, with an ID that no other turn
 // has. message is the ID of the Envoy message that the turn is for, or empty. From then on the
 // message is owed, until Shown or Read gives its proof, and Message gives the window of its prompt. The
-// start closes the window of each other message, and each message that a stop held back is owed again.
+// start closes the window of each other message that a turn was started for, and each message that a stop
+// held back is owed again. actor is who sent the message, and words is a key of the words of a client's
+// message, and empty for each other one. An empty one keeps the actor or the words from before. The good
+// end of the turn proves a client's message, as Shown does.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
-func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
+func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, error) {
 	var begun Turn
 	err := j.change(func(s *state, now time.Time) error {
 		switch {
@@ -522,15 +564,15 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		for id, m := range s.Messages {
-			m.Stopped = false
-			if m.Window.Conversation != "" && m.Window.Until.IsZero() {
+			m.Stopped, m.Inside = false, m.Inside && m.Proof == ""
+			if m.Window.Conversation != "" && m.Window.Until.IsZero() && !m.Inside {
 				m.Window.Until = now
 			}
 			s.Messages[id] = m
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Actor: cmp.Or(actor, m.Actor), Words: cmp.Or(words, m.Words), Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -540,9 +582,9 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 	return begun, err
 }
 
-// Steer saves that the message goes into the turn that runs, before the program gets it. A message that
-// a stop holds stays held until Took.
-func (j *Journal) Steer(message string) error {
+// Steer saves that the client's message of this actor and with these words goes into the turn that runs,
+// before the program gets it. A message that a stop holds stays held until a turn completes.
+func (j *Journal) Steer(message, actor, words string) error {
 	return j.change(func(s *state, now time.Time) error {
 		m := s.Messages[message]
 		switch {
@@ -551,17 +593,30 @@ func (j *Journal) Steer(message string) error {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Dropped: m.Dropped, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Actor: cmp.Or(actor, m.Actor), Words: words, Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
 		return nil
 	})
 }
 
-// Took records that the program took the message of Steer. So a stop from before no longer holds it.
-func (j *Journal) Took(message string) error {
+// Unread gives the messages of which Message says that they are unread.
+func (j *Journal) Unread() (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Inside && m.Proof != "" {
+			messages = append(messages, id)
+		}
+	}
+	return messages
+}
+
+// Seen records that the model read the message.
+func (j *Journal) Seen(message string) error {
 	return j.change(func(s *state, _ time.Time) error {
-		m := s.Messages[message]
-		m.Dropped = false
-		s.Messages[message] = m
+		if m, known := s.Messages[message]; known {
+			m.Inside = false
+			s.Messages[message] = m
+		}
 		return nil
 	})
 }
@@ -623,6 +678,17 @@ func (j *Journal) Busy(message string) (string, error) {
 		return "", err
 	}
 	return open, err
+}
+
+// Owe records a message of the launcher's own, which waits for a turn however long that takes. Its writer is
+// the actor. A message that the journal knows stays as it is.
+func (j *Journal) Owe(message, actor string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if _, known := s.Messages[message]; !known {
+			s.Messages[message] = entry{Actor: actor, Deferred: true, Own: true, Since: now, At: now}
+		}
+		return nil
+	})
 }
 
 // Stop records that a person stopped the open turn, before the launcher sends the stop to the
@@ -713,7 +779,13 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		case ending.Error.Code == CodeContextOverflow, ending.Error.Code == CodeModelRefused:
 			s.drop(true)
 			s.Owed = nil
+		case ending.Reason == launcherwire.EndReasonFailed && ending.NextTry.IsZero():
+			if m, known := s.Messages[open.Message]; known {
+				m.Dropped = true
+				s.Messages[open.Message] = m
+			}
 		}
+		s.ended(*open, ending.Reason, now)
 		s.owe(open.Kind, end, calls)
 		s.Open = nil
 		return nil
@@ -827,16 +899,18 @@ func (j *Journal) Message(id string) Message {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	m, known := j.state.Messages[id]
+	message := Message{State: MessageOwed, Turn: m.Turn, Actor: m.Actor, Window: m.Window, Went: m.Went}
 	switch {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
+		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
+		return message
 	case m.Stopped:
-		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
-	default:
-		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
+		message.State = MessageStopped
 	}
+	message.Dropped, message.Alone, message.Lost, message.Unsure = m.Dropped, m.Alone, m.Lost, m.Unsure
+	return message
 }
 
 // Retry gives the failed tries in a row and the next one, or false when there are none.

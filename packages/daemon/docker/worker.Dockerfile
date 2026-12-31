@@ -1423,16 +1423,20 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
-RUN --network=none set -eu; \
+RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
     test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
+    codex_version="$(HOME=/run/codex-home CODEX_HOME=/run/codex-home /opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
     codex_acp_version="$(node /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js --version)"; echo "$codex_acp_version"; \
     test "$codex_acp_version" = "@agentclientprotocol/codex-acp $(jq -r '.dependencies["@agentclientprotocol/codex-acp"]' /opt/legion/codex-acp/package.json)"; \
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
     DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
+      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null; \
+    if [ -e /home/legion/.codex ] || [ -L /home/legion/.codex ]; then \
+      echo "the image ships /home/legion/.codex: a build step ran Codex with its default home" >&2; \
+      ls -laR /home/legion/.codex >&2; exit 1; \
+    fi
 USER root
 RUN python3 - <<'PY'
 import os

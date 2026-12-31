@@ -128,12 +128,12 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 	}
 }
 
-func (p jobs) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.unread.Load() {
-		return false, errors.New("the disk is away")
+		return nil, errors.New("the disk is away")
 	}
 	if sought.Seen && p.unseen.Load() {
-		return false, nil
+		return nil, nil
 	}
 	if p.slow != nil && !sought.Seen && len(sought.Blocks) == 1 && sought.Blocks[0].Text.Text == result {
 		<-p.slow
@@ -261,6 +261,27 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 				t.Errorf("the client sees %d times what the agent was told, %q, want once: %q", told, line, v.lines)
 			}
 		}
+	})
+}
+
+func TestAQuietJobThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		v := r.view("watch")
+		r.stoppedTurn()
+		pass(time.Minute)
+		v.wantStates("job:One")
+		r.agent.Unshown = true
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-2", "Go on.")
+		pass(time.Minute)
+		wantHeld(t, r)
+		v.wantStates("job:One", "saved")
 	})
 }
 

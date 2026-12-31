@@ -43,7 +43,7 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 		wait`, "beside", seen}}
 	env = append(env, envoySessionVariable+"=ses-of-the-launcher", agentSecretsKeyDirVariable+"=/as/the/role/sees/it")
 	agent := make(chan agentrun.Settings, 1)
-	m.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, settings agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
 		agent <- settings
 		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
 		if err != nil {
@@ -132,7 +132,7 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 			seen := t.TempDir()
 			command.Agent.Beside = [][]string{{"/bin/sh", "-c", ": >\"$1/runs\"; " + tc.script, "beside", seen}}
 			returned := make(chan time.Time, 1)
-			m.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
+			m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
 				if !untilFile(t, filepath.Join(seen, "runs")) {
 					return errors.New("the program beside the agent did not start")
 				}
@@ -248,7 +248,7 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
 	command.Agent.Beside = [][]string{{"/bin/sh", "-c", `: >"$0"`, started}}
 	socket := make(chan string, 1)
-	m.runAgent = func(_ context.Context, settings agentrun.Settings, _ agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
+	m.cfg.runAgent = func(_ context.Context, settings agentrun.Settings, _ agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
 		socket <- settings.Clients
 		time.Sleep(time.Second)
 		return nil

@@ -770,8 +770,8 @@ func TestConversationShowsAMessage(t *testing.T) {
 func showsAMessage(t *testing.T, url func(dsn string) string) {
 	text := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
 	program, keep := inTheDatabase(t, url)
-	if found, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); found || err != nil {
-		t.Fatalf("a conversation that is not kept yet: %t, %v", found, err)
+	if found, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); len(found) > 0 || err != nil {
+		t.Fatalf("a conversation that is not kept yet: %+v, %v", found, err)
 	}
 	keep(question, good, mixed, steered, own)
 	all := []acp.ContentBlock{
@@ -783,23 +783,28 @@ func showsAMessage(t *testing.T, url func(dsn string) string) {
 	none := agentrun.Place{}
 	for name, tc := range map[string]struct {
 		sought agentrun.Sought
-		want   bool
+		rows   []string
 		place  agentrun.Place
 	}{
-		"a text":                        {agentrun.Sought{Blocks: text("What is the role word?")}, true, agentrun.Place{Row: "205cda59", Later: 2}},
-		"a text after a limit":          {agentrun.Sought{Blocks: text("What is the role word?"), Since: at}, false, none},
-		"a part of a text":              {agentrun.Sought{Blocks: text("What is")}, false, none},
-		"a part, and any others":        {agentrun.Sought{Blocks: text("What is"), More: true}, false, none},
-		"each kind of block":            {agentrun.Sought{Blocks: all}, true, agentrun.Place{Row: "b653de91", Later: 1}},
-		"the first block and others":    {agentrun.Sought{Blocks: all[:1], More: true}, true, agentrun.Place{Row: "b653de91", Later: 1}},
-		"the texts without the picture": {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], all[2], all[3]}}, false, none},
-		"a message during a turn":       {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, agentrun.Place{Row: "9d930ff7"}},
-		"the ID of its row":             {agentrun.Sought{ID: "9d930ff7"}, true, agentrun.Place{Row: "9d930ff7"}},
-		"a message that nobody sent":    {agentrun.Sought{Blocks: text("The job ended.")}, false, none},
-		"nothing to look for":           {agentrun.Sought{}, false, none},
+		"a text":                        {agentrun.Sought{Blocks: text("What is the role word?")}, []string{"205cda59"}, agentrun.Place{Row: "205cda59", Later: 2}},
+		"a text after a limit":          {agentrun.Sought{Blocks: text("What is the role word?"), Since: at}, nil, none},
+		"a part of a text":              {agentrun.Sought{Blocks: text("What is")}, nil, none},
+		"a part, and any others":        {agentrun.Sought{Blocks: text("What is"), More: true}, nil, none},
+		"each kind of block":            {agentrun.Sought{Blocks: all}, []string{"b653de91"}, agentrun.Place{Row: "b653de91", Later: 1}},
+		"the first block and others":    {agentrun.Sought{Blocks: all[:1], More: true}, []string{"b653de91"}, agentrun.Place{Row: "b653de91", Later: 1}},
+		"the texts without the picture": {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], all[2], all[3]}}, nil, none},
+		"a message during a turn":       {agentrun.Sought{Blocks: text("Say also the word STEER.")}, []string{"9d930ff7"}, agentrun.Place{Row: "9d930ff7"}},
+		"the ID of its row":             {agentrun.Sought{ID: "9d930ff7"}, []string{"9d930ff7"}, agentrun.Place{Row: "9d930ff7"}},
+		"a message that nobody sent":    {agentrun.Sought{Blocks: text("The job ended.")}, nil, none},
+		"nothing to look for":           {agentrun.Sought{}, nil, none},
 	} {
-		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {
-			t.Errorf("%s: shown %t (%v), want %t", name, found, err, tc.want)
+		var rows []string
+		found, err := program.Shows(conversation, tc.sought)
+		for _, place := range found {
+			rows = append(rows, place.Row)
+		}
+		if !slices.Equal(rows, tc.rows) || err != nil {
+			t.Errorf("%s: shown in the rows %q (%v), want %q", name, rows, err, tc.rows)
 		}
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
@@ -817,6 +822,11 @@ func showsAMessage(t *testing.T, url func(dsn string) string) {
 	keep(shorter)
 	if place, err := program.Place(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); place != none || err != nil {
 		t.Errorf("after a compaction the place is %+v (%v), want none", place, err)
+	}
+	keep(strings.Replace(question, "205cda59", "d0", 1))
+	both := []agentrun.Place{{Row: "205cda59"}, {Row: "d0"}}
+	if found, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); !slices.Equal(found, both) || err != nil {
+		t.Errorf("a message with the words of an earlier one is shown at %+v (%v), want %+v", found, err, both)
 	}
 }
 

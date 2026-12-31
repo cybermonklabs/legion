@@ -186,12 +186,69 @@ type LauncherTurnEndedAnswer struct {
 
 // LauncherSavedReport gives the daemon a report that an agent saved and that has no final answer yet.
 // Request is the saved file, a launcherwire.SavedReport, and a Writer writes its characters as they
-// are: an escape could make the largest file longer than MaxFrameBytes. The launcher sends it again
-// until a LauncherSavedReportAnswer without an Error comes.
+// are: an escape could make the largest file longer than MaxFrameBytes. For a file that cannot be read,
+// Request is an UnreadableReport, and for a refusal that the agent's own command got it is a
+// RefusedReport. The launcher sends it again until a LauncherSavedReportAnswer without an Error comes.
 type LauncherSavedReport struct {
 	ID         string          `json:"id"`
 	Generation uint64          `json:"generation"`
 	Request    json.RawMessage `json:"request"`
+}
+
+// UnreadableReport stands in the place of a saved report whose file cannot be read. File is its path,
+// and Error says why.
+type UnreadableReport struct {
+	File  string `json:"file"`
+	Error string `json:"error"`
+}
+
+const unreadableKind = "unreadable"
+
+func (u UnreadableReport) MarshalJSON() ([]byte, error) {
+	type plain UnreadableReport
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		plain
+	}{unreadableKind, plain(u)})
+}
+
+// ReadUnreadableReport returns false for a request that is a saved file.
+func ReadUnreadableReport(request json.RawMessage) (UnreadableReport, bool) {
+	var read struct {
+		Kind string
+		UnreadableReport
+	}
+	err := json.Unmarshal(request, &read)
+	return read.UnreadableReport, err == nil && read.Kind == unreadableKind
+}
+
+// RefusedReport stands in the place of a saved report that was refused to the agent's own command. The
+// daemon tells the architect and sends nothing to Dispatch, where the answer can be another one by now.
+// Report has an empty body.
+type RefusedReport struct {
+	Report launcherwire.SavedReport `json:"report"`
+	Status int                      `json:"status"`
+	Answer string                   `json:"answer"`
+}
+
+const refusedKind = "refused"
+
+func (r RefusedReport) MarshalJSON() ([]byte, error) {
+	type plain RefusedReport
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		plain
+	}{refusedKind, plain(r)})
+}
+
+// ReadRefusedReport returns false for a request that is a saved file.
+func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
+	var read struct {
+		Kind string
+		RefusedReport
+	}
+	err := json.Unmarshal(request, &read)
+	return read.RefusedReport, err == nil && read.Kind == refusedKind
 }
 
 // LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that

@@ -294,6 +294,7 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		first    = answer("37.000", "call_1", runs)
 		collects = call("38.000", "call_2", "write_stdin", `{"session_id":45447,"chars":"","yield_time_ms":30000}`)
 		starting = script("35.900", "call_1s", `const r = await tools.exec_command({cmd: "make test"}); text("done");`)
+		earlier  = script("34.000", "call_0", `await tools.exec_command({cmd: "make lint"}); text("done");`)
 		waiting  = call("38.000", "call_2", "wait", `{"cell_id":"g2:1","yield_time_ms":30000}`)
 		scripted = script("38.000", "call_2", `const r = await tools.write_stdin({session_id: 45447}); text(r.output);`)
 		over     = []string{status("idle")}
@@ -305,6 +306,7 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 	}{
 		"the model waited for it":                                                       {[]string{starts, end, answer("40.700", "call_1", ends)}, over, false},
 		"the model waited for it, and had the answer before":                            {[]string{starts, answer("40.600", "call_1", ends), end}, over, false},
+		"the model waited for it, and it printed the words of a script that runs on":    {[]string{starts, end, answer("40.700", "call_1", strings.Replace(ends, "MARK42e1", "Script running with cell ID 7", 1))}, over, false},
 		"it ran on, and the model did not ask again":                                    {[]string{starts, first, end}, over, true},
 		"it ended beside a longer call":                                                 {[]string{starts, end, answer("41.000", "call_1", runs)}, over, true},
 		"it ended beside a longer call, with a list from before":                        {[]string{told(false, `{"8032":{"session_id":8032,"status":"Running"}}`), starts, end, answer("41.000", "call_1", runs)}, over, true},
@@ -316,11 +318,14 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		"a stop took its answer from the model, which waited for it":                    {[]string{starts, end, answer("40.700", "call_1", stopped)}, over, false},
 		"a stop took the answer to the collecting of its output":                        {[]string{starts, first, collects, end, answer("40.700", "call_2", stopped)}, over, true},
 		"a script waited for it":                                                        {[]string{starting, end, answer("40.700", "call_1s", cellEnds)}, over, false},
+		"a script waited for it, and printed the words of a script that runs on":        {[]string{starting, end, answer("40.700", "call_1s", strings.Replace(cellEnds, "done", "Script running with cell ID 7", 1))}, over, false},
 		"a script that ran on waited for it":                                            {[]string{starting, answer("37.000", "call_1s", cellRuns), waiting, end, answer("40.700", "call_2", cellEnds)}, over, false},
 		"a script that ran on waited for it, and the model did not wait for the script": {[]string{starting, answer("37.000", "call_1s", cellRuns), end}, over, true},
 		"a script left it running":                                                      {[]string{starting, answer("37.000", "call_1s", cellEnds), end}, over, true},
 		"a script left it running, and said so":                                         {[]string{starting, answer("37.000", "call_1s", cellNames), end}, over, true},
 		"a script left it running, and a later one worked on":                           {[]string{starting, answer("37.000", "call_1s", cellEnds), script("38.000", "call_2", `await tools.exec_command({cmd: "ls"});`), end, answer("40.700", "call_2", cellEnds)}, over, true},
+		"a script left it running, and an earlier one that ran on ended after it":       {[]string{earlier, answer("35.000", "call_0", cellRuns), starting, answer("37.000", "call_1s", cellEnds), waiting, end, answer("40.700", "call_2", cellEnds)}, over, true},
+		"it ran on, and an earlier script that ran on ended after it":                   {[]string{earlier, answer("35.000", "call_0", cellRuns), starts, first, waiting, end, answer("40.700", "call_2", cellEnds)}, over, true},
 		"a script collected the output":                                                 {[]string{starts, first, scripted, end, answer("40.700", "call_2", cellEnds)}, over, false},
 		"a script asked before its end":                                                 {[]string{starts, first, scripted, answer("39.000", "call_2", cellEnds), end}, over, true},
 

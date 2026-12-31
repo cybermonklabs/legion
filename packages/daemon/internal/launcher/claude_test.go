@@ -2,9 +2,11 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,7 +59,7 @@ func claudeRigOn(t *testing.T, g *rig, dsnFile string) *claudeRig {
 	if err := ompsessions.CreateTables(context.Background(), conn); err != nil {
 		t.Fatal(err)
 	}
-	configDir := t.TempDir()
+	configDir := realTempDir(t)
 	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir, claim: claudelaunch.NewSessionID(),
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl"),
 		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".envoy-sources.ndjson"),
@@ -529,7 +531,7 @@ func keeperRigWithOwnership(t *testing.T, dsnFile string, owned bool) *keeperRig
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	configDir := t.TempDir()
+	configDir := realTempDir(t)
 	c := &keeperRig{t: t, conn: conn, log: &lockedBuffer{},
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl"),
 		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-220", claudeSession+".envoy-sources.ndjson"),
@@ -726,7 +728,7 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 	row := "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"
 	transcript := func(t *testing.T, seeded bool) *keptFile {
 		t.Helper()
-		f := &keptFile{path: filepath.Join(t.TempDir(), claudeSession+".jsonl"), lines: true, keptState: keptState{saved: ompsessions.Absent}}
+		f := &keptFile{path: filepath.Join(realTempDir(t), claudeSession+".jsonl"), lines: true, keptState: keptState{saved: ompsessions.Absent}}
 		if seeded {
 			if err := ompsessions.Replace(ctx, conn, f.path, ompsessions.Absent, []byte(row), time.Now()); err != nil {
 				t.Fatal(err)
@@ -819,6 +821,7 @@ const nextClaudeSession = "5d1f0a3c-7b62-4e0f-8a55-0c9b1e2d3f40"
 
 type runKeeperRig struct {
 	t         *testing.T
+	dsnFile   string
 	conn      *ompsessions.Conn
 	log       *lockedBuffer
 	state     string
@@ -837,8 +840,8 @@ func newRunKeeperRig(t *testing.T) *runKeeperRig {
 	if err := ompsessions.CreateTables(context.Background(), conn); err != nil {
 		t.Fatal(err)
 	}
-	state := t.TempDir()
-	return &runKeeperRig{t: t, conn: conn, log: &lockedBuffer{}, state: state, directory: "/legion/workspaces/acme_co/widget.js/ACME-208",
+	state := realTempDir(t)
+	return &runKeeperRig{t: t, dsnFile: dsnFile, conn: conn, log: &lockedBuffer{}, state: state, directory: "/legion/workspaces/acme_co/widget.js/ACME-208",
 		env: []string{"XDG_STATE_HOME=" + state, "CLAUDE_CONFIG_DIR=" + filepath.Join(state, agentConfigDir),
 			claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID(),
 			ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}}
@@ -983,7 +986,7 @@ func TestTheLastSaveOfARunTakesAConversationThatNoSaveHasSeen(t *testing.T) {
 func TestAnOrderedConversationIsRestoredBeforeAnythingOfTheRunStartsAndNeverShortened(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	r := &runKeeperRig{t: t, conn: c.conn, log: c.stderr, state: t.TempDir(), directory: t.TempDir()}
+	r := &runKeeperRig{t: t, conn: c.conn, log: c.stderr, state: realTempDir(t), directory: t.TempDir()}
 	real, err := filepath.EvalSymlinks(r.directory)
 	if err != nil {
 		t.Fatal(err)
@@ -1741,4 +1744,317 @@ func TestTheKeeperNamesTheProgramOfTheOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+type claudeStarts struct {
+	*claudeRig
+	ordered                              bool
+	slot, directory, roleText, installer string
+}
+
+func newClaudeStarts(t *testing.T, ordered bool) *claudeStarts {
+	t.Helper()
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &claudeStarts{claudeRig: newClaudeRig(t, Config{}), ordered: ordered, directory: directory,
+		slot:     filepath.Join(realTempDir(t), "scratch", "state", "slot"),
+		roleText: filepath.Join(t.TempDir(), "role.md"), installer: filepath.Join(t.TempDir(), "activate-role")}
+	s.configDir = filepath.Join(s.slot, agentConfigDir)
+	project := "-legion-workspaces-legion-208"
+	if ordered {
+		project = projectOf(directory)
+	}
+	s.transcript = filepath.Join(s.configDir, "projects", project, claudeSession+".jsonl")
+	s.sources = ompsessions.KeeperSourcesPath(s.transcript)
+	s.record = filepath.Join(s.configDir, "legion-phase-stall-"+claudeSession+".json")
+	write(t, s.roleText, "the role", time.Now())
+	if err := os.WriteFile(s.installer, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (s *claudeStarts) start(generation uint64) string {
+	s.t.Helper()
+	if !s.ordered {
+		got := s.rig.start(s.command(generation, "exec sleep 600", true))
+		if got.OK {
+			s.stopSaving(generation)
+		}
+		return got.Error
+	}
+	got := s.rig.start(shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
+		Argv: []string{"/bin/true"},
+		Env: []string{"XDG_STATE_HOME=" + s.slot, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
+			ompsessions.DSNFileVariable + "=" + s.dsnFile},
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester",
+			Directory: s.directory, Conversation: claudeSession, RoleTextFile: s.roleText, SkillInstaller: s.installer}})
+	if got.OK || strings.Contains(got.Error, "skills") {
+		return ""
+	}
+	return got.Error
+}
+
+func claudeStartWays() map[string]bool {
+	return map[string]bool{"an agent order": true, "a command with a claim": false}
+}
+
+func TestAClaudeStartFollowsNoSymlinkOnTheWayToItsConversation(t *testing.T) {
+	t.Parallel()
+	for way, ordered := range claudeStartWays() {
+		for _, position := range []string{"the conversation's project directory", "projects", "Claude Code's directory", "a directory above the slot"} {
+			t.Run(way+", a symlink at "+position, func(t *testing.T) {
+				t.Parallel()
+				s := newClaudeStarts(t, ordered)
+				s.seed(s.transcript, "{\"n\":1}\n", time.Now())
+				if refused := s.start(1); refused != "" {
+					t.Fatalf("the first start, in directories of its own, was refused: %s", refused)
+				}
+				at := map[string]string{
+					"the conversation's project directory": filepath.Dir(s.transcript),
+					"projects":                             filepath.Dir(filepath.Dir(s.transcript)),
+					"Claude Code's directory":              s.configDir,
+					"a directory above the slot":           filepath.Dir(s.slot),
+				}[position]
+				apart := filepath.Join(t.TempDir(), "launcher-only")
+				if err := os.Rename(at, apart); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(apart, at); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(apart, strings.TrimPrefix(s.transcript, at)), "{\"kept\":\"apart\"}\n", time.Now().Add(-time.Hour))
+				before := tree(t, apart)
+				if refused := s.start(2); !strings.Contains(refused, at+" is a symlink") {
+					t.Errorf("the second start was refused with %q, want a sentence that names the symlink %s", refused, at)
+				}
+				if after := tree(t, apart); !maps.Equal(after, before) {
+					t.Errorf("the directory that the symlink points to holds\n%q\nafter the start, want\n%q\nas before it; the launcher logged %q", after, before, s.stderr.String())
+				}
+				for _, path := range []string{s.transcript, s.sources, s.record} {
+					if row, _ := s.row(path); strings.Contains(row, "apart") {
+						t.Errorf("the table holds %q at %s, which the symlink's directory holds", row, path)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAClaudeStartAnswersOverAFifoAtTheNameOfItsConversation(t *testing.T) {
+	t.Parallel()
+	for way, ordered := range claudeStartWays() {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			s := newClaudeStarts(t, ordered)
+			s.seed(s.transcript, "{\"n\":1}\n", time.Now())
+			if err := os.MkdirAll(filepath.Dir(s.transcript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(s.transcript, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if refused := s.start(1); !strings.Contains(refused, s.transcript+" is a fifo") {
+				t.Errorf("the start was refused with %q, want a sentence that names the fifo %s", refused, s.transcript)
+			}
+			if info, err := os.Lstat(s.transcript); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+				t.Errorf("after the start %s is %v (%v), want the fifo it was", s.transcript, info, err)
+			}
+		})
+	}
+}
+
+func TestAClaudeKeeperRefusesATranscriptPathOutsideTheConfigDirectory(t *testing.T) {
+	t.Parallel()
+	for _, caller := range []string{"a start under a claim", "a conversation that the adapter opens"} {
+		for _, row := range []string{"its own transcript", "a path outside that is not there", "a path outside that is there"} {
+			t.Run(caller+", a row that names "+row, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				apart := filepath.Join(realTempDir(t), "launcher-only")
+				outside := filepath.Join(apart, "projects", "-elsewhere", claudeSession+".jsonl")
+				if err := os.MkdirAll(filepath.Dir(outside), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if row == "a path outside that is there" {
+					write(t, outside, "{\"kept\":\"apart\"}\n", time.Now().Add(-time.Hour))
+				}
+				var c *claudeRig
+				var r *runKeeperRig
+				var configDir, claim, own, dsnFile string
+				var conn *ompsessions.Conn
+				if caller == "a start under a claim" {
+					c = newClaudeRig(t, Config{})
+					configDir, claim, own, conn, dsnFile = c.configDir, c.claim, c.transcript, c.conn, c.dsnFile
+				} else {
+					r = newRunKeeperRig(t)
+					configDir, claim, own, conn, dsnFile = filepath.Join(r.state, agentConfigDir), "role-row", r.file(claudeSession), r.conn, r.dsnFile
+				}
+				named := outside
+				if row == "its own transcript" {
+					named = own
+				}
+				state, err := json.Marshal(ompsessions.KeeperState{
+					Fence: ompsessions.KeeperFence{Claim: claim, Session: claudeSession},
+					Files: ompsessions.KeeperFiles{Transcript: named, Sources: ompsessions.KeeperSourcesPath(named),
+						Phase:   filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json"),
+						Records: filepath.Join(configDir, "envoy-host-records-"+claudeSession+".ndjson")},
+					TranscriptBytes: ompsessions.Absent})
+				if err != nil {
+					t.Fatal(err)
+				}
+				insertRow(t, dsnFile, ompsessions.KeeperMetadataPrefix+claim+"/"+claudeSession, state)
+				before := tree(t, apart)
+				if c != nil {
+					if named == own {
+						c.seed(own, "{\"n\":1}\n", time.Now())
+					}
+					got := c.start(c.command(1, "exec sleep 600", false))
+					if got.OK {
+						c.stopSaving(1)
+					}
+					switch {
+					case named == own && !got.OK:
+						t.Fatalf("the start under a claim whose row names its own transcript = %#v; the launcher logged %q", got, c.stderr.String())
+					case named == own && semanticTranscript(local(t, own)) != semanticTranscript("{\"n\":1}\n"):
+						t.Errorf("the start restored %q, want the row", local(t, own))
+					case named != own && (got.OK || !strings.Contains(got.Error, outside)):
+						t.Errorf("the start = %#v, want its refusal with a sentence that names %s", got, outside)
+					}
+				} else {
+					k := r.claimedKeeper("", claim, 1)
+					if named == own {
+						write(t, own, "{\"n\":1}\n", time.Now())
+					}
+					r.opens(k)(claudeSession)
+					r.save(k)
+					if named == own {
+						r.wantRow(own, "{\"n\":1}\n", "once the adapter opened the conversation whose row names its own transcript")
+					} else if !strings.Contains(r.log.String(), outside) {
+						t.Errorf("the keeper logged %q, want a sentence that names %s", r.log.String(), outside)
+					}
+				}
+				if after := tree(t, apart); !maps.Equal(after, before) {
+					t.Errorf("the directory of %s holds\n%q\nafterwards, want\n%q", outside, after, before)
+				}
+				for _, path := range []string{outside, ompsessions.KeeperSourcesPath(outside)} {
+					if got, ok, err := ompsessions.Read(ctx, conn, path); err != nil || ok {
+						t.Errorf("the table holds %q (row %t, %v) at %s, want no row", got, ok, err, path)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAClaudeKeeperLogsALinkAtProjectsAndSavesTheConversationOnceItIsGone(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_projects_link")
+	c := keeperRigWithOwnership(t, dsnFile, false)
+	projects := filepath.Dir(filepath.Dir(c.transcript))
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	apart := filepath.Join(realTempDir(t), "projects")
+	if err := os.Rename(projects, apart); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(apart, projects); err != nil {
+		t.Fatal(err)
+	}
+	c.save()
+	c.save()
+	if log := c.log.String(); !strings.Contains(log, projects+" is a symlink") {
+		t.Errorf("the keeper logged %q, want a sentence that names the symlink %s", log, projects)
+	}
+	c.wantNoRow(c.transcript, "while projects is a symlink")
+	if err := os.Remove(projects); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(apart, projects); err != nil {
+		t.Fatal(err)
+	}
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n", "once projects is a directory again")
+}
+
+func TestAClaudeStartUnderAClaimRefusesALinkWhereItLooksForItsConversation(t *testing.T) {
+	t.Parallel()
+	for _, at := range []string{"projects", "a project directory"} {
+		t.Run("a symlink at "+at, func(t *testing.T) {
+			t.Parallel()
+			c := newClaudeRig(t, Config{})
+			projects := filepath.Join(c.configDir, "projects")
+			apart := filepath.Join(realTempDir(t), "launcher-only")
+			write(t, filepath.Join(apart, "-elsewhere", claudeSession+".jsonl"), "{\"kept\":\"apart\"}\n", time.Now().Add(-time.Hour))
+			linked, target := projects, apart
+			if at != "projects" {
+				if err := os.MkdirAll(projects, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				linked, target = filepath.Join(projects, "-elsewhere"), filepath.Join(apart, "-elsewhere")
+			}
+			if err := os.Symlink(target, linked); err != nil {
+				t.Fatal(err)
+			}
+			before := tree(t, apart)
+			got := c.start(c.command(1, "exec sleep 600", false))
+			if got.OK {
+				c.stopSaving(1)
+			}
+			if want := linked + " is a symlink"; got.OK || !strings.Contains(got.Error, want) {
+				t.Errorf("the start = %#v, want its refusal with a sentence that says %q", got, want)
+			}
+			if after := tree(t, apart); !maps.Equal(after, before) {
+				t.Errorf("the directory that the symlink points to holds\n%q\nafterwards, want\n%q", after, before)
+			}
+			if row, _ := c.row(filepath.Join(projects, "-elsewhere", claudeSession+".jsonl")); strings.Contains(row, "apart") {
+				t.Errorf("the table holds %q, which the symlink's directory holds", row)
+			}
+		})
+	}
+}
+
+func insertRow(t *testing.T, dsnFile, path string, content []byte) {
+	t.Helper()
+	dsn, err := os.ReadFile(dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	db, err := pgx.Connect(ctx, strings.TrimSpace(string(dsn)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(ctx) }()
+	if _, err := db.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, 0, $3)",
+		path, string(content), len(content)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFreshAgentStartLooksForNoConversation(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	other := filepath.Join(filepath.Dir(filepath.Dir(r.file(claudeSession))), "-other-project")
+	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTempDir(t), other); err != nil {
+		t.Fatal(err)
+	}
+	k := r.claimedKeeper("", "fresh-start", 1)
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantRow(r.file(claudeSession), "{\"n\":1}\n", "after the save of the conversation that the fresh start opened")
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
