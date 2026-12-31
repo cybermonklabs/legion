@@ -72,7 +72,7 @@ func TestAPassListsNoDeployRuns(t *testing.T) {
 	}
 }
 
-func answerCutMergedPull(t *testing.T, fake *fakeGitHub, number int, merged string) {
+func answerMergedPullForReplay(t *testing.T, fake *fakeGitHub, number int, merged string) {
 	t.Helper()
 	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
@@ -308,7 +308,7 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 		"POST /graphql": refuseDeliveryRead(t, "merged pull request search"),
 		deployListing:   refuseDeliveryRead(t, "deploy run listing"),
 	})
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	var runReads atomic.Int32
 	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
 		if runReads.Add(1) == 1 {
@@ -422,7 +422,7 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 			seedDeliverySettings(t, ctx, pool)
 			fake := newFakeGitHub(t)
 			const closeAt = "2024-01-01T02:00:00Z"
-			answerCutMergedPull(t, fake, 42, closeAt)
+			answerMergedPullForReplay(t, fake, 42, closeAt)
 			natsClient := intakeTestClient(t)
 			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
@@ -463,6 +463,10 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 			assertStored(false)
 			closePR("2024-01-01T04:00:00Z")
 			assertStored(true)
+			reopenPR()
+			if !mergeOf42Stored(t, ctx, pool) {
+				t.Error("the late copy of the reopen retracted the later merge")
+			}
 		})
 	}
 }
@@ -474,7 +478,7 @@ func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
 	const closedAt = "2024-01-01T02:00:00Z"
-	answerCutMergedPull(t, fake, 42, closedAt)
+	answerMergedPullForReplay(t, fake, 42, closedAt)
 	client := intakeTestClient(t)
 	tuning := tuningFor(t)
 	tuning.headWriteMaxDeliveries = 1
@@ -535,7 +539,7 @@ func TestAnExpiredOwedDeliveryLogsItsLastError(t *testing.T) {
 	var logs logtest.Buffer
 	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewTextHandler(&logs, nil))
-	if err := reconcile.expireOwedDeliveries(ctx, time.Now().Add(-BackfillWindow)); err != nil {
+	if err := reconcile.expireOwedDeliveries(ctx, time.Now().Add(-owedEnvelopeLifetime)); err != nil {
 		t.Fatal(err)
 	}
 	line := logs.Lines("owed envelope expired")
@@ -674,7 +678,7 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	fake.answerInstallation("acme/widgets", http.StatusNotFound)
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
@@ -741,7 +745,7 @@ func TestUnlabeledMergesLeaveTheIntakeFreeForTheNextDelivery(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, deployMergedAt)
+	answerMergedPullForReplay(t, fake, 42, deployMergedAt)
 	tuning := tuningFor(t)
 	const firstUnlabeled = 101
 	reads := make([]atomic.Int32, tuning.maxAckPending)
@@ -977,7 +981,7 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 	logs := captureIntakeLogs(t)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, deployMergedAt)
+	answerMergedPullForReplay(t, fake, 42, deployMergedAt)
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
 	tuning.headWriteMaxDeliveries = 1
@@ -1138,7 +1142,8 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 						"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 					}}})
 				})
-				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, fake.newTestClient(), settings, deployMergePayload(42), 42, nil)
+				writer := pullRequestWriter{pool: pool, github: fake.newTestClient(), attributor: NewAttributor(), clock: clock.Real()}
+				return writer.storeMergedDelivery(ctx, settings, deployMergePayload(42), 42, nil)
 			}
 			saved := settings
 			if row.savedDeployRepo != "" {
@@ -1276,7 +1281,7 @@ func TestAPassWithNoCIReaderStoresTheMergeAndKeepsItsSavedRow(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	guid := testID(t)
 	oweEnvelope(t, ctx, pool, guid, "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "a refused read")
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
@@ -1287,9 +1292,13 @@ func TestAPassWithNoCIReaderStoresTheMergeAndKeepsItsSavedRow(t *testing.T) {
 	if !mergeOf42Stored(t, ctx, pool) {
 		t.Error("a pass with no CI reader did not store the saved merge's timeline row")
 	}
+	var attempts int
 	var lastError string
-	if err := pool.QueryRow(ctx, `select last_error from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&lastError); err != nil || !strings.Contains(lastError, "no reader") {
-		t.Errorf("the saved merge's last error = %q, %v; want it kept, naming the missing reader", lastError, err)
+	if err := pool.QueryRow(ctx, `select attempts, last_error from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&attempts, &lastError); err != nil {
+		t.Fatalf("read the saved merge still owed after replay: %v", err)
+	}
+	if attempts != 1 || !strings.Contains(lastError, "no reader") {
+		t.Errorf("the saved merge has %d failed attempts and error %q; want one failed attempt that names the missing reader", attempts, lastError)
 	}
 }
 
@@ -1301,7 +1310,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	fake.permissions["actions"] = "none"
 	oweEnvelope(t, ctx, pool, testID(t), "notifications.github.acme.widgets.pr.42", mergeOf42Payload, "")
 	records := newMergedHeadRecords(intakeTestClient(t), tuningFor(t).mergedHeadClock)
@@ -1386,7 +1395,7 @@ func TestAMisdatedReopenHoldsOffNoLaterMerge(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
@@ -1421,7 +1430,7 @@ func TestAMisdatedReopenReceivedBeforeAMergeDoesNotRetractIt(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z")
+	answerMergedPullForReplay(t, fake, 42, "2024-01-01T02:00:00Z")
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
