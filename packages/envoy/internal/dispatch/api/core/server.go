@@ -97,6 +97,9 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
+//
+// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one of
+// the server's own rows; nil serves the rows' alone.
 type Deps struct {
 	ProcessRoles roles.Set
 
@@ -131,7 +134,7 @@ type Deps struct {
 	ReferenceReadGate func(http.Handler) http.Handler
 	Routes            []Route
 	Reads             func(name string) routing.Read
-	BoundHandlers     map[HandlerKey]http.HandlerFunc
+	JoinOpenAPI       func(rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1301,7 +1304,7 @@ func (s *Server) ActingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *Server) ActingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	person, err := s.personOf(r)
+	person, err := s.PersonOf(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
@@ -1355,7 +1358,9 @@ func RefuseAnotherSession(w http.ResponseWriter, r *http.Request) {
 		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
 
-func (s *Server) personOf(r *http.Request) (model.Actor, error) {
+// PersonOf is the person that r's admitted caller acts for, with the credential that it acts by. It
+// refuses a caller whose credential acts for no person.
+func (s *Server) PersonOf(r *http.Request) (model.Actor, error) {
 	actor, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return model.Actor{}, ErrNoAdmittedCaller

@@ -123,14 +123,22 @@ func respond(w http.ResponseWriter, r *http.Request, form refusalform.Form, code
 			sent, _ = ProblemOf(name, Title(rendered, status), status, sent)
 		}
 	}
-	checkDeclared(r, rendered)
-	accesslog.NoteRefusal(w, name)
-	RecordCode(w, rendered, renderedCallStatus)
+	Note(w, r, rendered, name, renderedCallStatus)
 	w.Header().Set("Content-Type", form.ContentType())
 	w.WriteHeader(status)
 	if _, err := w.Write(sent); err != nil {
 		slog.Warn("dispatch: write json failed", LogFields(err)...)
 	}
+}
+
+// Note keeps the record of the refusal code, answered on w under name, that the writers keep of each
+// refusal they write: it holds the code to its route's policy, names it on the request's access-log
+// line and hands it to the CodeRecorder of w. A writer of its own that sends a refusal's bytes calls
+// it before it sends them.
+func Note(w http.ResponseWriter, r *http.Request, code apicode.Code, name string, callStatus int) {
+	checkDeclared(r, code)
+	accesslog.NoteRefusal(w, name)
+	RecordCode(w, code, callStatus)
 }
 
 // Title is the title of a problem that answers code at status: the code's own title where it

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
@@ -31,8 +30,8 @@ import (
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
 // is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
-func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.ApiRouteForTest) {
-	handler, database := testserver.NewTestHandlerWithTestHooks(t)
+func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, inventory routeInventory) {
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: inventory.register})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := apitest.ChosenID("e0000009", 7)
 	fill := func(pattern, id, blockID string) string {
@@ -43,7 +42,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range table {
+	for _, route := range inventory.routes {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV1ForTest || route.IDs == nil || !core.ResolvesForTest(*route.IDs) {
 			continue
@@ -88,8 +87,8 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-		steps := testserver.TourSteps()
+		tour := inventory.routeTour(t)
+		steps := inventory.tour
 		stepOf := func(name, param string) (testserver.TourStep, bool) {
 			var first *testserver.TourStep
 			for index, step := range steps {
