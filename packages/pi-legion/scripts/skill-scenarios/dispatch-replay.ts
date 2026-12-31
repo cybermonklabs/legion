@@ -305,6 +305,17 @@ function issueReadForm(
   };
 }
 
+// Answers the captured whole list, as a Dispatch older than versions=latest does: a read of an older
+// version then needs no route that the case did not capture.
+function withoutLatestVersions(route: string): string {
+  const [api, v1, kind, key, sub, ...rest] = goPathSegments(route.split("?")[0] ?? "") ?? [];
+  if (api !== "api" || v1 !== "v1" || kind !== "issues" || key === undefined || rest.length > 0)
+    return route;
+  if (sub !== undefined && sub !== "artifacts") return route;
+  const asked = withoutQueryMember(route, "versions");
+  return asked.values.length === 1 && asked.values[0] === "latest" ? asked.route : route;
+}
+
 function includedBlocks(
   route: string
 ): { readonly route: string; readonly id: string } | undefined {
@@ -370,7 +381,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const asOf = withoutQueryMember(route, "as_of");
       const [named] = asOf.values;
       const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
-      const readRoute = atCut ? asOf.route : route;
+      const readRoute = withoutLatestVersions(atCut ? asOf.route : route);
       const document = includedBlocks(readRoute);
       const form = issueReadForm(document?.route ?? readRoute, replay.issueReadCounts);
       if ("refusal" in form) {
