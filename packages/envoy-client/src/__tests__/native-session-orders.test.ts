@@ -11,7 +11,7 @@ import { compareTwins } from "../../test/native/session-orders/twins";
 import { REACHES } from "../../test/native/session-orders/world";
 
 const DEPTH = Number(process.env.LEGION_TEST_SESSION_DEPTH ?? 1);
-const PARTS = DEPTH === 1 ? 1 : 12;
+const PARTS = DEPTH === 1 ? 1 : 24;
 const TWIN_PARTS = 15;
 const [share = 0, shares = 0] = (process.env.LEGION_TEST_SESSION_SHARE ?? "1/1")
   .split("/")
