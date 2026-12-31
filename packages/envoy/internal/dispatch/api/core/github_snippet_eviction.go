@@ -13,9 +13,7 @@ import (
 
 func (c *GitHubSnippetFiles) EvictInvalidated(ctx context.Context, pool *store.Pool) ([]string, error) {
 	c.init()
-	if c.compared != nil {
-		defer c.compared()
-	}
+	defer c.afterCompare()
 	c.mu.Lock()
 	recorded := maps.Clone(c.generations)
 	c.mu.Unlock()

@@ -1,5 +1,5 @@
-// Package githubtest writes and reads GitHub's stored state for the tests of other packages, which
-// hold no statement on its tables. Only tests import it.
+// Package githubtest writes and reads GitHub's stored state for the tests of other packages. Only
+// tests import it.
 package githubtest
 
 import (
@@ -33,30 +33,13 @@ func HideGenerations(t testing.TB, pool *store.Pool) (restore func()) {
 	}
 }
 
-// SeedPublic records GitHub's answer, just now and at generation, that repository is public.
-func SeedPublic(t testing.TB, pool *store.Pool, repository string, id, generation int64) {
-	t.Helper()
-	exec(t, pool, `
-		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
-		values ($1, $2, $3, $4, now())`, repository, id, string(github.Public), generation)
-}
-
-// EnsurePublic tolerates an earlier tour step that seeded the same repository.
+// EnsurePublic records GitHub's answer, just now and at generation, that repository is public. It
+// leaves an earlier answer alone, since two steps of the route tour can seed one repository.
 func EnsurePublic(t testing.TB, pool *store.Pool, repository string, id, generation int64) {
 	t.Helper()
 	exec(t, pool, `
 		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
 		values ($1, $2, $3, $4, now()) on conflict (repository) do nothing`, repository, id, string(github.Public), generation)
-}
-
-// SeedFile keeps a file of repository in the shared snippet cache.
-func SeedFile(t testing.TB, pool *store.Pool, repository, commit, path, content string) {
-	t.Helper()
-	exec(t, pool, `
-		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
-		values ($1, $2, $3, $4, $5, false, $6)`,
-		github.CacheKey(repository, commit, path), repository, commit, path, content,
-		len(repository)+len(commit)+len(path)+len(content)+github.SnippetEntryBytes)
 }
 
 // ExpireAccessToken ends a second ago the access token of the account that issuer's subject linked.

@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+const reconnectRequired = "reconnect_required"
+
 type heldProvider struct {
 	mu        sync.Mutex
 	refreshes []string
@@ -122,12 +124,12 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 		wantState string
 		asked     int
 	}{
-		"bad_refresh_token":       {fmt.Errorf("%w: bad_refresh_token", githuboauth.ErrRefused), "", "reconnect_required", 1},
-		"a lost answer":           {errors.New("GitHub's answer to POST /login/oauth/access_token was cut off: unexpected EOF"), "", "reconnect_required", 1},
+		"bad_refresh_token":       {fmt.Errorf("%w: bad_refresh_token", githuboauth.ErrRefused), "", reconnectRequired, 1},
+		"a lost answer":           {errors.New("GitHub's answer to POST /login/oauth/access_token was cut off: unexpected EOF"), "", reconnectRequired, 1},
 		"an unsent request":       {githuboauth.ErrUnsent, "", "connected", 1},
 		"a refused client":        {githuboauth.ErrClient, "", "connected", 1},
-		"an expired refresh":      {nil, `update github_connections set refresh_expires_at = now() - interval '1 second'`, "reconnect_required", 0},
-		"no refresh token at all": {nil, `update github_connections set refresh_token = null, refresh_expires_at = null`, "reconnect_required", 0},
+		"an expired refresh":      {nil, `update github_connections set refresh_expires_at = now() - interval '1 second'`, reconnectRequired, 0},
+		"no refresh token at all": {nil, `update github_connections set refresh_token = null, refresh_expires_at = null`, reconnectRequired, 0},
 	} {
 		connections, c := expiredConnection(t, database)
 		if row.prepare != "" {
@@ -243,13 +245,13 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Run("unsent", func(t *testing.T) {
 		c, next, provider, err := refresh(t, commitfaulttest.Unsent)
 		held, _, claimed := stored(t)
-		if held.State != ReconnectRequired || held.TokenGeneration != c.TokenGeneration || claimed {
+		if held.State != reconnectRequired || held.TokenGeneration != c.TokenGeneration || claimed {
 			t.Errorf("the database holds %+v, claim held %t; want it reconnect_required at token generation %d and no claim", held, claimed, c.TokenGeneration)
 		}
 		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
 			t.Errorf("revoked %q at GitHub, want the rotated access token, which no row holds", revoked)
 		}
-		if err == nil || next.State != ReconnectRequired {
+		if err == nil || next.State != reconnectRequired {
 			t.Errorf("the refresh answered %+v, %v; want reconnect_required and its error", next, err)
 		}
 	})
@@ -344,13 +346,13 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).Scan(&tokens); err != nil || tokens {
 			t.Errorf("the revoked connection holds a token: %t, %v", tokens, err)
 		}
-		if held.State != ReconnectRequired || claimed {
+		if held.State != reconnectRequired || claimed {
 			t.Errorf("the database holds %+v, claim held %t; want the revocation's reconnect_required and no claim", held, claimed)
 		}
 		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
 			t.Errorf("revoked %q at GitHub, want the rotated access token, which no row holds", revoked)
 		}
-		if err == nil || next.State != ReconnectRequired {
+		if err == nil || next.State != reconnectRequired {
 			t.Errorf("the refresh answered %+v, %v; want the revoked connection and its error", next, err)
 		}
 	})
