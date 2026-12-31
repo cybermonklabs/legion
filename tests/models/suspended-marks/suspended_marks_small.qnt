@@ -4,7 +4,7 @@
 /// owner's processes work side by side, and each can pause or stop before each of its writes. Fan-out, the role
 /// service and a sign-in act in one step each. So does a soft claim, which finds the agent silent at every state.
 module suspended_marks_small {
-  import suspended_marks as S from "./suspended_marks"
+  import suspended_marks as S
 
   // One state stands for all that differ only in what no later step tells apart. Ids and numbers are compared
   // for being the same alone, so each is told by its place in their order. OLD stands for a number that no key
