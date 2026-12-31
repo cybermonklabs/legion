@@ -16,7 +16,7 @@ import services from "../../test/native/service-grants.json";
 import { useNatsServerDirectory } from "../../test/nats-server";
 import type { MailHost, RoleGiven } from "../native/host";
 import { MailLinks } from "../native/mail-links";
-import { openRoleMail } from "../native/mail-open";
+import { openRoleMail, type RoleMail } from "../native/mail-open";
 import { NativeMail } from "../native/native-mail";
 import { HOST_CALLS_MAX } from "../native/row";
 
@@ -73,7 +73,7 @@ ${userOf(contextOf(LATER), grants, contextOf(LATER))}
 describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS servers", () => {
   const directory = useNatsServerDirectory();
   let cluster: NatsCluster;
-  let mail: NativeMail | undefined;
+  let mail: RoleMail | undefined;
   let stopPushing: (() => void) | undefined;
   const connections: NatsConnection[] = [];
 
@@ -242,7 +242,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       tell: () => {},
       tellSession: () => {},
     };
-    mail = new NativeMail({
+    const running = new NativeMail({
       session: SESSION,
       process: PRESENCE.client_instance_id,
       wire: {
@@ -264,7 +264,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS serve
       host,
       log: () => {},
     });
-    const running = mail;
+    mail = running;
     links.start({
       up: () => running.up(),
       heartbeatUp: () => running.heartbeatUp(),

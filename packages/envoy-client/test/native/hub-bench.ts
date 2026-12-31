@@ -1,7 +1,8 @@
 import type { CanonicalScope, EnvoyPresence } from "@legion/contracts/envoy-native";
 import type { MailHost } from "../../src/native/host";
 import type { SignedIn } from "../../src/native/mail-connection";
-import { openRoleMail } from "../../src/native/mail-open";
+import { MailLinks, type MailLinksOptions } from "../../src/native/mail-links";
+import { NativeMail } from "../../src/native/native-mail";
 import { StandInRoleService, type Verb } from "./hub-service";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { rightsTo } from "./rights";
@@ -55,7 +56,7 @@ export class Bench {
       tell: ({ role }, { kind }) => this.said.push(`${role} ${kind}`),
       tellSession: ({ kind }) => this.said.push(kind),
     };
-    const mail = openRoleMail({
+    const program: MailLinksOptions & { readonly host: MailHost } = {
       session: SESSION,
       process: "process-1",
       host,
@@ -97,7 +98,10 @@ export class Bench {
             },
           };
         }),
-    });
+    };
+    const links = new MailLinks(program);
+    const mail = new NativeMail({ ...program, wire: links, capabilities: links.capabilities });
+    links.start(mail);
     for (const role of roles) mail.want(role);
     return {
       mail,
