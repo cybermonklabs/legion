@@ -396,7 +396,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 		read.targets = needsAddWaits(read.blockerAdds)
 	}
 	callerProject := call.Writer.CallerProject
-	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
+	if (callerProject.Tied() || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}

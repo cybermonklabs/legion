@@ -31,6 +31,13 @@ An issued token carries these claims, among others:
 - `projects` — the token's list of projects: for a `named` token, the one project key its operator's entry names, or none for a `BROKER_EXCHANGE_ACCOUNTS` entry that names none (`<account>==<person>`, the shared public-session account's, and `<account>==`, an entry naming no person either); for a `person` or `consented` token, the keys its trade asked for in the `projects` form parameter, each one Dispatch said the token's person may see; for a job's token, its job entry's whole list, whatever its trade named: the one project of a `named` token, or the 0 to 16 private projects of a `public` one; for a `results` token, the one project key its result entry names, whose results alone it may write.
   A `person` or `consented` token whose trade named none, a machine's token that names a service and no person, a read entry's `none` token and a deploy entry's `deploys` token carry none.
 
+- `issued_projects` — an answer's member and no claim of the token: every project that the token's trade named, also one that the broker left out of `projects` at the trade already.
+  It grants nothing: a project that stands there and not in `projects` is one that the token lost, since its person or service may not reach it.
+  The broker sends it to a listener that asks with `envoy_projects=current`, and to nobody else yet.
+  Dispatch does not ask, and is ready for it: a token that names lost projects and lists none any more gains nothing by the loss.
+  It still refuses such a `named` token the writes of the whole deployment and such a `results` token every result, and a restricted member's token reaches no project at all.
+  A reader refuses an answer that has `issued_projects` and no `projects`, one that lists a project which `issued_projects` does not name, and one whose `issued_projects` is no list that the token could have had.
+
 - `project` — for a `named` token naming one project, that project again, under the name a broker before the list stored it by.
   No reader of this release reads it and introspection never answers it: it is there so an older broker replica answering introspection beside this one answers `"project":"<key>"`, which this release's readers refuse, rather than a named token naming no project.
   Every other token carries none.
@@ -174,8 +181,10 @@ the person's `hd` claim must name the Workspace domain `BROKER_SIGNIN_DOMAIN` gi
 
 A `person` token names the projects its trade asks for (`projects`, keys separated by spaces, at most 16, each a project key; `AGENT_SECRETS_PROJECTS` is where a session's client reads them from).
 Before it mints, the broker asks Dispatch, with its own projected ServiceAccount token, whether the token's person may see each one (`BROKER_PROJECT_ACCESS_URL`, `BROKER_PROJECT_ACCESS_TOKEN_FILE`, `packages/envoy/internal/cipher/projectaccess`), and refuses `invalid_request` naming the first it may not see, in the same words whether Dispatch holds that project or not.
-A trade that names no project is refused only for a person Dispatch calls a restricted member, who sees only the projects that name them;
-a person's sign-in is taken as a full member's and asks no member kind, since the broker checked its Workspace domain itself.
+A trade that names no project is refused only for a person Dispatch calls a restricted member, who sees only the projects that name them.
+Their own sign-in that names none is refused only where it asks for a read token or a placeholder.
+Any other such trade of theirs keeps the launcher credential, and its token has already ended, which the answer says with `"projects_required": true`.
+The sign-in of a person that names projects asks no member kind, since the broker checked its Workspace domain itself.
 An operator's entry is held to Dispatch the same way: a `named` token is refused when the entry's person may not see the entry's project.
 Dispatch's answers are kept 30 seconds, and the questions are asked before the exchange's database transaction begins.
 A broker with neither setting asks Dispatch nothing: it mints every token that names no project as before, mints an entry's token as before, and refuses a `person` trade that names a project.

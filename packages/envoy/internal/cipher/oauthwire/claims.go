@@ -158,8 +158,8 @@ type Claims struct {
 	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key): the token
 	// names no person, and introspection holds every use of it to this person's Dispatch hold, as
 	// it holds that person's own tokens, so a token minted before a hold is refused from the hold
-	// on. Nothing else reads it: it gives the token none of the person's authority. "" for every
-	// other token.
+	// on. A loss that limits the person ends the token (oauthstore.Store.EndLost). Nothing else reads
+	// it: it gives the token none of the person's authority. "" for every other token.
 	HeldFor string `json:"held_for,omitempty"`
 	// CI is a result entry's run, nil for every other token.
 	CI *CIRun `json:"ci,omitempty"`
