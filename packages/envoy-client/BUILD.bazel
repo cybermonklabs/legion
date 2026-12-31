@@ -599,10 +599,26 @@ envoy_bun_test(
         services = _DISPATCH_SERVICES,
     )
     for lane, test, part in [
-        ("ask_ref", "src/__tests__/ask-ref.live.test.ts", ("replace", "ask reference edits through Dispatch (question-file alone |--ref replaces |an explicit reword |changing choices )")),
-        ("ask_ref_compatibility", "src/__tests__/ask-ref-compatibility.live.test.ts", ("documents", "ask attachment compatibility through Dispatch (ask and edit-ask both refuse |Dispatch refuses an attached block |edit-ask points |question-file reword preserves a document-anchored )")),
-        ("ask_ref_limits", "src/__tests__/ask-ref-limits.live.test.ts", ("units", "ask length and picture addresses through Dispatch ([0-9]+ authored UTF-16 units |the API )")),
-        ("ask_ref_validation", "src/__tests__/ask-ref-validation.live.test.ts", ("clear_ref", "ask reference and create validation through Dispatch (--clear-ref preserves |a first reword )")),
+        (
+            "ask_ref",
+            "src/__tests__/ask-ref.live.test.ts",
+            ("replace", "ask reference edits through Dispatch (question-file alone |--ref replaces |an explicit reword |changing choices )"),
+        ),
+        (
+            "ask_ref_compatibility",
+            "src/__tests__/ask-ref-compatibility.live.test.ts",
+            ("documents", "ask attachment compatibility through Dispatch (ask and edit-ask both refuse |Dispatch refuses an attached block |edit-ask points |question-file reword preserves a document-anchored )"),
+        ),
+        (
+            "ask_ref_limits",
+            "src/__tests__/ask-ref-limits.live.test.ts",
+            ("units", "ask length and picture addresses through Dispatch ([0-9]+ authored UTF-16 units |the API )"),
+        ),
+        (
+            "ask_ref_validation",
+            "src/__tests__/ask-ref-validation.live.test.ts",
+            ("clear_ref", "ask reference and create validation through Dispatch (--clear-ref preserves |a first reword )"),
+        ),
     ]
 ]
 
