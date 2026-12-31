@@ -62,6 +62,7 @@ const MAIN_COLUMN_HEADER: Record<Kind, number> = {
   thread: 94,
 };
 const CONTROL_HEIGHT = 28;
+const MUTE_ON = (process.env.DISPATCH_E2E_INBOX_MUTE ?? "on") === "on";
 const PHONE_ABOVE_BODY: Record<Kind, number> = {
   approval: 92,
   decision: 92,
@@ -427,11 +428,13 @@ test("every control of a card's head is as high as the others, 28 px with a mous
             for (const { height, name } of controls) {
               numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
             }
+            const drawn =
+              kind === "thread" && MUTE_ON && size.width >= 768
+                ? ["Priority", "Mute", "Dismiss", "More"]
+                : DRAWN_CONTROLS[kind];
             expect
               .soft(controls, `${at}: the head's controls`)
-              .toEqual(
-                DRAWN_CONTROLS[kind].map((name) => ({ height: HEAD_CONTROL[pointer], name }))
-              );
+              .toEqual(drawn.map((name) => ({ height: HEAD_CONTROL[pointer], name })));
           }
         }
       } finally {
@@ -726,6 +729,7 @@ interface ControlsLine {
   readonly assign: readonly string[];
   readonly clear: readonly string[];
   readonly lines: number;
+  readonly mute: readonly string[];
   readonly names: readonly string[];
 }
 
@@ -742,6 +746,11 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       ?.closest("[data-ask-more-menu] > *");
     const inMenu = row != null && getComputedStyle(row).display !== "none";
     const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
+    const muteRow = [...controls.querySelectorAll("[data-ask-more-menu] [role='menuitem']")]
+      .find((item) => (item.getAttribute("aria-label") ?? "").startsWith("Mute: "))
+      ?.closest("[data-ask-more-menu] > *");
+    const muteInMenu = muteRow != null && getComputedStyle(muteRow).display !== "none";
+    const muteInHead = drawn.some((control) => control.matches("[data-inbox-mute]"));
     const band = box(controls);
     const head = box(controls.closest("[data-ask-card-head]") ?? frame);
     const group = controls.lastElementChild;
@@ -777,6 +786,7 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       lines: new Set(
         drawn.map((control) => Math.round((box(control).top + box(control).bottom) / 2))
       ).size,
+      mute: [...(muteInHead ? ["head"] : []), ...(muteInMenu ? ["More"] : [])],
       names: drawn.map(
         (control) => control.getAttribute("aria-label") ?? control.textContent ?? ""
       ),
@@ -868,7 +878,7 @@ async function readTitledHead(card: Locator): Promise<TitledHead> {
 function expectTitledHead(
   read: TitledHead,
   line: ControlsLine,
-  { assigns, at: item }: TitledItem,
+  { assigns, at: item, dismisses }: TitledItem,
   {
     at,
     controlLines,
@@ -898,15 +908,17 @@ function expectTitledHead(
         clear: line.clear,
         controlLines: line.lines,
         controlsBeside: read.controlsBeside,
+        mute: line.mute,
         titleLines: read.titleLines,
       },
-      `${where}: the title's one line, the controls ${phone ? "under" : "beside"} it, and where Assign to me stands`
+      `${where}: the title's one line, the controls ${phone ? "under" : "beside"} it, and where Assign to me and Mute stand`
     )
     .toEqual({
       assign: assigns ? [assign] : [],
       clear: [],
       controlLines,
       controlsBeside: !phone,
+      mute: MUTE_ON && dismisses ? [phone ? "More" : "head"] : [],
       titleLines: 1,
     });
   if (phone) {
@@ -928,28 +940,37 @@ function expectTitledHead(
 
 const TITLE_WIDTHS = [1024, 1146, 1440, 1920, 2560] as const;
 
-// SLOW(>=2s): ten items seeded, each opened once and read at five widths.
-test("a long title keeps at least 30% of the head on its one line, with every control beside it, in the reading pane from 1024 to 2560 px", async ({
-  page,
+// SLOW(>=2s): ten items seeded, each opened once with a mouse and once with a finger and read at five widths.
+test("a long title keeps at least 30% of the head on its one line, with every control beside it, in the reading pane from 1024 to 2560 px, with a mouse and with a finger", async ({
+  browser,
 }, testInfo) => {
   const items = await seedLongTitles();
   const numbers: Record<string, number> = {};
   try {
-    for (const item of items) {
-      const card = await openItem(page, item, "/?assignee=everyone");
-      for (const width of TITLE_WIDTHS) {
-        await page.setViewportSize({ height: 900, width });
-        await frames(page, 4);
-        const read = await readTitledHead(card);
-        const line = await readControlsLine(card);
-        const at = `${width} px`;
-        expectTitledHead(read, line, item, {
-          at,
-          controlLines: 1,
-          numbers,
-          phone: false,
-          share: 0.3,
-        });
+    for (const pointer of ["mouse", "finger"] as const) {
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      try {
+        const page = await context.newPage();
+        for (const item of items) {
+          await page.setViewportSize({ height: 900, width: TITLE_WIDTHS[0] });
+          const card = await openItem(page, item, "/?assignee=everyone");
+          for (const width of TITLE_WIDTHS) {
+            await page.setViewportSize({ height: 900, width });
+            await frames(page, 4);
+            const read = await readTitledHead(card);
+            const line = await readControlsLine(card);
+            const at = `${width} px with a ${pointer}`;
+            expectTitledHead(read, line, item, {
+              at,
+              controlLines: 1,
+              numbers,
+              phone: false,
+              share: 0.3,
+            });
+          }
+        }
+      } finally {
+        await context.close();
       }
     }
   } finally {

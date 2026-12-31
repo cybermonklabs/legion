@@ -324,18 +324,19 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
   );
 }
 
-const FROM_TIGHT = {
-  inHead: "md:not-empty:not-ask-tight:flex",
-  inMenu: "md:not-ask-tight:hidden",
-} as const;
-
 const GIVES_WAY = {
   assign: {
     inHead: "md:not-empty:@min-card-head-assign/askhead:flex",
     inMenu: "md:@min-card-head-assign/askhead:hidden",
   },
-  mute: FROM_TIGHT,
-  pin: FROM_TIGHT,
+  mute: {
+    inHead: "md:not-empty:flex",
+    inMenu: "md:hidden",
+  },
+  pin: {
+    inHead: "md:not-empty:not-ask-tight:flex",
+    inMenu: "md:not-ask-tight:hidden",
+  },
 } as const;
 
 function GivesWay({

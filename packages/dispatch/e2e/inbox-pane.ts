@@ -131,6 +131,20 @@ export async function askControls(page: Page, askId: string): Promise<Locator> {
   return headControls(page);
 }
 
+export async function cardMute(
+  card: Locator,
+  place: "head" | "More",
+  name: string | RegExp = /^Mute: /u
+): Promise<Locator> {
+  const inHead = card.locator("[data-ask-card-head]").first().getByRole("button", { name });
+  if (place === "head") {
+    await expect(inHead, "Mute in the card's head band").toBeVisible();
+    return inHead;
+  }
+  await expect(inHead, "the card's head band draws no Mute").toHaveCount(0);
+  return (await openCardMore(card)).getByRole("menuitem", { name });
+}
+
 export async function openCardMore(card: Locator): Promise<Locator> {
   const head = card.locator("[data-ask-card-head]").first();
   const more = head.locator("[data-ask-more]");
