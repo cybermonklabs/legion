@@ -81,7 +81,7 @@ func StoreNodeClause(alias, viewerParam string) string {
 // private. A run that a person started names their login as its maker, and a session can carry the same name, so the
 // maker's kind counts too.
 func unplacedQuestionClause(alias, viewerParam string) string {
-	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "at_sign_in") + `
+	return `(` + viewerParam + `::jsonb->>'private' = 'false' or ` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "own_sign_in") + `
 			or ` + alias + `.made_by->>'kind' = 'session' and ` + alias + `.made_by->>'id' = ` + viewerParam + `::jsonb->>'session')`
 }
 
