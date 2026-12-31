@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -230,7 +231,7 @@ type IssueWriteTransaction struct {
 	Named          string              `json:"-" dispatch:"private"`
 	Reason         *string             `json:"-" dispatch:"private"`
 	Chains         map[string][]string `json:"-" dispatch:"private"`
-	Dependencies   []string            `json:"-" dispatch:"private"`
+	Trees          *treelocks.Trees    `json:"-" dispatch:"private"`
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
 	RankSeeds      []string            `json:"-" dispatch:"private"`
@@ -240,6 +241,15 @@ type IssueWriteTransaction struct {
 func (joined *IssueWriteTransaction) HoldsOwner(key string) bool {
 	_, held := slices.BinarySearch(joined.Owners, key)
 	return held
+}
+
+func (joined *IssueWriteTransaction) treesFor(ctx context.Context, key string) (*treelocks.Trees, error) {
+	if joined.Trees != nil {
+		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
+			return joined.Trees, err
+		}
+	}
+	return nil, fmt.Errorf("the state write of %s writes %s without the lock of its issue tree", joined.Named, key)
 }
 
 func (joined *IssueWriteTransaction) explain(payload *model.IssueEventPayload) {
@@ -266,16 +276,17 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 	return status == "done" || !open || ParkPlansStop(prior, status)
 }
 
-func IssuesWaitingOn(ctx context.Context, tx pgx.Tx, blockers []string) ([]string, error) {
-	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor)
+// IssuesWaitingOn is every issue, closed ones too, that a blocked_by link makes wait on one of
+// blockers. A write that can change what they wait for locks their owners with its own: a closed one
+// that reopens beside it then reads the blocker after this write, or gets its notice.
+func IssuesWaitingOn(ctx context.Context, q Queryer, blockers []string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
+	`, blockers)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
 	}
-	waiting := make([]string, 0, len(notices))
-	for _, notice := range notices {
-		waiting = append(waiting, *notice.IssueKey)
-	}
-	return waiting, nil
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
@@ -317,6 +328,13 @@ func (read issueWriteRead) p0() p0Write {
 
 func (read issueWriteRead) ordinaryClose() bool {
 	return read.closes && read.fold == nil
+}
+
+func (read issueWriteRead) mayLockTrees(input UpdateIssueInput) bool {
+	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided ||
+		read.componentsProvided || read.repoProvided || input.Advances != nil ||
+		input.Status != nil || input.CheckAdmission || input.RefuseOpenForeignChildren ||
+		input.Labels != nil && !carriesLegion(read.labels)
 }
 
 // ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
@@ -419,7 +437,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	}
 	callerProject := call.Writer.CallerProject
 	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
-		if _, err := foreignDependencyTargets(ctx, q, callerProject, callerProject, read.targets, read.parentKey); err != nil {
+		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}
 	}
@@ -445,6 +463,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	read, err := ReadIssueWrite(ctx, s.Database(), call)
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	if read.mayLockTrees(call.Fields) {
+		MarkDependencyWrite(ctx)
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -643,12 +664,12 @@ func (s *Server) PrepareIssueWrite(
 	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
 	// stop the plan misses.
 	mayCancel := closes && (fold != nil || call.Close != nil && call.Close.reason != "")
-	// A status write takes the dependency locks when it can open or close an issue: a close, or a move
+	// A status write locks the tree of its issue when it can open or close it: a close, or a move
 	// out of an issue that is not open now (stopFanoutOpenSQL), read unlocked here as the labels are
 	// below; a reopen this read misses is refused once the issue is locked. A blocker is met by its
 	// done status (issue_unmet_blockers), so a reopen can unmeet the blocker a checked admission reads,
 	// and must not commit between that read and the admission's commit. A move between two open
-	// statuses changes no blocker and no stop's open descendants, and takes none. The same read gives
+	// statuses changes no blocker and no stop's open descendants, and locks no tree. The same read gives
 	// the status a park moves out of (parkPlansStop).
 	mayReopen, prior := false, ""
 	if input.Status != nil && !closes {
@@ -668,18 +689,21 @@ func (s *Server) PrepareIssueWrite(
 		mayRemoveLegion = carriesLegion(current)
 	}
 	mayStop := mayCancel || mayPark || mayRemoveLegion
-	// A planned stop takes the dependency locks that every parent write and every status write that
-	// opens or closes an issue takes, so no issue joins or leaves the stopped issue's open descendants
+	// A planned stop takes the tree lock that every parent write and every status write that opens
+	// or closes an issue of the tree takes, so no issue joins or leaves the stopped issue's open descendants
 	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a
-	// label removal need not open or close its issue, so it takes them as a planned stop; without
-	// them a reparent under a closed descendant, whose owner the stop does not lock, could land
+	// label removal need not open or close its issue, so it takes it as a planned stop; without
+	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || input.CheckAdmission || fold != nil || mayStop ||
+	changesGraph := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
+		input.RefuseOpenForeignChildren || mayStop ||
 		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
+	dependencyWrite := changesGraph || input.CheckAdmission
+	setsTreeFields := input.Advances != nil || componentsProvided || repoProvided
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
-	var checkStatusRights, provenSessions, authorityChain bool
+	var provenSessions bool
 	var project string
+	var trees *treelocks.Trees
 	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
@@ -711,27 +735,25 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if readsProject {
-		checkStatusRights = ruleStatus && s.Deps.ParentStatusRule.Holds(project)
-		if dependencyWrite {
-			if joined == nil {
-				if err := LockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
-					return IssueWriteResult{}, err
-				}
-			} else if _, locked := slices.BinarySearch(joined.Dependencies, project); !locked {
-				return IssueWriteResult{}, fmt.Errorf("the state write of %s writes %s without the dependency lock of %s", joined.Named, key, project)
-			}
-		}
-		if input.CheckAdmission {
-			if err := store.LockDeliveryEvidenceForAdmission(ctx, tx); err != nil {
+	if dependencyWrite || setsTreeFields {
+		if joined == nil {
+			if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
 				return IssueWriteResult{}, err
 			}
-		}
-		authorityChain = checkStatusRights || provenSessions || fold != nil
-		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
-			if err := boardrank.Lock(ctx, tx, project); err != nil {
+			write := issueTreesOf(key, read, changesGraph || setsTreeFields)
+			write.TreesAlone = !dependencyWrite
+			if trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
 				return IssueWriteResult{}, err
 			}
+		} else if trees, err = joined.treesFor(ctx, key); err != nil {
+			return IssueWriteResult{}, err
+		}
+	}
+	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
+	authorityChain := checkStatusRights || provenSessions || fold != nil
+	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+		if err := boardrank.Lock(ctx, tx, project); err != nil {
+			return IssueWriteResult{}, err
 		}
 	}
 
@@ -814,8 +836,8 @@ func (s *Server) PrepareIssueWrite(
 			// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
 			// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
 			// every status write takes its issue's owner lock - either commit before that read, which
-			// then sees it, or wait for this write's commit. The dependency lock taken above holds the
-			// blocker set itself, so a plain status write needs no dependency lock.
+			// then sees it, or wait for this write's commit. The issue's tree, taken above, holds the
+			// blocker set itself, so a write of a blocker needs no lock of that tree.
 			blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
 			if err != nil {
 				return IssueWriteResult{}, err
@@ -834,7 +856,15 @@ func (s *Server) PrepareIssueWrite(
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	var rankOrdersBefore rankOrders
 	if call.outageEnd != nil {
+		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, append(blockers, key), actor, call.outageEnd.project); err != nil {
+			return IssueWriteResult{}, err
+		}
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -862,6 +892,11 @@ func (s *Server) PrepareIssueWrite(
 	}
 	if err := mutation.CheckIssue(before); err != nil {
 		return IssueWriteResult{}, err
+	}
+	if trees != nil {
+		if err := trees.Hold(ctx, []string{key}); err != nil {
+			return IssueWriteResult{}, err
+		}
 	}
 	if s.AfterIssueLoad != nil {
 		s.AfterIssueLoad(ctx, key)
@@ -935,10 +970,10 @@ func (s *Server) PrepareIssueWrite(
 	}
 	closing := closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
-	// A status write that opens its issue holds the dependency locks (mayReopen). One that read its
-	// issue open before the locks, and finds it closed under them, holds none, so it is refused with
+	// A status write that opens its issue holds its tree exclusive (mayReopen). One that read its
+	// issue open before the locks, and finds it closed under them, does not, so it is refused with
 	// 409 PARENT_CONTENDED and the retry plans the reopen.
-	if input.Status != nil && !dependencyWrite && (before.ClosedAt != nil || before.Status == "done") {
+	if input.Status != nil && !changesGraph && (before.ClosedAt != nil || before.Status == "done") {
 		return IssueWriteResult{}, Errorf(apicode.ParentContended,
 			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
 	}
@@ -1137,8 +1172,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	var rankOrdersBefore rankOrders
-	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
+	if call.outageEnd == nil && (statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
 		for _, position := range rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
@@ -1187,12 +1221,12 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, targets); err != nil {
+			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
 		if needsChange != nil {
-			if err := writeNeedsChange(ctx, tx, key, before.Project, callerProject, targets, *needsChange); err != nil {
+			if err := writeNeedsChange(ctx, tx, trees, key, before.Project, callerProject, targets, *needsChange); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1207,7 +1241,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if parentProvided && parent != nil {
-			if err := assertParentLeavesNoDependencyCycle(ctx, tx, key, *parent); err != nil {
+			if err := assertParentLeavesNoDependencyCycle(ctx, tx, trees, key, *parent); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1444,13 +1478,13 @@ func (s *Server) PrepareIssueWrite(
 		// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
 		// descendants of a reasoned cancellation and leave a folded child's running.
 		//
-		// A stop runs only as planned before the locks (mayStop): with the dependency locks held and its
+		// A stop runs only as planned before the locks (mayStop): with its tree held exclusive and its
 		// recipients locked in the one sorted set of owners, with the stopped issue. A stop the plan
 		// missed, a label removal from an issue that gained legion after the plan read it, holds neither,
 		// so it is refused with 409 PARENT_CONTENDED and the retry plans it. The recipients are read
 		// again under the locks. Every Dispatch writer that moves an issue into or out of the set, or
-		// opens or closes one, takes the dependency locks this stop holds, so the two reads agree; a
-		// writer that skipped them would change the set here, and the stop is then refused the same way
+		// opens or closes one, takes the tree lock this stop holds, so the two reads agree; a
+		// writer that skipped it would change the set here, and the stop is then refused the same way
 		// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
 		cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
 		if cause, stops := stopCauseOf(before, after, cancelled); stops {
