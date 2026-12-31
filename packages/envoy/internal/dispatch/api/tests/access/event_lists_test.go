@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -52,12 +53,36 @@ func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent
 	testserver.SettleServed(t, f.Rig.Served)
 }
 
-func readEventList(t *testing.T, f *testserver.SightFixture, path, login string, header http.Header) *httptest.ResponseRecorder {
+type eventReader struct {
+	name    string
+	request func(path string) *http.Request
+}
+
+func personReader(t *testing.T, login string) eventReader {
+	return eventReader{name: login, request: func(path string) *http.Request {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		for name, values := range apitest.AsUser(login) {
+			request.Header[name] = values
+		}
+		return request
+	}}
+}
+
+func agentReader(t *testing.T, f *testserver.SightFixture, login, project string) eventReader {
 	t.Helper()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-	for name, values := range apitest.AsUser(login) {
-		request.Header[name] = values
-	}
+	caller := testserver.NewBrokerCaller(t)
+	token := "an agent of " + login + " on " + project
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session, answer.Person, answer.Projects = uuid.NewString(), login, []string{project}
+	f.Rig.Broker.Says(token, answer)
+	return eventReader{name: token, request: func(path string) *http.Request {
+		return caller.Presenting(t, http.MethodGet, path, token, nil)
+	}}
+}
+
+func readEventList(t *testing.T, f *testserver.SightFixture, path string, reader eventReader, header http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+	request := reader.request(path)
 	for name, values := range header {
 		request.Header[name] = values
 	}
@@ -76,10 +101,10 @@ func eventItems(t *testing.T, path string, response *httptest.ResponseRecorder) 
 	}](t, response).Items
 }
 
-func eventRows(t *testing.T, f *testserver.SightFixture, path, login string) (ids []int64, rows map[int64]string) {
+func eventRows(t *testing.T, f *testserver.SightFixture, path string, reader eventReader) (ids []int64, rows map[int64]string) {
 	t.Helper()
-	response := readEventList(t, f, path, login, nil)
-	apitest.RequireTaken(t, path+" as "+login, response, http.StatusOK)
+	response := readEventList(t, f, path, reader, nil)
+	apitest.RequireTaken(t, path+" as "+reader.name, response, http.StatusOK)
 	rows = map[int64]string{}
 	for _, row := range eventItems(t, path, response) {
 		var event struct {
@@ -95,8 +120,9 @@ func eventRows(t *testing.T, f *testserver.SightFixture, path, login string) (id
 
 // TestTheEventLogLeavesOutTheEventsOfAHiddenProject plants one event for each way in which an event can belong to a project or to
 // an agent of it. A full member who once wrote in the project and is no longer on its list gets none of the hidden ones and each of
-// the visible ones, and the pages of the list count only what that member gets. Controls: a member on the list gets every event, and so does the outsider
-// once the project is public.
+// the visible ones, and the pages of the list count only what that member gets. The same holds for an agent of a
+// member who is on the list, whose token names only another project. Controls: that member gets every event, so does an agent of
+// theirs on the project itself, and so do the two others once the project is public.
 func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -144,35 +170,38 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	hidden, visible = planted[:len(hidden)], planted[len(hidden):]
 	last := planted[len(planted)-1].id
 	list := fmt.Sprintf("/api/v2/events?after=%d&before=%d", after, last+1)
-	requireIn := func(path, login string, sees bool) {
+	requireIn := func(path string, reader eventReader, sees bool) {
 		t.Helper()
-		_, rows := eventRows(t, f, path, login)
+		_, rows := eventRows(t, f, path, reader)
 		if words := strings.Contains(strings.Join(slices.Collect(maps.Values(rows)), "\n"), "Words of a former member"); words != sees {
-			t.Errorf("%s as %s holds what the outsider wrote in the project: %t, want %t", path, login, words, sees)
+			t.Errorf("%s as %s holds what the outsider wrote in the project: %t, want %t", path, reader.name, words, sees)
 		}
 		for _, event := range hidden {
 			if _, held := rows[event.id]; held != sees {
-				t.Errorf("%s as %s holds %s (%s): %t, want %t", path, login, event.name, event.kind, held, sees)
+				t.Errorf("%s as %s holds %s (%s): %t, want %t", path, reader.name, event.name, event.kind, held, sees)
 			}
 		}
 		for _, event := range visible {
 			if _, held := rows[event.id]; !held {
-				t.Errorf("%s as %s does not hold %s (%s)", path, login, event.name, event.kind)
+				t.Errorf("%s as %s does not hold %s (%s)", path, reader.name, event.name, event.kind)
 			}
 		}
 	}
-	require := func(login string, sees bool) {
+	require := func(reader eventReader, sees bool) {
 		t.Helper()
-		requireIn(fmt.Sprintf("/api/v1/events/log?after=%d", after), login, sees)
-		requireIn(list, login, sees)
+		requireIn(fmt.Sprintf("/api/v1/events/log?after=%d", after), reader, sees)
+		requireIn(list, reader, sees)
 	}
-	require(apitest.SightOutsider, false)
-	require(apitest.SightControl, true)
+	outsider, elsewhere := personReader(t, apitest.SightOutsider), agentReader(t, f, apitest.SightControl, f.Seen.Key)
+	require(outsider, false)
+	require(elsewhere, false)
+	require(personReader(t, apitest.SightControl), true)
+	require(agentReader(t, f, apitest.SightControl, f.Hidden.Key), true)
 
-	whole, _ := eventRows(t, f, list, apitest.SightOutsider)
+	whole, _ := eventRows(t, f, list, outsider)
 	var paged []int64
 	for offset := range len(whole) + 1 {
-		page, _ := eventRows(t, f, fmt.Sprintf("%s&limit=1&offset=%d", list, offset), apitest.SightOutsider)
+		page, _ := eventRows(t, f, fmt.Sprintf("%s&limit=1&offset=%d", list, offset), outsider)
 		paged = append(paged, page...)
 	}
 	if !slices.Equal(paged, whole) {
@@ -181,12 +210,14 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 
 	f.HiddenNoLonger(t)
 	testserver.SettleServed(t, f.Rig.Served)
-	require(apitest.SightOutsider, true)
+	require(outsider, true)
+	require(elsewhere, true)
 }
 
 // TestTheEventPagesAnswerAHiddenIssueAsAMissingOne asks for the events of a hidden issue, of one that nobody holds and of a visible
-// one. The outsider's pages of the first two are alike. Controls: a member on the project's list gets the hidden issue's events, and
-// so does the outsider once the project is public.
+// one. An outsider's pages of the first two are alike, and so are those of an agent whose token names only another project, though its
+// person is on the list. Controls: that member and an agent of theirs on the project get the hidden issue's events, and so does the
+// outsider once the project is public.
 func TestTheEventPagesAnswerAHiddenIssueAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -200,41 +231,45 @@ func TestTheEventPagesAnswerAHiddenIssueAsAMissingOne(t *testing.T) {
 			Error string `json:"error"`
 		} `json:"error"`
 	}
-	read := func(login string) (hidden, absent, seen page) {
+	read := func(reader eventReader) (hidden, absent, seen page) {
 		t.Helper()
-		response := readEventList(t, f, path, login, nil)
-		apitest.RequireTaken(t, path+" as "+login, response, http.StatusOK)
+		response := readEventList(t, f, path, reader, nil)
+		apitest.RequireTaken(t, path+" as "+reader.name, response, http.StatusOK)
 		pages := apitest.DecodeBody[struct {
 			Pages []page `json:"pages"`
 		}](t, response).Pages
 		if len(pages) != 3 {
-			t.Fatalf("%s gets %d pages, want 3: %s", login, len(pages), response.Body)
+			t.Fatalf("%s gets %d pages, want 3: %s", reader.name, len(pages), response.Body)
 		}
 		return pages[0], pages[1], pages[2]
 	}
-	requireSeen := func(login string) {
+	requireSeen := func(reader eventReader) {
 		t.Helper()
-		if hidden, _, _ := read(login); hidden.Error != nil || len(hidden.Events) == 0 {
-			t.Errorf("%s gets %+v for the hidden issue, want its events", login, hidden)
+		if hidden, _, _ := read(reader); hidden.Error != nil || len(hidden.Events) == 0 {
+			t.Errorf("%s gets %+v for the hidden issue, want its events", reader.name, hidden)
 		}
 	}
-	hidden, absent, seen := read(apitest.SightOutsider)
-	if hidden.Error == nil || absent.Error == nil || hidden.Error.Code != absent.Error.Code || len(hidden.Events) != 0 ||
-		strings.ReplaceAll(hidden.Error.Error, f.Hidden.Issue, missing) != absent.Error.Error {
-		t.Errorf("the outsider gets %+v for a hidden issue and %+v for a missing one, want them alike", hidden, absent)
+	for _, reader := range []eventReader{personReader(t, apitest.SightOutsider), agentReader(t, f, apitest.SightControl, f.Seen.Key)} {
+		hidden, absent, seen := read(reader)
+		if hidden.Error == nil || absent.Error == nil || hidden.Error.Code != absent.Error.Code || len(hidden.Events) != 0 ||
+			strings.ReplaceAll(hidden.Error.Error, f.Hidden.Issue, missing) != absent.Error.Error {
+			t.Errorf("%s gets %+v for a hidden issue and %+v for a missing one, want them alike", reader.name, hidden, absent)
+		}
+		if seen.Error != nil || len(seen.Events) == 0 {
+			t.Errorf("%s gets %+v for the visible issue, want its events", reader.name, seen)
+		}
 	}
-	if seen.Error != nil || len(seen.Events) == 0 {
-		t.Errorf("the outsider gets %+v for the visible issue, want its events", seen)
-	}
-	requireSeen(apitest.SightControl)
+	requireSeen(personReader(t, apitest.SightControl))
+	requireSeen(agentReader(t, f, apitest.SightControl, f.Hidden.Key))
 	f.HiddenNoLonger(t)
-	requireSeen(apitest.SightOutsider)
+	requireSeen(personReader(t, apitest.SightOutsider))
 }
 
 // TestEventListsNameNothingOfAHiddenProject plants events of a visible issue and a visible document, each of which names one hidden
-// thing. The outsider gets each event without that name in every list, and a limited member in the lists of the issue and the
-// document, which are open to them. Controls: a member on the project's list gets the name, and
-// so does the outsider once the project is public.
+// thing. An outsider gets each event without that name in every list, and so does an agent whose token names only another project,
+// though its person is on the list. A limited member does in the lists of the issue and the document, which are open to them.
+// Controls: the member on the list and an agent of theirs on the project get the name, and so do the first two once the project is
+// public.
 func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -273,44 +308,48 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	}
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
-	require := func(login string, sees bool) {
+	require := func(reader eventReader, sees bool) {
 		t.Helper()
 		for path, lists := range lists {
-			if login == apitest.SightRestricted && !strings.Contains(path, "/events?after=999") {
+			if reader.name == apitest.SightRestricted && !strings.Contains(path, "/events?after=999") {
 				continue
 			}
-			_, rows := eventRows(t, f, path, login)
+			_, rows := eventRows(t, f, path, reader)
 			for _, event := range planted {
 				row, held := rows[event.id]
 				if held != lists(event) {
-					t.Errorf("%s as %s lists %s: %t, want %t", path, login, event.name, held, lists(event))
+					t.Errorf("%s as %s lists %s: %t, want %t", path, reader.name, event.name, held, lists(event))
 				}
 				if names := named(row); held && (len(names) != 0) != sees {
-					t.Errorf("%s as %s: %s names %v of the hidden project, want a name: %t: %s", path, login, event.name, names, sees, row)
+					t.Errorf("%s as %s: %s names %v of the hidden project, want a name: %t: %s", path, reader.name, event.name, names, sees, row)
 				}
 			}
 		}
-		if login == apitest.SightRestricted {
+		if reader.name == apitest.SightRestricted {
 			return
 		}
 		path := "/api/v2/events/pages?issue=" + f.Seen.Issue
-		response := readEventList(t, f, path, login, nil)
-		apitest.RequireTaken(t, path+" as "+login, response, http.StatusOK)
+		response := readEventList(t, f, path, reader, nil)
+		apitest.RequireTaken(t, path+" as "+reader.name, response, http.StatusOK)
 		if names := named(response.Body.String()); (len(names) != 0) != sees {
-			t.Errorf("%s as %s names %v of the hidden project, want a name: %t", path, login, names, sees)
+			t.Errorf("%s as %s names %v of the hidden project, want a name: %t", path, reader.name, names, sees)
 		}
 	}
-	require(apitest.SightOutsider, false)
-	require(apitest.SightRestricted, false)
-	require(apitest.SightControl, true)
+	outsider, elsewhere := personReader(t, apitest.SightOutsider), agentReader(t, f, apitest.SightControl, f.Seen.Key)
+	require(outsider, false)
+	require(personReader(t, apitest.SightRestricted), false)
+	require(elsewhere, false)
+	require(personReader(t, apitest.SightControl), true)
+	require(agentReader(t, f, apitest.SightControl, f.Hidden.Key), true)
 	f.HiddenNoLonger(t)
-	require(apitest.SightOutsider, true)
+	require(outsider, true)
+	require(elsewhere, true)
 }
 
 // TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites plants, on a visible issue and on a visible document, an event that cites a
 // hidden and a visible document: once with the project that Dispatch stores beside each, and once in the older form without it. An
-// outsider and a limited member get the visible one alone from the lists of that issue and that document. Control: a member on the
-// hidden project's list gets both.
+// outsider, a limited member and an agent on another project get the visible one alone from the lists of that issue and that document.
+// Control: a member on the hidden project's list gets both, and so does an agent of theirs on it.
 func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -334,17 +373,20 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 	plantEvents(t, f, planted)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
+	unseen := []eventReader{personReader(t, apitest.SightOutsider), personReader(t, apitest.SightRestricted), agentReader(t, f, apitest.SightControl, f.Seen.Key)}
+	seen := []eventReader{personReader(t, apitest.SightControl), agentReader(t, f, apitest.SightControl, f.Hidden.Key)}
 	for _, base := range []string{"/api/v1", "/api/v2"} {
-		for login, sees := range map[string]bool{apitest.SightOutsider: false, apitest.SightRestricted: false, apitest.SightControl: true} {
+		for index, reader := range slices.Concat(unseen, seen) {
+			sees := index >= len(unseen)
 			for _, event := range planted {
 				path := base + "/issues/" + event.issue + "/events?after=999"
 				if event.document != "" {
 					path = base + "/artifacts/" + event.document + "/events?after=999"
 				}
-				_, rows := eventRows(t, f, path, login)
+				_, rows := eventRows(t, f, path, reader)
 				row, held := rows[event.id]
 				if !held {
-					t.Errorf("%s as %s does not hold %s", path, login, event.name)
+					t.Errorf("%s as %s does not hold %s", path, reader.name, event.name)
 					continue
 				}
 				var cited struct {
@@ -366,7 +408,7 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 					want = []string{f.Hidden.Document, f.Seen.Document}
 				}
 				if !slices.Equal(ids, want) || strings.Contains(row, `"`+f.Hidden.Key+`"`) || strings.Contains(row, "//"+f.Hidden.Key+"/") != sees {
-					t.Errorf("%s as %s: %s cites %v, want %v: %s", path, login, event.name, ids, want, row)
+					t.Errorf("%s as %s: %s cites %v, want %v: %s", path, reader.name, event.name, ids, want, row)
 				}
 			}
 		}
@@ -394,7 +436,7 @@ func TestAnIssuesEventListFollowsWhichAgentsItsReaderSees(t *testing.T) {
 		if etag != "" {
 			header.Set("If-None-Match", etag)
 		}
-		response := readEventList(t, f, path, apitest.SightOutsider, header)
+		response := readEventList(t, f, path, personReader(t, apitest.SightOutsider), header)
 		apitest.RequireTaken(t, path, response, status)
 		if strings.Contains(response.Body.String(), agent) != names {
 			t.Errorf("the answer %d names the agent: %t, want %t: %s", status, !names, names, response.Body)
@@ -415,11 +457,14 @@ func TestAnIssuesEventListFollowsWhichAgentsItsReaderSees(t *testing.T) {
 }
 
 // TestTheLogTellsOfAVisibleChildByItsOwnEvents changes the status of a visible issue under a hidden parent, takes it out from under
-// the parent and puts it back. The outsider gets none of the parent's events of these changes, and for each of them an event of the
-// issue itself, which does not name the parent. Control: a member on the hidden project's list gets the parent's three events too.
+// the parent and puts it back. An outsider and an agent on another project get none of the parent's events of these changes, and for
+// each of them an event of the issue itself, which does not name the parent. Control: a member on the hidden project's list gets the
+// parent's three events too, and so does an agent of theirs on it.
 func TestTheLogTellsOfAVisibleChildByItsOwnEvents(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
+	unseen := []eventReader{personReader(t, apitest.SightOutsider), agentReader(t, f, apitest.SightControl, f.Seen.Key)}
+	seen := []eventReader{personReader(t, apitest.SightControl), agentReader(t, f, apitest.SightControl, f.Hidden.Key)}
 	child := apitest.CreatedIssue(t, "file a visible child of the hidden issue", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": f.Seen.Key, "title": "A visible child", "parent": f.Hidden.Issue, "force": true})).Key
 	for kind, change := range map[string]map[string]any{
@@ -435,8 +480,9 @@ func TestTheLogTellsOfAVisibleChildByItsOwnEvents(t *testing.T) {
 		testserver.SettleServed(t, f.Rig.Served)
 		for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
 			path := fmt.Sprintf("%s?after=%d", base, after)
-			for login, sees := range map[string]bool{apitest.SightOutsider: false, apitest.SightControl: true} {
-				_, rows := eventRows(t, f, path, login)
+			for index, reader := range slices.Concat(unseen, seen) {
+				sees := index >= len(unseen)
+				_, rows := eventRows(t, f, path, reader)
 				own, parents := 0, 0
 				for _, row := range rows {
 					var event struct {
@@ -453,11 +499,11 @@ func TestTheLogTellsOfAVisibleChildByItsOwnEvents(t *testing.T) {
 						own++
 					}
 					if !sees && strings.Contains(row, f.Hidden.Issue) {
-						t.Errorf("%s as %s names the hidden parent: %s", path, login, row)
+						t.Errorf("%s as %s names the hidden parent: %s", path, reader.name, row)
 					}
 				}
 				if own == 0 || (parents != 0) != sees {
-					t.Errorf("%s as %s holds %d events of the child itself and %d of %s, want some and %t: %v", path, login, own, parents, kind, sees, rows)
+					t.Errorf("%s as %s holds %d events of the child itself and %d of %s, want some and %t: %v", path, reader.name, own, parents, kind, sees, rows)
 				}
 			}
 		}
