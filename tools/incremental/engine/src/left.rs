@@ -36,11 +36,17 @@ pub fn leaves_nothing(had: &BTreeMap<String, Kept>, now: &BTreeMap<String, Kept>
     had.len() == now.len() && had.values().zip(now.values()).all(|(had, now)| is_same_place(had, now))
 }
 
+/// Whether two results had their outputs at the same places, so that neither left anything where the other has nothing.
+pub fn are_alike(one: &BTreeMap<String, Kept>, other: &BTreeMap<String, Kept>) -> bool {
+    let is_alike = |(one, other): (&Kept, &Kept)| is_same_place(one, other) && is_same_place(other, one);
+    one.len() == other.len() && one.values().zip(other.values()).all(is_alike)
+}
+
 /// Whether this output of now is where that one was. A link that was there leads elsewhere, so there it has to be the same one.
 pub fn is_same_place(had: &Kept, now: &Kept) -> bool {
     match (had, now) {
         (Kept::Path(was, content), Kept::Path(is, _)) => {
-            was.place == is.place && was.path == is.path && (had == now || world::kind_of(content).0 != Kind::Link)
+            was.place == is.place && was.path == is.path && (world::kind_of(content).0 != Kind::Link || had == now)
         }
         (Kept::Path(..), Kept::Text(_)) => false,
         (Kept::Text(_), _) => true,

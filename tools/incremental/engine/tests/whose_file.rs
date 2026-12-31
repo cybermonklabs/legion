@@ -1689,6 +1689,27 @@ fn what_another_unit_has_now_is_not_left_though_the_run_is_asked_for_neither() {
     }
 }
 
+/// What a unit left to which the run does not come counts as left though it has more results since than a decision looks at, and all
+/// of these have their outputs at one other place.
+#[test]
+fn what_a_unit_left_counts_in_a_run_of_another_one_however_long_ago() {
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    let drive =
+        |one: &str, wanted: &[&str]| words(&says.drive(&[("one", one), ("read", "read 1 reads out/b")], wanted));
+    drive("out/b", &[]);
+    for turn in 0..LOOKED_AT + 2 {
+        assert_eq!(drive(&format!("far/1 = {turn}"), &["one"]), "one ran", "{turn}");
+    }
+    let now = format!("far/1 = {}", LOOKED_AT + 1);
+    for _ in 0..2 {
+        assert_eq!(drive(&now, &["read"]), "read ran");
+    }
+    fs::remove_file(scratch.path("out/b")).unwrap();
+    drive(&now, &["read"]);
+    assert_eq!(drive(&now, &["read"]), "read kept");
+}
+
 /// The project had the unit `p/bbb` once and has `p/aaa` now, and the plug-in says so. What the first one left stays, each run names it,
 /// and nobody is kept who looks there, until somebody deletes it. Where the plug-in gives no list, all is as if nobody knew.
 #[test]

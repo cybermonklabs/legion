@@ -4780,7 +4780,7 @@ impl<'a> Engine<'a> {
                 each(unit, path, content, now)
             });
         }
-        for unit in self.others() {
+        for unit in self.others().filter(|unit| !self.have_all_the_same_places(unit)) {
             let outputs = self.has_now(unit);
             self.each_other(unit, &outputs, false, |path, content, now| each(unit, path, content, now));
         }
@@ -4791,6 +4791,16 @@ impl<'a> Engine<'a> {
     fn others(&self) -> impl Iterator<Item = &String> {
         let is_gone = |unit: &String| self.gone_units.contains(unit) || self.missing.contains(unit);
         self.store.units().filter(move |unit| !self.settled.contains_key(*unit) && !is_gone(unit))
+    }
+
+    /// Whether all results of this unit have their outputs at the same places, and one of them is whole. Then none left anything
+    /// where the unit has nothing now, whichever of them it has ([`Engine::has_now`]). That is so of nearly all units, and a run
+    /// of a part asks it of nearly all.
+    fn have_all_the_same_places(&self, unit: &str) -> bool {
+        let [newest, older @ ..] = self.store.all(unit) else { return false };
+        self.store.records(unit).iter().any(|record| record.ended == Ended::Done)
+            && older.iter().all(|had| left::are_alike(&had.outputs, &newest.outputs))
+            && self.store.waiting(unit).is_empty()
     }
 
     /// What a unit has now to which the run did not come: the outputs of its result that is whole in its place. Where that is so of
@@ -4807,7 +4817,7 @@ impl<'a> Engine<'a> {
         let has_all = |all: &BTreeMap<String, Kept>, of: &BTreeMap<String, Kept>| of.values().all(|one| has(all, one));
         let Some(newest) = good().next() else { return Cow::default() };
         // Nearly all results of a unit have the same paths, and then it does not matter which one it is.
-        if good().all(|had| has_all(had, newest) && has_all(newest, had)) {
+        if good().all(|had| left::are_alike(had, newest) || has_all(had, newest) && has_all(newest, had)) {
             return Cow::Borrowed(newest);
         }
         let is_there = |kept: &Kept| match kept {
