@@ -52,27 +52,16 @@ type Store struct {
 }
 
 type storeSettings struct {
-	TextVersionsReachMargin        time.Duration
-	SearchItemsWorkerIdle          time.Duration
-	FileSearch                     FileSearch
-	searchIndexStepTimeout         time.Duration
-	searchIndexStepLockTimeout     time.Duration
-	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
-	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
-	beforeBaseline                 func(ctx context.Context) error
-	readRoleName                   string
-	inBaseline                     func(ctx context.Context) error
-	retirementHooks                retirementHooks
-	searchIndexHooks               searchIndexHooks
-	locking                        pgmigrate.Locking
-	largeTableBytes                int64
-	budget                         time.Duration
-	retired                        []retiredIndex
-	markedBuildBytes               func(ctx context.Context, q pgmigrate.Querier, table string) (int64, error)
-	migrations                     []pgmigrate.Migration
-	owedIndexBuildTimeout          time.Duration
-	owedIndexDropTimeout           time.Duration
-	afterOwedBuildFailure          func(ctx context.Context, index IndexName)
+	TextVersionsReachMargin    time.Duration
+	SearchItemsWorkerIdle      time.Duration
+	FileSearch                 FileSearch
+	searchIndexStepTimeout     time.Duration
+	searchIndexStepLockTimeout time.Duration
+	locking                    pgmigrate.Locking
+	budget                     time.Duration
+	owedIndexBuildTimeout      time.Duration
+	owedIndexDropTimeout       time.Duration
+	storeHooks
 }
 
 // RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
@@ -134,12 +123,9 @@ type openOptions struct {
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
 	idleSessionEnded    func(EndedSession)
-	largeTableBytes     int64
-	hasLargeTableBytes  bool
-	extraMigrations     fs.FS
+	locking             pgmigrate.Locking
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
-	retired             []string
 	decorators          []Decorator
 	identity            uuid.UUID
 	hooks               openHooks
@@ -155,6 +141,13 @@ func WithPoolSizes(sizes PoolSizes) OpenOption {
 
 func WithLeaseCallers(callers *LeaseCallers) OpenOption {
 	return func(o *openOptions) { o.leaseCallers = callers }
+}
+
+// WithLocking runs the store's migrations, index builds and index retirements on the clock and under
+// the limits of locking. A field at its zero value takes pgmigrate's default for it, as every field
+// does in a store opened without this option.
+func WithLocking(locking pgmigrate.Locking) OpenOption {
+	return func(options *openOptions) { options.locking = locking }
 }
 
 // WithIdleSessionEnded calls ended each time a connection of the store's pools reads that Postgres ended its session for
@@ -185,38 +178,19 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if err := options.sizes.Check(options.roles); err != nil {
 		return nil, err
 	}
-	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
+	if err := options.hooks.check(poolTable[sharedPool].checkRoles(options.roles)); err != nil {
 		return nil, err
-	}
-	sizes, err := options.hooks.sizes(options.sizes.effective(options.roles))
-	if err != nil {
-		return nil, err
-	}
-	if options.hasLargeTableBytes && options.largeTableBytes <= 0 {
-		return nil, fmt.Errorf("store.WithLargeTableBytes(%d): the large-table bound is a positive count of bytes", options.largeTableBytes)
 	}
 	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
 		return nil, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
 	}
-	retired, err := parseRetiredIndexes(options.retired)
+	s, err := open(ctx, databaseURL, options, options.hooks.sizes(options.sizes.effective(options.roles)))
 	if err != nil {
 		return nil, err
 	}
-	var migrations []pgmigrate.Migration
-	if options.extraMigrations != nil {
-		var err error
-		if migrations, err = extendedMigrations(options.extraMigrations); err != nil {
-			return nil, fmt.Errorf("the extra migrations refused: %w", err)
-		}
-	}
-	s, err := open(ctx, databaseURL, options, sizes)
-	if err != nil {
-		return nil, err
-	}
-	s.largeTableBytes = options.largeTableBytes
+	s.locking = options.locking
 	s.budget = options.indexBuildBudget
-	s.retired = retired
-	s.migrations = migrations
+	s.storeHooks = options.hooks.forStore()
 	return s, nil
 }
 
@@ -236,9 +210,6 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
-	}
-	if setsApplicationName(config.ConnConfig.RuntimeParams, IndexBuildApplication) {
-		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = int32(sizes[sharedPool])
 	if _, own := declared[connLifetimeParam]; !own {
@@ -373,26 +344,6 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrateSet(ctx, s.migrationSet, math.MaxInt)
 }
 
-func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
-	return s.onBounds(c, lockTimeout, statementTimeout).Migrate(ctx)
-}
-
-func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
-	return s.onBounds(c, lockTimeout, statementTimeout).MigrateSet(ctx, set)
-}
-
-func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
-	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings, system: s.system}
-	on.ranking.Store(s.ranking.Load())
-	on.searchIndexesMissing.Store(s.missingSince())
-	on.locking.Clock = c
-	on.locking.Timeout = lockTimeout
-	on.locking.IndexBuildTimeout = lockTimeout
-	on.locking.StatementTimeout = statementTimeout
-	on.locking.RetryBudget = lockTimeout
-	return on
-}
-
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, s.migrationSet, version)
 }
@@ -488,6 +439,14 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
 	set, err := embeddedMigrations()
 	return slices.Clone(set), err
+}
+
+func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		return nil, err
+	}
+	return s.migrationsFor(embedded), nil
 }
 
 func MigrationText(version int) (string, error) {
@@ -609,11 +568,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
-		if s.beforeBaseline != nil {
-			if err := s.beforeBaseline(ctx); err != nil {
-				return applied, err
-			}
-		}
+		s.beforeBaselineRun(ctx)
 		rewritten, versions, err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
@@ -650,9 +605,9 @@ const migrationLockKey int64 = 8150001
 const migrationKeyName = "the migration key"
 
 // deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or after a step-off process
-// serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
-// INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
+// the six index migrations that release defers, in its migrate run or in a step-off process's
+// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
+// build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
 // and no progress row, holding a snapshot that a search index build's last wait would wait for:
 // a search index build reads this key before its first drop or build of each index and defers while a
 // session holds it, which a session does only while a process of that release runs.
@@ -732,9 +687,13 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Info("dispatch: "+name+"'s connection was closed before the unlock; its session ended the key",
 			"key", key, "error", err)
 	default:
-		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
-			"key", key, "error", err)
+		logUnreleasedKey(name, key, err)
 	}
+}
+
+func logUnreleasedKey(name string, key int64, err error) {
+	slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
+		"key", key, "error", err)
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
@@ -919,8 +878,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
+		keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName)
+		if err != nil {
 			err = errors.Join(err, keyErr)
+		} else if keyErr != nil {
+			logUnreleasedKey(migrationKeyName, migrationLockKey, keyErr)
 		}
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {
@@ -940,18 +902,8 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return false, err
 	}
-	if err := s.afterStatement(ctx, conn); err != nil {
-		return false, err
-	}
 	if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
 		return false, err
 	}
 	return true, nil
-}
-
-func (s *Store) afterStatement(ctx context.Context, conn *pgx.Conn) error {
-	if s.afterNonTransactionalStatement == nil {
-		return nil
-	}
-	return s.afterNonTransactionalStatement(ctx, conn)
 }

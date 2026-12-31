@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,6 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
+
+const specResultProofText = "Dispatch reads the rest from the token, from GitHub and from .dispatch/spec at the run's commit: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, the two names compared without case (403 REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `<calling job> / <job>`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven."
+
+const specResultKeptText = "A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run whose recorder is the run's session and principal, and no person. Each result is a new row, and none is changed. Dispatch's own read of a completed CI-results run of the project's default repository writes results too, with no request and no token: each names that read as its recorder (session dispatch:ci-results-read, the principal of the run's workflow, and read, the run's repository, run_id and attempt), and GET lists the results of both writers alike."
 
 type specCheckResultInput struct {
 	Commit   string `json:"commit" required:"true"`
@@ -31,28 +33,65 @@ type specCheckResultsQuery struct {
 	Check  string `query:"check"`
 }
 
+type specCheckResultsV2Query struct {
+	Commit         string `query:"commit" required:"true"`
+	Check          string `query:"check"`
+	core.PageQuery `dispatch:"private"`
+}
+
+type specCheckRunReadsV2Query struct {
+	Commit         string `query:"commit" required:"true"`
+	core.PageQuery `dispatch:"private"`
+}
+
 type specCheckResults struct {
 	Results  []model.SpecCheckResult  `json:"results"`
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
 func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.AdmittedCaller(w, r)
+	credential, ok := s.admittedResultsToken(w, r)
 	if !ok {
 		return
 	}
-	if !core.ProvesResultsToken(actor.Credential) {
-		s.RefuseCaller(w, r, core.CallerRule{Kind: core.CallerResultsTokenForAPI})
-		return
-	}
-	run := *actor.Credential.CI
 	var input specCheckResultInput
 	body, err := core.ReadJSONBody(r, &input, core.MaxJSONRequestBytes, core.ErrJSONTooLarge)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := validSpecCheckResultInput(input, body); err != nil {
+	if undeclared := core.UndeclaredMembers(&input, body); len(undeclared) > 0 {
+		core.WriteError(w, r, apicode.ResultInput, fmt.Sprintf(
+			"the body takes commit, check, verdict and observed alone, and names %s: Dispatch reads who wrote a result from its token, never from its body",
+			strings.Join(undeclared, ", ")))
+		return
+	}
+	s.recordSpecCheckResultAs(w, r, credential, input)
+}
+
+func (s *Server) recordSpecCheckResultV2(w http.ResponseWriter, r *http.Request) {
+	credential, ok := s.admittedResultsToken(w, r)
+	if !ok {
+		return
+	}
+	s.recordSpecCheckResultAs(w, r, credential, core.V2Body[specCheckResultInput](r))
+}
+
+func (s *Server) admittedResultsToken(w http.ResponseWriter, r *http.Request) (*model.Credential, bool) {
+	actor, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return nil, false
+	}
+	if !core.ProvesResultsToken(actor.Credential) {
+		s.RefuseCaller(w, r, core.CallerRule{Kind: core.CallerResultsTokenForAPI})
+		return nil, false
+	}
+	return actor.Credential, true
+}
+
+func (s *Server) recordSpecCheckResultAs(w http.ResponseWriter, r *http.Request, credential *model.Credential, input specCheckResultInput) {
+	run := *credential.CI
+	if err := validSpecCheckResultInput(input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -116,7 +155,7 @@ func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
 		Test: model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
 		Recorder: model.SpecCheckRecorder{
-			Session: actor.Credential.Session, Principal: cipheroauth.ResultPrincipal(run.Repository, run.Workflow),
+			Session: credential.Session, Principal: cipheroauth.ResultPrincipal(run.Repository, run.Workflow),
 		},
 	}
 	tx, err := s.Begin(ctx)
@@ -137,12 +176,7 @@ func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusCreated, result)
 }
 
-func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
-	if undeclared := core.UndeclaredMembers(&input, body); len(undeclared) > 0 {
-		return core.Errorf(apicode.ResultInput,
-			"the body takes commit, check, verdict and observed alone, and names %s: Dispatch reads who wrote a result from its token, never from its body",
-			strings.Join(undeclared, ", "))
-	}
+func validSpecCheckResultInput(input specCheckResultInput) error {
 	if !commitid.Valid(input.Commit) {
 		return core.Errorf(apicode.ResultInput, "commit is the commit the job tested: "+commitid.Words)
 	}
@@ -166,6 +200,9 @@ func (s *Server) GithubReadRefusal(r *http.Request, err error, what, why string,
 }
 
 func (s *Server) GithubUnanswered(r *http.Request, what string, code apicode.Code, err error) *apicode.Refused {
+	if core.RequestAPIVersion(r) == core.ApiV2 {
+		code = apicode.GitHubUnreadable
+	}
 	s.LogGitHubRead(r, "dispatch: GitHub did not answer a read that a result needs", code, what, err)
 	return core.Errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again", what)
 }
@@ -187,12 +224,10 @@ func (s *Server) JobRefusal(r *http.Request, err error) error {
 	return err
 }
 
-// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
 func (s *Server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
-	if !commitid.Valid(commit) {
-		core.WriteError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
+	if !requireSpecCommit(w, r, commit, "results") {
 		return
 	}
 	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
@@ -203,8 +238,42 @@ func (s *Server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
+func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit, read string) bool {
+	if !commitid.Valid(commit) {
+		core.WriteError(w, r, apicode.InvalidQuery, "commit is the commit whose "+read+" to read: "+commitid.Words)
+		return false
+	}
+	return true
+}
+
+func (s *Server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) {
+	query, project := core.V2Query[specCheckResultsV2Query](r), r.PathValue("key")
+	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit, "results") {
+		return
+	}
+	results, err := specresults.Results(r.Context(), s.Deps.Store.Pool, project, query.Commit, query.Check)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, core.PageOf(results, query.PageQuery))
+}
+
+func (s *Server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request) {
+	query, project := core.V2Query[specCheckRunReadsV2Query](r), r.PathValue("key")
+	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit, "run reads") {
+		return
+	}
+	reads, err := specresults.ReadsAt(r.Context(), s.Deps.Store.Pool, project, query.Commit)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, core.PageOf(reads, query.PageQuery))
+}
+
 func (s *Server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}
