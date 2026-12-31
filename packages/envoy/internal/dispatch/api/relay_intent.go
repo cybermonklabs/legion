@@ -520,7 +520,7 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
 		)
-		select ` + columns + ` from att`
+		select * from att`
 }
 
 func intentClaimHeldHere(intentParam string) string {

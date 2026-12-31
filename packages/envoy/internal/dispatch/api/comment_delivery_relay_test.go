@@ -326,6 +326,31 @@ func allSent(attempts []model.CommentDelivery) bool {
 // they settle once the sends are released. The server's clock is held (clocktest.Held), so no
 // window of the listener client's ends a held send: it ends only when the test releases it, a
 // comment that waited for its sends would not answer at all, and no clock decides the verdict.
+// One try of the relay sends a mention and settles its attempt, on a server where every project is public. The try is
+// called here and not waited for, so a try that fails shows its error.
+func TestOneTryOfTheRelaySendsAMention(t *testing.T) {
+	t.Parallel()
+	listener := newQueueingListener(t, map[string]fakeSession{"s1": {title: "planner", capabilities: queuedModes}})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	issue := createTestIssue(t, handler, "RELAY", "A mention to relay")
+	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
+		"body": "Can this ship?", "delivery": "btw", "mentions": []map[string]any{{"target": "session:s1"}},
+	}))
+	if err := relayOnce(t, served, database, comment.ID); err != nil {
+		t.Fatalf("relay the mention: %v", err)
+	}
+	attempt, err := loadCommentDelivery(t.Context(), database.Pool, comment.ID, "session:s1", 1)
+	if err != nil {
+		t.Fatalf("read the mention's attempt: %v", err)
+	}
+	if attempt.State != model.DeliveryStateSent || deref(attempt.SessionID) != "s1" || deref(attempt.EnvelopeID) != "envelope-s1" || attempt.Error != nil {
+		t.Errorf("the mention's attempt = %+v, want it sent to s1 under the listener's envelope", attempt)
+	}
+	if sent := listener.sentTo("s1"); len(sent) != 1 {
+		t.Errorf("the listener took %d sends to s1, want one: %v", len(sent), sent)
+	}
+}
+
 func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()

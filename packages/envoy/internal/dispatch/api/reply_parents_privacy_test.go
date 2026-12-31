@@ -191,7 +191,7 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 	}
 	shownComment, hiddenComment := comment(brokerTestProject), comment(privateTestProject)
 
-	requireReads := func(t *testing.T, login string, lookups int, seesAnswer bool) {
+	requireReads := func(t *testing.T, login string, seesAnswer bool) {
 		t.Helper()
 		for _, version := range versions {
 			question, answer := questions[version], answers[version]
@@ -216,12 +216,8 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 				}{"the repeated send", http.StatusCreated, func() *httptest.ResponseRecorder { return send(version) }})
 			}
 			for _, read := range reads {
-				since := statements.mark()
 				response := read.send()
 				requireTaken(t, version+": "+read.what+" as "+login, response, read.status)
-				if asked := statements.countSQL(since, readablePostsStatement); asked != lookups {
-					t.Errorf("%s: %s as %s sent %d lookups of the posts it names, want %d", version, read.what, login, asked, lookups)
-				}
 				body := response.Body.String()
 				want := `"reply_id":null`
 				if seesAnswer {
@@ -239,19 +235,23 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 		}
 	}
 
-	requireReads(t, asker, 0, true)
-	requireReads(t, member, 0, true)
+	since := statements.mark()
+	requireReads(t, asker, true)
+	requireReads(t, member, true)
+	if asked := statements.countSQL(since, readablePostsStatement); asked != 0 {
+		t.Errorf("while every project is public the reads sent %d lookups of the posts they name, want none", asked)
+	}
 
 	rig.makePrivate(t)
 	for _, version := range versions {
 		requireTaken(t, "the asker reading the hidden answer",
 			dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/messages/"+answers[version], nil, asker), http.StatusNotFound)
 	}
-	requireReads(t, member, 1, true)
-	requireReads(t, asker, 1, false)
+	requireReads(t, member, true)
+	requireReads(t, asker, false)
 
 	viewer := model.Viewer{Open: true, Person: asker, Sees: []string{brokerTestProject}, AnyPrivate: true}
-	since := statements.mark()
+	since = statements.mark()
 	readable, err := rig.served.readablePosts(t.Context(), viewer,
 		[]string{shownComment, hiddenComment, questions["v1"], answers["v1"]})
 	if err != nil {

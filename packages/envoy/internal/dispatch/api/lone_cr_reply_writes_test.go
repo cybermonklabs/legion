@@ -61,7 +61,7 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 			"actor": session, "attempt": 1, "error": sent,
 		}), http.StatusOK, "report the error the session met")
 		requireLineFeeds(t, "the attempt's error", stored(t, "the attempt's error",
-			`select error from comment_deliveries where comment_id = $1::uuid and attempt = 1`, comment), sent)
+			`select told.payload->>'error' from comment_deliveries d join events told on told.id = d.error_event_id where d.comment_id = $1::uuid and d.attempt = 1`, comment), sent)
 	}
 	deliveryError := func(t *testing.T, prefix string) {
 		message := targeted(t, "Ship tonight?")
@@ -69,7 +69,7 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 			"actor": session, "attempt": 1, "error": sent,
 		}), http.StatusOK, "report the error the session met")
 		requireLineFeeds(t, "the attempt's error", stored(t, "the attempt's error",
-			`select error from message_deliveries where message_id = $1::uuid and attempt = 1`, message), sent)
+			`select told.payload->>'error' from message_deliveries d join events told on told.id = d.error_event_id where d.message_id = $1::uuid and d.attempt = 1`, message), sent)
 	}
 	quoteOfComment := func(t *testing.T, prefix string) {
 		comment := createdID(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": crBlock}, "alice"))
