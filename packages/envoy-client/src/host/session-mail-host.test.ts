@@ -16,7 +16,12 @@ import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { COMMAND_LATE_REPLY } from "./record-delivery";
 import { type HostRecordPayloads, projectRecords } from "./records";
-import { type NativeSessionPayload, newsOf, type ReplacedSession } from "./records-native";
+import {
+  type NativeSessionPayload,
+  newsOf,
+  type ReplacedSession,
+  replacedChain,
+} from "./records-native";
 import { BINDING, found, HOUR, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
 import {
@@ -51,6 +56,7 @@ import {
   RECORD_LOST,
   refusedWords,
   roleWords,
+  sessionWords,
   silentWords,
   takenOnWords,
 } from "./session-mail-words";
@@ -3119,6 +3125,29 @@ describe("what a start gives back", () => {
     ]);
   });
 
+  test.each([
+    ["a lost record", { record: "gone-beside-native-lines" }],
+    ["an existing session's first opening", {}],
+  ] as const)(
+    "a loss since %s says 'or earlier' also where a later confirmation has the same millisecond",
+    async (_start, opened) => {
+      const world = new World();
+      const first = await world.start(opened);
+      expect(first.mail.options.listConfirmedAt).toBe(T0);
+      world.mailTimes = { listConfirmedAt: T0 };
+      await first.handle(message("m-1"));
+      expect((await world.view()).native.listConfirmedAt).toBe(T0);
+
+      const { host, options } = (await world.start()).mail;
+      const since = options.listConfirmedAt;
+      const back = { kind: "project-back", project: "ALPHA", since, until: T0 + HOUR } as const;
+      await host.save(news({ notices: [back] }));
+      await world.settle();
+      expect(since).toBe(T0);
+      expect(world.read.at(-1)).toBe(sessionWords(back, true));
+    }
+  );
+
   test("a loss since an existing session's first opening says 'or earlier' whatever is saved after it, and one since a new session's first start never does", async () => {
     const times = { since: T0, until: T0 + HOUR };
     const closing = news({
@@ -4147,6 +4176,18 @@ describe("what a start gives back", () => {
     await world.settle();
     expect(stands).toBe(true);
     expect((await world.start({ startsFirst: true })).mail.options.isNew).toBe(false);
+  });
+
+  test("a session names the one that it replaces, and gives the library no list of it", async () => {
+    const old = new World();
+    await (await old.start()).mail.host.save(news({ list: list("alerts", "deploys") }));
+    const view = await old.view();
+    expect(view.native.list?.topics).toEqual(["alerts", "deploys"]);
+    const before = { ...view, binding: { ...BINDING, sessionId: "old-a" } };
+    const world = new World(native({ replaces: replacedChain(before, "native") }));
+    const { options } = (await world.start()).mail;
+    expect(options.replaced).toEqual([{ session: "old-a" }]);
+    expect(options.savedList).toBeUndefined();
   });
 
   test("a replaced session comes back with the answer that was saved", async () => {
