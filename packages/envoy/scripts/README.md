@@ -3334,7 +3334,7 @@ before anything reads a row count again. `--requests`, `--body-bytes`, `--artifa
 ## Timing the boot's read of the keyword fill's cursor table
 
 `TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock`, in `cmd/dispatch`, times the boot's read of the keyword fill's cursor table at a deployment's bounds, once with the table locked and once with a read that runs on, against the client's deadline on the machine's clock.
-Unlike the measurements above, it needs no seeded database, only a Postgres server in `DISPATCH_TEST_DATABASE_URL`, and its gate is `DISPATCH_BENCH_TIMING`: it skips without it.
+It needs no seeded database, only a Postgres server in `DISPATCH_TEST_DATABASE_URL`, and it skips without `DISPATCH_BENCH_TIMING`.
 `TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds` makes the same reads at the same bounds in each CI run of `dispatch_test`, with the client's deadline on a frozen clock.
 `dispatch_test` leaves the timed test out with `-test.skip`, and `dispatch_measurements`, which is no test target, runs it from Bazel in the shell's environment (`go_test_by_hand`).
 
