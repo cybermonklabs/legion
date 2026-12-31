@@ -3108,14 +3108,16 @@ var copyRules = map[string]copyTableRule{
 		Table:    copyRuleGlobal,
 		RepoCols: []string{"repo"},
 		PKCols:   []string{"repo"},
-		Why:      "the next read time of each repository's default branch, shared with its pull requests",
+		Why: "the next read time of each repository's default branch, and whether the write of an answer failed before that wait (write_failed), shared with its " +
+			"pull requests",
 	},
 	"repository_default_branches": {
 		Table:    copyRuleGlobal,
 		RepoCols: []string{"repo"},
 		IDCols:   []string{"default_branch"},
 		PKCols:   []string{"repo"},
-		Why:      "the observed default branch of each repository, shared with its pull requests",
+		Why: "the observed default branch of each repository, shared with its pull requests; corrections_after is the number of the last pull request that the " +
+			"server corrected for a changed branch, and it stays, since the copy holds each pull request once (pull_request_heads)",
 	},
 	"workflow_merge_inclusions": {
 		Table:    copyRuleReplicate,
@@ -3426,5 +3428,13 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols: []string{"after_id"},
 		Why: "the one progress row of the workflow step order's fill, which only its migration inserts and the server reads at boot; kept as the clone holds it, since a fill that goes on " +
 			"finds each later run in its order already and changes no row",
+	},
+	"anchor_artifact_spelling_fill": {
+		OwnTimes: true,
+		Table:    copyRuleGlobal,
+		PKCols:   []string{"singleton"},
+		Why: "the one progress row of the pass that rewrites old spellings of a document's id in the anchors of comments and asks, which only its migration inserts, and without " +
+			"which the server gives the pass up (docs.ErrAnchorArtifactSpellingFillGone); it holds two counts and no place, so an unfinished pass goes on in the copy; started_at gives the " +
+			"pass's length in one log line, so it moves with the shift, and one that a server wrote on the copy after the recovery point stays",
 	},
 }

@@ -31,8 +31,9 @@ insert into issue_continuation_keys values (md5('{P}/list')::uuid, 0, '{{P}-1}')
 // earliest run and each issue's number of runs. It holds no kept list. The sweep starts again and the
 // fill stands where it stood. A mark and the sweep's count that the server stamped after the recovery
 // point keep their times, and a mark from before it moves with the shift. The fill of the attempts'
-// keys, part way too, starts again. Settled a second time, the step order counts no run twice, and a
-// sweep and a fill that finished stay finished.
+// keys, part way too, starts again. The pass over the anchors' old spellings keeps its counts and its
+// start, which the server stamped after the recovery point too. Settled a second time, the step order
+// counts no run twice, and a sweep and a fill that finished stay finished.
 func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -64,10 +65,13 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	exec(`update workflow_step_fill set after_id = (select min(id) from workflow_nodes where made_by->>'id' = 'ses-OPEN')`)
 	const fill = `select concat_ws(' ', after_id, done) from workflow_step_fill`
 	filled := read(fill)
+	exec(`update anchor_artifact_spelling_fill set comments = 3, asks = 2, started_at = now()`)
+	const spelling = `select concat_ws(' ', comments, asks, done, started_at) from anchor_artifact_spelling_fill`
+	spelled := read(spelling)
 
 	copies := map[string]int64{
 		"issue_list_times": 2, "artifact_version_pass_owed": 2, "workflow_step_order": 2, "workflow_step_groups": 2, "workflow_step_counts": 2,
-		"artifact_version_pass_sweep": 1, "workflow_step_fill": 1,
+		"artifact_version_pass_sweep": 1, "workflow_step_fill": 1, "anchor_artifact_spelling_fill": 1,
 		"issue_continuations": 0, "issue_continuation_keys": 0,
 	}
 	held := map[string]int64{}
@@ -116,6 +120,9 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	}
 	if got := read(fill); got != filled {
 		t.Errorf("the step order's fill stands at %q after the copy, want %q as in its source", got, filled)
+	}
+	if got := read(spelling); got != spelled {
+		t.Errorf("the pass over the anchors' spellings stands at %q after the copy, want %q as in its source", got, spelled)
 	}
 
 	const attempts = `select concat_ws(' ', coalesce(after_issue_key, 'start'), coalesce(ceiling_issue_key, 'no end'), num_nonnulls(after_id, ceiling_id), done) from workflow_task_attempt_keys_fill`
