@@ -2371,3 +2371,30 @@ exports_files(
         "//scripts/e2e/lib:__pkg__",
     ],
 )
+
+bun_script_test(
+    name = "postgres_archive_equivalence_probe",
+    size = "small",
+    command = _BUILT + [
+        "bun",
+        "e2e/postgres-archive-proof.ts",
+        "--hosted",
+        "$(rlocationpath :layout_postgres_template)",
+        "$(rlocationpath :two_builds_postgres_template)",
+    ],
+    data = _BUILT_DATA + [
+        "e2e/build-layout-postgres.sh",
+        "e2e/migrate-database.sh",
+        "e2e/postgres-archive-proof.ts",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+        ":two_builds_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE,
+    tags = ["x86_64"],
+    tools = [
+        "postgresql_server",
+        "tar",
+    ],
+)
