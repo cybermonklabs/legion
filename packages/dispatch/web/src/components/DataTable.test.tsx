@@ -230,17 +230,16 @@ function Deploys({
               <DataTableCells
                 highlight={row.id === highlighted ? selectedCardBg : undefined}
                 row={row}
-                trailing={
-                  trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
-                    <button
-                      onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
-                      type="button"
-                    >
-                      Roll back {row.id}
-                    </button>
-                  )
-                }
-              />
+              >
+                {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
+                  <button
+                    onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
+                    type="button"
+                  >
+                    Roll back {row.id}
+                  </button>
+                )}
+              </DataTableCells>
             </tr>
           )
         }
