@@ -82,6 +82,7 @@ go_test(
         "-test.skip",
         anchored(_API_DOCUMENT),
     ],  # keep
+    shared_inner = True,  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/dispatch/dispatch_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -118,6 +119,7 @@ go_test(
 go_test_part(
     name = "api_document_test",
     size = "small",
+    timeout = "short",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -129,9 +131,9 @@ go_test_part(
         "//packages/envoy/internal/contracts:go_files",
         "//packages/envoy/steprecord:go_files",
     ],
+    deadline = 55,
     services = [],
     shared = True,
-    tags = [],
 )
 
 # keep

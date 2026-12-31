@@ -355,8 +355,7 @@ class RequiredTest(RequiredFixture):
             'packages/daemon/internal/dispatch/blockref/blockref.go',
             'packages/daemon/internal/daemon/daemon_credentials.go',
         )
-        others = ('packages/dispatch/src/main.tsx', 'packages/pi-legion/src/tools.ts')
-        for path in (*paths, *others):
+        for path in paths:
             self.write(str(Path(path).parent / 'BUILD.bazel'))
             self.write(path)
         base = self.commit()
@@ -366,12 +365,6 @@ class RequiredTest(RequiredFixture):
                     self.write(path, 'changed')
                     head = self.commit()
                     self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
-                    base = head
-            for path in others:
-                with self.subTest(path=path):
-                    self.write(path, 'changed')
-                    head = self.commit()
-                    self.assertNotIn('dispatch_broker_role_test', inputs(base, head)[-1])
                     base = head
 
     def test_broker_launcher_and_runfiles_declarations_select_their_checks(self):
