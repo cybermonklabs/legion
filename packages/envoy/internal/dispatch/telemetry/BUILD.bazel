@@ -389,6 +389,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_49_test": [
         "TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch",
+        "TestEachCIJobRecordsWhetherItsDeliveryHeldAStepList",
     ],
     "telemetry_containers_repository_ci_public_test": [
         "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
@@ -750,6 +751,7 @@ go_test(
     srcs = [
         "acceptance_edges_test.go",
         "blocker_waits_stored_test.go",
+        "ci_jobs_steps_present_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
         "design_gate_golden_test.go",

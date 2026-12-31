@@ -301,8 +301,9 @@ GitHub Actions jobs, from the CI stream alone, one row for each job: each `workf
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 | `runner_group_name` | `String` | The runner group of the runner that took it, such as `GitHub Actions`; empty until one does, and in a row of `steps_read` 0. |
 | `default_branch` | `String` | The repository's default branch as the delivery named it; empty in a row of `steps_read` 0. |
-| `steps` | `Array(Tuple(number UInt32, name String, status String, conclusion String, started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC'))))` | The job's steps as the latest action gave them, each with its number, name, status, conclusion and times; a step that did not run has null times. Empty until the job runs, and in a row of `steps_read` 0. |
+| `steps` | `Array(Tuple(number UInt32, name String, status String, conclusion String, started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC'))))` | The job's steps as the latest action gave them, each with its number, name, status, conclusion and times; a step that did not run has null times. Empty until the job runs, in a row of `steps_read` 0, and where the delivery held no key `steps`: `steps_present` tells an empty list GitHub gave from one it did not give. |
 | `steps_read` | `UInt8` | 1 where the row's delivery was read for its steps, runner group and default branch (migration `20261222110830_repository_ci` on); 0 for a row written before, whose steps and runner group read not collected. |
+| `steps_present` | `Nullable(UInt8)` | Whether the latest action's delivery held the key `steps` (migration `20261231095710_ci_jobs_steps_present` on): 1 where it did, so that an empty `steps` there is GitHub's word that the job ran no step; 0 where it did not, so that an empty `steps` says nothing of the job's steps; NULL for a row written before that migration, which tells neither. |
 
 ### events.ci_runs
 
@@ -762,6 +763,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 | `default_branch` | `String` | As `events.ci_jobs`. |
 | `steps` | `Array(Tuple(number UInt32, name String, status String, conclusion String, started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC'))))` | As `events.ci_jobs`. |
 | `steps_read` | `UInt8` | As `events.ci_jobs`. |
+| `steps_present` | `Nullable(UInt8)` | As `events.ci_jobs`. |
 
 ### events.ci_runs_public
 

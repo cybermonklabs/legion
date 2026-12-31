@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `events.ci_jobs` and `events.ci_jobs_public` record whether a job's `workflow_job` delivery held a
+  list of steps, in `steps_present` (migration `20261231095710_ci_jobs_steps_present`): 1 where the
+  delivery held the key `steps`, so that an empty `steps` there is GitHub's word that the job ran no
+  step; 0 where it held no such key, which `steps` stores as the same empty list; NULL for a row
+  written before the migration, which tells neither.
+time: 2026-12-31T09:57:10Z
+custom:
+    Issue: INFRA-3663
