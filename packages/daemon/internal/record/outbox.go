@@ -126,8 +126,10 @@ func HeldByProjectRelease(payload OutboxPayload) bool {
 	return false
 }
 
+// roleWaitKinds are the kinds whose executor publishes to one role. A controller notice is not
+// one: its executor copies an issue fact to the architect, sends an alert, or ends the row.
 var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindHookPrompt, OutboxKindPhaseEnded,
+	OutboxKindNotice, OutboxKindHookPrompt, OutboxKindPhaseEnded,
 	OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
