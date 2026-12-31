@@ -156,13 +156,13 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
 	}
 	f.issueDoc.lens = apitest.DecodeBody[issues.LensInvokedForTest](t, lens).Address
-	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/comments",
+	if comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.projDoc.artifact.ID+"/comments",
 		map[string]any{"body": "The notes read well."}, "alice"); comment.Code != http.StatusCreated {
 		t.Fatalf("comment on notes.md: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	for _, subject := range []*deletedSubject{&f.issueDoc, &f.projDoc} {
 		id := subject.artifact.ID
-		if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews",
+		if review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/reviews",
 			map[string]any{"state": "approved", "reason": "It reads well."}, "alice"); review.Code != http.StatusCreated {
 			t.Fatalf("review %s: status=%d body=%s", subject.name, review.Code, review.Body.String())
 		}
@@ -235,7 +235,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 				t.Errorf("the open stream must stop showing drafts after soft deletion, got %q", body)
 			}
 			apitest.RequireDeletedAnswer(t, "the text route refuses the document",
-				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+tt.document+"/text", nil, "alice"))
+				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+tt.document+"?include=text", nil, "alice"))
 			fresh := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
 			apitest.WantStatus(t, "a new stream refuses the deleted document", fresh, http.StatusNotFound)
 		})
@@ -506,7 +506,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
 	}, nil),
-	// invoked on it before its delete (refuseDeletedDocumentParents).
 	"POST /api/v1/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v1", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"on": s.ref, "kind": "trade-off"}
 	}),
@@ -516,18 +515,29 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
 	}, fixed(map[string]any{"text": "A finding the walk adds."})),
+	"POST /api/v2/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
+	}, fixed(map[string]any{"text": "A finding the walk adds."})),
 	"POST /api/v1/issues/{key}/risks": sentAt(issueDocument, issueTarget("v1", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
 	}),
-	// pre-mortem alice invoked on it before its delete (refuseDeletedStandingDocument): the settle
+	"POST /api/v2/issues/{key}/risks": sentAt(issueDocument, issueTarget("v2", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
+	}),
 	"POST /api/v1/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "state")
 	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
 	"POST /api/v1/issues/{key}/nodes/{id}/settle": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "settle")
 	}, fixed(map[string]any{})),
+	"PUT /api/v2/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.ref, "state")
+	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
 	"POST /api/v1/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
+	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
 	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
 }
 
@@ -1217,7 +1227,7 @@ func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) 
 	issue := apitest.CreateSpecIssue(t, handler, "DELK", "A spec to decide about.\n")
 	upload := func(name, words string) model.Artifact {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 			"name": name, "actor": apitest.SessionActor(), "content": ":::decision{#d1}\n" + words + "\n:::\n",
 		})
 		apitest.RequireAgentWrite(t, "the agent's "+name, uploaded, http.StatusCreated)

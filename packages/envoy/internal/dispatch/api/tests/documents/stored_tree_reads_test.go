@@ -243,7 +243,7 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VRTR", "A version's own tree", apitest.UnshownText("# Head\n\nIts *own* text."))
-	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"
+	target := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/versions/1"
 
 	first := apitest.TreesRequest(t, handler, target, true)
 	version := apitest.DecodeBody[struct {
