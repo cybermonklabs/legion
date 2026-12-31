@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -128,7 +129,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		writes := testnats.WatchStreamWrites(t, url)
 		env := bootEnvironment(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})
 		log := slog.New(&logtest.Recorder{})
-		client, err := envoybustest.Connect([]string{url}, serverClient(envoybustest.WithEnvironment(env.lookup), envoybustest.WithLogger(log))...)
+		options, err := serverClient("dispatch", env.lookup, natscred.Credential{}, envoybustest.WithLogger(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := envoybustest.Connect([]string{url}, options...)
 		if err != nil {
 			t.Fatal(err)
 		}

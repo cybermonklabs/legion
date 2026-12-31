@@ -3325,6 +3325,13 @@ describe("real server process", () => {
   })
 })
 
+async function endBinary(client: Client, transport: StdioClientTransport): Promise<void> {
+  try {
+    if (transport.pid !== null) process.kill(transport.pid, "SIGTERM")
+  } catch {}
+  await client.close()
+}
+
 describe("binary with Envoy integration", () => {
   afterEach(forgetBrokerClients)
 
@@ -3379,7 +3386,7 @@ describe("binary with Envoy integration", () => {
       expect(parsed["session_id"]).toBe(sessionId)
       expect(parsed["dir"]).toBe(process.cwd())
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3438,7 +3445,7 @@ describe("binary with Envoy integration", () => {
       expect(sent["target_session"]).toBe("target-peer-session")
       expect(sent["message"]).toBe("hello from fallback server")
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3634,7 +3641,7 @@ describe("binary with Envoy integration", () => {
       expect(envoy.serviceTopics.has("notifications.topic.alpha")).toBe(false)
       expect(envoy.serviceTopics.has("notifications.topic.beta")).toBe(true)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3694,7 +3701,7 @@ describe("binary with Envoy integration", () => {
 
       expect(envoy.serviceTopics.size).toBe(0)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3798,7 +3805,7 @@ describe("binary with Envoy integration", () => {
 
       expect(envoy.unauthorized).toHaveLength(3)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 })
