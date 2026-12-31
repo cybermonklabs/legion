@@ -1,9 +1,11 @@
 package atefake
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,16 +17,26 @@ import (
 
 // Once the fake reaps a group's leader, the leader's number is free, and a
 // signal to that number can reach a group that a new process made. Until
-// then the leader is a zombie that still answers signal 0.
+// then the leader is a zombie that still answers signal 0. The fake ends a
+// cgroup through cgroup.kill, which names no process, so the cgroup rows check
+// that no signal by number came after the reap and that the cgroup is gone.
+// Where the fake cannot make a cgroup, a link to a directory that holds
+// cgroup.events stands for one: kill writes cgroup.kill through the link, reads
+// "populated 0" and removes the link.
 func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 	for _, row := range []struct {
-		name   string
-		orphan bool
+		name           string
+		orphan, cgroup bool
 	}{
 		{name: "leader of a running actor exits"},
 		{name: "leader of an orphaned execution exits", orphan: true},
+		{name: "leader of a running actor in a cgroup exits", cgroup: true},
+		{name: "leader of an orphaned execution in a cgroup exits", orphan: true, cgroup: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			if row.cgroup && runtime.GOOS != "linux" {
+				t.Skip("cgroup v2 needs Linux")
+			}
 			var mu sync.Mutex
 			kills := map[int][]bool{}
 			real := killGroup
@@ -48,6 +60,7 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 			must(t, err)
 			paths, err := s.Paths(ref)
 			must(t, err)
+			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(paths.Volume, "exit"), nil, 0600) })
 			var pid int
 			if !eventually(func() bool {
 				data, err := os.ReadFile(filepath.Join(paths.Volume, "pid"))
@@ -59,10 +72,33 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 			}) {
 				t.Fatal("the actor's leader did not write its process ID")
 			}
+			var fake cgroup
+			var fakeDir string
+			if row.cgroup {
+				fake, fakeDir = fakeCgroup(t)
+			}
+			s.mu.Lock()
+			proc := s.actors[refID(ref)].proc
+			proc.signals.Lock()
+			group, forced := proc.group, row.cgroup && proc.group == ""
+			if forced {
+				group, proc.group = fake, fake
+			}
+			proc.signals.Unlock()
+			s.mu.Unlock()
+			if !row.cgroup && group != "" {
+				t.Skip("the process has a cgroup, so the fake ends its group through cgroup.kill, not by number")
+			}
 			if row.orphan {
 				must(t, s.SetNodeGone("a"))
 				_, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
 				must(t, err)
+				s.mu.Lock()
+				_, orphaned := s.orphans[proc]
+				s.mu.Unlock()
+				if !orphaned {
+					t.Fatal("RevertActor on a gone node did not orphan the execution")
+				}
 			}
 			must(t, os.WriteFile(filepath.Join(paths.Volume, "exit"), nil, 0600))
 			if !eventually(func() bool {
@@ -75,9 +111,19 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 			}) {
 				t.Fatal("the fake did not clean up after the leader exited")
 			}
+			if row.cgroup {
+				if _, err := os.Lstat(string(group)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("cgroup %s is still there after its leader exited: %v", group, err)
+				}
+			}
+			if forced {
+				if data, err := os.ReadFile(filepath.Join(fakeDir, "cgroup.kill")); err != nil || string(data) != "1" {
+					t.Fatalf("the fake did not write 1 to cgroup.kill: %q, %v", data, err)
+				}
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			if len(kills[pid]) == 0 {
+			if !row.cgroup && len(kills[pid]) == 0 {
 				t.Fatalf("the fake sent no SIGKILL to group %d after its leader exited", pid)
 			}
 			for i, unreaped := range kills[pid] {
@@ -87,6 +133,14 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 			}
 		})
 	}
+}
+
+func fakeCgroup(t *testing.T) (cgroup, string) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "cgroup.events"), []byte("populated 0\nfrozen 0\n"), 0600))
+	link := filepath.Join(t.TempDir(), "atefake-cgroup")
+	must(t, os.Symlink(dir, link))
+	return cgroup(link), dir
 }
 
 // The process helpers of these tests read /proc only on Linux. exited works
