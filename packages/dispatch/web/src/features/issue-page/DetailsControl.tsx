@@ -1,0 +1,35 @@
+import { Button, PaletteScope } from "@legion/design/ui";
+import type { ReactNode } from "react";
+
+import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { pageChrome } from "./page-structure";
+import { CONTROL_LABELS } from "./page-words";
+
+export function DetailsControl({
+  variant,
+}: {
+  variant: "secondary" | "secondary-small";
+}): ReactNode {
+  const details = useMarginDrawer();
+  if (details === undefined) return null;
+  return (
+    <PaletteScope name="page">
+      <Button
+        {...pageChrome}
+        aria-expanded={details.open}
+        data-dd-action-name="Issue details"
+        data-testid="issue-details-control"
+        {...{ [DETAILS_ATTRIBUTE]: "" }}
+        onClick={() => {
+          const opening = !details.open;
+          if (opening) details.page?.leaveFocusOnNextOpen();
+          details.setOpen(opening, "reader");
+        }}
+        onMouseDown={(event) => event.preventDefault()}
+        variant={variant}
+      >
+        {CONTROL_LABELS.details}
+      </Button>
+    </PaletteScope>
+  );
+}

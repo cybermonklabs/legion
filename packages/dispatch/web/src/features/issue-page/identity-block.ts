@@ -6,6 +6,8 @@ export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
 
+export const DETAILS_IN_VIEW_ROW_QUERY = "(max-width: 479px)";
+
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
 const CONDENSED_AFTER = 40;

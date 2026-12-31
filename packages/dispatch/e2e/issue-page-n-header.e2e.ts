@@ -500,6 +500,8 @@ interface TitleEdge {
   readonly names: readonly string[];
   readonly lost: readonly string[];
   readonly taken: readonly string[];
+  readonly low: readonly string[];
+  readonly narrow: readonly string[];
 }
 
 function titleEdgeByTouch(page: Page): Promise<TitleEdge> {
@@ -514,18 +516,30 @@ function titleEdgeByTouch(page: Page): Promise<TitleEdge> {
           bottom: box.bottom,
           button,
           foot: Math.min(top, box.top + (box.height + reach) / 2),
+          middle: box.top + box.height / 2,
           name: button.getAttribute("aria-label") ?? button.textContent ?? "",
           x: box.left + box.width / 2,
         };
       })
       .filter(({ bottom }) => bottom > 0 && bottom <= top + 1);
     const at = (x: number, y: number) => document.elementFromPoint(x, y);
+    const half = 21;
     return {
       gap: top - Math.max(...above.map(({ bottom }) => bottom)),
       lost: above
         .filter(({ button, foot, x }) => !button.contains(at(x, foot - 1)))
         .map(({ name }) => name),
+      low: above
+        .filter(({ button, middle, x }) =>
+          [-half, half].some((reach) => !button.contains(at(x, middle + reach)))
+        )
+        .map(({ name }) => name),
       names: above.map(({ name }) => name),
+      narrow: above
+        .filter(({ button, middle, x }) =>
+          [-half, half].some((reach) => !button.contains(at(x + reach, middle)))
+        )
+        .map(({ name }) => name),
       taken: above.filter(({ x }) => at(x, top + 1) !== title).map(({ name }) => name),
     };
   });
@@ -551,10 +565,14 @@ test("by touch the title's top edge opens the title and each button above it wor
         "Open navigation",
         expect.stringMatching(/^Copy /),
         "Issue actions",
-        "Details",
+        ...(width >= 480 ? ["Details"] : []),
       ]);
       expect.soft(edge.taken, `above the title a button takes its press, ${where}`).toEqual([]);
       expect.soft(edge.lost, `a button's lowest pixel misses it, ${where}`).toEqual([]);
+      expect.soft(edge.narrow, `a button's press area is under 44 px wide, ${where}`).toEqual([]);
+      if (width > 760) {
+        expect.soft(edge.low, `a button's press area is under 44 px high, ${where}`).toEqual([]);
+      }
       expect
         .soft(edge.gap, `the room over the title, ${where}`)
         .toBeCloseTo(width > 760 ? 12 : 1, 0);

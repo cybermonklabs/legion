@@ -32,7 +32,14 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { closeDetails, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
+import {
+  closeDetails,
+  detailsControl,
+  filterRow,
+  gotoIssue,
+  openDetails,
+  phase,
+} from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
@@ -211,7 +218,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
           "the actions menu",
           header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
         ],
-        ["Details", header.getByTestId("issue-details-control"), CONTROL_LABELS.details],
+        ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
         ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
@@ -372,7 +379,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await labelsLeft(page).click();
       await expect(details(page), "the labels' count opened no Details").toBeVisible();
       await closeDetails(page);
-      await header.getByTestId("issue-details-control").click();
+      await detailsControl(page).click();
       await expect(details(page), "Details' control opened no Details").toBeVisible();
       await closeDetails(page);
       await actionsControl(page).click();
@@ -1144,7 +1151,7 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
       await expectHeaderDrawn(page);
       await openDetails(page);
       for (const button of [
-        issueHeader(page).getByTestId("issue-details-control"),
+        detailsControl(page),
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
         details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
       ]) {
@@ -2314,22 +2321,18 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
     await page.keyboard.press("Tab");
     await expect(actionsMenu(page), "Tab left the menu open at 390 px").toHaveCount(0);
     await expect(
-      header.getByTestId("issue-details-control"),
+      editTitleButton(page),
       "Tab out of the menu did not go on to the control after Issue actions"
     ).toBeFocused();
     await expectFocusInSight(page, "Tab out of the menu left the focus unseen");
-    for (const [what, target] of [
-      ["Edit title", editTitleButton(page)],
-      ["the Status select", header.getByRole("combobox", { name: "Status" })],
-    ] as const) {
-      let reached = false;
-      for (let press = 1; press <= 6 && !reached; press += 1) {
-        await page.keyboard.press("Tab");
-        await expectFocusInSight(page, `Tab ${press} toward ${what} left the focus unseen`);
-        reached = await target.evaluate((element) => element === document.activeElement);
-      }
-      expect(reached, `six Tabs did not take the focus on to ${what} at 390 px`).toBe(true);
+    const status = header.getByRole("combobox", { name: "Status" });
+    let reached = false;
+    for (let press = 1; press <= 6 && !reached; press += 1) {
+      await page.keyboard.press("Tab");
+      await expectFocusInSight(page, `Tab ${press} toward the Status select left the focus unseen`);
+      reached = await status.evaluate((element) => element === document.activeElement);
     }
+    expect(reached, "six Tabs did not take the focus on to the Status select at 390 px").toBe(true);
   });
 });
 
