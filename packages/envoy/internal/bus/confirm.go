@@ -113,7 +113,7 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return errWindowElapsed(subject)
+		return maybeSent{errWindowElapsed(subject)}
 	}
 	if err := c.flushWithin(ctx, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}

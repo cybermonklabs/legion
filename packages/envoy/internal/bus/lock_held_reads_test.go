@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -153,12 +154,13 @@ func TestEachRequestFormThatFlushesEndsWhileNatsLockHoldsItsFlush(t *testing.T) 
 			continue
 		}
 		for _, row := range []struct {
-			event     string
-			lost      bool
-			want, not error
+			event string
+			lost  bool
+			want  error
+			not   []error
 		}{
-			{event: "the loss of its connection", lost: true, want: ErrRequestLostWithConnection, not: nats.ErrConnectionClosed},
-			{event: "its caller's cancel", want: context.Canceled, not: ErrRequestLostWithConnection},
+			{event: "the loss of its connection", lost: true, want: ErrRequestLostWithConnection, not: []error{nats.ErrConnectionClosed, ErrReconnecting}},
+			{event: "its caller's cancel", want: context.Canceled, not: []error{ErrRequestLostWithConnection, ErrReconnecting}},
 		} {
 			if row.lost && form.rooms {
 				continue
@@ -197,13 +199,65 @@ func TestEachRequestFormThatFlushesEndsWhileNatsLockHoldsItsFlush(t *testing.T) 
 					cancel()
 				}
 				err = answeredWhileHeld(t, conn, "the request through "+form.name+" at "+row.event+", nats.go's lock taken while its flush was open,", call)
-				if !errors.Is(err, row.want) || errors.Is(err, row.not) || RequestUnsent(err) || (ctx.Err() == nil) != row.lost {
-					t.Errorf("the request answered %v (unsent: %t, ctx: %v) at %s, nats.go's lock taken while its flush was open; want %v, sent, and not %v", err, RequestUnsent(err), ctx.Err(), row.event, row.want, row.not)
+				other := slices.ContainsFunc(row.not, func(not error) bool { return errors.Is(err, not) })
+				if !errors.Is(err, row.want) || other || RequestUnsent(err) || (ctx.Err() == nil) != row.lost {
+					t.Errorf("the request answered %v (unsent: %t, ctx: %v) at %s, nats.go's lock taken while its flush was open; want %v, sent, and none of %v", err, RequestUnsent(err), ctx.Err(), row.event, row.want, row.not)
 				}
 				release()
 			})
 		}
 	}
+}
+
+func TestARequestCancelledWhileItWaitsForItsAnswerIsNotNamedAsUnsentWhileNatsLockIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, form := range stateForms() {
+		if !bool(form.flush) || form.rooms {
+			continue
+		}
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			replies := testnats.StartReplyHold(t, testnats.URL(t))
+			hold := testnats.StartHandshakeHold(t, replies.URL())
+			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+			if err != nil {
+				t.Fatalf("connect through the holds: %v", err)
+			}
+			t.Cleanup(client.Close)
+			conn := client.Connection()
+			ctx, cancel := context.WithCancel(testnats.Context(t))
+			defer cancel()
+
+			replies.Hold(stateSubject)
+			call := startHeldCall(func() error {
+				_, err := form.ask(ctx, client, stateHandle{conn: conn})
+				return err
+			})
+			testwait.Until(t, "the request to wait for its answer", func() (string, bool) {
+				frame := topFrame(call.id)
+				return frame, strings.Contains(frame, "[select") && (strings.Contains(frame, ".nextMsgWithContext(") || strings.Contains(frame, ".requestCoreOn("))
+			})
+			release := hold.HoldWriteLockUnfrozen(t, conn)
+			cancel()
+			err = answeredWhileHeld(t, conn, "the request through "+form.name+" that waits for its answer as its caller cancels it", call)
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || RequestUnsent(err) {
+				t.Errorf("the request answered %v (unsent: %t), want its caller's cancel alone: the server has the request", err, RequestUnsent(err))
+			}
+			release()
+		})
+	}
+}
+
+func topFrame(id uint64) string {
+	header := fmt.Sprintf("goroutine %d [", id)
+	for _, trace := range goroutinetest.Traces() {
+		if strings.HasPrefix(trace, header) {
+			state, frames, _ := strings.Cut(trace, "\n")
+			frame, _, _ := strings.Cut(frames, "\n")
+			return state + " " + frame
+		}
+	}
+	return "no trace of the goroutine"
 }
 
 func TestARequestThatEndsWhileNatsLockHoldsItsSubscribeSendsNothingAndLeavesNoInbox(t *testing.T) {
@@ -261,6 +315,59 @@ func TestAPublishLeftWaitingForNatsLockAnswersThatItMayHaveGoneOut(t *testing.T)
 		t.Errorf("the publish answered %v, want its caller's cancel as a failed flush, which says that the message may have gone out", err)
 	}
 	release()
+	if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {
+		t.Errorf("the publish left behind did not go out once nats.go's lock was free: %v", err)
+	}
+}
+
+type lockBeforePublish struct {
+	context.Context
+	stateRead atomic.Bool
+	lock      func()
+}
+
+func (c *lockBeforePublish) Done() <-chan struct{} {
+	c.stateRead.Store(true)
+	return c.Context.Done()
+}
+
+func (c *lockBeforePublish) Err() error {
+	if c.stateRead.Load() {
+		c.lock()
+	}
+	return c.Context.Err()
+}
+
+func TestARequestsPublishEndsWithItsRequestWhileNatsLockIsHeld(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t)
+	conn := client.Connection()
+	subject, _, counted := answeringSubject(t, "bounded-publish")
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	type taken struct {
+		release func()
+		err     error
+	}
+	locked := make(chan taken, 1)
+	request := &lockBeforePublish{Context: ctx, lock: sync.OnceFunc(func() {
+		release, err := hold.TakeWriteLock(conn)
+		locked <- taken{release, err}
+	})}
+	call := startHeldCall(func() error {
+		return client.publishConfirmedOn(ctx, request, client.watchConnection(), &nats.Msg{Subject: subject, Data: []byte("{}")})
+	})
+	lock := testwait.Receive(t, "nats.go's lock to be taken between the publish's read of the connection and its send", locked)
+	if lock.err != nil {
+		t.Fatalf("take nats.go's lock: %v", lock.err)
+	}
+	t.Cleanup(lock.release)
+	cancel()
+	err := answeredWhileHeld(t, conn, "a request whose publish waits for nats.go's lock as its caller cancels it", call)
+	if !errors.Is(err, context.Canceled) || !mayHaveGoneOut(err) {
+		t.Errorf("the request answered %v, want its caller's cancel, and that its publish may have gone out", err)
+	}
+	lock.release()
 	if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {
 		t.Errorf("the publish left behind did not go out once nats.go's lock was free: %v", err)
 	}

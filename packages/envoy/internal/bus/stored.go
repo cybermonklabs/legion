@@ -681,7 +681,7 @@ func sentUnanswered(sent context.Context, err error) bool {
 		return false
 	}
 	var lost *connectionLost
-	return sent.Err() != nil || (errors.As(err, &lost) && !lost.unsent)
+	return sent.Err() != nil || mayHaveGoneOut(err) || (errors.As(err, &lost) && !lost.unsent)
 }
 
 type storedReadGate struct {
@@ -1069,11 +1069,14 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		if waitErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, cmp.Or(err, ctxErr)
+				return nil, maybeSent{cmp.Or(err, ctxErr)}
 			}
 			lost, named := watch.lossOf(ctx, requestCtx, waitErr)
-			if !named {
+			if !named && errors.Is(waitErr, nats.ErrNoResponders) {
 				return nil, waitErr
+			}
+			if !named {
+				return nil, maybeSent{waitErr}
 			}
 			if reply, err = readyReply(replies); reply == nil {
 				return nil, cmp.Or(err, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost))

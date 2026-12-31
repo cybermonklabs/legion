@@ -4,8 +4,10 @@ body: |-
   comes while the request waits for the server to confirm its send. Before, it could wait until the
   attempt to reconnect ended, which takes up to about 10 seconds. The renewal of a service's NATS
   login, which makes the service's connection reconnect every few minutes, could cause it. The same
-  holds for room requests, for the hand-over of a session's messages when a listener stops, and for a
-  publish that waits for its confirmation.
+  holds for a room request that was sent, for a publish that waits for its confirmation, and for the
+  end of a session's pull when a listener stops. Giving that pull's messages back can still wait.
+  A request that NATS may have taken is also no longer reported as one that was not sent, where it
+  ends while its service reconnects. It is reported as lost with its connection.
 time: 2026-12-31T01:00:00Z
 custom:
   Issue: INFRA-7052

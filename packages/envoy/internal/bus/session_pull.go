@@ -603,14 +603,16 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	}
 	initiated := p.detachInitiated
 	p.detachMu.Unlock()
+	drained := false
 	if begins {
-		readWithin(ctx, func() struct{} {
+		_, drained = readWithin(ctx, func() struct{} {
 			p.beginDetach(initiated)
 			return struct{}{}
 		})
 	} else {
 		select {
 		case <-initiated:
+			drained = ctx.Err() == nil
 		case <-ctx.Done():
 		}
 	}
@@ -624,7 +626,7 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	p.detachMu.Unlock()
 	bound := began.Add(sessionPullFlushBound)
 	var flushErr error
-	if !confirmed && (begins || ctx.Err() == nil) {
+	if !confirmed && drained {
 		if time.Now().Before(bound) {
 			flushErr = p.flushWithin(ctx, bound)
 		}

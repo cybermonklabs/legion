@@ -41,6 +41,16 @@ func reconnectingOn(conn *nats.Conn, err error) error {
 	return err
 }
 
+type maybeSent struct{ error }
+
+func (e maybeSent) Unwrap() error { return e.error }
+
+func mayHaveGoneOut(err error) bool {
+	var sent maybeSent
+	var flush flushFailed
+	return errors.As(err, &sent) || errors.As(err, &flush) || errors.Is(err, ErrPublishUnconfirmed)
+}
+
 type namedRequests struct {
 	nats.JetStreamContext
 	conn             *nats.Conn
@@ -228,7 +238,14 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 			return true
 		}
 	}
-	if reconnecting, answered := readWithin(ctx, unsent); answered && !reconnecting {
+	reconnecting, answered := readWithin(ctx, unsent)
+	if mayHaveGoneOut(err) {
+		if answered && reconnecting {
+			return fmt.Errorf("%w: %w", &connectionLost{}, err)
+		}
+		return err
+	}
+	if answered && !reconnecting {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err, conn: conn}
