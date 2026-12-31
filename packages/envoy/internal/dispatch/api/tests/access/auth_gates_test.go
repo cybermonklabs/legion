@@ -67,7 +67,8 @@ var whatIsNoGate = map[string][]string{
 //
 // A gate that only another route reaches, whose words are not here, or that another service answers
 // (TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime) can still be missed. TestV2RouteTour sends
-// a request to every /api/v2 route and finds the untimed gates whose statement answers only yes or no.
+// a request to every /api/v2 route but those marked OfINFRA979, and finds the untimed gates whose
+// statement answers only yes or no.
 //
 // A row fails too where its answer starts while the request's timer is open, since an answer can wait
 // for the client: the rest of a late body, or a slow reader. It is checked at the writer the route's
@@ -77,8 +78,9 @@ var whatIsNoGate = map[string][]string{
 // The test fails where no row sends a statement that holds one of the words of UnmarkedGates, since a
 // statement rewritten without them is no longer checked.
 //
-// Controls: each timer of a gate removed alone fails this test, a row of auth_series_test.go here or in
-// the routes package, or TestALateBodysQuestionIsObservedAndItsWaitIsNot in the rest package, but for the
+// Controls: each timer of a gate removed alone fails this test, a row of auth_series_test.go,
+// auth_series_access_test.go or auth_series_stream_test.go here, one of auth_series_test.go in the
+// routes package, or TestALateBodysQuestionIsObservedAndItsWaitIsNot in the rest package, but for the
 // two of gateCallerScopes, the ones of RefuseLimitedToken, HoldJudgeToQueries and PresentedCredential,
 // which hold only work in memory and what OptionalActor's own timer holds, and the one of
 // ReadGitHubReader, whose two reads each have a timer of their own.
@@ -272,12 +274,12 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	}, time.Time{})
 	unsubscribes := byPersonal(token, http.MethodGet, "/api/v2/agents/ses-seen/unsubscribe-requests", nil)
 	onGitHub := func(read func(context.Context, api.GitHubReader) error) func() *httptest.ResponseRecorder {
-		return inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
-			reader, err := api.ReadGitHubReader(ctx, api.ServerDepsForTest(rig.Served).Store, person)
+		return gates.Inside(rig.Served, apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(r *http.Request) error {
+			reader, err := api.ReadGitHubReader(r.Context(), api.ServerDepsForTest(rig.Served).Store, person)
 			if err != nil {
 				return err
 			}
-			return read(ctx, reader)
+			return read(r.Context(), reader)
 		})
 	}
 	checksOfCommit := onGitHub(func(ctx context.Context, reader api.GitHubReader) error {
