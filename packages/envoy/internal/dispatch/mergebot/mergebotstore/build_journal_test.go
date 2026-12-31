@@ -198,6 +198,60 @@ func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
 	}
 }
 
+// TestBuildJournalTakesANULInATerminationMessage: PostgreSQL's jsonb holds no U+0000, and a
+// container's termination message can carry one, since a Job with terminationMessagePolicy
+// FallbackToLogsOnError gets the end of its log there. The journal stores each NUL as U+FFFD,
+// keeps a backslash and "u0000" written in the text as they are, and the run's later appends and
+// reads still work.
+func TestBuildJournalTakesANULInATerminationMessage(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	staging := newID(t)
+	end := mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildPodEnd, Job: "mbb-1-part-1",
+		Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Failed",
+			Ended: []mergebot.BuildContainerEnd{{Name: "test", ExitCode: 1, Message: "log tail\x00 and \\u0000 as written\n"}}}}
+	if err := s.AppendBuildEvent(ctx, end); err != nil {
+		t.Fatalf("the journal refused a termination message with a NUL: %v", err)
+	}
+	lost := mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildJobLost, Job: "mbb-1-part-1", Reason: "after the NUL"}
+	if err := s.AppendBuildEvent(ctx, lost); err != nil {
+		t.Fatalf("the append after the NUL: %v", err)
+	}
+	run, err := s.BuildEvents(ctx, repo, staging, 1)
+	if err != nil || len(run) != 2 || run[0].Pod == nil || len(run[0].Pod.Ended) != 1 || run[1].Reason != lost.Reason {
+		t.Fatalf("run events %+v, %v", run, err)
+	}
+	if got, want := run[0].Pod.Ended[0].Message, "log tail\uFFFD and \\u0000 as written\n"; got != want {
+		t.Fatalf("journaled message %q, want %q", got, want)
+	}
+}
+
+// TestBuildCauseTakesANULInATestLog: a cause copies the text of a test's log, which can carry a
+// NUL. RecordBuildCause journals it with U+FFFD in its place and gives back that journaled cause,
+// the first time and each time after.
+func TestBuildCauseTakesANULInATestLog(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	staging := newID(t)
+	if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	cause := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test", Log: "FAIL\x00 here"}}}
+	for i := range 2 {
+		got, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Cause: &cause})
+		if err != nil {
+			t.Fatalf("record %d of a cause with a NUL: %v", i+1, err)
+		}
+		if len(got.Targets) != 1 || got.Targets[0].Log != "FAIL\uFFFD here" {
+			t.Fatalf("record %d gave back %+v, want the log with U+FFFD for the NUL", i+1, got)
+		}
+	}
+}
+
 func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string, stacked bool) mergebot.Staging {
 	t.Helper()
 	g := mergebot.Staging{
