@@ -295,8 +295,8 @@ protected base.
 If no task of that issue delivers a change, the task waits for a verified close of that issue.
 A cancellation or an ordinary manual close creates no delivery and no pass, so the task keeps waiting.
 The daemon sees a blocker close as a live event: in the same project from the blocker's own event, and in another
-project from the dependency notice that Dispatch sends to the waiting issue's project, which the daemon's issue worker
-reads at once.
+project from the dependency notice that Dispatch sends to the waiting issue's project, for which the daemon's issue
+worker queues a read of the waiting issue.
 The daemon's periodic turn reads the blockers again too:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
