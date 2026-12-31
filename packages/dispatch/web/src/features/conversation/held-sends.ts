@@ -268,18 +268,21 @@ const keptEditSave = shape.record({
 
 export const keptAnchor = shape.either(
   shape.record({
+    apart: shape.oneOf(true),
+    artifact: shape.string,
+    mark_id: shape.string,
+    quote: shape.string,
+  }),
+  shape.record({
     artifact: shape.string,
     mark_id: shape.string,
     placement: shape.optional(
-      shape.either(
-        shape.oneOf("apart"),
-        shape.record({
-          blockId: shape.nullable(shape.string),
-          prefix: shape.string,
-          readings: shape.number,
-          suffix: shape.string,
-        })
-      )
+      shape.record({
+        blockId: shape.nullable(shape.string),
+        prefix: shape.string,
+        readings: shape.number,
+        suffix: shape.string,
+      })
     ),
     quote: shape.string,
   }),

@@ -33,6 +33,19 @@ export function severalCells({ selection }: EditorState): boolean {
   return selection instanceof CellSelection && selection.ranges.length > 1;
 }
 
+export function onSeveralCells(doc: ProseMirrorNode, ranges: TextRanges): boolean {
+  const cells = new Set<number>();
+  for (const { from, to } of ranges) {
+    doc.nodesBetween(from, to, (node, pos) => {
+      const role = node.type.spec.tableRole;
+      if (role !== "cell" && role !== "header_cell") return true;
+      cells.add(pos);
+      return false;
+    });
+  }
+  return cells.size > 1;
+}
+
 export function quoteOf(doc: ProseMirrorNode, ranges: TextRanges): string {
   return ranges.map(({ from, to }) => doc.textBetween(from, to, "\n", "\n")).join("\n");
 }

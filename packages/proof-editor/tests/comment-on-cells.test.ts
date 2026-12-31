@@ -16,9 +16,9 @@ const ROW = ["a2", "b2", "c2"];
 const COLUMN = ["b1", "b2", "b3", "b4"];
 
 const AREAS = [
-  { cells: ROW, name: "a row", placement: null },
-  { cells: COLUMN, name: "a column", placement: "apart" },
-  { cells: ["b2", "c2", "b3", "c3"], name: "a block of two by two", placement: "apart" },
+  { cells: ROW, name: "a row" },
+  { cells: COLUMN, name: "a column" },
+  { cells: ["b2", "c2", "b3", "c3"], name: "a block of two by two" },
 ] as const;
 const CELLS_APART =
   "This comment can quote only cells that stand side by side in one row. Select the cells of one row, or one cell.";
@@ -71,7 +71,7 @@ function spanOf(view: EditorView, cells: readonly string[]): { from: number; to:
   };
 }
 
-for (const { cells, name, placement } of AREAS) {
+for (const { cells, name } of AREAS) {
   for (const backwards of [false, true]) {
     const way = backwards ? "from its last cell to its first" : "from its first cell to its last";
     test(`Comment and Ask over ${name}, dragged ${way}, mark each selected cell and no other, and hand on the text of all`, async () => {
@@ -88,7 +88,7 @@ for (const { cells, name, placement } of AREAS) {
                 ...spanOf(view, cells),
                 kind,
                 markId: expect.any(String),
-                placement,
+                placement: "apart",
                 quote: cells.join("\n"),
               },
             ]);

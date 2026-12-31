@@ -43,7 +43,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `act`, `positionBar` and `lastRange` take a list of ranges (`TextRanges` from `./selected-text`, legion's own), which `selectedText` reads: one for each selected table cell that holds a word, or the selection's own.
     `runAction` writes each mark with `createRecordMark` and takes a refused one off with `removeRecordMark`, both from `./record-mark-retype`, since upstream's `deleteMark` does not see a comment with an empty body; `src/dispatch-marks.ts`'s `markText`, which `createAskMark` calls too, puts one mark on every range in one transaction, since the server reads a mark from the first update that holds it.
     The bar hides Suggest, and `act` refuses it, for two or more selected cells.
-    `src/dispatch-marks.ts`'s `MarkAction` and the handle's `remarkMark` and `focusComment` in `src/lib.ts` take `"apart"` as a placement, for a quote whose texts stand apart, and `focusComment` goes to the first of a mark's ranges.
+    `src/dispatch-marks.ts`'s `MarkAction` and the handle's `remarkMark` and `focusComment` in `src/lib.ts` take `"apart"` as a placement, for a quote of more than one table cell, and `focusComment` goes to the first of a mark's ranges.
     `src/lib.css` draws the background of a selected table cell (`.selectedCell`), and none for the browser's own selection in it, so that every selected cell looks the same.
     `src/tests/dispatch-action-bar-position.test.ts` passes `positionBar` a list, and has a case for the box over several ranges.
 

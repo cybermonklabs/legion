@@ -1,7 +1,7 @@
 import type { QueryKey } from "@tanstack/react-query";
 
 import type { Actor, DeliveryCapability, DisplayTree } from "../../api/types";
-import type { RecordMarkPlacement } from "../doc/editor";
+import type { RecordMarkPlacement, RetypedMark } from "../doc/editor";
 import type { DeletablePost } from "../refs/post-marks";
 
 export type ComposerOwner =
@@ -19,19 +19,45 @@ export type ComposerKind = "ask" | "comment" | "suggestion";
 
 export type ComposerAnchor =
   | {
+      readonly apart?: never;
       readonly artifact: string;
       readonly mark_id: string;
       readonly occurrence?: never;
-      readonly placement?: RecordMarkPlacement | "apart";
+      readonly placement?: RecordMarkPlacement;
       readonly quote: string;
     }
   | {
+      readonly apart: true;
+      readonly artifact: string;
+      readonly mark_id: string;
+      readonly occurrence?: never;
+      readonly placement?: never;
+      readonly quote: string;
+    }
+  | {
+      readonly apart?: never;
       readonly artifact: string;
       readonly mark_id?: never;
       readonly occurrence: number;
       readonly placement?: never;
       readonly quote: string;
     };
+
+export function markAnchor(
+  artifact: string,
+  { markId, placement, quote }: RetypedMark
+): ComposerAnchor {
+  const at = { artifact, mark_id: markId, quote };
+  if (placement === "apart") return { ...at, apart: true };
+  return placement === null ? at : { ...at, placement };
+}
+
+export function editorPlacement({
+  apart,
+  placement,
+}: ComposerAnchor): RecordMarkPlacement | "apart" | undefined {
+  return apart ? "apart" : placement;
+}
 
 export interface AnchorRefusal {
   readonly markId: string;

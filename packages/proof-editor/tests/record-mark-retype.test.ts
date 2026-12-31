@@ -305,8 +305,8 @@ function rebuildEditorState(view: EditorView): void {
 }
 
 function placementFor(view: EditorView, range: { from: number; to: number }, quote: string) {
-  const placement = placementOf(view.state.doc, range, quote);
-  if (placement === null) throw new Error(`no placement for: ${quote}`);
+  const placement = placementOf(view.state.doc, [range], quote);
+  if (placement === null || placement === "apart") throw new Error(`no placement for: ${quote}`);
   return placement;
 }
 
@@ -702,7 +702,7 @@ test("remarkRecordMark puts the mark back over a quote that runs across two bloc
     const range = acrossBlocksRange();
     expect(view.state.doc.textBetween(range.from, range.to, "\n", "\n")).toBe(ACROSS_BLOCKS);
     const start = comment(view, ACROSS_BLOCKS, BY, "", range);
-    expect(placementOf(view.state.doc, range, ACROSS_BLOCKS)).toBeNull();
+    expect(placementOf(view.state.doc, [range], ACROSS_BLOCKS)).toBeNull();
     dropMark(view, start.id);
     rebuildEditorState(view);
 
@@ -860,28 +860,77 @@ test("remarkRecordMark marks again each cell of a column that the document still
   });
 });
 
-test("a lost mark over a column is not put back where a row reads the same words", async () => {
-  const actions: MarkAction[] = [];
-  await withMarksEditor(
-    "| yes | no |\n| --- | --- |\n| no | no |",
-    ({ handle, view }) => {
-      const [yes, , below] = cellPositions(view);
-      selectCells(view, yes.pos, below.pos);
-      expect(handle.commentOnSelection()).toBe(true);
-      const [action] = actions;
-      if (action.kind !== "comment") throw new Error("the bar reported no comment");
-      expect(marksInDoc(view)).toHaveLength(2);
-      handle.removeMark(action.markId);
+for (const { edited, name, rows, to } of [
+  {
+    edited: false,
+    name: "a column, where a row reads the same words",
+    rows: ["| yes | no |", "| no | no |"],
+    to: 2,
+  },
+  {
+    edited: false,
+    name: "a row with an empty cell, where the next row reads the same words",
+    rows: ["| yes |  | no |", "| yes | no | x |"],
+    to: 2,
+  },
+  {
+    edited: true,
+    name: "a row, where the end of one row and the start of the next read the same words",
+    rows: ["| yes | no |", "| x | yes |", "| no | y |"],
+    to: 1,
+  },
+]) {
+  test(`a lost mark over ${name}, is not put back there`, async () => {
+    const actions: MarkAction[] = [];
+    const [head, ...body] = rows;
+    const rule = head.replace(/[^|]+/g, " --- ");
+    await withMarksEditor(
+      [head, rule, ...body].join("\n"),
+      ({ handle, view }) => {
+        const cells = cellPositions(view);
+        selectCells(view, cells[0].pos, cells[to].pos);
+        expect(handle.commentOnSelection()).toBe(true);
+        const [action] = actions;
+        if (action.kind !== "comment") throw new Error("the bar reported no comment");
+        expect(action.quote).toBe("yes\nno");
+        expect(marksInDoc(view)).toHaveLength(2);
+        handle.removeMark(action.markId);
+        if (edited) view.dispatch(view.state.tr.insertText("-", cells[0].pos + 3));
 
-      const { doc } = view.state;
-      expect(doc.textBetween(0, doc.content.size, "\n", "\n").split(action.quote)).toHaveLength(2);
-      expect(
-        remarkRecordMark(view, action.markId, "comment", BY, action.quote, action.placement)
-      ).toEqual({ refused: "unplaceable" });
-      expect(marksInDoc(view)).toEqual([]);
-    },
-    { onMarkAction: (action) => void actions.push(action) }
-  );
+        const { doc } = view.state;
+        const text = doc.textBetween(0, doc.content.size, "\n", "\n");
+        expect(text.split(action.quote), "a search finds the quote once").toHaveLength(2);
+        expect(
+          remarkRecordMark(view, action.markId, "comment", BY, action.quote, action.placement)
+        ).toEqual({ refused: "unplaceable" });
+        expect(marksInDoc(view)).toEqual([]);
+      },
+      { onMarkAction: (action) => void actions.push(action) }
+    );
+  });
+}
+
+test("a kind switch over a row with an empty cell keeps the quote of the cells that hold text", async () => {
+  await withMarksEditor("| a1 |  | c1 |\n| --- | --- | --- |", ({ handle, view }) => {
+    const [first, , last] = cellPositions(view);
+    selectCells(view, first.pos, last.pos);
+    expect(handle.commentOnSelection()).toBe(true);
+    const ask = retypeMark(view, String(marksInDoc(view)[0].id), "ask", BY);
+    expect(ask).toEqual({ markId: expect.any(String), placement: "apart", quote: "a1\nc1" });
+    if ("refused" in ask) throw new Error(`the ask retype was refused: ${ask.refused}`);
+    expect(retypeMark(view, ask.markId, "suggest", BY)).toEqual({ refused: "unmarkable" });
+  });
+});
+
+test("a comment that runs from a paragraph into two cells is placed as one on several cells is", async () => {
+  await withMarksEditor(`Words above\n\n${CELLS}`, ({ view }) => {
+    const { doc } = view.state;
+    const intoCells = (text: string) => [{ from: 1, to: endOfText(doc, text) }] as const;
+    const one = intoCells("a1");
+    const two = intoCells("b1");
+    expect(placementOf(doc, one, "Words above\na1")).toBeNull();
+    expect(placementOf(doc, two, "Words above\na1\nb1")).toBe("apart");
+  });
 });
 
 test("focusComment puts the caret at the first cell of a comment over a column", async () => {
