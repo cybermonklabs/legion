@@ -76,6 +76,14 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 	}
 	now := w.clockNow()
 	waits := personWaits(snapshot, now)
+	if snapshot.People != nil {
+		for _, held := range snapshot.People.Waits {
+			if held.Current && held.Answered == nil && held.Declared != nil && held.Deadline != nil &&
+				!held.Deadline.After(now) && held.AcknowledgedEventID != nil && held.Disposition == "received" {
+				waits = append(waits, personWait{WorkflowWait: held, kind: "deadline", source: held.Declared.EventID})
+			}
+		}
+	}
 	if len(waits) == 0 {
 		return nil
 	}
@@ -101,8 +109,14 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 				text := fmt.Sprintf("Your wait %s on %s revision %d ended by %s. Read the ask. "+
 					"Call legion acknowledge_wait with wait_id=%s and %s_event_id=%d. Continue the work.",
 					p.ID, p.Link, p.AskRevision, p.kind, p.ID, p.kind, p.source)
+				waitID := identity
+				if p.AcknowledgedEventID != nil {
+					source = "person-wait-duplicate-after-acknowledgment"
+					identity += fmt.Sprintf("/duplicate/%d", *p.AcknowledgedEventID)
+					waitID = ""
+				}
 				payload = record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
-					Generation: issue.GenerationOf("start", claim.RoleArchitect), WaitID: identity, Task: text}
+					Generation: issue.GenerationOf("start", claim.RoleArchitect), WaitID: waitID, Task: text}
 			}
 			fresh, err := w.records.MarkProcessed(ctx, tx, source, issue.Key+"/"+identity)
 			if err != nil {
