@@ -246,6 +246,18 @@ postgres_server(
 )
 
 postgres_server(
+    name = "postgres_twobuild_previous",
+    snapshot = "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_snapshot",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+postgres_server(
+    name = "postgres_twobuild_same",
+    snapshot = "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_snapshot",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+postgres_server(
     name = "server_dispatch_client",
     snapshot = ":dispatch_snapshot_client",
     visibility = ["//visibility:public"],

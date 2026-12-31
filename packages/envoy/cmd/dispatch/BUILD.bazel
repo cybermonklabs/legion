@@ -2,7 +2,6 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load("//bazel/postgres:defs.bzl", "postgres_server")  # keep
 load("//bazel/postgres:snapshot.bzl", "postgres_seeded_snapshot")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -1690,6 +1689,7 @@ postgres_seeded_snapshot(
     tags = ["manual"],
     target_compatible_with = ["@platforms//cpu:x86_64"],
     test_binary = ":dispatch_twobuild_inner",
+    visibility = ["//bazel/postgres:__pkg__"],
 )
 
 # keep
@@ -1702,18 +1702,7 @@ postgres_seeded_snapshot(
     tags = ["manual"],
     target_compatible_with = ["@platforms//cpu:x86_64"],
     test_binary = ":dispatch_twobuild_inner",
-)
-
-# keep
-postgres_server(
-    name = "postgres_twobuild_previous",
-    snapshot = ":dispatch_twobuild_previous_snapshot",
-)
-
-# keep
-postgres_server(
-    name = "postgres_twobuild_same",
-    snapshot = ":dispatch_twobuild_same_snapshot",
+    visibility = ["//bazel/postgres:__pkg__"],
 )
 
 # keep

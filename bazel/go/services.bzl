@@ -23,7 +23,7 @@ def _nats_urls(servers):
     }
 
 def _twobuild_postgres_service(name):
-    label = "//packages/envoy/cmd/dispatch:" + name
+    label = "//bazel/postgres:" + name
     url = _POSTGRES_URL % label
     return struct(
         label = label,
