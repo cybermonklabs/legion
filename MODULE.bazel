@@ -342,6 +342,22 @@ use_repo(
     "postgresql_x86_64",
 )
 
+rust_toolchain = use_repo_rule("//tools/incremental:cargo.bzl", "rust_toolchain")
+
+rust_toolchain(
+    name = "incremental_rust",
+    locks = [
+        "//tools/incremental:engine/Cargo.lock",
+        "//tools/incremental:observer/Cargo.lock",
+    ],
+    sha256 = {
+        "cargo": "2f512d170d3dd23e16ababcda32ee2e6d5172d861a7af1f504e0b1e270cafab9",
+        "rust-std": "f5022e6c95a5ad23cca2513dc8281200f585fa188de6370aa37b128a43f876a3",
+        "rustc": "0e37cb339f447fc44d6d781073bacacebfdc5612f2600e4c7e84c266f5f3aced",
+    },
+    version = "1.98.0",
+)
+
 prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
 
 prepush_strace_source(

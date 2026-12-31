@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load(":build_cache.bzl", "build_cache")
 
 go_library(
     name = "gotests_lib",
@@ -50,6 +51,12 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+build_cache(
+    name = "build_cache",
+    gotests = ":gotests",
+    rewrite = "//tools/incremental/gotests/reusego/rewrite",
+)
+
 go_test(
     name = "gotests_test",
     size = "medium",
@@ -78,11 +85,18 @@ go_test(
     ],
     data = [
         "README.md",
+        ":build_cache",
+        "//tools/incremental:engine",
         "//tools/incremental/gotests/reusego/rewrite",
     ] + glob(["testdata/**"]),  # keep
     embed = [":gotests_lib"],
-    env = {"GOTESTS_REWRITE": "$(rootpath //tools/incremental/gotests/reusego/rewrite)"},  # keep
-    shards = 8,  # keep
+    env = {
+        "GOTESTS_BUILD_CACHE": "$(rootpath :build_cache)",
+        "GOTESTS_REWRITE": "$(rootpath //tools/incremental/gotests/reusego/rewrite)",
+        "INCREMENTAL_ENGINE": "$(rootpath //tools/incremental:engine)",
+    },  # keep
+    shards = 24,  # keep
+    tags = ["requires-ptrace"],  # keep
     tools = ["go_sdk"],  # keep
     deps = [
         "//packages/envoy/testwait",

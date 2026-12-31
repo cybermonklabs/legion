@@ -29,7 +29,33 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	if err := fillBuildCache(); err != nil {
+		fmt.Fprintln(os.Stderr, "gotests:", err)
+		os.Exit(1)
+	}
 	os.Exit(testwait.Run(m))
+}
+
+// fillBuildCache gives the go command the standard library already compiled (build_cache.bzl). Bazel starts this program with an
+// empty build cache.
+func fillBuildCache() error {
+	filled := os.Getenv("GOTESTS_BUILD_CACHE")
+	if filled == "" {
+		return nil
+	}
+	from, err := inBazel(filled)
+	if err != nil {
+		return err
+	}
+	to := buildCache()
+	if err := os.MkdirAll(to, 0o755); err != nil {
+		return err
+	}
+	// A copy, since the go command writes in its cache and sets the times of what it takes from it.
+	if said, err := exec.Command("cp", "-RL", "--reflink=auto", "--no-preserve=mode", from+"/.", to).CombinedOutput(); err != nil {
+		return fmt.Errorf("copy the build cache: %w: %s", err, said)
+	}
+	return nil
 }
 
 // host stands in for the engine: it holds one record for each unit and compares answers, as the
@@ -393,14 +419,30 @@ func project(t *testing.T) string {
 	return root
 }
 
+// fromBazel gives the whole path of a program that the environment names.
+func fromBazel(t *testing.T, program string) string {
+	t.Helper()
+	whole, err := inBazel(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return whole
+}
+
+// inBazel gives the whole path of what the environment names. Bazel names it from the directory that holds the checkout's
+// files, two or more above this one.
+func inBazel(name string) (string, error) {
+	if filepath.IsAbs(name) {
+		return name, nil
+	}
+	return filepath.Abs(filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), name))
+}
+
 func newHost(t *testing.T) *host {
 	t.Helper()
 	rewriter := os.Getenv("GOTESTS_REWRITE")
 	if rewriter != "" {
-		// Bazel names it from the directory that holds the checkout's files, two or more above this one.
-		if out, err := filepath.Abs(filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), rewriter)); err == nil {
-			rewriter = out
-		}
+		rewriter = fromBazel(t, rewriter)
 	} else if rewriter = filepath.Join(t.TempDir(), "rewrite"); true {
 		buildRewriter(t, rewriter)
 	}

@@ -42,7 +42,7 @@ func program(t *testing.T) string {
 	if engine == "" {
 		t.Skip("INCREMENTAL_ENGINE names no program")
 	}
-	return engine
+	return fromBazel(t, engine)
 }
 
 // kept runs the engine until it needs no new analysis. Only then does an edit that it does not see show here: before,
