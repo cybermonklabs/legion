@@ -70,31 +70,39 @@ func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oaut
 	case err != nil:
 		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
 	}
-	var endpoint oauth2.Endpoint
-	if forRefresh {
-		var metadata map[string]json.RawMessage
-		var issuer *string
-		if provider.Claims(&metadata) != nil || json.Unmarshal(metadata["issuer"], &issuer) != nil ||
-			issuer == nil || *issuer != d.Issuer {
-			return nil, fmt.Errorf("read %s: its discovery document must name the configured issuer", d.issuer())
-		}
-		if json.Unmarshal(metadata["token_endpoint"], &endpoint.TokenURL) != nil || endpoint.TokenURL == "" {
-			return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
-		}
-		tokenURL, err := url.Parse(endpoint.TokenURL)
-		allowHTTP := strings.HasPrefix(d.Issuer, "http:")
-		if err != nil || tokenURL.Hostname() == "" || (tokenURL.Scheme != "https" && !(allowHTTP && tokenURL.Scheme == "http")) {
-			return nil, fmt.Errorf("%s names a token_endpoint that must be an HTTPS URL, or an HTTP URL for an HTTP issuer", d.issuer())
-		}
-	} else {
-		endpoint = provider.Endpoint()
-		if endpoint.TokenURL == "" {
-			return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
+	var metadata map[string]json.RawMessage
+	var issuer *string
+	if provider.Claims(&metadata) != nil || json.Unmarshal(metadata["issuer"], &issuer) != nil ||
+		issuer == nil || *issuer != d.Issuer {
+		return nil, fmt.Errorf("read %s: its discovery document must name the configured issuer", d.issuer())
+	}
+	endpoint := oauth2.Endpoint{AuthStyle: oauth2.AuthStyleInParams}
+	endpoint.TokenURL, err = d.discoveryEndpoint("token_endpoint", metadata["token_endpoint"])
+	if err != nil {
+		return nil, err
+	}
+	const deviceEndpoint = "device_authorization_endpoint"
+	if !forRefresh && metadata[deviceEndpoint] != nil {
+		endpoint.DeviceAuthURL, err = d.discoveryEndpoint(deviceEndpoint, metadata[deviceEndpoint])
+		if err != nil {
+			return nil, err
 		}
 	}
-	endpoint.AuthStyle = oauth2.AuthStyleInParams
 	*cached = &oauth2.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, Endpoint: endpoint, Scopes: SignInScopes}
 	return *cached, nil
+}
+
+func (d *DeviceFlow) discoveryEndpoint(name string, raw json.RawMessage) (string, error) {
+	var value string
+	if json.Unmarshal(raw, &value) != nil || value == "" {
+		return "", fmt.Errorf("%s names no %s", d.issuer(), name)
+	}
+	endpoint, err := url.Parse(value)
+	allowHTTP := strings.HasPrefix(d.Issuer, "http:")
+	if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && !(allowHTTP && endpoint.Scheme == "http")) {
+		return "", fmt.Errorf("%s names a %s that must be an HTTPS URL, or an HTTP URL for an HTTP issuer", d.issuer(), name)
+	}
+	return value, nil
 }
 
 func (d *DeviceFlow) issuer() string {
