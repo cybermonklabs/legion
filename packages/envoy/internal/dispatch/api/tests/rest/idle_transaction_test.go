@@ -461,13 +461,14 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 				}, "alice")
 			}
 			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() *httptest.ResponseRecorder { return comment("Alpha paragraph") })
+			edit := func(added string) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": added}},
+				}, "alice")
+			}
 			send := func() *httptest.ResponseRecorder { return comment("Bravo paragraph") }
 			if wait.edits {
-				send = func() *httptest.ResponseRecorder {
-					return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-						"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "Charlie paragraph."}},
-					}, "alice")
-				}
+				send = func() *httptest.ResponseRecorder { return edit("Charlie paragraph.") }
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- send() }()
@@ -485,6 +486,21 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 			}
 			if stored := apitest.CommentsNamed(t, database, issue.Key, "On Bravo paragraph"); !wait.edits && stored != 1 {
 				t.Errorf("the comment is stored %d times, want once", stored)
+			}
+			if wait.edits {
+				if next := edit("Delta paragraph."); next.Code != http.StatusOK {
+					t.Fatalf("the next edit, which stands behind any late write of the first: status=%d body=%s", next.Code, next.Body.String())
+				}
+				if err := deps.Docs.(*docs.Service).Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("close the document's room, so that the next read is of the stored document: %v", err)
+				}
+				text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
+				if !strings.Contains(text, "Delta paragraph.") {
+					t.Errorf("the next edit is not stored: %q", text)
+				}
+				if stored, want := strings.Contains(text, "Charlie paragraph."), wait.want == http.StatusOK; stored != want {
+					t.Errorf("the edit was answered %d, and it is stored: %t, want %t", answer.Code, stored, want)
+				}
 			}
 			requireUsualIdleBound(t, database)
 		})

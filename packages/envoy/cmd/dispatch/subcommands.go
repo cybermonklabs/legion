@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -399,7 +400,7 @@ func gatedDocumentService(database *store.Store, specRoots string, origins text.
 	// kept for one release: decisions-step
 	dryRun bool,
 	label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
+	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: events.NewBroker(), Origins: origins,
 		// kept for one release: decisions-step
 		NoCompactionQueue: dryRun})
 	if _, err := apiMoveDocuments.NewSpecForm(specRoots, origins, service); err != nil {
