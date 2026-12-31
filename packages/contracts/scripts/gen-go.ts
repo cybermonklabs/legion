@@ -157,7 +157,6 @@ import {
   TEXT_REFUSAL_HEADER,
   WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
-import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -937,17 +936,6 @@ ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 // may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
 // app reads to draw no line for the row.
 const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
-
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-${DISPATCH_EVENT_TYPES.filter((type) => EVENT_TYPE_MEMBERS[type] === "changes_text")
-  .map((type) => `\t${JSON.stringify(type)},`)
-  .join("\n")}
-}
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
