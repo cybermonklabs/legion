@@ -3667,6 +3667,7 @@ const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ p
 
 type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch" | "a-clear-without-a-server";
 const SWITCHES = "session-switches.jsonl";
+const PARTS_MEET_LATER_MS = 1_500;
 
 /** The person asks Claude Code for its MCP servers again, unless it has started the plugin's by itself. */
 async function serverStartedAgain(host: Host): Promise<{ cameByItself: boolean; isStarted: boolean }> {
@@ -3797,7 +3798,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   }
   await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
   const afterTheClear = serverStandings(host);
-  const killed = (await registered(scenarios, next.id))?.client_instance_id;
+  const killed = (await registered(scenarios, next.id).catch(() => null))?.client_instance_id;
   if (diedAt === undefined) await killServers(host);
   const killedAt = diedAt ?? Date.now();
   await isTaken("meanwhile");
@@ -3882,14 +3883,21 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   await next.capture("final");
   const { registry: _, ...rest } = seen;
   const said = `${moved}: ${JSON.stringify(rest)}`;
-  if (first.length === 0 || first.some(({ sessionId, listens }) => sessionId === null || listens.length === 0))
-    throw new Refusal(`The row cannot read a server's session and socket: ${said}`);
-  if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
-  if (serversAtTheMessage > 0) throw new Refusal(`A server ran when the person sent the message: ${said}`);
-  if (ids.meanwhile === undefined) throw new Refusal(`Dispatch took no message while no server ran: ${said}`);
-  // The message must be in the new server's hands before that server hears what the plugin's other part kept from the time without one.
-  if (diedAt !== undefined && serverHasItAfterMs !== null && partsMetAfterMs !== null && partsMetAfterMs <= serverHasItAfterMs)
-    throw new Refusal(`The plugin's two parts met before the server had the message: ${said}`);
+  const refuseWhatNeverHappened = (): void => {
+    if (first.length === 0 || first.some(({ sessionId, listens }) => sessionId === null || listens.length === 0))
+      throw new Refusal(`The row cannot read a server's session and socket: ${said}`);
+    if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
+    if (serversAtTheMessage > 0) throw new Refusal(`A server ran when the person sent the message: ${said}`);
+    if (ids.meanwhile === undefined) throw new Refusal(`Dispatch took no message while no server ran: ${said}`);
+  };
+  if (diedAt !== undefined) {
+    refuseWhatNeverHappened();
+    // The new server must have the message well before it hears what the plugin's other part kept from the time without a server.
+    if (inTheSession.meanwhile.isRead && serverHasItAfterMs === null)
+      throw new Refusal(`The row did not see when the server had the message: ${said}`);
+    if (serverHasItAfterMs !== null && partsMetAfterMs !== null && partsMetAfterMs - serverHasItAfterMs < PARTS_MEET_LATER_MS)
+      throw new Refusal(`The plugin's two parts met too soon after the server had the message: ${said}`);
+  }
   assert(isStarted && second.length > 0 && atTheEnd.length > 0, `The session has no server again: ${said}`);
   if (isTakenBefore !== null)
     assert(isTakenBefore && cameAfterMs.before !== null, `The session gets no message before its server dies: ${said}`);
@@ -3911,6 +3919,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
       (ms !== null && ms <= COMES_WITHIN_MS) || (!inTheSession[name].isRead && inTheSession[name].told.length > 0),
       `"${name}" took too long once the server was back: ${said}`
     );
+  refuseWhatNeverHappened();
 }
 
 function onlyInATerminal(isTerminal: boolean): void {
