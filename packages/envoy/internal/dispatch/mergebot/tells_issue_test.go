@@ -805,6 +805,11 @@ func TestMergeBotTellsANewDepartureAfterAHundredItCannotTell(t *testing.T) {
 					t.Fatalf("#%d's comment was written %d times; want one write, which GitHub refused", number, writes)
 				}
 			}
+			var told int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and staging=$2 and number between 1001 and 1101 and comment_id is null`,
+				stagingRepo, older).Scan(&told); err != nil || told != 101 {
+				t.Fatalf("%d of the 101 departures GitHub refused are recorded as told with no comment (%v); want each", told, err)
+			}
 		})
 	}
 }

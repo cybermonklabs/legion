@@ -75,3 +75,51 @@ func TestUntoldReaderUsesSparseMarkersInsteadOfToldHistory(t *testing.T) {
 	}
 	t.Logf("actual untold marker plan:\n%s", plan)
 }
+
+func TestUntoldReaderTriesTheLeastRecentFailuresFirst(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		seed []string
+		from int
+	}{
+		{"units", []string{
+			`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
+			select 'acme/widgets',('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,gen_random_uuid(),'base',
+				jsonb_build_array(jsonb_build_object('number',2000+n,'head','unit-'||n)),'[]','unknown','unreadable',now()
+			from generate_series(1,150)n`,
+			`insert into merge_bot_tell_attempts(repo,number,head,staging,failed_at,failure)
+			select 'acme/widgets',2000+n,'unit-'||n,('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,now()-n*interval '1 minute','status 502'
+			from generate_series(1,150)n`,
+		}, 2000},
+		{"departures", []string{
+			`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at)
+			values('acme/widgets','00000000-0000-7000-8000-000000000001','00000000-0000-7000-8000-000000000001','base','[]','[]','leaves',now())`,
+			`insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
+			select 'acme/widgets','00000000-0000-7000-8000-000000000001',1000+n,'head-'||n,'','own_failure',1,'//pkg:test'
+			from generate_series(1,150)n`,
+			`insert into merge_bot_tell_attempts(repo,number,head,staging,failed_at,failure)
+			select 'acme/widgets',1000+n,'head-'||n,'00000000-0000-7000-8000-000000000001',now()-n*interval '1 minute','status 502'
+			from generate_series(1,150)n`,
+		}, 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := storetest.Open(t).Pool
+			for _, statement := range tc.seed {
+				if _, err := p.Exec(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			untold, err := New(p).UntoldLeft(t.Context(), "acme/widgets", 100)
+			if err != nil || len(untold) != 100 {
+				t.Fatalf("UntoldLeft = %d, %v; want 100", len(untold), err)
+			}
+			for i, l := range untold {
+				if want := tc.from + 150 - i; l.Number != want {
+					t.Fatalf("notice %d of 100 is #%d; want #%d, the least recent failure first whatever the order of the stagings", i, l.Number, want)
+				}
+			}
+		})
+	}
+}

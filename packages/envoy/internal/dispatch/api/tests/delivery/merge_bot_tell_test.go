@@ -359,10 +359,11 @@ func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
 		{"forbidden", fmt.Errorf("POST comments: %w", &githubapp.StatusError{Status: http.StatusForbidden, Body: `{"message":"Resource not accessible by integration"}`}), true},
 		{"not_found", &githubapp.StatusError{Status: http.StatusNotFound, Body: `{"message":"Not Found"}`}, true},
 		{"gone", &githubapp.StatusError{Status: http.StatusGone, Body: `{"message":"Issues are disabled for this repo"}`}, true},
-		{"unprocessable", &githubapp.StatusError{Status: http.StatusUnprocessableEntity, Body: `{"message":"Validation Failed"}`}, true},
+		{"spammed", &githubapp.StatusError{Status: http.StatusUnprocessableEntity, Body: `{"message":"Validation Failed","errors":["The endpoint has been spammed."]}`}, false},
 		{"server_error", &githubapp.StatusError{Status: http.StatusBadGateway}, false},
 		{"unauthorized", &githubapp.StatusError{Status: http.StatusUnauthorized, Body: `{"message":"Bad credentials"}`}, false},
 		{"rate_limited", &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: time.Minute}, false},
+		{"secondary_rate_limit", fmt.Errorf("POST comments: %w", &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: 30 * time.Second, Body: `{"message":"You have exceeded a secondary rate limit."}`}), false},
 		{"proxy_did_not_forward", &githubapp.StatusError{Status: http.StatusForbidden, ProxyNotForwarded: true}, false},
 		{"no_answer", errors.New("connection reset by peer"), false},
 	} {
@@ -371,7 +372,11 @@ func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
 			teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
 			comments := &failingComments{err: tc.err}
 			teller.WithPullRequestComments(comments)
-			if told, err := teller.Tell(t.Context(), left); told || !errors.Is(err, tc.err) {
+			told, err := teller.Tell(t.Context(), left)
+			if tc.refused && (told || err != nil) {
+				t.Fatalf("Tell over GitHub's refusal %v = %t, %v; want no comment and no error, the refusal recorded", tc.err, told, err)
+			}
+			if !tc.refused && (told || !errors.Is(err, tc.err)) {
 				t.Fatalf("Tell over the answer %v = %t, %v; want that answer's error", tc.err, told, err)
 			}
 			if comments.writes != 1 {
@@ -383,6 +388,15 @@ func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
 			}
 			if pending := len(untold) == 1 && untold[0].Number == left.Number; pending == tc.refused {
 				t.Fatalf("departures to tell after the answer %v = %+v; want the departure still to tell: %t", tc.err, untold, !tc.refused)
+			}
+			var rows int
+			var comment *string
+			if err := database.Pool.QueryRow(t.Context(), `select count(*), max(comment_id) from merge_bot_tells where repo=$1 and number=$2 and head=$3 and staging=$4`,
+				left.Repo, left.Number, left.Head, left.Staging).Scan(&rows, &comment); err != nil {
+				t.Fatal(err)
+			}
+			if (rows == 1 && comment == nil) != tc.refused || rows > 1 {
+				t.Fatalf("after the answer %v merge_bot_tells holds %d rows of the departure, comment %v; want it recorded as told with no comment: %t", tc.err, rows, comment, tc.refused)
 			}
 		})
 	}
@@ -415,9 +429,15 @@ func TestMergeBotTellerReadsANewUnitNoticePastAHundredItCannotTell(t *testing.T)
 				t.Fatalf("first read of the notices to tell = %d, %v; want 100", len(untold), err)
 			}
 			for _, l := range untold {
-				if told, err := teller.Tell(t.Context(), l); told || err == nil {
-					t.Fatalf("Tell #%d in %s = %t, %v; want GitHub's answer %v", l.Number, l.Staging, told, err, tc.err)
+				told, err := teller.Tell(t.Context(), l)
+				if told || (err == nil) != tc.refused {
+					t.Fatalf("Tell #%d in %s = %t, %v; want no comment, and an error unless GitHub refused the comment for good (%v)", l.Number, l.Staging, told, err, tc.err)
 				}
+			}
+			var refused int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number between 2001 and 2100 and comment_id is null`,
+				left.Repo).Scan(&refused); err != nil || (refused == 100) != tc.refused || (refused != 0 && refused != 100) {
+				t.Fatalf("%d of the 100 unit notices are recorded as told with no comment (%v); want all of them where GitHub refused, else none", refused, err)
 			}
 			if _, err := database.Pool.Exec(t.Context(), `
 				insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,unknown_reason,ended_at)
