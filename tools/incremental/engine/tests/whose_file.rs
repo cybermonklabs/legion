@@ -2876,10 +2876,9 @@ fn a_unit_is_put_back_where_one_output_lies_in_another_and_a_file_was_left() {
 }
 
 /// Somebody puts a link in the place of a directory while the plug-in is asked, so that the file of `two` is the one that `one`
-/// left, and that goes. The engine looks for that right after. So nobody reads while the file is gone, all is decided again, and
-/// in this run nothing goes any more that a result left: that of `late` stays, and a line says so.
+/// left. Whose it is is asked once more as it goes: it stays, and a line says why. Nobody reads while it is gone, and `two` keeps it.
 #[test]
-fn an_output_that_went_all_the_same_is_put_back_before_anybody_reads() {
+fn an_output_that_a_link_makes_of_a_left_file_while_the_plug_in_is_asked_stays() {
     let scratch = Scratch::new();
     let links = || {
         fs::remove_dir_all(scratch.path("way")).unwrap();
@@ -2893,11 +2892,11 @@ fn an_output_that_went_all_the_same_is_put_back_before_anybody_reads() {
     says.found.borrow_mut().clear();
     says.before_put = Some(("one", &links));
     let now = now("out/a", "out/m", "read 2 reads way/b");
-    assert_eq!(words(&says.drive(&now, &[])), "late restored, one restored, read ran, two restored");
-    let line = "out/l, which a result of late left, stays: an output went with such a file in this run";
+    assert_eq!(words(&says.drive(&now, &[])), "late restored, one restored, read ran, two kept");
+    let line = "out/b, which a result of one left, stays: way/b of two may be the same file by another path";
     assert_eq!(told(), [line]);
     assert_eq!(*says.found.borrow(), ["read 2: there"]);
-    assert_eq!(there(&scratch), ["a", "b", "l", "m"]);
+    assert_eq!(there(&scratch), ["a", "b", "m"]);
     says.before_put = None;
     // The record of `read` can say that the file changed while it ran, and then it runs once more.
     says.drive(&now, &[]);

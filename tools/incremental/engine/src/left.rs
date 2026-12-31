@@ -669,6 +669,16 @@ impl<'l> Left<'l> {
         }
     }
 
+    /// Why the file at this path may be somebody's, once each output was compared: nothing where it is nobody's.
+    pub fn why_not_nobodys(&self, at: &Path) -> Option<String> {
+        let Some(no) = self.by_path.get(at) else { return Some("its directory can't be looked at".to_owned()) };
+        match &self.files[*no].is {
+            Whose::Nobodys => None,
+            Whose::Somebodys => Some("a unit has it now".to_owned()),
+            Whose::Unsure(why) => Some(why.clone()),
+        }
+    }
+
     fn shown(&self, at: &Path) -> String {
         at.strip_prefix(self.places.root()).unwrap_or(at).display().to_string()
     }

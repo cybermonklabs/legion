@@ -4697,8 +4697,8 @@ impl<'a> Engine<'a> {
         let (mut given, mut before) = (Vec::with_capacity(units.len()), HashMap::new());
         let mut back: HashMap<&str, Vec<String>> = HashMap::new();
         self.back.begins();
-        let left = self.what_is_left(units, number, comes, false)?;
-        self.clear_left(&left);
+        let left = self.what_is_left(units, number, &comes, false)?;
+        self.clear_left(&left, units, number, &comes);
         self.sound_round(units);
         for (unit, what) in units {
             let held = self.held.get(*unit).and_then(|held| Some((held.number, &held.kept.as_ref()?.1)));
@@ -5398,20 +5398,25 @@ impl<'a> Engine<'a> {
 
     /// The files that other results left of those of these units that are to be put back, before anybody is asked.
     fn leftovers(&self, units: &[(&str, Use)], number: u64, comes: impl Fn(&str) -> bool) -> Leftovers {
-        let held = |unit: &str| self.held.get(unit).filter(|held| held.number == number);
-        let round: BTreeMap<&str, (bool, &BTreeMap<String, Kept>)> = units
-            .iter()
-            .filter_map(|(unit, what)| {
-                let held = held(unit)?;
-                Some((*unit, (held.is_put_back && *what == Use::PutBack, &held.kept.as_ref()?.1)))
-            })
-            .collect();
+        let round = self.round(units, number);
         let mut left = Left::new(&self.world, &self.store);
         left.links_go = true;
         for (unit, (_, outputs)) in round.iter().filter(|(_, (is_put_back, _))| *is_put_back) {
             self.add_left(&mut left, unit, outputs);
         }
         self.whose_is_left(left, &round.into_iter().map(|(unit, (_, outputs))| (unit, Some(outputs))).collect(), comes)
+    }
+
+    /// The units of a round that were decided with this number, each with the outputs that it gets, and whether they are put back.
+    fn round<'u>(&self, units: &[(&'u str, Use)], number: u64) -> BTreeMap<&'u str, (bool, &BTreeMap<String, Kept>)> {
+        let held = |unit: &str| self.held.get(unit).filter(|held| held.number == number);
+        units
+            .iter()
+            .filter_map(|(unit, what)| {
+                let held = held(unit)?;
+                Some((*unit, (held.is_put_back && *what == Use::PutBack, &held.kept.as_ref()?.1)))
+            })
+            .collect()
     }
 
     /// Adds the files that other results of this unit left at places where this one has none, or where they left a link and this
@@ -5526,6 +5531,17 @@ impl<'a> Engine<'a> {
         if left.is_empty() {
             return Leftovers::default();
         }
+        self.ask_whose(&mut left, now, comes);
+        left.found(self.lost_an_output)
+    }
+
+    /// Compares each output that somebody has with the files ([`Engine::whose_is_left`]).
+    fn ask_whose(
+        &self,
+        left: &mut Left,
+        now: &BTreeMap<&str, Option<&BTreeMap<String, Kept>>>,
+        comes: impl Fn(&str) -> bool,
+    ) {
         let places = self.world.places();
         now.iter().for_each(|(unit, outputs)| left.has(unit, outputs.iter().flat_map(|all| all.values()), true));
         let is_settled = |unit: &str| !now.contains_key(unit) && self.settled.contains_key(unit);
@@ -5554,16 +5570,24 @@ impl<'a> Engine<'a> {
             let waiting = self.store.waiting(unit);
             left.had(unit, self.outputs_of(unit).chain(&waiting));
         }
-        left.found(self.lost_an_output)
     }
 
     /// Takes away the files that go, before the first output of the round is put back, so that none is in the way of another unit.
-    /// One that can't be taken away keeps no unit from being put back.
-    fn clear_left(&mut self, left: &Leftovers) {
+    /// One that can't be taken away keeps no unit from being put back. `units`, `number` and `comes` are those that found them
+    /// ([`Engine::what_is_left`]): whose each file is, is asked once more as it goes ([`Engine::set_aside`]).
+    fn clear_left(&mut self, left: &Leftovers, units: &[(&str, Use)], number: u64, comes: impl Fn(&str) -> bool) {
+        let mut aside = Vec::new();
         for (unit, goes) in &left.goes {
             for one in goes {
                 self.note_put(unit, &one.at);
-                let did = if one.whole.is_some() { self.clear_whole(one) } else { self.clear(one) };
+                let did = match one.whole {
+                    Some(_) => self.clear_whole(one),
+                    None => self.set_aside(one).map(|to| {
+                        let is_aside = to.is_some();
+                        aside.extend(to.map(|to| (unit.as_str(), one, to)));
+                        is_aside
+                    }),
+                };
                 // Whoever was decided before this saw it there. No result says that this unit makes something there: it was another
                 // version of the plug-in that made it, or a result that is no more.
                 if !matches!(did, Ok(false)) {
@@ -5574,6 +5598,87 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        if aside.is_empty() {
+            return;
+        }
+        let whys = {
+            let round = self.round(units, number).into_iter();
+            let now: BTreeMap<&str, Option<&BTreeMap<String, Kept>>> =
+                round.map(|(unit, (_, outputs))| (unit, Some(outputs))).collect();
+            self.whose_now(&aside, &now, comes, true)
+        };
+        self.take_aside(&aside, whys);
+    }
+
+    /// Sets this file aside, under another name in its directory, where it is still as the result left it: from then on it is gone
+    /// for everybody. Gives that name. Nothing that was found before says whose it is in that moment: a link to it can have come
+    /// from the place of an output since. So that is asked once more, now that nothing can come any more ([`Engine::whose_now`]),
+    /// and the file goes for good, or comes back ([`Engine::take_aside`]). An engine that is killed in between leaves it beside.
+    fn set_aside(&mut self, one: &Leftover) -> std::io::Result<Option<PathBuf>> {
+        self.forget_looks_at(one);
+        if !self.is_as_left(&one.path, &one.content) {
+            return Ok(None);
+        }
+        let (Some(dir), Some(name)) = (one.at.parent(), one.at.file_name()) else { return Ok(None) };
+        let to = dir.join(format!(".{}.incremental-goes-{}", name.to_string_lossy(), std::process::id()));
+        if fs::symlink_metadata(&to).is_ok() {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is there", to.display())));
+        }
+        let (write, beside) = (self.writes_at(&one.at), self.writes_at(&to));
+        let moved = fs::rename(&one.at, &to);
+        self.world.wrote(write);
+        self.world.wrote(beside);
+        moved.map(|()| Some(to))
+    }
+
+    /// Why each of these files that were set aside may be somebody's now, or nothing where it is nobody's: each output that somebody
+    /// has is compared with them once more, by the place of each, which a link to it names as well as the file itself.
+    fn whose_now(
+        &self,
+        aside: &[(&str, &Leftover, PathBuf)],
+        now: &BTreeMap<&str, Option<&BTreeMap<String, Kept>>>,
+        comes: impl Fn(&str) -> bool,
+        links_go: bool,
+    ) -> Vec<Option<String>> {
+        let mut left = Left::new(&self.world, &self.store);
+        left.links_go = links_go;
+        for (unit, one, _) in aside {
+            if let Some(place) = self.world.places().of(&one.path.place) {
+                left.add(place, &one.path, unit, &one.content, None);
+            }
+        }
+        self.ask_whose(&mut left, now, comes);
+        aside.iter().map(|(_, one, _)| left.why_not_nobodys(&one.at)).collect()
+    }
+
+    /// Takes away each file that was set aside where nobody has it now either, and puts back each other one, unless something else
+    /// came to its place meanwhile: then it stays beside that. Gives the units of those that went.
+    fn take_aside(&mut self, aside: &[(&str, &Leftover, PathBuf)], whys: Vec<Option<String>>) -> Vec<String> {
+        let mut went = Vec::new();
+        for ((unit, one, to), why) in aside.iter().zip(whys) {
+            let (write, beside) = (self.writes_at(&one.at), self.writes_at(to));
+            let done = match why {
+                None => fs::remove_file(to).map(|()| None),
+                Some(why) => match fs::hard_link(to, &one.at) {
+                    Ok(()) => fs::remove_file(to).map(|()| Some(why)),
+                    Err(error)
+                        if error.kind() != std::io::ErrorKind::AlreadyExists
+                            && fs::symlink_metadata(&one.at).is_err() =>
+                    {
+                        fs::rename(to, &one.at).map(|()| Some(why))
+                    }
+                    Err(error) => Err(error),
+                },
+            };
+            self.world.wrote(write);
+            self.world.wrote(beside);
+            match done {
+                Ok(None) => went.push((*unit).to_owned()),
+                Ok(Some(why)) => self.tell_that_stays(unit, &one.at, &why),
+                Err(error) => self.tell_that_stays(unit, to, &error.to_string()),
+            }
+        }
+        went
     }
 
     /// Looks whether an output is gone that was there before files went that results had left ([`Leftovers::there`]). No path is
@@ -5606,11 +5711,15 @@ impl<'a> Engine<'a> {
     pub fn clear_gone(&mut self, units: &BTreeSet<String>) -> Result<usize> {
         let mut left = Left::new(&self.world, &self.store);
         units.iter().for_each(|unit| self.add_left(&mut left, unit, &BTreeMap::new()));
-        let left = self.whose_is_left(left, &units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
-        let mut went = 0;
+        let now: BTreeMap<&str, Option<&BTreeMap<String, Kept>>> =
+            units.iter().map(|unit| (unit.as_str(), None)).collect();
+        let left = self.whose_is_left(left, &now, |_| false);
+        let (mut went, mut aside) = (0, Vec::new());
         for (unit, one) in left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one))) {
             let did = if one.whole.is_none() {
-                self.clear(one).on(one.at.display())?
+                // Whose it is is asked once more as it goes.
+                aside.extend(self.set_aside(one).on(one.at.display())?.map(|to| (unit.as_str(), one, to)));
+                false
             } else {
                 // Somebody can put something into the directory while it goes.
                 self.clear_whole(one).unwrap_or_else(|error| {
@@ -5621,6 +5730,13 @@ impl<'a> Engine<'a> {
             if did {
                 went += 1;
                 self.cleared.insert(unit.clone());
+            }
+        }
+        if !aside.is_empty() {
+            let whys = self.whose_now(&aside, &now, |_| false, false);
+            for unit in self.take_aside(&aside, whys) {
+                went += 1;
+                self.cleared.insert(unit);
             }
         }
         self.tell_what_stays(&left);
