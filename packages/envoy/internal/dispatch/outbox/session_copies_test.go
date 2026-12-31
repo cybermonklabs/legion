@@ -232,10 +232,14 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		return appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: seedThreadComment(t, database, "T-1", "", alice, &root), ReplyTo: &root})
 	}
 	held, next := reply(root), reply(root)
+	toRole := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
+		Payload: answeredPayload(model.Ask{ID: "00000000-0000-0000-000a-000000000001"}, "role:reviewer"),
+	})
 	other := appendIssueCommentEvent(t, database, broker, "OTHER-1", "comment.created", alice, model.Comment{ID: seedThreadComment(t, database, "OTHER-1", "", alice, nil)})
 
 	questions, publisher := &copiesQuestions{fail: true}, &recordingPublisher{}
-	deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher}
+	deps := withHeldRoles(Deps{Store: tracedStore(t, database, questions), Publisher: publisher})
 	holder := holding(t, deps).instance
 	scan := func() {
 		t.Helper()
@@ -251,6 +255,9 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.nextAttempt == nil {
 			t.Errorf("reply %d is published at %v and tried again at %v, want it to wait for another try", event.ID, row.publishedAt, row.nextAttempt)
 		}
+	}
+	if row := readEventRow(t, database, toRole.ID); row.publishedAt == nil || !slices.Contains(row.destinations, roleTopic) {
+		t.Errorf("a later event for a role is published at %v to %q, want it to wait for no session's copy", row.publishedAt, row.destinations)
 	}
 	if reached := sessionsReached(publisher, other.ID); !slices.Equal(reached, []string{"elsewhere"}) || readEventRow(t, database, other.ID).publishedAt == nil {
 		t.Errorf("the public project's comment reached %q, want its route", reached)
