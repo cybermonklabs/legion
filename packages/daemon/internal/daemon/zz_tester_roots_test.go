@@ -1001,6 +1001,57 @@ func TestT8526AParentGoesBackToItsStepThoughAReadOfTheUnlinkFails(t *testing.T) 
 	}
 }
 
+func TestT8526AParentWaitsOnlyForTheRunningChildrenItHas(t *testing.T) {
+	t.Parallel()
+	ownStart := rootStep{status: "in_progress", session: dispatch.DaemonSession(xpRoot)}
+	for _, edit := range []rootEdit{stepUnlink, stepMove} {
+		for _, order := range []string{"late", "after a listing", "after a restart", "a listing alone"} {
+			t.Run(edit.name+"/"+order, func(t *testing.T) {
+				t.Parallel()
+				reads := 0
+				for n := -1; n <= reads; n++ {
+					t.Run(fmt.Sprint(n), func(t *testing.T) {
+						r := newStepRig(t, edit)
+						r.knows(parkRoot, todoRoot, ownStart)
+						if waiting := readIssue(t, r.pool, liveParent); waiting.Phase != phase.AwaitingChildren {
+							t.Fatalf("premise: %s stands at %s, want it to wait on its child", liveParent, waiting.Phase)
+						}
+						hint := r.store(editRoot)
+						r.b.fails = func(k int, _ string) bool { return k == n || n == 0 }
+						r.b.arm(true)
+						r.read(order, []intake.IssueHint{hint})
+						r.admit()
+						r.b.arm(false)
+						if n == -1 {
+							reads = r.b.reads
+						}
+						got := r.finish()
+						parent := readIssue(t, r.pool, liveParent)
+						if got.Ends != "runs" || got.Failing != "" || parent.Phase != phase.Implementing || parent.ChildrenWait != nil || intake.ParentKey(r.issue().Parent) != edit.after {
+							t.Errorf("T8526|RUNCHILD|%s|%s|%d|%s|the parent stands at %s, waits %v; the root under %q %+v", edit.name, order, n, r.b.hit, parent.Phase, parent.ChildrenWait,
+								intake.ParentKey(r.issue().Parent), got)
+						}
+						if n != -1 {
+							return
+						}
+						r.edit = rootEdit{field: "parent", before: edit.after, after: liveParent}
+						back := r.store(editRoot)
+						r.read(order, []intake.IssueHint{back})
+						again := r.finish()
+						parent = readIssue(t, r.pool, liveParent)
+						t.Logf("T8526|RUNCHILDBACK|%s|%s|the parent stands at %s, waits %v; the root under %q %+v", edit.name, order, parent.Phase, parent.ChildrenWait != nil,
+							intake.ParentKey(r.issue().Parent), again)
+						if again.Ends != "runs" || again.Failing != "" {
+							t.Errorf("T8526|RUNCHILD|%s|%s|linked again|the root %+v", edit.name, order, again)
+						}
+					})
+				}
+				t.Logf("T8526|READS|%s of a running child|%s|%d", edit.name, order, reads)
+			})
+		}
+	}
+}
+
 func TestT8526AStartWaitsForEachReadThatFailsAndIsNotCharged(t *testing.T) {
 	t.Parallel()
 	for _, known := range []struct {
@@ -1407,6 +1458,101 @@ func TestT8526EveryScheduleWithALaterStopKeepsTheStop(t *testing.T) {
 									t.Logf("T8526|PROGRESSWRITE|%s|queued %d left %d|%s", known.name+", then todo, "+after.name, peak-wrote, left-wrote, line)
 								}
 							})
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestT8526AnAdmissionPassInsideAWorkerPassStartsNothingBeforeALaterStop(t *testing.T) {
+	t.Parallel()
+	unlabel, relabel := rootStep{unlabels: true}, rootStep{labels: true}
+	for _, known := range []struct {
+		name string
+		step rootStep
+	}{{"a park is known", parkRoot}, {"a verified close is known", verifiedClose}} {
+		for _, after := range []struct {
+			name  string
+			steps []rootStep
+		}{
+			{"park", []rootStep{todoRoot, parkRoot}},
+			{"park, edit", []rootStep{todoRoot, parkRoot, editRoot}},
+			{"park, a session's todo", []rootStep{todoRoot, parkRoot, {status: "todo", session: "ses_other"}}},
+			{"label removed", []rootStep{todoRoot, unlabel}},
+			{"label removed, label", []rootStep{todoRoot, unlabel, relabel}},
+			{"a verified close", []rootStep{todoRoot, verifiedClose}},
+			{"a person's close", []rootStep{todoRoot, {status: record.DoneStatus, closes: true, unverified: true}}},
+			{"triage", []rootStep{todoRoot, {status: "triage"}}},
+		} {
+			for _, edit := range []rootEdit{renameOfAFreeRoot, stepLink, stepUnlink, stepMove} {
+				for _, variant := range []string{"in order", "a listing, in order", "a listing, newest first", "a listing and a pass, in order"} {
+					head := fmt.Sprintf("%s, then todo, %s|%s|%s", known.name, after.name, edit.name, variant)
+					t.Run(strings.ReplaceAll(head, "|", "/"), func(t *testing.T) {
+						t.Parallel()
+						for n := 1; ; n++ {
+							acted := false
+							t.Run(fmt.Sprint(n), func(t *testing.T) {
+								r := newStepRig(t, edit)
+								r.knows(known.step)
+								serving, wrote := r.issue().Generation, r.progressWrites()
+								hints := r.storeAll(after.steps)
+								if strings.HasPrefix(variant, "a listing") {
+									r.list(false)
+								}
+								if strings.Contains(variant, "a pass") {
+									r.admit()
+								}
+								if strings.HasSuffix(variant, "newest first") {
+									slices.Reverse(hints)
+								}
+								where, early, open, queued := "", "", false, 0
+								r.b.after = func(k int, name string) {
+									if k != n || acted {
+										return
+									}
+									acted, where = true, name
+									r.b.arm(false)
+									passed := make(chan struct{})
+									go func() {
+										defer close(passed)
+										if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("inside-%d", n), intake.OwedPass{Since: time.Now()}); err != nil {
+											t.Logf("T8526|INSIDEPASS|%s|%d|%s|%v", head, n, name, err)
+										}
+										drainFixtureRank(t, r.pool, r.w.admission, r.served, r.w.handlers...)
+										issue := r.issue()
+										open = r.slotted() && issue.StoppedBy == "" && issue.Readmitted() != nil
+										early = r.startHeld(serving, 0)
+										queued = r.progressWrites() - wrote
+									}()
+									select {
+									case <-passed:
+									case <-time.After(20 * time.Second):
+										t.Errorf("T8526|INSIDEBLOCKED|%s|%d|%s", head, n, name)
+									}
+								}
+								r.b.arm(true)
+								r.owed = append(r.owed, r.once(hints...)...)
+								r.b.arm(false)
+								if !acted {
+									return
+								}
+								got := r.finish()
+								left := r.progressWrites() - wrote
+								if open {
+									t.Logf("T8526|INSIDE|%s|%d|%s|Dispatch shows %s|queued %d left %d", head, n, where, r.status, queued, left)
+								}
+								if early != "" {
+									t.Errorf("T8526|INSIDESTART|%s|%d|%s|%s", head, n, where, early)
+								}
+								if got.Ends == "runs" || got.Slotted {
+									t.Errorf("T8526|INSIDEBAD|%s|%d|%s|slot inside %t|%+v", head, n, where, open, got)
+								}
+							})
+							if !acted {
+								return
+							}
 						}
 					})
 				}
