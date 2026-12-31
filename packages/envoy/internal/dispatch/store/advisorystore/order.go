@@ -494,6 +494,7 @@ var Order = []string{
 	GitHubSnippetCache.Name,
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
+	MeaningGraphBuilds.Name,
 	IndexRetirement.Name,
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,

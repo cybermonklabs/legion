@@ -157,6 +157,7 @@ const (
 	SearchIndexLockKey             int64 = 0x5352434849445842
 	IndexRetirementKey             int64 = 0x5245544952454958
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
+	MeaningGraphBuildsKey          int64 = 0x4d47524150484244
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
 	MigrationKey                   int64 = 8150001
@@ -291,6 +292,8 @@ const (
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
+	meaningGraphBuildsShared      = `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`
+	meaningGraphBuildsUnlock      = `select pg_advisory_unlock_shared($1)`
 	meaningVectorPartitionSQL     = `select pg_try_advisory_xact_lock($1)`
 	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
@@ -731,6 +734,13 @@ var (
 		KeyCapturedAt: "297b4489",
 		Statements:    []Statement{{Tried, Session, meaningVectorIndexBuildSQL}}, unlockSQL: meaningVectorIndexBuildUnlock,
 	}
+	MeaningGraphBuilds = Row{
+		Name: "meaning-graph-builds", Key: single(literal(MeaningGraphBuildsKey)), Modes: Shared, Scopes: Session, Extent: Deployment,
+		Guards:        "Each meaning graph build's connection, which holds the key shared from before its statement is sent until the connection closes, also past the end of the process that sent it.",
+		Why:           "A graph pass, a search or owed index build and an index retirement start nothing while some session holds the key, since a concurrent index build and a partial graph build each wait for the other before they turn valid; the graph builds hold it shared, so none of them waits for another.",
+		KeyCapturedAt: "3925a28f",
+		Statements:    []Statement{{Shared, Session, meaningGraphBuildsShared}}, unlockSQL: meaningGraphBuildsUnlock,
+	}
 	MeaningVectorPartition = Row{
 		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Each step that moves a project's vectors between its partition of meaning_vectors and the default partition: the detach, each batch, the attach under the default partition's ACCESS EXCLUSIVE lock, and the comparison with the sources after it.",
@@ -751,14 +761,15 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and in the marking of repeats, meaning_vectors_set_repeats, and
-	// a move of a project's vectors, the owner repair, the repeat pass and the stale sweep each try it
-	// in a statement of their own.
+	// FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
+	// delete of a hidden owner's copies, meaning_vectors_delete_copies, and a move of a project's
+	// vectors, the owner repair, the repeat pass and the stale sweep each try it in a statement of
+	// their own.
 	MeaningVectorsOwner = Row{
-		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies.",
+		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes.",
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes; meaning_vectors_delete_copies, which meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document, comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key order.",
 		KeyCapturedAt: "297b4489",
 	}
 	GitHubSnippetCache = Row{
@@ -870,7 +881,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
@@ -883,6 +894,7 @@ var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
 	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
+	"meaning_vectors_delete_copies":         {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},

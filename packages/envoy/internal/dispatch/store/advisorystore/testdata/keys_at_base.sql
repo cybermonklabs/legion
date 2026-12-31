@@ -788,4 +788,17 @@ select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
 \echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
 select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+-- 3925a28f internal/dispatch/store/meaning_vectors_graph_build.go:39,46, the meaning graph builds'
+-- key, which each graph build's connection holds shared for its session
+select pg_catalog.pg_advisory_lock_shared(0x4d47524150484244::pg_catalog.int8) \g /dev/null
+\echo '# captured at 3925a28f (internal/dispatch/store/meaning_vectors_graph_build.go:39,46)'
+select 'meaning-graph-builds', 'shared', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+-- 3925a28f internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql:91,
+-- the wait of meaning_vectors_delete_copies for each owner whose copies it deletes
+begin;
+select pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || :'mv_kind' || '/' || :'mv_id', 0)) \g /dev/null
+\echo '# captured at 3925a28f (internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql:91)'
+select 'meaning-vectors-owner', 'exclusive', 'transaction', 'kind=' || :'mv_kind' || ';id=' || :'mv_id', * from fixture_advisory_locks;
+rollback;
 \endif

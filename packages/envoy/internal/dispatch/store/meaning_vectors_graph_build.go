@@ -37,7 +37,7 @@ const meaningVectorsIndexLockKey = advisorystore.MeaningVectorsIndexLockKey
 // The reads that wait for the open transactions of all clients, or count them, pass over a session
 // that has the key and MaintenanceIndexBuildApplication (WritingClientBackend), so nothing that
 // writes a row may be sent on such a connection.
-const MeaningGraphBuildsKey int64 = 0x4d47524150484244
+const MeaningGraphBuildsKey = advisorystore.MeaningGraphBuildsKey
 
 func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`,

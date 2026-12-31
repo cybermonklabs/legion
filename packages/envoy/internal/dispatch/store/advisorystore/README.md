@@ -131,6 +131,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `github-snippet-cache`
 - `search-index-build`
 - `meaning-vector-index-build`
+- `meaning-graph-builds`
 - `index-retirement`
 - `meaning-vector-partition`
 - `text-tree-partition`

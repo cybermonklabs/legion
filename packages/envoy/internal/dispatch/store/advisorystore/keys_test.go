@@ -300,6 +300,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockPriorityMembers()
 	case &MeaningVectorIndexBuild:
 		return LockMeaningVectorIndexBuild()
+	case &MeaningGraphBuilds:
+		return TakeOf(&MeaningGraphBuilds, Shared, Session)
 	case &MeaningVectorPartition:
 		return TryMeaningVectorPartition()
 	case &TextTreePartition:
