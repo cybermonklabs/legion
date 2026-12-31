@@ -73,7 +73,7 @@ func (s *Server) goingBesideOf(ctx context.Context, tx pgx.Tx, effect *goingplan
 const goingDetachedStatement = `select
 	(select count(*) from comments c where c.deleted_at is null and c.anchor->>'artifact_id' = $1
 		and coalesce((c.anchor->>'orphaned')::boolean, false) and exists (select 1 from events e
-			where e.issue_key = c.issue_key and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
+			where (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id) and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
 			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2
 			and (e.payload->>'cleared_block_id' = any($3::text[]) or e.payload->'anchor'->>'block_id' = any($3::text[])))),
 	(select count(*) from asks a where a.anchor->>'artifact_id' = $1
