@@ -350,6 +350,20 @@ func (s *server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ [
 	return !heldToSight(kind) && !core.ViewerHidesRows(r.Context()) || s.requireMarkTarget(w, r, kind, r.PathValue("id"))
 }
 
+func (s *server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, id string) bool {
+	if viewer, _ := core.ViewerFrom(r.Context()); core.ViewerHidesRows(r.Context()) {
+		found, sees, err := core.ReadSightRow(r.Context(), s.Database(), core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+		if canonical, valid := access.CanonicalID(id); valid && found && !sees {
+			r = core.MarkHidden(r, []string{canonical}, nil)
+		}
+	}
+	return s.RequireArtifactV2(w, r, id)
+}
+
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
@@ -357,7 +371,7 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		return s.RequireArtifactV2(w, r, id)
+		return s.requireMarkedDocument(w, r, id)
 	case "thread", "message":
 		return r.PathValue("kind") == "" || s.requireReadableMarkTarget(w, r, kind, id)
 	case "ask":

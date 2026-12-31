@@ -88,6 +88,18 @@ func (rig seenRig) agent(t *testing.T) seenRig {
 	return rig
 }
 
+func (rig seenRig) sessionFile(t *testing.T, project string) string {
+	t.Helper()
+	var id string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, $2::text || '-png', $2::text || '.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text`, seenSessions[project], seenWords[project]).Scan(&id); err != nil {
+		t.Fatalf("store a file of %s: %v", seenSessions[project], err)
+	}
+	return id
+}
+
 func (rig seenRig) issue(t *testing.T, project string) string {
 	t.Helper()
 	return apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
@@ -491,7 +503,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 	rig := newSeenRig(t)
 	word := seenWords[countsPrivateProject]
 	public, private, document := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject), rig.document(t, countsPrivateProject)
-	direct := rig.direct(t, countsPrivateProject)
+	direct, file := rig.direct(t, countsPrivateProject), rig.sessionFile(t, countsPrivateProject)
 	reply := rig.replyTo(t, direct)
 	comment := rig.comments(t, "/api/v1/issues/"+private+"/comments", word, map[string]any{})
 	remark := rig.comments(t, "/api/v1/artifacts/"+document+"/comments", word, map[string]any{})
@@ -502,6 +514,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 		mark                  map[string]any
 	}{
 		"document":              {"document", document, uuid.NewString(), map[string]any{"read_version": 1}},
+		"file of an agent":      {"document", file, uuid.NewString(), map[string]any{"read_version": 1}},
 		"issue":                 {"issue", private, countsPublicProject + "-9999", map[string]any{"pinned": true}},
 		"direct message":        {"message", direct, uuid.NewString(), map[string]any{"dismissed": true, "newest_reply": reply, "unread_replies": []string{reply}}},
 		"comment on an issue":   {"thread", comment, uuid.NewString(), read},
