@@ -75,7 +75,7 @@ func requireScoresRunThePlanForTheirValues(t *testing.T, database *store.Store, 
 	title := apitest.NearCopyPlanWord(0) + " " + apitest.NearCopyPlanWord(1)
 	spec := apitest.NearCopyPlanWord(2) + " " + apitest.NearCopyPlanWord(3) + "."
 
-	tx, err := database.Pool.BeginTx(ctx, core.RelatedTermReadOptionsForTest)
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin the read of the terms: %v", err)
 	}

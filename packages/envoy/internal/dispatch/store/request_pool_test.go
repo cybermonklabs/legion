@@ -169,7 +169,9 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			t.Fatal(got)
 		}
 		for name, ask := range map[string]func() error{
-			"Acquire": func() error { _, err := request.Acquire(limited); return err },
+			"Acquire":          func() error { _, err := request.Acquire(limited); return err },
+			"AcquireJudged":    func() error { _, err := request.AcquireJudged(limited); return err },
+			"TakeReadSnapshot": func() error { _, err := request.TakeReadSnapshot(limited, time.Second); return err },
 			"CopyFrom": func() error {
 				_, err := request.CopyFrom(limited, pgx.Identifier{"rls_probe"}, []string{"id"}, pgx.CopyFromRows(nil))
 				return err

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type baselineNode struct {
@@ -27,8 +28,8 @@ type baselineSnapshot struct {
 	} `json:"ties"`
 }
 
-func readForInstall(ctx context.Context, db Beginner) (current pmdoc.BlockSchema, baseline *pmdoc.BlockSchema, err error) {
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+func readForInstall(ctx context.Context, db store.Snapshots) (current pmdoc.BlockSchema, baseline *pmdoc.BlockSchema, err error) {
+	tx, err := db.Snapshot(ctx)
 	if err != nil {
 		return pmdoc.BlockSchema{}, nil, fmt.Errorf("begin the block schema read: %w", err)
 	}

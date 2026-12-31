@@ -351,7 +351,7 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
 		run := issues.NewIssueRunForTest(keys)
-		if err := pgx.BeginTxFunc(ctx, reader.pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+		if err := reader.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
 			issues.IssueRunQueueForTest(&run, batch)
 			return tx.SendBatch(ctx, batch).Close()

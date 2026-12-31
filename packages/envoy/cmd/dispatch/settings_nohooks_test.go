@@ -18,3 +18,5 @@ func requireDocumentCap(*testing.T, *docs.Service, func(rooms, connections int) 
 }
 
 func giveUpOIDCAt(*bootConfig, clock.Deadline) {}
+
+func giveUpBrokerTokenAt(*bootConfig, clock.Deadline) {}

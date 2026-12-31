@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-type StoredOrderDB interface {
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
-}
-
 type StoredOrderMismatchKind string
 
 const (
@@ -93,9 +89,9 @@ type storedVersion struct {
 	rendererVersion  *int
 }
 
-func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, since time.Time) (StoredOrderReport, error) {
+func CheckStoredOrder(ctx context.Context, db store.Snapshots, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := db.Snapshot(ctx)
 	if err != nil {
 		return report, fmt.Errorf("begin stored-order check: %w", err)
 	}

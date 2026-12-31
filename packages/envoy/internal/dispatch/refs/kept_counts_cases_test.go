@@ -243,7 +243,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 					values ('block', 'KEPT/doc#b5', 'mentions', 'ask', $2, now(), '{}', 0, true);
 				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 					values ($1::uuid, 'b5', 'KEPT/doc#b5', 'ask', $2, 'mentions', 1, 'block', 'KEPT/doc#b5');
-				insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'kept-late', 'ask', $2, 'mentions')`, d, a)
+				insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', '00000000-0000-4000-8000-000000001a7e', 'ask', $2, 'mentions')`, d, a)
 			w.settle()
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -252,9 +252,11 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('comment', 'kept-late', 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"bob"}', 0)`)
+					values ('comment', '00000000-0000-4000-8000-000000001a7e', 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"bob"}', 0)`)
 			})
-			w.change(pending, func() { w.write(`delete from graph_nodes where kind = 'comment' and id = 'kept-late'`) })
+			w.change(pending, func() {
+				w.write(`delete from graph_nodes where kind = 'comment' and id = '00000000-0000-4000-8000-000000001a7e'`)
+			})
 		}},
 		{"a read in the transaction of its own write, before its commit", func(w *keptWorld) {
 			tx, err := w.pools[0].Begin(w.ctx)
@@ -560,7 +562,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = tx.Rollback(w.ctx)
-	if _, err := w.pools[0].Exec(w.ctx, `begin; set local dispatch.backlink_counts_worker = 'on';
+	if err := storetest.RunScript(w.ctx, w.pools[0], `begin; set local dispatch.backlink_counts_worker = 'on';
 		update backlink_counts set count = `+strconv.FormatInt(count, 10)+`, keys = `+keptTextArray(keys)+`, deltas = `+keptBigintArray(deltas)+` where target_id = `+store.QuoteLiteral(ask)+`;
 		delete from backlink_marks where target_id = `+store.QuoteLiteral(ask)+`; commit`); err != nil {
 		t.Fatal(err)

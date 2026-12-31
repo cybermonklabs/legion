@@ -57,11 +57,12 @@ func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const setting = "standard_conforming_strings"
-	system := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+	database := openTestStore(t)
+	seedIssuePolicy(t, database)
+	execScript(t, ctx, database, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
+	system := storeWithPool(t, database.Pool.Config().ConnConfig.ConnString(), func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams[strings.ToUpper(setting)] = "off"
 	})
-	seedIssuePolicy(t, system)
-	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
 	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
 	if err != nil {
 		t.Fatal(err)

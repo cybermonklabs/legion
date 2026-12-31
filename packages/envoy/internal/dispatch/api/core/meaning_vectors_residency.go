@@ -528,7 +528,7 @@ func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store,
 		if conn == nil {
 			return
 		}
-		defer conn.Release()
+		defer store.ReleaseAsNew(ctx, conn)
 		if read.readsUnavailable != nil {
 			return
 		}
