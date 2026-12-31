@@ -498,7 +498,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take a transaction lock in their own transaction (a routine compaction only tries for it, and leaves a busy document to a later pass), and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
-  A commit that fails its room does so before it lets go of the room's state, which a waiting request takes after the document's lock, so a request that waited behind that commit is refused and keeps no block id that the store does not hold.
+  A commit that fails its room does so before it lets go of the room's state, which a waiting request takes after the document's lock, so a request that waited behind that commit is refused, or reads the document as it is stored, and keeps no block id that the store does not hold.
   A browser's own save takes only the document's lock and can fail the room later, while a request is between its read of the document and its flush.
   An issue's close copies each of its changed documents before it flushes the first, so a save of one can also fail while the close waits for the lock of the next.
   The save marks the room failed before its edit leaves the queue, so the request and the close look for that mark after each flush and are refused.
@@ -555,7 +555,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A row that an agent session writes takes its project from that session's row in `agent_sessions`, so a request records the session's use before it writes anything.
   It records the use where it is charged for its database time, once it goes on as that session or through it (`writeAsSession` and `actThroughSession`, `internal/dispatch/api/core/session_use.go`), so one place names the session for both.
-  A session that its own token proves is recorded earlier, when the token is checked.
+  A session that its own token proves is recorded earlier, when the token is checked, except in a daemon's write with a borrowed token, which records it after the fence's first check.
   A check that can still discard the session records nothing (`ResolveBearerSession`).
 
 - A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
