@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A task process that ran in another team's pod is now released when that pod ended, for example
+  by eviction, and a launch then replaced it. Before, the daemon could not prove that the
+  process had ended, because the pod was gone, so it failed every read of the issue. Now the
+  daemon takes the record of the ended pod as that proof. A record must name that exact pod.
+time: 2026-12-30T18:33:34Z
+custom:
+    Issue: INFRA-6469

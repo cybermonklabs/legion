@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  When a task's start waits for its issue pod to gain the task's role, the daemon now finds that no
+  process of the task runs in the pod that does not have the role. Before, the search failed, so the
+  daemon refused every Dispatch notification of that issue until the update round replaced the pod,
+  which can take until the end of the round's grace (30 minutes by default).
+time: 2026-12-30T13:25:43Z
+custom:
+    Issue: INFRA-3570

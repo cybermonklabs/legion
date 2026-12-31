@@ -274,3 +274,26 @@ func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
 		t.Error("the second-only list matched both claims")
 	}
 }
+
+func TestAnUpdateRoundKeepsItsPodWhileAnOutsideTaskProcessRunsThere(t *testing.T) {
+	t.Parallel()
+	outside := func(t *testing.T) supervise.Claim {
+		c := roundMember(t, claim.RoleTester, podUpdatePod)
+		c.Locator.Sandbox.TaskRepository = "acme/other-tree"
+		return c
+	}
+	ended := func(t *testing.T) supervise.Claim {
+		c := outside(t)
+		c.ProcessEnded = supervise.EndedProcess{At: podUpdateStart, Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+		return c
+	}
+	clock := roundClock{now: podUpdateBound.Add(time.Hour), grace: podUpdateGrace}
+	held := readReplacement([]supervise.Claim{roundMember(t, claim.RoleImplementer, podUpdatePod), outside(t)}, podUpdateRound, clock)
+	if held.wait == replacementReady || !slices.Equal(held.working, []string{holdName(t, claim.RoleTester)}) {
+		t.Fatalf("an hour past the round's bound, with the outside task process of %s running in pod %s, the round reads wait %d naming %v; "+
+			"want the pod kept for that process until it ends", holdName(t, claim.RoleTester), podUpdatePod, held.wait, held.working)
+	}
+	if after := readReplacement([]supervise.Claim{roundMember(t, claim.RoleImplementer, podUpdatePod), ended(t)}, podUpdateRound, clock); after.wait != replacementReady {
+		t.Fatalf("once the outside task process has ended, the round reads wait %d naming %v; want the replacement ready", after.wait, after.working)
+	}
+}

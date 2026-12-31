@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A pod update round no longer replaces a team's pod while a process in it works on another tree's
+  task. Before, after the round's time limit the round replaced the pod anyway, which ended that
+  process, and the other tree's daemon could not prove the process had ended. It then failed every
+  read of its issue. Now the round waits until such a process ends.
+time: 2026-12-30T18:16:47Z
+custom:
+    Issue: INFRA-6469
