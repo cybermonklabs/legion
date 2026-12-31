@@ -32,12 +32,19 @@ const (
 type rowFetchGate struct {
 	mu      sync.Mutex
 	release chan struct{}
+	held    int
 }
 
 func (g *rowFetchGate) hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.release = make(chan struct{})
+	g.release, g.held = make(chan struct{}), 0
+}
+
+func (g *rowFetchGate) holds() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held
 }
 
 func (g *rowFetchGate) open() {
@@ -55,6 +62,7 @@ func (g *rowFetchGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 	}
 	g.mu.Lock()
 	release := g.release
+	g.held++
 	g.mu.Unlock()
 	if release != nil {
 		<-release
@@ -226,13 +234,15 @@ func (f *shortReadFixture) requireRoomsUntouched(t *testing.T, before acquireCou
 	}
 }
 
-func (f *shortReadFixture) documentChecks() (*pgxpool.Stat, bool) {
+func (f *shortReadFixture) documentChecks(t *testing.T) *pgxpool.Stat {
+	t.Helper()
 	for _, pool := range f.reader.store.Pool.Stats() {
 		if pool.Name == documentChecksName {
-			return pool.Stat, true
+			return pool.Stat
 		}
 	}
-	return nil, false
+	t.Fatalf("the store has no pool named %s", documentChecksName)
+	return nil
 }
 
 //nolint:paralleltest // it holds each short read to two seconds, which the package's parallel tests would spend on its behalf.
@@ -275,10 +285,9 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 	f.gate.hold()
 	beside := readBig()
 	testwait.Eventually(t, "reads of the big rooms to hold every document-checks connection", func() bool {
-		stat, open := f.documentChecks()
-		return open && stat.AcquiredConns() == documentChecksConnections
+		return f.gate.holds() == documentChecksConnections
 	})
-	full, _ := f.documentChecks()
+	full := f.documentChecks(t)
 	type started struct {
 		read shortRead
 		id   uint64
@@ -308,7 +317,7 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if after, _ := f.documentChecks(); after.EmptyAcquireCount() == full.EmptyAcquireCount() {
+	if after := f.documentChecks(t); after.EmptyAcquireCount() == full.EmptyAcquireCount() {
 		t.Error("no read waited for a document-checks connection: the pool was never full, so this test shows nothing")
 	}
 	f.requireRoomsUntouched(t, before)

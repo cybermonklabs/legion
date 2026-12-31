@@ -220,7 +220,11 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
-		if instance := s.liveInstance(room); instance != nil {
+		instance := s.liveInstance(room)
+		if load := s.currentLoad(room); instance == nil && load != nil {
+			instance = load.refuse(refused)
+		}
+		if instance != nil {
 			for _, id := range refused {
 				s.refuseSuffix(instance, id.Client, id.Clock)
 			}

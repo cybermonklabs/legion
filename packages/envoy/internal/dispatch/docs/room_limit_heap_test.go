@@ -401,11 +401,7 @@ func writeAsPage(t *testing.T, service *Service, serverURL, id string, write fun
 	t.Helper()
 	page := connectWriter(t, serverURL, id, "alice")
 	write(t, page)
-	want := crdt.CaptureSnapshot(page.Doc)
-	testwait.Until(t, "the room to hold what the page wrote and deleted", func() (crdt.StateVector, bool) {
-		held := crdt.CaptureSnapshot(service.srv.GetDoc(id))
-		return held.StateVector, crdt.EqualSnapshots(held, want)
-	})
+	waitForRoomToHold(t, service, id, page.Doc)
 	page.Close()
 	<-page.Ended
 	page.Doc = nil
