@@ -66,13 +66,16 @@ async function scan(
   {
     repositories = [repo],
     method = "readWaiting",
+    exhaustAfter,
   }: {
     repositories?: string[];
     method?: "readWaiting" | "readFull";
+    exhaustAfter?: string;
   } = {}
 ) {
   const calls: string[] = [];
   const unexpected: string[] = [];
+  let exhausted = false;
   const read: GitHubRead = async (_config, repository, path) => {
     calls.push(path);
     if (!repositories.includes(repository) || !Object.hasOwn(routes, path)) {
@@ -81,6 +84,7 @@ async function scan(
     }
     const body = routes[path];
     if (body instanceof GitHubSourceDeadline) throw body;
+    if (path === exhaustAfter) exhausted = true;
     return body instanceof Response ? body.clone() : Response.json(body);
   };
   const config = {
@@ -91,7 +95,8 @@ async function scan(
   const source = createDeploymentSource(
     read,
     async () => new Map(repositories.map((repository) => [repository, project])),
-    () => new Date(date)
+    () => new Date(date),
+    () => (exhausted ? 0 : Infinity)
   );
   const saved = continuation === undefined ? undefined : JSON.parse(JSON.stringify(continuation));
   const result = await source[method](scope, saved);
@@ -266,6 +271,61 @@ test("deployment discovery resumes an interrupted proof before a completed repos
   );
   expect(rotated.calls.slice(0, 2)).toEqual([otherWaiting, status]);
   expect(rotated.items).toEqual([proved(40, 850)]);
+
+  const budgetSpent = await scan(
+    { ...routes, [otherWaiting]: runs([]) },
+    checkpoint(repeated.partial),
+    { repositories, exhaustAfter: otherWaiting }
+  );
+  expect(budgetSpent.calls).toEqual([otherWaiting]);
+  expect(budgetSpent.partial?.failures).toBeUndefined();
+  const resumed = await scan(
+    { ...routes, [otherWaiting]: runs([]) },
+    checkpoint(budgetSpent.partial),
+    { repositories, exhaustAfter: otherWaiting }
+  );
+  expect(resumed.calls[0]).toBe(status);
+  expect(resumed.items).toEqual([proved(40, 850)]);
+});
+
+test("deployment discovery refreshes healthy repositories when consecutive cutoffs alternate", async () => {
+  const thirdRepo = "example/third";
+  const thirdWaiting = `/repos/${thirdRepo}${waitingPath}`;
+  const repositories = [repo, otherRepo, thirdRepo];
+  const first = await scan(
+    {
+      [waiting]: runs([]),
+      [otherWaiting]: new GitHubSourceDeadline(otherWaiting),
+    },
+    undefined,
+    { repositories }
+  );
+  expect(first.calls).toEqual([waiting, otherWaiting]);
+  expect(first.items).toEqual([]);
+
+  const second = await scan(
+    {
+      [otherWaiting]: unavailable,
+      [thirdWaiting]: new GitHubSourceDeadline(thirdWaiting),
+    },
+    checkpoint(first.partial),
+    { repositories }
+  );
+  expect(second.calls).toEqual([otherWaiting, thirdWaiting]);
+
+  const third = await scan(
+    {
+      ...gates,
+      [waiting]: runs([originalRun]),
+      [otherWaiting]: new GitHubSourceDeadline(otherWaiting),
+      [thirdWaiting]: unavailable,
+    },
+    checkpoint(second.partial),
+    { repositories }
+  );
+  expect(third.calls[0]).toBe(waiting);
+  expect(third.items).toEqual([proved(40, 850)]);
+  expect(third.calls.at(-1)).toBe(otherWaiting);
 });
 
 test.each(["readWaiting", "readFull"] as const)(

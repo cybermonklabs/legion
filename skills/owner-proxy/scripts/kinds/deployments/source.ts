@@ -121,10 +121,7 @@ export function createDeploymentSource(
         if (!(error instanceof GitHubSourceDeadline)) throw error;
         progress.cutoff = {
           index: interrupted,
-          ...((previousCutoff?.rotate ||
-            (previousCutoff?.index === interrupted && error.path !== undefined)) && {
-            rotate: true as const,
-          }),
+          ...(error.path !== undefined && previousCutoff && { rotate: true as const }),
         };
         if (scan.paused && error.path !== undefined)
           deadlineFailure = `${scan.paused}: ${error.message}`;
