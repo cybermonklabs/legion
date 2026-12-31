@@ -89,8 +89,7 @@ NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items(
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
-KNOWN_FAILURES = {
-}
+KNOWN_FAILURES = {'//scripts:demo_known_failure'}
 
 
 def git(*args):
