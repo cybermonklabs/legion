@@ -2171,7 +2171,7 @@ func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *li
 	if behind {
 		// The worker saw every offered event. The listing at this revision can now
 		// decide the final todo without replaying the same history again.
-		q.statusReplays[issue] = listedStatusReplayState{completed: replay.listed.Revision}
+		delete(q.statusReplays, issue)
 	} else {
 		delete(q.statusReplays, issue)
 	}
