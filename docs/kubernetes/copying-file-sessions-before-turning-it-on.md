@@ -82,13 +82,14 @@ Its Sandbox goes, and its volume and session go with it, so the controller this 
    Then delete that row and its parts in one transaction opened as the import's own are, on one `psql` connection, and copy again:
 
    ```sh
-   psql '<session database URL>' -X -v ON_ERROR_STOP=1 -v path='<path>' -c "$(< open.sql)" -f - <<'SQL'
+   opening=$(cat open.sql) && psql '<session database URL>' -X -v ON_ERROR_STOP=1 -v path='<path>' -c "$opening" -f - <<'SQL'
    DELETE FROM public.omp_session_files_parts WHERE path = :'path';
    DELETE FROM public.omp_session_files WHERE path = :'path';
    COMMIT;
    SQL
    ```
 
+   `opening=$(cat open.sql)` reads the whole message in bash, sh and dash alike, and `&&` starts no `psql` if the file cannot be read.
    The single quotes around `<path>` hand it to `psql` byte for byte: write each `'` of the path as `'\''`, and each backslash as it is.
    `psql` writes `:'path'` as a string literal, with each quote and backslash escaped for that connection.
    `psql` reads no variable in a `-c` command, so the statements that name the path go on standard input (`-f -`), which `psql` runs after the `-c` message on the same connection.
