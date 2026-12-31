@@ -663,6 +663,47 @@ test("no route reads the store for a session whose transcript a hold withholds",
   }
 });
 
+// Fails if the Timeline or Ask transcript route serves the transcript of a session that a hold
+// recorded during the route's store read withholds: each route checks again after its read.
+test("a hold recorded while a transcript is read withholds that transcript", async () => {
+  const scope = { ...window, project: "OTHER" };
+  const shared = { issue: "OTHER-1", host: "gamma", session: "shared-run" };
+  const routes = [
+    ["/api/timeline/transcript", () => ({ ...shared, generation: service.generation() })],
+    ["/api/ask/transcript", () => ({ host: shared.host, session: shared.session })],
+  ] as const;
+  const read = async (holdDuringRead: boolean) => {
+    const answers: Record<string, { status: number; code: string | null; held: boolean }> = {};
+    for (const [path, query] of routes) {
+      let held = false;
+      service.duringStoreRead(() => {
+        if (!holdDuringRead || held) return;
+        held = true;
+        holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+      });
+      try {
+        const answer = await call(path, { ...scope, ...query() });
+        const code = answer.status === 200 ? null : body(answer).error.code;
+        answers[path] = { status: answer.status, code, held };
+      } finally {
+        service.duringStoreRead(undefined);
+        if (held) restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+      }
+    }
+    return answers;
+  };
+  const paths = routes.map(([path]) => path);
+  // Without a hold each route serves the transcript; the hold lands only once a read started.
+  expect(await read(false)).toEqual(
+    Object.fromEntries(paths.map((path) => [path, { status: 200, code: null, held: false }]))
+  );
+  expect(await read(true)).toEqual(
+    Object.fromEntries(
+      paths.map((path) => [path, { status: 403, code: "transcript_withheld", held: true }])
+    )
+  );
+});
+
 // Fails if the Experiment list, or the page of an experiment that a hold does not refuse, counts a
 // withheld session without saying so. The session of exp-held links to DEMO-2; while a hold is
 // recorded, the session of exp-free also links to an issue of no known project.
