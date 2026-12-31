@@ -657,7 +657,7 @@ func (d *overloadData) judge(minutes []overloadMinute) []overloadLine {
 		judgeLimits("e", back.Name, back.From.Add(overloadRecoversAfter), back.To)
 	}
 	if d.closed != nil {
-		end := d.steps[len(d.steps)-1].To
+		end := d.around(d.closed.At).To
 		for _, stall := range d.stalls {
 			if stall.From.After(d.closed.At) && stall.From.Before(end) {
 				end = stall.From
