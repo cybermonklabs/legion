@@ -116,3 +116,41 @@ func TestAHeadsRecordsStopAtTheirLimitAndTheNextPassTakesTheHead(t *testing.T) {
 	h.pass()
 	h.requireBothSuites()
 }
+
+func TestAHeadWhoseLockEndsDuringItsWriteFailsAndIsReadAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	h.listHead()
+	h.slowSuites(func(ctx context.Context, write int) error {
+		if write > 1 {
+			return nil
+		}
+		var ended int
+		if err := h.pool.QueryRow(ctx, `
+			select count(*) filter (where pg_terminate_backend(pid, 5000)) from pg_stat_activity
+			where datname = current_database() and state = 'idle in transaction'
+		`).Scan(&ended); err != nil || ended != 1 {
+			t.Errorf("end the session that holds the head's lock: %d ended, %v", ended, err)
+		}
+		return nil
+	})
+
+	h.pass()
+
+	h.requireBothSuites()
+	if line := h.passLine(); number(t, line, "heads_failed") != 1 {
+		t.Fatalf("the pass whose lock ended during the write is %v, want the head counted failed", line)
+	}
+	if !h.logged("ci reconcile did not hold the lock of the pull request's head through the write of a head it read") {
+		t.Errorf("the pass did not log that the lock ended:\n%s", h.logs.String())
+	}
+
+	advance(verifyRetryAfter(1))
+	h.pass()
+
+	if line := h.passLine(); number(t, line, "heads") != 1 || number(t, line, "heads_failed") != 0 {
+		t.Fatalf("the pass after the wait is %v, want the head read again and nothing failed", line)
+	}
+	h.requireBothSuites()
+}

@@ -105,6 +105,7 @@ type Deps struct {
 	RoomQueryDeadline             clock.Deadline
 	Clock                         clock.Clock
 	BuildCommit                   string
+	ProcessID                     string
 	RoomIdleTimeout               time.Duration
 	CloseMargin                   time.Duration
 	IssueSettleBudget             time.Duration
@@ -646,7 +647,7 @@ func New(deps Deps) *Service {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
 	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
-	processID := uuid.NewString()
+	processID := cmp.Or(deps.ProcessID, uuid.NewString())
 	persist := deps.Persistence
 	if persist == nil {
 		pg := NewPgVersioned(deps.Store)
