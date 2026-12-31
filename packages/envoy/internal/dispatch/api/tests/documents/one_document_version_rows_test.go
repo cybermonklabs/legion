@@ -26,9 +26,10 @@ type versionRowsDocument struct {
 	notes       model.Artifact
 }
 
-func newVersionRowsDocument(t *testing.T, handler http.Handler, database *store.Store, versions int) versionRowsDocument {
+func newVersionRowsDocument(t *testing.T, handler http.Handler, database *store.Store, project string, versions int) versionRowsDocument {
 	t.Helper()
-	issue := apitest.CreateSpecIssue(t, handler, "ROWS", "# Spec\n\nThe spec.\n")
+	apitest.CreateReferenceAPIProject(t, handler, project)
+	issue := apitest.CreateSpecIssue(t, handler, project, "# Spec\n\nThe spec.\n")
 	document := versionRowsDocument{
 		issue: issue.Key, spec: issue.PrimaryArtifactID,
 		notes: testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nThe notes.\n"),
@@ -97,8 +98,7 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store: apitest.ExplainedSessions(t, database, plans.Notice), SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
 	})
-	apitest.CreateReferenceAPIProject(t, handler, "ROWS")
-	short, long := newVersionRowsDocument(t, handler, database, 1), newVersionRowsDocument(t, handler, database, longDocumentVersions)
+	short, long := newVersionRowsDocument(t, handler, database, "SHORT", 1), newVersionRowsDocument(t, handler, database, "LONG", longDocumentVersions)
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum analyze artifact_versions`); err != nil {
 		t.Fatalf("vacuum artifact_versions: %v", err)
 	}
