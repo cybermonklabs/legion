@@ -65,8 +65,13 @@ export async function* pendingDailyAsks(
       if (candidate && !roots.some((root) => candidate.startsWith(`${root.toLowerCase()}/ask/`)))
         continue;
       const rows = batchRows(records, batch);
-      const phase = rows.at(-1)?.state;
-      if (phase !== "asking" && phase !== "receipt") continue;
+      if (
+        !rows.some(({ state }) => state === "asking" || state === "receipt") ||
+        rows.some(
+          (row) => learningReviewAskId(row) || row.state === "closed" || row.state === "refused"
+        )
+      )
+        continue;
       try {
         const ask = await recoverDailyAsk(batch, owner, rows);
         if (ask) yield { id: ask.id.toLowerCase() };

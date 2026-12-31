@@ -587,6 +587,7 @@ interface Fixture {
   rows(): Promise<Record<string, unknown>[]>;
   reports(): Promise<Record<string, unknown>[]>;
   checkLegacy(): Promise<{ instructions: unknown; file: string; config: string }>;
+  replaySameTimeAskStart(askId: string): Promise<void>;
   holds(
     refs: string[],
     includeGenerated?: boolean
@@ -817,6 +818,20 @@ export async function withDailyLearningFixture(
           file: await readFile(principles, "utf8"),
           config: await readFile(config, "utf8"),
         };
+      },
+      async replaySameTimeAskStart(askId) {
+        const rows = (await records.readDays()).filter((row) => row.type === "learning_batch");
+        const opened = rows.find((row) => row.state === "open" && row.ask_id === askId);
+        const asking = rows.find(
+          (row) => row.state === "asking" && row.batch_key === opened?.batch_key
+        );
+        if (!opened || !asking)
+          throw new Error("The fixture needs a recorded ask start and open receipt");
+        await records.append({
+          ...asking,
+          at: opened.at,
+          id: `${opened.id.slice(0, 10)}${"Z".repeat(16)}`,
+        });
       },
       async holds(refs, includeGenerated = false) {
         const code = `

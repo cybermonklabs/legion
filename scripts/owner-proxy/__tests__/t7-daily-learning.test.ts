@@ -114,6 +114,7 @@ test("daily learning reads the recorded issue receipt and direct answer after re
         opened_event_id: 341,
       })
     );
+    await fixture.replaySameTimeAskStart(ask.id);
     expect(await fixture.holds([ref], true)).toEqual({ held: [false], generated: [ask.id] });
     await fixture.answer(["Edit 1"], "Apply the first edit.");
     await fixture.update({ issueEventGap: 105 });
