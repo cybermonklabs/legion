@@ -179,11 +179,17 @@ type firstTryConn struct {
 	end time.Time
 }
 
-func (c *firstTryConn) SetDeadline(t time.Time) error {
+func (c *firstTryConn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(c.bounded(t)) }
+
+func (c *firstTryConn) SetReadDeadline(t time.Time) error {
+	return c.Conn.SetReadDeadline(c.bounded(t))
+}
+
+func (c *firstTryConn) bounded(t time.Time) time.Time {
 	if t.After(c.end) {
-		t = c.end
+		return c.end
 	}
-	return c.Conn.SetDeadline(t)
+	return t
 }
 
 func connectionChanges(changed func(up bool, err error)) nats.Option {
