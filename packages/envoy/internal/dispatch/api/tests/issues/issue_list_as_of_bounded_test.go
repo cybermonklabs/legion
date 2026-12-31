@@ -444,6 +444,9 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
 	}, func() {
 		seed(other, `'An unlisted issue ' || n`, next, 4000)
+		if next != 1001 {
+			seed(project, `'An issue that joins the measured list before the cut ' || n`, next, 1)
+		}
 		next += 4000
 		vacuumCutTables(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {
