@@ -118,7 +118,7 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 // request with unread words, which leaves the row to full members, and to all of them while no project is private.
 func sourceRulePredicate(table RowSecurityTable, name string, column func(string) string, viewer RowSecurityViewer) string {
 	among := func(repositories string) string {
-		return "lower(" + ofRow(table.repository(), column) + ") = any((" + repositories + ")::text[])"
+		return ItemRepositorySQL(ofRow(table.repository(), column)) + " = any((" + repositories + ")::text[])"
 	}
 	source := "(" + viewer.Open + ") and not " + among(viewer.ClosedRepositories) +
 		" and (" + column("words_unread") + " is false or not " + among(viewer.HiddenNamedRepositories) + ")"
@@ -163,7 +163,7 @@ func (l RowSecurityList) leftToFill(name string) string {
 		return ""
 	}
 	return "tg_op = 'UPDATE' and (" + l.unfilledRow(name, "old") + ") and current_setting('" + keyFillTable + "', true) is distinct from '" + name +
-		"' and not exists (select from public.key_fills fill where fill.table_name = '" + l.sourceRuleFill(name) + "' and fill.done_at is not null)"
+		"' and not exists (select from public.key_fills fill where fill.table_name = '" + l.sourceRuleFill(name) + "' and fill.started_at is not null)"
 }
 
 func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) string {

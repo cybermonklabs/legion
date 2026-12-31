@@ -148,7 +148,7 @@ func awaitedHeadTargetOf(name, commit string, joins ...RowSecurityParent) RowSec
 func configureRepositoryRows(classes RowSecurityList) {
 	for name, table := range classes {
 		if table.Class == RowSecurityBeside {
-			table.Activated = true
+			table.Beside, table.Activated = itemOf(table.Beside), true
 			classes[name] = table
 			continue
 		}
@@ -158,7 +158,7 @@ func configureRepositoryRows(classes RowSecurityList) {
 		if !table.TargetOnly {
 			table.Class, table.EachTarget, table.TargetOnly = RowSecurityLink, true, true
 		}
-		table.SourceRule, table.Activated = true, true
+		table.SourceRule, table.EveryProjectReader, table.Activated = true, true, true
 		table.Targets = slices.Clone(table.Targets)
 		for index, edge := range table.Targets {
 			table.Targets[index] = itemOf(edge)
