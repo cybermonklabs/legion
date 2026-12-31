@@ -29,7 +29,7 @@ const (
 	maxAwarenessRecordsPerRoom = 2 * maxAwarenessClientsPerRoom
 	awarenessTombstoneAge      = time.Nanosecond
 	maxAwarenessBytesPerRoom   = maxAwarenessClientsPerRoom * roomSyncPayloadLimit
-	awarenessOrderKept         = 2 * roombus.SealWindow
+	awarenessOrderKept         = roombus.ReplayWindow
 	roomsOwnClient             = 0
 )
 
@@ -111,7 +111,7 @@ type awarenessHost interface {
 	notifyPostgresAwareness(ctx context.Context, payload string) error
 	dropRoomSync(channel string, count int)
 	roomBusDown() bool
-	roomsWithReaders() []string
+	openRooms() []string
 	relayClock() clock.Clock
 	relaySender() string
 	hasLocalConnection(room string) bool
@@ -531,7 +531,7 @@ func (r *awarenessRelay) busConnectionChanged() {
 func (r *awarenessRelay) askOpenRooms() {
 	for {
 		seen := r.busChanges.Load()
-		busy := r.askFreeRooms(r.host.roomsWithReaders())
+		busy := r.askFreeRooms(r.host.openRooms())
 		for len(busy) > 0 && r.busChanges.Load() == seen {
 			if !r.awaitBusyRooms() {
 				return
@@ -609,29 +609,51 @@ func (r *awarenessRelay) localRemoval(room string, aw *awareness.Awareness) []by
 }
 
 func (r *awarenessRelay) received(ctx context.Context, payload string) {
-	var message awarenessMessage
-	if err := json.Unmarshal([]byte(payload), &message); err != nil || message.Room == "" {
-		r.host.log().Debug("dispatch: drop an awareness notification that does not parse", "error", err)
+	if message, entries, ok := r.read(payload); ok {
+		r.apply(ctx, message, entries)
+	}
+}
+
+func (r *awarenessRelay) receivedOnPostgres(ctx context.Context, payload string) {
+	message, entries, ok := r.read(payload)
+	if !ok {
 		return
+	}
+	if message.Outage {
+		r.hearOutage(message.Room)
+	}
+	r.apply(ctx, message, entries)
+}
+
+func (r *awarenessRelay) read(payload string) (message awarenessMessage, entries []awarenessEntry, ok bool) {
+	if err := json.Unmarshal([]byte(payload), &message); err != nil || message.Room == "" || message.Sender == "" {
+		r.host.log().Debug("dispatch: drop an awareness notification that does not parse", "error", err)
+		return message, nil, false
 	}
 	if message.Sender == r.host.relaySender() {
-		return
+		return message, nil, false
 	}
 	if message.Query {
-		r.answer(message.Room)
-		return
+		return message, nil, true
 	}
 	update, err := base64.StdEncoding.DecodeString(message.Data)
 	if err != nil {
 		r.host.log().Debug("dispatch: drop an awareness notification that does not decode", "room", message.Room, "error", err)
-		return
+		return message, nil, false
 	}
-	entries, err := decodeAwarenessEntries(update)
-	if err != nil {
+	if entries, err = decodeAwarenessEntries(update); err != nil {
 		r.host.log().Debug("dispatch: drop an awareness notification the relay cannot read", "room", message.Room, "error", err)
+		return message, nil, false
+	}
+	return message, browserEntries(entries), true
+}
+
+func (r *awarenessRelay) apply(ctx context.Context, message awarenessMessage, entries []awarenessEntry) {
+	if message.Query {
+		r.answer(message.Room)
 		return
 	}
-	if entries = browserEntries(entries); len(entries) == 0 {
+	if len(entries) == 0 {
 		return
 	}
 	read := r.host.hasLocalConnection(message.Room)
@@ -968,13 +990,10 @@ func (s *Service) roomBusDown() bool {
 	return !s.roomBus.Connected()
 }
 
-func (s *Service) roomsWithReaders() []string {
+func (s *Service) openRooms() []string {
 	var rooms []string
 	s.rooms.Range(func(key, _ any) bool {
-		room := key.(string)
-		if connected, free := s.tryLocalConnection(room); connected || !free {
-			rooms = append(rooms, room)
-		}
+		rooms = append(rooms, key.(string))
 		return true
 	})
 	return rooms

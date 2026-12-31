@@ -343,14 +343,24 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	}
 	bus := connectRoomBus(t, builds.nats, "repeat", auth.SingleSigningKey(multiprocessSigningKey))
 	repeat := roombus.New(roombus.Over(bus), "repeat", roombus.Options{})
-	for side, writer := range []*dispatchProcess{previous, current} {
-		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"done"}`, http.StatusOK)
+	processes := []*dispatchProcess{previous, current}
+	setStatus := func(side int, status, what string) {
+		t.Helper()
+		writer, other := processes[side], processes[1-side]
+		wakes := processRoomCounters(t, other, artifactID).NotifiedIssueCloses
+		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"`+status+`"}`, http.StatusOK)
 		committed := time.Now()
-		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, "close by "+builds.buildName(writer))
-		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, "close by "+builds.buildName(writer))
+		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, what+" by "+builds.buildName(writer))
+		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, what+" by "+builds.buildName(writer))
+		testwait.Until(t, "the "+builds.buildName(other)+" to finish the wake of the "+what, func() (string, bool) {
+			handled := processRoomCounters(t, other, artifactID).NotifiedIssueCloses
+			return fmt.Sprintf("issue wakes=%d before=%d", handled, wakes), handled > wakes
+		})
+	}
+	for side := range processes {
+		setStatus(side, "done", "close")
 		older, newer = rooms.open(t, 0, artifactID, "readonly"), rooms.open(t, 1, artifactID, "readonly")
 		before := processRoomState(t, current, artifactID)
-		processes := []*dispatchProcess{previous, current}
 		beforeCounters := [2]int64{}
 		beforeCloses := [2]int64{}
 		for index, process := range processes {
@@ -374,10 +384,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		if after := processRoomState(t, current, artifactID); !reflect.DeepEqual(before, after) {
 			t.Fatal("a repeated issue-close wake changed the room's document")
 		}
-		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
-		committed = time.Now()
-		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, "reopen by "+builds.buildName(writer))
-		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, "reopen by "+builds.buildName(writer))
+		setStatus(side, "todo", "reopen")
 		older, newer = rooms.open(t, 0, artifactID, "read-write"), rooms.open(t, 1, artifactID, "read-write")
 		marker := fmt.Sprintf("bridge-reopened-%d", side)
 		older.append(t, marker)

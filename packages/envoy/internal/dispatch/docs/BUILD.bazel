@@ -156,8 +156,6 @@ go_library(
         "testhooks_commit.go",
         "testhooks_hold_verdicts.go",
         "testhooks_rooms.go",
-        "testhooks_rooms_outage.go",
-        "testhooks_rooms_outage_disabled.go",
         "testhooks_schema_admission.go",
         "testhooks_task_progress.go",
         "testhooks_transaction.go",

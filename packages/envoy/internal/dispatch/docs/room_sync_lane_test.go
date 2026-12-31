@@ -183,7 +183,7 @@ func TestAnAwarenessPayloadPastItsLaneIsDroppedAndCounted(t *testing.T) {
 
 type recordedBus struct {
 	roombus.Transport
-	refusal   error
+	refusals  atomic.Int32
 	refused   chan struct{}
 	published chan string
 	open      atomic.Int32
@@ -193,7 +193,7 @@ type recordedBus struct {
 }
 
 func newRecordedBus() *recordedBus {
-	return &recordedBus{Transport: roombus.None(), refused: make(chan struct{}, 1), published: make(chan string, 16)}
+	return &recordedBus{Transport: roombus.None(), refused: make(chan struct{}, 16), published: make(chan string, 16)}
 }
 
 func (b *recordedBus) subscribed() []string {
@@ -213,9 +213,9 @@ func (s countedSubscription) Close() error {
 }
 
 func (b *recordedBus) Subscribe(pattern string, bound envoybus.QueueBound, handler, dropped func(envoybus.RoomMessage)) (roombus.Subscription, error) {
-	if b.refusal != nil {
+	if b.refusals.Add(-1) >= 0 {
 		b.refused <- struct{}{}
-		return nil, b.refusal
+		return nil, errors.New("test: the bus takes no subscription")
 	}
 	sub, err := b.Transport.Subscribe(pattern, bound, handler, dropped)
 	if err != nil {
@@ -260,11 +260,33 @@ func TestRoomSyncReceivesOnTheRoomBusOnceAndLeavesItSendingWhenItEnds(t *testing
 	testwait.Receive(t, "a signal published after room sync ended to be sent", bus.published)
 }
 
+func TestRoomSyncTriesARoomBusThatRefusedItAgain(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	service, _ := newTestServiceInstanceOnClock(t, storetest.Open(t), slog.New(slog.DiscardHandler), fake)
+	const refusals = 3
+	bus := newRecordedBus()
+	bus.refusals.Store(refusals)
+	bus.carry(service)
+	startRoomSync(t, newListenerHub(service), newRoomSync(service))
+	for try := 1; try <= refusals; try++ {
+		testwait.Receive(t, fmt.Sprintf("the room bus to refuse try %d", try), bus.refused)
+		next := fake.Now().Add(roomBusRetry.Ceiling(try))
+		fake.AwaitArmedAt(t, fmt.Sprintf("the try after refusal %d", try), next)
+		fake.Set(next)
+	}
+	want := []string{"awareness", "owner", "query", "relay", "signal"}
+	testwait.Until(t, "room sync to subscribe to each kind of room message once the bus takes it", func() ([]string, bool) {
+		kinds := bus.subscribed()
+		return kinds, slices.Equal(kinds, want)
+	})
+}
+
 func TestRoomSyncHearsPostgresWhenTheRoomBusRefusesIt(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestServiceInstanceTo(t, storetest.Open(t), slog.New(slog.DiscardHandler))
 	bus := newRecordedBus()
-	bus.refusal = errors.New("test: the bus takes no subscription")
+	bus.refusals.Store(1)
 	bus.carry(service)
 	rs, heard := newRoomSync(service), make(chan string, 1)
 	rs.awareness = func(_ context.Context, payload string) { heard <- payload }

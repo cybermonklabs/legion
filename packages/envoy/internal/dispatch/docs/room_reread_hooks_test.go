@@ -1076,6 +1076,34 @@ func TestAWakeWhoseReadFailedIsReread(t *testing.T) {
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
+func TestALostSignalIsFoundThoughTheNextRereadFails(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	var failNext atomic.Bool
+	failing := failingReads(func(statement string) bool {
+		return statement == currentRoomsStatement && failNext.Swap(false)
+	})
+	deps := testServiceDeps(storetest.TracedStore(t, database, failing))
+	deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
+	service := newSeamService(t, deps)
+	server := newTestServer(t, service)
+	setRoomFaults(t, service, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}})
+	seedServiceText(t, service, artifactID, "before\n")
+	runRoomSync(t, newRoomSync(service))
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	awaitRereadIdle(t, service)
+
+	failNext.Store(true)
+	committed := fake.Now()
+	writeIssueClosed(t, database, "DOC-1", true)
+	passBoundUntil(t, fake, committed, "alice's writing socket to end", socketReading(alice))
+	if failNext.Load() {
+		t.Error("no reread failed before the one that found the closed issue")
+	}
+}
+
 func duringTheNextLoad(t *testing.T, service *Service, artifactID string, change func()) (changed *atomic.Bool) {
 	t.Helper()
 	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
