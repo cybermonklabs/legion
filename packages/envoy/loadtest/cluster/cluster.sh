@@ -322,6 +322,7 @@
 #       files, below). With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order
 #       checker for SHA (Prebuilt binaries, below).
 #   cluster.sh restore --namespace NS --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
+#                      [--dump-key-secret projects/P/secrets/S/versions/N --dump-manifest-sha256 HEX]
 #                      [--restore-service-account dispatch-copy-restore] [--jobs 4]
 #                      [--accept-private-projects FILE --accept-private-reason TEXT]
 #       Loads a dump of production's dispatch database (agent-infra's dump Job writes one prefix of
@@ -340,6 +341,13 @@
 #       no database dispatch, so an instance that holds one is refused before anything is written,
 #       naming it; create database dispatch; the guard on dispatch; loadgen restore; and create
 #       extension pg_stat_statements; then it reads the recorded source and the database's size.
+#       With --dump-key-secret and --dump-manifest-sha256 the prefix is a sealed dump's,
+#       sealed/<snapshot>/, whose objects are encrypted with a customer-supplied key. The Job then
+#       mounts no bucket: loadgen restore reads the key from that secret version and the objects from
+#       Cloud Storage as the restore identity, and writes no row to a file. The pod resolves both APIs
+#       to Google's private API address, the one the namespace's egress reaches, and trusts the
+#       root certificates of the machine that runs cluster.sh ($SSL_CERT_FILE, else
+#       /etc/ssl/certs/ca-certificates.crt), since the Postgres image holds none.
 #       loadgen restore refuses, before it loads anything, a manifest that lacks a field, has another
 #       format or names other masked columns than the masking decision's, a part whose SHA-256 or
 #       size differs (naming it), a dump whose snapshot is more than 24 hours before the restore's
@@ -1114,8 +1122,8 @@
 #       --seed-manifest FILE (a schema 1 replay manifest, the named day's, whose seed the dry run
 #       copies) restores the manifest's seed in place of a dump: --seed-issue KEY is the issue whose
 #       file artifacts its parts are, and --seed-wait D (default 60m, below the restore's own
-#       deadline) how long the restore waits for them; --dump-bucket and --dump-prefix are refused
-#       beside it, and so are a manifest with no seed, a failed seed check or no seed.bytes and a
+#       deadline) how long the restore waits for them; --dump-bucket, --dump-prefix and a sealed
+#       dump's two flags are refused beside it, and so are a manifest with no seed, a failed seed check or no seed.bytes and a
 #       --multiple other than 1, which it copies at (1 without it), each before the create. After
 #       up, loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture it
 #       prepares, or prepare stops before the restore. The restore Job is the dump's, as the
@@ -2393,6 +2401,8 @@ SOURCE_SIZE_GIB_DEFAULT=642.6
 TENFOLD_CLAIM_MULTIPLE=7
 RESTORE_SERVICE_ACCOUNT_DEFAULT=dispatch-copy-restore
 RESTORE_DUMP_MOUNT=/dump
+RESTORE_CA_FILE=${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}
+GOOGLE_API_ADDRESS=199.36.153.8
 RESTORE_SECONDS=86400
 SQL_POD_SERVICE_ACCOUNT=default
 SQL_POD_PSQL_SECONDS=86400
@@ -2786,6 +2796,7 @@ valid() {
     recall_exec) re='^(/work/check/recall\.test|bash /etc/recall/[-._A-Za-z0-9]+)$' ;;
     abs_path) [[ $2 =~ ^/[A-Za-z0-9_./-]+$ && $2 != *'/../'* && $2 != */.. ]]; return ;;
     sha256) re='^[0-9a-f]{64}$' ;;
+    secret_version) re='^projects/[a-z0-9][-a-z0-9.:]*/secrets/[A-Za-z0-9_-]{1,255}/versions/[1-9][0-9]*$' ;;
     goarch) re='^(amd64|arm64)$' ;;
     probe_command) re='^\[curl(, (-[-A-Za-z]+|"[0-9]+"|/dev/null|http://127\.0\.0\.1:8766/livez))+\]$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
@@ -3035,6 +3046,7 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
   [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
+  [GOOGLE_API_ADDRESS]=ip
   [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume
   [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=label_value [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
   [SCRATCH_SQL_DEADLINE]=restore_deadline [SCRATCH_SQL_WAIT]=restore_deadline [SCRATCH_SQL_CONFIGMAP]=pod [SCRATCH_SQL_KEY]=secret_key
@@ -3073,7 +3085,7 @@ NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|graphqlcosts|nographqlcosts|sqlproxy|initcontainers)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|sealed|graphqlcosts|nographqlcosts|sqlproxy|initcontainers)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -3092,7 +3104,7 @@ render_manifest() {
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @initcontainers marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @initcontainers marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -3103,12 +3115,13 @@ render_manifest() {
   [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @initcontainers$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " == *" GOOGLE_API_ADDRESS="* ]] || script+='/^[[:space:]]*# @sealed$/,/^[[:space:]]*# @end$/d'$'\n'
   if [ -n "$graphql_costs" ]; then
     script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|graphqlcosts\|nographqlcosts\|sqlproxy\|initcontainers\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|initcontainers\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -5227,6 +5240,8 @@ restore_cloudsql_script() {
 # shellcheck disable=SC2016
 RESTORE_DUMP_LOAD='/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"'
 # shellcheck disable=SC2016
+RESTORE_SEALED_LOAD='SSL_CERT_FILE=/work/ca-certificates.crt /work/loadgen restore -dump-bucket "$1" -dump-prefix "$2" -dump-key-secret "$4" -dump-manifest-sha256 "$5" -dsn-file "$f" -jobs "$3"'
+# shellcheck disable=SC2016
 RESTORE_SEED_LOAD='/work/loadgen restore -seed-manifest "$1" -seed-issue "$2" -seed-dir /work/seed -seed-wait "$4" -dsn-file "$f" -jobs "$3"'
 
 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi
@@ -5235,12 +5250,17 @@ RESTORE_READ_SCRIPT=$RESTORE_PSQL$'\n'"pq -d dispatch -c 'select record::text fr
 
 restore_run() {
   local bucket=$1 prefix=$2 sa=$3 jobs=$4 values=() text job pod log rc=0 record size gib need claim volume cloudsql=false accept
+  local load=$RESTORE_DUMP_LOAD args=("$RESTORE_DUMP_MOUNT" "$prefix" "$jobs") source=("DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") reads="at $RESTORE_DUMP_MOUNT"
   log=$RUN_DIR/logs/restore.log accept=$(accept_private_flags)
+  if [ -n "$DUMP_KEY_SECRET" ]; then
+    load=$RESTORE_SEALED_LOAD args=("$bucket" "$prefix" "$jobs" "$DUMP_KEY_SECRET" "$DUMP_MANIFEST_SHA256")
+    source=("GOOGLE_API_ADDRESS=$GOOGLE_API_ADDRESS") reads="read with the key $DUMP_KEY_SECRET, and no bucket mounted"
+  fi
   [ "$(state '.database // "incluster"')" != cloudsql ] || cloudsql=true
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
   job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
-    "RESTORE_WORK=$RESTORE_WORK" "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") ||
+    "RESTORE_WORK=$RESTORE_WORK" "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" "${source[@]}") ||
     die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
   if ! "$cloudsql"; then
     note "restore: stopping Dispatch and both listeners, and making database dispatch empty"
@@ -5263,15 +5283,19 @@ restore_run() {
     restore_delete
     die "restore: the restore Job's pod did not run (above)"
   }
-  note "restore: the restore Job runs pod $pod as $sa, with gs://$bucket/$prefix at $RESTORE_DUMP_MOUNT"
+  note "restore: the restore Job runs pod $pod as $sa, with gs://$bucket/$prefix $reads"
   if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null || ! accept_private_restore_put "$pod"; then
     restore_delete
     die "restore: copying loadgen${accept:+ and the file of --accept-private-projects} into the restore's pod $pod failed"
   fi
+  if [ -n "$DUMP_KEY_SECRET" ] && ! kube cp "$(cp_source "$RESTORE_CA_FILE")" "$pod:/work/ca-certificates.crt" -c restore >/dev/null; then
+    restore_delete
+    die "restore: copying the root certificates $RESTORE_CA_FILE into the restore's pod $pod failed"
+  fi
 
   if "$cloudsql"; then
     note "restore: in the restore's pod, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore of gs://$bucket/$prefix (-jobs $jobs) and pg_stat_statements; log $log"
-    restore_cloudsql_load "$pod" "$RESTORE_DUMP_LOAD$accept" "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs"
+    restore_cloudsql_load "$pod" "$load$accept" "${args[@]}"
     record=$RESTORE_RECORD size=$RESTORE_SIZE
   else
     note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-jobs $jobs); log $log"
@@ -5280,8 +5304,7 @@ restore_run() {
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap '\''rm -f "$f"'\'' EXIT
 cat >"$f" || exit 1
-/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"'"$accept" sh \
-      "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs" >"$log" 2>&1 \
+'"$load$accept" sh "${args[@]}" >"$log" 2>&1 \
       <<<"host=postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
       rc=$?
     restore_delete
@@ -8859,6 +8882,15 @@ dump_check_opts() {
   valid dump_prefix "$DUMP_PREFIX" || die "$cmd: --dump-prefix '$DUMP_PREFIX' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
   valid pod "$DUMP_SA" || die "$cmd: --restore-service-account '$DUMP_SA' is not a ServiceAccount name"
   [[ $DUMP_JOBS =~ ^[1-9][0-9]?$ ]] || die "$cmd: --jobs '$DUMP_JOBS' is not a whole number from 1 to 99: pg_restore's parallel jobs"
+  DUMP_KEY_SECRET=${OPT[dump-key-secret]:-} DUMP_MANIFEST_SHA256=${OPT[dump-manifest-sha256]:-}
+  [ -n "$DUMP_KEY_SECRET$DUMP_MANIFEST_SHA256" ] || return 0
+  [ -n "$DUMP_KEY_SECRET" ] && [ -n "$DUMP_MANIFEST_SHA256" ] ||
+    die "$cmd: --dump-key-secret and --dump-manifest-sha256 go together: a sealed dump's key, and the SHA-256 of its manifest.json"
+  valid secret_version "$DUMP_KEY_SECRET" ||
+    die "$cmd: --dump-key-secret '$DUMP_KEY_SECRET' is not projects/<project>/secrets/<name>/versions/<number>, whose number is never latest"
+  valid sha256 "$DUMP_MANIFEST_SHA256" || die "$cmd: --dump-manifest-sha256 '$DUMP_MANIFEST_SHA256' is not 64 lower-case hex digits"
+  [ -s "$RESTORE_CA_FILE" ] ||
+    die "$cmd: $RESTORE_CA_FILE holds no root certificates, with which the restore's pod checks Google's; set SSL_CERT_FILE to a file that does"
 }
 
 copy_build_start() {
@@ -8877,7 +8909,7 @@ copy_build_start() {
 }
 
 cmd_restore() {
-  parse "namespace run dump-bucket dump-prefix restore-service-account jobs accept-private-projects accept-private-reason" "" "$@"
+  parse "namespace run dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs accept-private-projects accept-private-reason" "" "$@"
   positional 0 "no positional arguments"
   dump_check_opts restore
   use_run
@@ -10562,7 +10594,7 @@ production_copy_check() {
 cmd_tenfold() {
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start title-check-accept reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start title-check-accept reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
@@ -10581,8 +10613,8 @@ cmd_tenfold() {
   if [ -n "$seed" ]; then
     [ "$database" = incluster ] ||
       die "tenfold: --seed writes the seed into the copy's Postgres pod (--database incluster, the default), not into --database $database"
-    [ -z "$bucket${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
-      die "tenfold: --seed and --dump-bucket, --dump-prefix, --restore-service-account and --jobs are two sources of the copy's data; give one"
+    [ -z "$bucket${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
+      die "tenfold: --seed and --dump-bucket, --dump-prefix, --dump-key-secret, --dump-manifest-sha256, --restore-service-account and --jobs are two sources of the copy's data; give one"
     [ -z "$reuse" ] || die "tenfold: --seed makes a new copy, and --reuse-copy reuses a finished one; give one"
     [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}${OPT[accept-private-projects]:-}" ] ||
       die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point, --build-start, --title-check-accept or --accept-private-projects"
@@ -10613,7 +10645,7 @@ cmd_tenfold() {
         fi
         ;;
       cloudsql)
-        if [ -n "$bucket${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ]; then
+        if [ -n "$bucket${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ]; then
           [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy, and the dump's flags restore a new one; give one"
           [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; the copy reads the restored dump's snapshot"
           [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; the restore's start is the start of the copy's build"

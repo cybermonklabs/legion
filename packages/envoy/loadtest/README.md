@@ -323,6 +323,8 @@ This workflow separates copying the data, replaying the workload, and judging th
 A fenced CronJob in the deployment repository dumps production's `dispatch` database at one snapshot with every credential column masked, plus an ordered SHA-256 manifest under its own prefix.
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod (production's major version, CPU and memory) as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), the namespace's only bucket reader, mounting only that prefix read-only via Cloud Storage FUSE CSI.
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.
+With `--dump-key-secret projects/<project>/secrets/<name>/versions/<number> --dump-manifest-sha256 <hex>` the prefix is a sealed dump's, `sealed/<snapshot>/`, whose objects are encrypted with a customer-supplied key.
+The restore then mounts no bucket: `loadgen restore -dump-bucket` reads the key and the objects as that ServiceAccount, gives `pg_restore` each table's rows on standard input and writes no row to a file.
 Before the first paid preparation, and again when either commit is another, `restore-proof.sh <release> <head>` proves that the head's migrations run on a restored dump of the release that production runs:
 it restores that release's empty schema with `loadgen restore` on a new local server, as a login that is no superuser, and prints the last migration, the owners and the views read, or the migration that stopped.
 On a machine for heavy runs the manual target `loadtest_restore_proof_run` runs it with the two commits of `restore-proof.request` at the repository root.

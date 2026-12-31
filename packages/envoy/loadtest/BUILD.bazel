@@ -602,6 +602,9 @@ go_library(
         "restart.go",
         "restartreport.go",
         "restore.go",
+        "restore_sealed.go",
+        "restore_sealed_archive.go",
+        "restore_sealed_objects.go",
         "restore_seed.go",
         "results_measures.go",
         "rooms.go",
@@ -1767,6 +1770,10 @@ go_test(
 # gazelle:exclude copy_seed_test.go
 # gazelle:exclude restore_accept_dump_test.go
 # gazelle:exclude restore_output_test.go
+# gazelle:exclude restore_sealed_archive_test.go
+# gazelle:exclude restore_sealed_fixture_test.go
+# gazelle:exclude restore_sealed_objects_test.go
+# gazelle:exclude restore_sealed_test.go
 # gazelle:exclude restore_seed_test.go
 # gazelle:exclude restore_test.go
 # keep
@@ -1787,6 +1794,10 @@ go_test(
         "own_postgres_test.go",
         "restore_accept_dump_test.go",
         "restore_output_test.go",
+        "restore_sealed_archive_test.go",
+        "restore_sealed_fixture_test.go",
+        "restore_sealed_objects_test.go",
+        "restore_sealed_test.go",
         "restore_seed_test.go",
         "restore_test.go",
         "shape_fixture_test.go",

@@ -97,7 +97,7 @@ func TestASeedsRestoreTakesNoAcceptedProjects(t *testing.T) {
 	dir := t.TempDir()
 	err := runRestore([]string{"-seed-manifest", filepath.Join(dir, "seed.json"), "-seed-issue", "SEED1-1", "-seed-dir", dir, "-dsn-file", filepath.Join(dir, "dsn"),
 		"-accept-private-projects", credentialFileAt(t, "accepted", "SEED1\n"), "-accept-private-reason", "a test"})
-	if err == nil || !strings.Contains(err.Error(), "-accept-private-projects goes with -dump") {
+	if err == nil || !strings.Contains(err.Error(), "-accept-private-projects goes with -dump or -dump-bucket: a seed's projects are made up") {
 		t.Errorf("a seed's restore with -accept-private-projects ended with %v, want it refused", err)
 	}
 }

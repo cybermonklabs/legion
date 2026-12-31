@@ -5908,6 +5908,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     grep -qF -- "$want" <<<"$out" || fail "restore.yaml does not carry '$want'"
   done
   [ "$(grep -c 'readOnly: true' <<<"$out")" = 2 ] || fail "restore.yaml does not mount the dump read-only, in the pod and the CSI volume"
+  ! grep -q 'hostAliases' <<<"$out" || fail "restore.yaml moves the names of Google's APIs for a mounted dump"
   [ "$(grep -cx '        dispatch-loadtest/role: restore' <<<"$out")" = 1 ] || fail "the restore Job's pod template carries no role label restore"
   ! (render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi \
     DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/a,uid=0 "${values[@]}") >/dev/null 2>&1 ||
@@ -7236,6 +7237,8 @@ copy_args=(--multiple 10 --private-projects none --public-projects "$public_proj
 readonly -a pod_dsn_env=("DSN_HOST=postgres.$ns.svc" DSN_PORT=5432 DSN_USER=dispatch "DSN_PASSWORD=$cloudsql_pw"
   DSN_SSLMODE=disable DSN_INSTANCE=postgres)
 readonly restore_bucket=example-dump-bucket restore_prefix=dumps/2026-12-19T03:00:00Z/
+readonly sealed_prefix=sealed/2026-12-19T03:00:00Z/ sealed_key=projects/example-project/secrets/example-dump-key/versions/3
+readonly sealed_sum=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 readonly restore_snapshot=2026-12-19T03:00:00.123456Z restore_start=2026-12-19T10:00:00Z
 
 part_copy() {
@@ -7491,6 +7494,48 @@ run_cluster copy --namespace "$ns" --private-projects none --multiple 1
 ! grep -q '^copy-' "$fake/runner-starts" 2>/dev/null || fail "copy started a step on an unfinished restore"
 run_cluster down --namespace "$ns"
 pass "restore stops Dispatch, empties database dispatch, runs loadgen restore in a Job of the restore identity with the dump's prefix mounted alone and the DSN on standard input, deletes the Job, records the snapshot and size and prints both times, refuses a claim too small for the restored database, a refused dump and a malformed flag before any change, and copy refuses an unfinished restore"
+}
+
+part_restore_sealed() {
+
+local bad flags doc mark writes run_line want roots=$tmp/roots.pem
+echo 'example root certificates' >"$roots"
+pod_up "$tmp/root-restore-sealed"
+mark=$(own_calls_mark)
+for bad in "--dump-key-secret $sealed_key|--dump-key-secret and --dump-manifest-sha256 go together" \
+  "--dump-manifest-sha256 $sealed_sum|--dump-key-secret and --dump-manifest-sha256 go together" \
+  "--dump-key-secret ${sealed_key%/*}/latest --dump-manifest-sha256 $sealed_sum|whose number is never latest" \
+  "--dump-key-secret $sealed_key --dump-manifest-sha256 ${sealed_sum:1}|is not 64 lower-case hex digits"; do
+  read -r -a flags <<<"${bad%%|*}"
+  SSL_CERT_FILE=$roots run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$sealed_prefix" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "restore took '${bad%%|*}': $(cat "$tmp/out")"
+done
+flags=(--dump-bucket "$restore_bucket" --dump-prefix "$sealed_prefix" --dump-key-secret "$sealed_key" --dump-manifest-sha256 "$sealed_sum")
+SSL_CERT_FILE=$tmp/no-roots.pem run_cluster restore --namespace "$ns" "${flags[@]}"
+{ ((RC != 0)) && grep -qF "$tmp/no-roots.pem holds no root certificates" "$tmp/out"; } || fail "restore took a sealed dump without root certificates: $(cat "$tmp/out")"
+writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec) " || true)
+[ -z "$writes" ] || fail "a refused restore of a sealed dump changed the copy: $writes"
+SSL_CERT_FILE=$roots run_cluster restore --namespace "$ns" "${flags[@]}" --jobs 8
+((RC == 0)) || fail "restore of a sealed dump exited $RC: $(cat "$tmp/out")"
+doc=$(awk '/^# restore.yaml:/ { on = 1; doc = "" } on { doc = doc $0 "\n" } /^---$/ { on = 0 } END { printf "%s", doc }' "$fake/created.yaml")
+for bad in gcsfuse 'bucketName:' 'mountPath: /dump'; do
+  ! grep -qF -- "$bad" <<<"$doc" || fail "the restore Job of a sealed dump holds '$bad': $doc"
+done
+grep -qF 'serviceAccountName: dispatch-copy-restore' <<<"$doc" || fail "the restore Job of a sealed dump does not run as dispatch-copy-restore: $doc"
+[ "$(grep -A2 '^      hostAliases:$' <<<"$doc" | tail -n2)" = "        - ip: 199.36.153.8
+          hostnames: [storage.googleapis.com, secretmanager.googleapis.com]" ] ||
+  fail "the restore Job of a sealed dump does not resolve Google's APIs to their private address: $doc"
+cmp -s "$roots" "$fake/restore/work/ca-certificates.crt" || fail "restore did not copy the root certificates into the restore's pod"
+run_line=$(cat "$fake/restore-runs")
+# shellcheck disable=SC2016 # the restore pod's sh variables, as the recorded script holds them
+for want in 'SSL_CERT_FILE=/work/ca-certificates.crt /work/loadgen restore -dump-bucket "$1" -dump-prefix "$2" -dump-key-secret "$4" -dump-manifest-sha256 "$5" -dsn-file "$f" -jobs "$3"' \
+  " sh $restore_bucket $sealed_prefix 8 $sealed_key $sealed_sum"; do
+  [[ $run_line == *"$want"* ]] || fail "loadgen restore's call for a sealed dump lacks '$want': $run_line"
+done
+[ "$(jq -r '"\(.restore.bucket) \(.restore.dump_prefix)"' "$run_dir/state.json")" = "$restore_bucket $sealed_prefix" ] ||
+  fail "state.json does not record the sealed dump: $(jq -c .restore "$run_dir/state.json")"
+run_cluster down --namespace "$ns"
+pass "restore of a sealed dump mounts no bucket, gives loadgen restore the key's secret version and the manifest's SHA-256, resolves Google's APIs to their private address and refuses a key without its checksum or named latest"
 }
 
 listener_up_before_dispatch() {
@@ -10216,6 +10261,7 @@ tenfold_seed_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-refusals
 for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|are two sources of the copy's data" \
+  "--seed --dump-key-secret $sealed_key|are two sources of the copy's data" \
   "--seed ${cloudsql_args[*]}|not into --database cloudsql" \
   "--seed --multiple 2|it takes no --multiple" \
   "--seed --private-projects ACME|it takes no --multiple" \
@@ -11921,6 +11967,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed
 for bad in "--dump-bucket $restore_bucket|--dump-bucket and --dump-prefix are refused beside it" \
   "--dump-prefix $restore_prefix|--dump-bucket and --dump-prefix are refused beside it" \
+  "--dump-manifest-sha256 $sealed_sum|are refused beside --seed-manifest" \
   "--multiple 10|--multiple 10 with --seed-manifest" "--seed-wait 2x|--seed-wait '2x' is not a whole number" \
   "--seed-wait 25h|--seed-wait '25h' is not a whole number of s, m or h below the restore's own"; do
   read -r -a flags <<<"${bad%%|*}"

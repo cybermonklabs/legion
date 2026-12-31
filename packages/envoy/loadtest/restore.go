@@ -270,6 +270,7 @@ type restoreTarget struct {
 	database  string
 	env       []string
 	outputDir string
+	stdin     io.Reader
 }
 
 func newRestoreTarget(dsn string) (restoreTarget, error) {
@@ -316,7 +317,7 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 		cmd.Env = append(cmd.Env, "PGOPTIONS="+restorePGOptions)
 	}
 	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = t.stdin, &out, &out
 	err := cmd.Run()
 	if out.Len() > 0 {
 		exit := "exit status 0"
@@ -387,8 +388,11 @@ func restoreFaults(program string, args []string, output string) []string {
 			}
 		}
 	case "psql":
-		script := regexp.QuoteMeta(args[len(args)-1])
-		if failed := regexp.MustCompile(`(?m)^psql:` + script + `:(\d+): (?:ERROR|FATAL|PANIC):  ([0-9A-Z]{5}):`).FindStringSubmatch(output); failed != nil {
+		script := args[len(args)-1]
+		if script == "-" {
+			script = "<stdin>"
+		}
+		if failed := regexp.MustCompile(`(?m)^psql:` + regexp.QuoteMeta(script) + `:(\d+): (?:ERROR|FATAL|PANIC):  ([0-9A-Z]{5}):`).FindStringSubmatch(output); failed != nil {
 			faults = append(faults, "at line "+failed[1]+" of the script (SQLSTATE "+failed[2]+")")
 		}
 	}
@@ -402,6 +406,7 @@ func restoreFaults(program string, args []string, output string) []string {
 
 type restoreOptions struct {
 	Dir        string
+	Sealed     *sealedDump
 	DumpPrefix string
 	Start      time.Time
 	Jobs       int
@@ -428,7 +433,12 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if a := source.AcceptedDump; a != nil {
 		logger.Printf("accepted the dump by -%s, %.2f hours old at the build's start: %s", acceptDumpFlag, a.AgeHours, a.Reason)
 	}
-	if err := verifyDumpParts(opts.Dir, m); err != nil {
+	if opts.Sealed != nil {
+		err = opts.Sealed.verify(ctx, m, logger)
+	} else {
+		err = verifyDumpParts(opts.Dir, m)
+	}
+	if err != nil {
 		return copySource{}, err
 	}
 	target, err := newRestoreTarget(dsn)
@@ -489,14 +499,12 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		path := filepath.Join(opts.Dir, filepath.FromSlash(step.Part))
 		started := time.Now()
 		switch {
+		case opts.Sealed != nil:
+			err = opts.Sealed.load(ctx, conn, target, logger, step, tocs[step.Part].restList, opts.Jobs)
 		case step.Section != "":
-			args := []string{"--section=" + step.Section, "--use-list=" + tocs[step.Part].restList, "--no-owner", "--no-privileges", "--exit-on-error"}
-			if opts.Jobs > 1 {
-				args = append(args, "--jobs="+strconv.Itoa(opts.Jobs))
-			}
-			err = target.run(ctx, logger, "pg_restore", append(args, "--dbname="+target.database, path)...)
+			err = target.restoreSection(ctx, logger, step.Section, tocs[step.Part].restList, opts.Jobs, path)
 		case strings.HasSuffix(step.Part, ".sql"):
-			err = target.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", path)
+			err = target.runScript(ctx, logger, path)
 		default:
 			err = copyPartInto(ctx, conn, path, step)
 		}
@@ -528,6 +536,19 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		}
 	}
 	return src, nil
+}
+
+func (t restoreTarget) restoreSection(ctx context.Context, logger *log.Logger, section, list string, jobs int, archive ...string) error {
+	args := []string{"--section=" + section, "--use-list=" + list, "--no-owner", "--no-privileges", "--exit-on-error"}
+	if jobs > 1 {
+		args = append(args, "--jobs="+strconv.Itoa(jobs))
+	}
+	args = append(args, "--dbname="+t.database)
+	return t.run(ctx, logger, "pg_restore", append(args, archive...)...)
+}
+
+func (t restoreTarget) runScript(ctx context.Context, logger *log.Logger, script string) error {
+	return t.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", script)
 }
 
 func sectionSuffix(section string) string {
@@ -619,12 +640,16 @@ func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoa
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	return copyRowsInto(ctx, conn, f, step)
+}
+
+func copyRowsInto(ctx context.Context, conn *pgx.Conn, rows io.Reader, step dumpLoadStep) error {
 	cols := make([]string, len(step.Columns))
 	for i, c := range step.Columns {
 		cols[i] = pgx.Identifier{c}.Sanitize()
 	}
 	sql := fmt.Sprintf("copy %s (%s) from stdin", pgx.Identifier{"public", step.Table}.Sanitize(), strings.Join(cols, ", "))
-	if _, err = conn.PgConn().CopyFrom(ctx, f, sql); err != nil {
+	if _, err := conn.PgConn().CopyFrom(ctx, rows, sql); err != nil {
 		return withoutRowText(err)
 	}
 	return nil
@@ -677,7 +702,7 @@ func readRestoreSource(ctx context.Context, q interface {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] [-accept-private-projects <file> -accept-private-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "(-dump <dir> | -dump-bucket <bucket> (-dump-key-secret <version> | -dump-key-file <file>) -dump-manifest-sha256 <hex>) -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] [-accept-private-projects <file> -accept-private-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
@@ -701,6 +726,17 @@ dump is loaded, a key that the database does not hold, and records in the source
 the file lists and the reason. It lets no project through: loadgen copy takes the same list and lets
 its projects pass.
 
+With -dump-bucket it restores a sealed dump: the same objects, encrypted with a customer-supplied
+key. It reads them with that key as the pod's own account and copies no part that holds rows to a
+file. The key comes from a version of a Secret Manager secret, or from a file that only its owner may
+use. It refuses as above, and also a manifest.json whose SHA-256 is not -dump-manifest-sha256; a
+custom-format part that ends early, is not of archive version 1.16 (PostgreSQL 17 and 18), is
+compressed by neither gzip nor zstd, or holds large objects or statistics; and a table with no block
+of rows, with two, or with one that is cut short, naming the table. It then gives pg_restore each
+table's rows on standard input, -jobs tables at a time, the largest first, and streams each .sql and
+.copy part. It asks for each range of 8 MiB at most six times, going on at the byte where a transfer
+broke, and for the generation that it checked, so an object that changes meanwhile ends the restore.
+
 With -seed-manifest it restores a replay manifest's seed in place of a dump: the custom-format
 dump the manifest names by seed.dump_sha256, whose parts are file artifacts of -seed-issue, which
 the issue pod fetches and its carrier (cluster.sh seed-carry) copies into -seed-dir, each under
@@ -712,8 +748,8 @@ manifest's and joined parts whose SHA-256 is not seed.dump_sha256, removing each
 the seed as the copy's source: kind seed, its dump's SHA-256 (seed_dump_sha256), the manifest's
 file name (seed_manifest) and SHA-256, the issue (seed_issue), the end of the manifest's replay
 window as its snapshot, and the restore's start as the copy's build's start.`)
-	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required but with -seed-manifest)")
-	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, recorded as the source's dump_prefix (required with -dump)")
+	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required but with -dump-bucket or -seed-manifest)")
+	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, or a sealed dump's prefix in -dump-bucket, recorded as the source's dump_prefix (required with -dump and -dump-bucket)")
 	seedManifestPath := flags.String("seed-manifest", "", "a schema 1 replay manifest whose seed is restored in place of a dump, recorded by its file name")
 	seedIssue := flags.String("seed-issue", "", "the issue whose file artifacts the seed's parts are, recorded as the source's seed_issue (required with -seed-manifest)")
 	seedDir := flags.String("seed-dir", "", "the directory the seed's parts are carried into, which must hold them and the joined dump (required with -seed-manifest)")
@@ -722,14 +758,16 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
 	acceptDumpFlags(flags)
 	acceptPrivateFlags(flags)
+	sealed := sealedFlags(flags)
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
+	dumped := *dir != "" || sealed.Bucket != ""
 	switch {
 	case flags.NArg() > 0:
 		return fmt.Errorf("unexpected arguments, which are not printed: %d", flags.NArg())
-	case (*dir == "") == (*seedManifestPath == ""):
-		return errors.New("-dump (a masked dump's directory) or -seed-manifest (a replay manifest's seed) is required, never both")
+	case dumped == (*seedManifestPath != "") || (*dir != "" && sealed.Bucket != ""):
+		return errors.New("one of -dump (a masked dump's directory), -dump-bucket (a sealed dump's bucket) and -seed-manifest (a replay manifest's seed) is required, never two")
 	case *dir != "" && *prefix == "":
 		return errors.New("-dump-prefix is required: the bucket prefix the directory holds")
 	case *seedManifestPath != "" && *prefix != "":
@@ -745,19 +783,22 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	case *jobs < 1:
 		return fmt.Errorf("-jobs must be at least 1, not %d", *jobs)
 	}
+	if err := sealed.check(*prefix); err != nil {
+		return err
+	}
 	accept, err := acceptedDumpOf(flags)
 	switch {
 	case err != nil:
 		return err
-	case accept != nil && *dir == "":
-		return errors.New("-accept-dump goes with -dump: a seed is taken at any age")
+	case accept != nil && !dumped:
+		return errors.New("-accept-dump goes with -dump or -dump-bucket: a seed is taken at any age")
 	}
 	acceptPrivate, err := acceptedPrivateOf(flags)
 	switch {
 	case err != nil:
 		return err
-	case acceptPrivate != nil && *dir == "":
-		return fmt.Errorf("-%s goes with -dump: a seed's projects are made up", acceptPrivateFlag)
+	case acceptPrivate != nil && !dumped:
+		return fmt.Errorf("-%s goes with -dump or -dump-bucket: a seed's projects are made up", acceptPrivateFlag)
 	}
 	start := time.Now().UTC()
 	raw, err := os.ReadFile(*dsnFile)
@@ -776,7 +817,7 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 			Poll: 10 * time.Second, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
 			return err
 		}
-	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept, AcceptPrivate: acceptPrivate}, logger); err != nil {
+	} else if src, err = sealed.restore(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept, AcceptPrivate: acceptPrivate}, logger); err != nil {
 		return err
 	}
 	record, err := json.Marshal(src)
