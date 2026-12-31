@@ -74,6 +74,18 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)",
 	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)",
 	build:                 "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
+}, {
+	schema:     "public",
+	table:      "graph_nodes",
+	name:       "graph_nodes_block_owner",
+	definition: "CREATE INDEX %I ON public.graph_nodes USING btree (split_part(id, '#'::text, 1) COLLATE \"C\") WHERE (kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'ask_block'::text, 'message_block'::text]))",
+	build:      "(split_part(id, '#', 1) collate \"C\") where kind in ('block', 'comment_block', 'ask_block', 'message_block')",
+}, {
+	schema:     "public",
+	table:      "graph_tuples",
+	name:       "graph_tuples_block_owner",
+	definition: "CREATE INDEX %I ON public.graph_tuples USING btree (split_part(to_id, '#'::text, 1) COLLATE \"C\") WHERE (to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'ask_block'::text, 'message_block'::text]))",
+	build:      "(split_part(to_id, '#', 1) collate \"C\") where to_kind in ('block', 'comment_block', 'ask_block', 'message_block')",
 }}
 
 func (r retiredIndex) qualified(name string) string {

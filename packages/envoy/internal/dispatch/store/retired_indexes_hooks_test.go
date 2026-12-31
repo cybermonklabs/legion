@@ -29,7 +29,12 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 			t.Fatalf("pg_get_indexdef reads %s as %q; want %q", qualified, built, want)
 		}
 	}
-	standing := slices.DeleteFunc(slices.Clone(retiredIndexes), func(index retiredIndex) bool { return index.droppedBy != "" })
+	for _, name := range blockOwnerIndexes {
+		requireIndexState(t, store, name, false, false)
+	}
+	standing := slices.DeleteFunc(slices.Clone(retiredIndexes), func(index retiredIndex) bool {
+		return index.droppedBy != "" || slices.Contains(blockOwnerIndexes, index.qualified(index.name))
+	})
 	for _, index := range standing {
 		checkDefinition(index, index.name, index.definition)
 		if index.replacement != "" {

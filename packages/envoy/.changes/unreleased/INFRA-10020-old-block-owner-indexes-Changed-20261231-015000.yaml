@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch drops the indexes `graph_nodes_block_owner` and `graph_tuples_block_owner` in the background once it serves, where a database holds them.
+  No migration makes them and nothing reads them, but every new block wrote into both.
+time: 2026-12-31T01:50:00Z
+custom:
+  Issue: INFRA-10020
