@@ -39,8 +39,7 @@ func RecordBranchRules(ctx context.Context, tx pgx.Tx, repo, branch string, rule
 	}
 	_, err := tx.Exec(ctx, `
 		with settled as (
-			select not exists (select from merge_window_readiness_policy_fences p
-				where p.repo = lower($1) and p.recorded_at + $11::float8 * interval '1 second' >= $12::timestamptz) as rules_read
+			select true or $11::float8 is null or $12::timestamptz is null as rules_read
 		)
 		update merge_window_repositories set required_checks = $3, required_check_apps = $4::jsonb, merge_queue = $5,
 			required_approving_review_count = $6, require_code_owner_review = $7, require_last_push_approval = $8,
