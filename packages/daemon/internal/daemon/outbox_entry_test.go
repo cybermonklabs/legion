@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -661,47 +660,56 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		return recorder.Code, strings.TrimSpace(recorder.Body.String())
 	}
 	status, refusal := complete(handoffs.report("test", machine.Claim().Session))
-	if status != http.StatusConflict {
-		t.Fatalf("the completion of entry 1's task = %d %s, want 409: the phase was entered again, and this turn is on the entry before", status, refusal)
-	}
-	for _, want := range []string{
-		"HANDOFF_STALE_ENTRY",
-		"this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
-		"nothing was recorded",
-		coreworkflow.StaleEntryInstruction,
-	} {
-		if !strings.Contains(refusal, want) {
-			t.Fatalf("the refusal = %s, want it to say %q", refusal, want)
-		}
+	if status != http.StatusConflict || !strings.Contains(refusal, "HANDOFF_NO_RUN") || !strings.Contains(refusal, "this claim does not serve an imported launch") {
+		t.Fatalf("the positional completion of entry 1's task = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, refusal)
 	}
 	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Testing {
 		t.Fatalf("the issue stands at %s after the refused completion, want testing: a refusal before the fact records nothing", got.Phase)
 	}
-
-	owed := testerStart(2)
-	if owed.row.ID == second.row.ID || owed.request.Task != entry.Task {
-		t.Fatalf("the start the refusal queued = row %d carrying %q, want a row of its own carrying the task the tester's run names (%q)",
-			owed.row.ID, owed.request.Task, entry.Task)
+	if starts := testerStarts(); len(starts) != 0 {
+		t.Fatalf("the tester's start rows after the refused completion = %+v, want none: the refusal queues nothing", starts)
+	}
+	askOwedEntry := func(what string) bool {
+		t.Helper()
+		var sent bool
+		if err := store.TransactScoped(ctx, rig.pool, what, treelock.ForTrees(rig.issue.Tree), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			sent, err = engine.PhaseWorkerOwedEntry(ctx, tx, rig.issue.Key, issue.Generation, claim.RoleTester, tester)
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return sent
 	}
 
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	applyFactPass(t, rig.pool, rig.issue.Key, "pass-while-working", engine, admission)
-	if again := testerStart(2); again.row.ID != owed.row.ID {
-		t.Fatalf("the pass wrote the tester row %d while its worker works entry 1's task, want only the refusal's row %d", again.row.ID, owed.row.ID)
+	if starts := testerStarts(); len(starts) != 0 {
+		t.Fatalf("the pass wrote the tester %+v while its worker works entry 1's task, want nothing", starts)
+	}
+	if askOwedEntry("the tester's ask for its task while it works entry 1's task") {
+		t.Fatalf("the tester's ask while it works entry 1's task queued %+v, want nothing: entry 2 waits until that task is retired", testerStarts())
 	}
 	endTurn(ctx, t, machine, tester)
 	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
 		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
 	}
 	applyFactPass(t, rig.pool, rig.issue.Key, "pass-after-the-turn", engine, admission)
-	if again := testerStart(2); again.row.ID != owed.row.ID {
-		t.Fatalf("the pass after the turn wrote the tester row %d, want only the refusal's row %d", again.row.ID, owed.row.ID)
+	if starts := testerStarts(); len(starts) != 0 {
+		t.Fatalf("the pass after the turn wrote the tester %+v, want nothing: admission sends an owed entry only to a missing agent", starts)
+	}
+	if !askOwedEntry("the tester's ask for its task between turns") {
+		t.Fatal("the tester's ask for its task between turns queued nothing, want the start of entry 2: its entry 1 task is retired and its claim stands below its entry")
+	}
+	owed := testerStart(2)
+	if owed.request.Task != entry.Task {
+		t.Fatalf("the start the ask queued carries %q, want the task the tester's run names (%q)", owed.request.Task, entry.Task)
 	}
 
-	run("the start row the refusal queued", owed)
+	run("the start row the ask queued", owed)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
-		t.Fatalf("the claim after the refusal's start row = %+v, want it queued entry 2's task and given entry 2", got)
+		t.Fatalf("the claim after the ask's start row = %+v, want it queued entry 2's task and given entry 2", got)
 	}
 	testwait.Eventually(t, "entry 2's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending
@@ -710,9 +718,9 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: machine.Claim().Pending.ID}); err != nil {
 		t.Fatalf("start the turn of entry 2's task: %v", err)
 	}
-	if status, body := complete(`{"phase":"test","entry":2}`); status != http.StatusOK {
-		t.Fatalf("the completion of entry 2's task = %d %s, want 200: the worker's turn is on the entry its phases row names", status, body)
-	}
+	applyCompletion(t, rig.pool, "test-complete", intake.HandoffComplete{Generation: 1, Issue: rig.issue.Key,
+		Role: claim.RoleTester, Claim: tester, Summary: "the tests pass", Verdict: "pass", Entry: 2,
+		HandoffRecord: "test", HandoffVersion: 1}, engine)
 	if got := readIssue(t, rig.pool, rig.issue.Key); got.Phase != phase.Reviewing {
 		t.Fatalf("the issue stands at %s after the completion of entry 2's task, want reviewing", got.Phase)
 	}
