@@ -263,3 +263,42 @@ func TestAStopOfARootIsTakenThoughTheHistoryBeforeItDoesNotSettle(t *testing.T) 
 		}
 	}
 }
+
+func TestAStopFromAboveHoldsARootWhoseOlderTodoIsReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, edit := range append([]rootEdit{renameOfAFreeRoot}, linkEdits...) {
+		for name, read := range map[string]func(h *historyRig, todo, edited, stop intake.IssueHint){
+			"in order": func(h *historyRig, todo, edited, stop intake.IssueHint) {
+				h.deliver(todo)
+				h.admit()
+				h.deliver(edited, stop)
+			},
+			"the stop first": func(h *historyRig, todo, edited, stop intake.IssueHint) { h.deliver(stop, edited, todo) },
+		} {
+			t.Run(edit.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				h.deliver(h.store(parkRoot))
+				todo, edited := h.store(todoRoot), h.store(editRoot)
+				stop := h.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": liveParent, "by_seq": 1, "cause": "backlog"})
+				read(h, todo, edited, stop)
+				reload := intake.IssueHint{Issue: xpRoot, Revision: h.board.revision(xpRoot), Reload: true}
+				for again, run := range map[string]func(){
+					"its event": func() { h.deliver(todo) }, "a reload": func() { h.deliver(reload) }, "a listing": func() { h.list(false) }, "a restart": h.restart,
+				} {
+					run()
+					h.admit()
+					if got := h.end(); got.Ends != "stopped" || got.StoppedBy == "" || got.Slotted || got.Failing != "" {
+						t.Fatalf("%s brings the older todo again and leaves %+v, want the root stopped", again, got)
+					}
+				}
+				h.deliver(h.store(todoRoot))
+				h.admit()
+				h.list(false)
+				if got := h.end(); got.Ends != "runs" || got.Failing != "" {
+					t.Fatalf("a person's later todo leaves %+v, want the root to run", got)
+				}
+			})
+		}
+	}
+}
