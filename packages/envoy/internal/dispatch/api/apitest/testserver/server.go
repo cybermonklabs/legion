@@ -222,6 +222,7 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	PrepareOpenAPI         bool
 	apitest.IssuesTestOptions
 	DeploysTestOptions
 	apitest.DocumentsTestOptions
@@ -280,9 +281,8 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.Lifetime)
 	options.Lifetime = lifetime
 	var steps []func()
-	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	var once sync.Once
-	return handler, deps, served, func() {
+	stop = func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -290,6 +290,15 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 			}
 		})
 	}
+	built := false
+	defer func() {
+		if !built {
+			stop()
+		}
+	}()
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	built = true
+	return handler, deps, served, stop
 }
 
 func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
@@ -448,6 +457,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)
+	// PrepareOpenAPI renders the /api/v2 OpenAPI document through the server's own PrepareOpenAPI
+	// hook before the server answers a request, as the dispatch command does before it serves
+	// (cmd/dispatch/startup_http.go). Without it the first GET /api/v2/openapi renders it.
+	if options.PrepareOpenAPI {
+		if err := api.ServerBackgroundForTest(served).PrepareOpenAPI(); err != nil {
+			t.Fatalf("prepare the /api/v2 OpenAPI document, as the dispatch command does before it serves: %v", err)
+		}
+	}
 	documentClock, _ := options.DocumentClock.(*clocktest.Fake)
 	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { WaitBackgroundOf(t, served) })

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -161,6 +163,65 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select (select count(*) from ci_event_gaps),
 		(select count(*) from check_states_owed where issue_key=$1)`, issue).Scan(&gaps, &owed); err != nil || gaps != 0 || owed != 1 {
 		t.Fatalf("dedicated first bind recorded %d gaps and %d owed marks, err=%v; want no gaps and one local settle", gaps, owed, err)
+	}
+}
+
+func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
+	t.Parallel()
+	subjects := map[string]string{cievidence.CopiesStream: cievidence.CopiesSubjects, cievidence.ReceiptsStream: cievidence.ReceiptsSubjects}
+	for _, lane := range dedicatedCILanes {
+		t.Run(lane.stream, func(t *testing.T) {
+			t.Parallel()
+			r := newCIRig(t, cievents.Default(), ciRigOptions{})
+			ctx := t.Context()
+			subject, dedicated := subjects[lane.stream]
+			var want error
+			if dedicated {
+				want = bus.ErrNotFromLeader
+				makeDedicatedTestStream(t, r.js, lane.stream, subject)
+				makeDedicatedTestConsumer(t, r.js, lane.stream, lane.durable, subject)
+			}
+			var leaderless atomic.Bool
+			url := testnats.ChangeAnswersOn(t, r.url, "$JS.API.STREAM.INFO."+lane.stream, func(_ []byte, answer map[string]any) error {
+				if leaderless.Load() {
+					answer["cluster"] = map[string]any{"name": "envoy-nats"}
+					if dedicated {
+						answer["created"] = time.Now().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+					}
+				}
+				return nil
+			})
+			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(ciIntakeConnectionName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
+			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.heldCount, intake.replayer.Attempts)
+			if err := errors.Join(intake.ensureCIDurable(ctx), intake.watch(ctx)); err != nil {
+				t.Fatalf("control: the bind and the watch on the leader's answer: %v", err)
+			}
+			before, err := readCIPosition(ctx, r.pool, lane.positionKey, false)
+			if err != nil || !before.stored {
+				t.Fatalf("control: the stored position is %+v, %v", before, err)
+			}
+			leaderless.Store(true)
+			for what, call := range map[string]func(context.Context) error{
+				"watch": func(ctx context.Context) error { return intake.watch(ctx) }, "bind": intake.ensureCIDurable,
+			} {
+				if err := call(ctx); !errors.Is(err, want) {
+					t.Errorf("the %s on an answer that names no leader = %v, want %v", what, err, want)
+				}
+			}
+			leaderless.Store(false)
+			if err := intake.watch(ctx); err != nil {
+				t.Fatalf("the watch once the leader answers again: %v", err)
+			}
+			after, err := readCIPosition(ctx, r.pool, lane.positionKey, false)
+			if gaps := r.gapRows(); err != nil || after.epoch != before.epoch || after.consumerCreated != before.consumerCreated || len(gaps) != 0 {
+				t.Fatalf("the position went from %+v to %+v with the gaps %+v, %v; want the same stream and no gap", before, after, gaps, err)
+			}
+		})
 	}
 }
 

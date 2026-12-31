@@ -374,8 +374,6 @@ airlock_guard() {
 
 record() { daemon_state | jq -c --arg key "$1" '.issues[$key]'; }
 
-dispatch_steps() { dispatch_get "issues/$1/steps"; }
-
 
 dispatch_events() {
   local key=$1 after=0 page all='[]' count
