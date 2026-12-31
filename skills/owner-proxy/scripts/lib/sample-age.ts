@@ -3,7 +3,10 @@ import type { EligibleSample } from "./sample-types.ts";
 
 const HOUR_NS = 3_600_000_000_000n;
 
-export function samplingAge(arrivedAt: string, sourceObservedAt: string | undefined): EligibleSample["age"] {
+export function samplingAge(
+  arrivedAt: string,
+  sourceObservedAt: string | undefined
+): EligibleSample["age"] {
   const arrival = datedNanoseconds(arrivedAt);
   const observation = datedNanoseconds(sourceObservedAt);
   if (arrival === null || observation === null || arrival > observation) {

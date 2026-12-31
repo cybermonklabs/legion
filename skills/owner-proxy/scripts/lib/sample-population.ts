@@ -2,9 +2,9 @@ import { field } from "./json.ts";
 import { samplingAge } from "./sample-age.ts";
 import {
   type EligibleSample,
-  SAMPLING_STRATA,
   SAMPLE_SOURCES,
   SAMPLE_VERDICTS,
+  SAMPLING_STRATA,
   type SampleIdentity,
   type SampleJournal,
   type SampleJournalRecord,

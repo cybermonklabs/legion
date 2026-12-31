@@ -82,7 +82,10 @@ async function readRecords(file: FileHandle): Promise<(SampleJournalRecord | Nat
 function parseJournalLines(text: string): (SampleJournalRecord | NativeOutcome)[] {
   if (!text) return [];
   if (!text.endsWith("\n")) throw new Error("Incomplete sample journal record");
-  return text.slice(0, -1).split("\n").map((line) => JSON.parse(line));
+  return text
+    .slice(0, -1)
+    .split("\n")
+    .map((line) => JSON.parse(line));
 }
 
 async function readSavedRows(configPath: string) {
@@ -100,9 +103,19 @@ async function readSavedRows(configPath: string) {
 
 function receivedAskRefs(rows: readonly (SampleJournalRecord | NativeOutcome)[]) {
   return rows.flatMap((row) => {
-    if (row.type !== "native_outcome" || row.outcome?.status === "landed") return [];
+    if (row.type !== "native_outcome") return [];
+    if (
+      typeof row.key !== "string" ||
+      !row.key.trim() ||
+      typeof row.authScope !== "string" ||
+      !row.authScope.trim() ||
+      typeof row.issue !== "string" ||
+      !/^[A-Z][A-Z0-9]*-\d+$/.test(row.issue)
+    )
+      throw new Error("Sample journal contains an invalid native ask receipt");
+    if (row.outcome?.status === "landed") return [];
     const ref = `dispatch://${row.issue}/ask/${row.outcome?.status === "opened" ? row.outcome.id : ""}`;
-    if (!/^[A-Z][A-Z0-9]*-\d+$/.test(row.issue) || !askRefFits(ref, row.issue)) {
+    if (!askRefFits(ref, row.issue)) {
       throw new Error("Sample journal contains an invalid native ask receipt");
     }
     return [ref];
@@ -111,6 +124,7 @@ function receivedAskRefs(rows: readonly (SampleJournalRecord | NativeOutcome)[])
 
 export async function readSampleJournalInput(path: string): Promise<SampleJournalRecord[]> {
   const text = await Bun.file(path).text();
+  if (!text && !path.endsWith(".jsonl")) throw new Error("Empty sample journal export");
   const rows: (SampleJournalRecord | NativeOutcome)[] = text.trimStart().startsWith("[")
     ? JSON.parse(text)
     : parseJournalLines(text);

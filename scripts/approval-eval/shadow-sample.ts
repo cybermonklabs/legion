@@ -47,7 +47,9 @@ export function readShadowJournal(records: readonly SampleJournalRecord[], owner
   for (const record of records) {
     if (record.type === "population") {
       if (record.eligible.some(({ sourceObservedAt }) => sourceObservedAt === undefined)) {
-        throw new Error(`Sampling wake ${record.wakeId} has no source observation for its age strata`);
+        throw new Error(
+          `Sampling wake ${record.wakeId} has no source observation for its age strata`
+        );
       }
       populations.add(record.wakeId);
     }

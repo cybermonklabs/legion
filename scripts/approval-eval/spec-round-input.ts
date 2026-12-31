@@ -236,7 +236,11 @@ async function freezeSnapshot(
               (_, value: unknown) => {
                 const record = asObject(value);
                 return record
-                  ? Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]))
+                  ? Object.fromEntries(
+                      Object.keys(record)
+                        .sort()
+                        .map((key) => [key, record[key]])
+                    )
                   : value;
               }
             )

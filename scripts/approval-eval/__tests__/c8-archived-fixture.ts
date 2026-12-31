@@ -1,9 +1,10 @@
+import { beforeAll } from "bun:test";
 import { appendFile, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentTransport } from "../agent-process";
 import type { CaseRow } from "../build-corpus";
 import { rowForItem } from "../owner-evidence";
-import { digest } from "../owner-runtime";
+import { digest, type OwnerRuntimeInputs, prepareOwnerRunInputs } from "../owner-runtime";
 import { cachePath } from "../round-io";
 import { historicalSkillFixture } from "./historical-skill-fixture";
 import { yqFixture } from "./runtime-tools";
@@ -30,16 +31,67 @@ export function item(id: string, question: string): CaseRow {
     words: null,
   };
 }
-export async function archivedC8Fixture(
+
+interface ArchiveSetup {
+  executable: string;
+  inputs: OwnerRuntimeInputs;
+  args: string[];
+}
+
+export function archivedC8Fixture(directory: string) {
+  let setup: ArchiveSetup | undefined;
+  beforeAll(async () => {
+    const config = join(directory, "config");
+    const executable = join(config, "agent");
+    const [history, yq] = await Promise.all([
+      historicalSkillFixture(directory),
+      yqFixture(directory),
+      Bun.write(join(config, "models.yml"), "providers: {}\n"),
+      Bun.write(
+        executable,
+        `#!/bin/sh\n[ "$1 $2" = "config path" ] || exit 78\nprintf "%s\\n" "\${0%/*}"\n`
+      ).then(() => chmod(executable, 0o700)),
+    ]);
+    const previousSkill = `commit_id(${history.revision}):${history.path}`;
+    const inputs = await prepareOwnerRunInputs({
+      omp: executable,
+      previousSkill,
+      repository: history.repository,
+    });
+    setup = {
+      executable,
+      inputs,
+      args: [
+        "--previous-skill",
+        previousSkill,
+        "--previous-repository",
+        history.repository,
+        "--omp",
+        executable,
+        "--yq",
+        yq,
+        "--model",
+        "test-model",
+        "--concurrency",
+        "3",
+      ],
+    };
+  });
+  return (name: string, rows: CaseRow[], response = act) => {
+    if (!setup) throw new Error("The archive fixture has not been prepared");
+    return createArchivedC8Case(directory, setup, name, rows, response);
+  };
+}
+
+async function createArchivedC8Case(
   directory: string,
+  { executable, inputs, args }: ArchiveSetup,
   name: string,
   rows: CaseRow[],
-  response = act
+  response: string
 ) {
   const root = join(directory, name),
     out = join(root, "result");
-  const config = join(root, "config"),
-    executable = join(config, "agent");
   const attempts = new Map<string, number>();
   const transport: AgentTransport = async (program, request) => {
     if (program !== executable) throw new Error("Wrong fixture agent");
@@ -72,14 +124,7 @@ export async function archivedC8Fixture(
   const link = "dispatch://ACME-2/comment/aaaa";
   const source = async (path: string, value: unknown) =>
     Bun.write(join(out, "historical-source", `${digest(path)}.json`), JSON.stringify(value));
-  const [history, yq] = await Promise.all([
-    historicalSkillFixture(directory),
-    yqFixture(root),
-    Bun.write(join(config, "models.yml"), "providers: {}\n"),
-    Bun.write(
-      executable,
-      `#!/bin/sh\n[ "$1 $2" = "config path" ] || exit 78\nprintf "%s\\n" "\${0%/*}"\n`
-    ).then(() => chmod(executable, 0o700)),
+  await Promise.all([
     Bun.write(
       join(root, "corpus/snapshot.json"),
       JSON.stringify({ person: "owner@example.com", throughEventId: 1 })
@@ -92,7 +137,12 @@ export async function archivedC8Fixture(
     Bun.write(
       join(root, "principles.json"),
       JSON.stringify([
-        { number: 1, createdAt: "2026-01-01T00:00:00Z", text: "- Keep the cache.", recordDates: {} },
+        {
+          number: 1,
+          createdAt: "2026-01-01T00:00:00Z",
+          text: "- Keep the cache.",
+          recordDates: {},
+        },
         {
           number: 2,
           createdAt: "2026-01-04T00:00:00Z",
@@ -144,6 +194,7 @@ export async function archivedC8Fixture(
     out,
     source,
     transport,
+    inputs,
     args: [
       "--corpus",
       join(root, "corpus"),
@@ -151,22 +202,11 @@ export async function archivedC8Fixture(
       join(root, "round"),
       "--cut",
       "2026-01-02T00:00:00Z",
-      "--previous-skill",
-      `${history.revision}:${history.path}`,
-      "--previous-repository",
-      history.repository,
       "--principles",
       join(root, "principles.json"),
       "--out",
       out,
-      "--omp",
-      executable,
-      "--yq",
-      yq,
-      "--model",
-      "test-model",
-      "--concurrency",
-      "3",
+      ...args,
     ],
   };
 }

@@ -30,8 +30,8 @@ import type { CaseRow } from "../build-corpus";
 import {
   prepareCase,
   runPacketSeal,
-  sealSampledCase,
   type SealingPacketBuilder,
+  sealSampledCase,
 } from "../c8-packets";
 import { runProductionRound } from "../c8-production";
 import type { DispatchPrincipal } from "../dispatch-principal";
@@ -1088,7 +1088,13 @@ test("C9 sample reconciliation rejects a sealed packet from before the answered 
     answeredAt: answered,
     options: [choice],
   });
-  const sampled = verifyRoundSamples([{ input, label }], journal, owner.email, sampleOpened, answered);
+  const sampled = verifyRoundSamples(
+    [{ input, label }],
+    journal,
+    owner.email,
+    sampleOpened,
+    answered
+  );
   expect([...sampled]).toEqual(["answered-sample"]);
   expect(label).not.toHaveProperty("sampled");
   const stale = { ...input, facts: { item: { ...input.facts.item, revision: null } } };
@@ -1175,7 +1181,11 @@ async function runApprovalRound(
   pin?: { checkout: string; revision: string }
 ) {
   const checkout = pin?.checkout ?? fixtureCheckout;
-  const revision = pin?.revision ?? (await (committedCheckout ??= writeApprovalJudge()));
+  let revision = pin?.revision;
+  if (revision === undefined) {
+    committedCheckout ??= writeApprovalJudge();
+    revision = await committedCheckout;
+  }
   const cases = join(root, "cases.json");
   const labels = join(root, "labels.json");
   const out = join(root, "out");
@@ -1242,7 +1252,9 @@ test("C8 production round refuses to score an uncaptured dated read", async () =
 
 test("C8 production round scores a complete sealed tape without a socket principal", async () => {
   const mixedCaseOwner = { ...trustedReplay, owner: { ...owner, email: "Owner@Example.Test" } };
-  const { code, report } = await runApprovalRound(productionDirectory(), [], true, [mixedCaseOwner]);
+  const { code, report } = await runApprovalRound(productionDirectory(), [], true, [
+    mixedCaseOwner,
+  ]);
   expect(code).toBe(0);
   expect(report.owner).toBe(owner.email);
   expect(report.dispatchCoverage).toEqual({ mode: "strict", source: "sealed-tape", tapePrincipal });

@@ -5,7 +5,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { runC8 } from "../c8";
 import { archivedC8Fixture, item } from "./c8-archived-fixture";
 
-const fixture = archivedC8Fixture.bind(null, temporaryDirectory("c8-archived-requests-"));
+const fixture = archivedC8Fixture(temporaryDirectory("c8-archived-requests-"));
 
 test("C8 retries an UNKNOWN without a code notice and retains only request-valid cached votes", async () => {
   const run = await fixture("unknown", [
@@ -16,7 +16,7 @@ test("C8 retries an UNKNOWN without a code notice and retains only request-valid
     },
     item("code", "Review src/cache.ts?"),
   ]);
-  expect(await runC8(run.args, run.transport)).toBe(1);
+  expect(await runC8(run.args, run.transport, run.inputs)).toBe(1);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   const packets = await Bun.file(join(run.out, "packets.json")).json();
   expect(packets).toHaveLength(2);
@@ -71,7 +71,7 @@ test("C8 records missing and unreadable question documents per case and still ju
     name: "before.png",
     versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
   });
-  expect(await runC8(run.args, run.transport)).toBe(2);
+  expect(await runC8(run.args, run.transport, run.inputs)).toBe(2);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   expect(report.caseFaults).toHaveLength(2);
   expect(report.caseFaults.map((fault: { caseId: string }) => fault.caseId).sort()).toEqual([

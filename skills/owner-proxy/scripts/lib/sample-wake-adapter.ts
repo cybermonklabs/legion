@@ -7,13 +7,13 @@ import { appendRunReport } from "./run-report-file.ts";
 import { sampleOpeningAdmission } from "./sample-admission.ts";
 import { prepareSampleCandidate } from "./sample-candidates.ts";
 import { type SampleDispatchRuntime, sampleDispatch } from "./sample-dispatch-port.ts";
-import { sampleJournalPath, withSampleJournalFile } from "./sample-journal-file.ts";
 import { readSampleJournal } from "./sample-journal.ts";
-import { drawKey, identityOf, samplingPopulation } from "./sample-population.ts";
+import { sampleJournalPath, withSampleJournalFile } from "./sample-journal-file.ts";
+import { drawKey, identityOf, sampleIdentityKey, samplingPopulation } from "./sample-population.ts";
 import type { SampleCandidate, SampleJournalRecord } from "./sample-types.ts";
+import { runSampleWake } from "./sample-wake.ts";
 import { recordWakeSampleDraws } from "./sample-wake-draw.ts";
 import { completedSampleCohorts } from "./sample-wake-verdicts.ts";
-import { runSampleWake } from "./sample-wake.ts";
 
 interface ActiveSampleWake {
   config: ProxyConfig;
@@ -44,23 +44,42 @@ export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
         const sampleAsks = new Set(await journal.receiptedAsks());
         for (const { sample } of prior.opened) sampleAsks.add(sample.ask);
         if (stopIsCurrent(await ledger.readDays())) return [...sampleAsks];
-        await recordWakeSampleDraws(input, options.random, sampleAsks);
+        const recorded = new Set(
+          [...prior.populations.values()].flatMap(({ eligible }) => [...eligible.keys()])
+        );
+        await recordWakeSampleDraws(input, options.random, sampleAsks, recorded);
         const staged: SampleJournalRecord[] = [];
         const candidates: SampleCandidate[] = [];
         const snapshot = await ledger.readDays();
         const cohorts = [...completedSampleCohorts(snapshot)];
         for (const cohort of cohorts) {
-          const { wakeId, wokeAt, share, draws } = cohort;
+          const { wakeId, wokeAt, share } = cohort;
+          const previous = prior.populations.get(wakeId);
+          const draws = cohort.draws.filter(({ item }) => {
+            const key = sampleIdentityKey(item);
+            return previous?.eligible.has(key) || !recorded.has(key);
+          });
           if (!cohort.complete || draws.length === 0) continue;
           const selected = draws.filter(({ draw }) => draw.sampled);
-          const previous = prior.populations.get(wakeId)?.record;
+          const savedPopulation = previous?.record;
           if (!prior.selections.has(wakeId)) {
-            const population = samplingPopulation({ wakeId, wokeAt, share, items: draws.map(({ item }) => item) });
-            if (previous && !isDeepStrictEqual(previous, population)) {
-              throw new Error(`Interrupted sampling wake ${wakeId} no longer matches its population`);
+            const population = samplingPopulation({
+              wakeId,
+              wokeAt,
+              share,
+              items: draws.map(({ item }) => item),
+            });
+            if (savedPopulation && !isDeepStrictEqual(savedPopulation, population)) {
+              throw new Error(
+                `Interrupted sampling wake ${wakeId} no longer matches its population`
+              );
             }
-            if (!previous) staged.push(population);
-            staged.push({ type: "selection", wakeId, selected: selected.map(({ item }) => identityOf(item)) });
+            if (!savedPopulation) staged.push(population);
+            staged.push({
+              type: "selection",
+              wakeId,
+              selected: selected.map(({ item }) => identityOf(item)),
+            });
           }
           if (!issue) continue;
           for (const draw of selected) {
@@ -68,32 +87,60 @@ export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
             try {
               candidates.push(await prepareSampleCandidate(draw, config, snapshot, readSource));
             } catch {
-              await appendRunReport({ type: "sample_evidence_unavailable", at: now.toISOString(), item: draw.item.key });
+              await appendRunReport({
+                type: "sample_evidence_unavailable",
+                at: now.toISOString(),
+                item: draw.item.key,
+              });
             }
           }
         }
         const replay = staged.length ? readSampleJournal([...stored, ...staged]) : prior;
         if (staged.length) await journal.appendAll(staged);
-        const opened = new Set(replay.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item)));
-        const pending = [...replay.selections].some(([wakeId, items]) => items.some((item) => {
-          const key = drawKey(wakeId, item);
-          return !opened.has(key) && !replay.landed.has(key) && replay.fixed.has(key);
-        }));
+        const opened = new Set(
+          replay.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item))
+        );
+        const pending = [...replay.selections].some(([wakeId, items]) =>
+          items.some((item) => {
+            const key = drawKey(wakeId, item);
+            return !opened.has(key) && !replay.landed.has(key) && replay.fixed.has(key);
+          })
+        );
         const unanswered = replay.opened.some(({ sample }) => !replay.settled.has(sample.ask));
         if (issue && (candidates.length || pending || unanswered)) {
           try {
             const checkBeforeOpen = sampleOpeningAdmission(config, ledger, journal, readSource);
-            const transport = await sampleDispatch(session, journal, checkBeforeOpen, options.dispatch);
-            const result = await runSampleWake({
-              wakeId: randomUUID(), wokeAt: now.toISOString(), share: config.sample,
-              owner: config.owner.email, issue, authScope: transport.authScope, session, candidates,
-              recordedOnly: true,
-            }, {
-              journal, dispatch: transport.dispatch, now: options.clock,
-            });
+            const transport = await sampleDispatch(
+              session,
+              journal,
+              checkBeforeOpen,
+              options.dispatch
+            );
+            const result = await runSampleWake(
+              {
+                wakeId: randomUUID(),
+                wokeAt: now.toISOString(),
+                share: config.sample,
+                owner: config.owner.email,
+                issue,
+                authScope: transport.authScope,
+                session,
+                candidates,
+                recordedOnly: true,
+              },
+              {
+                journal,
+                dispatch: transport.dispatch,
+                now: options.clock,
+              }
+            );
             for (const { ask } of result.opened) sampleAsks.add(ask);
             if (result.blocked.length) {
-              await appendRunReport({ type: "sample_blocked", at: now.toISOString(), items: result.blocked });
+              await appendRunReport({
+                type: "sample_blocked",
+                at: now.toISOString(),
+                items: result.blocked,
+              });
             }
           } catch {
             await appendRunReport({ type: "sample_delivery_unavailable", at: now.toISOString() });

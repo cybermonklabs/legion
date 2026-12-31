@@ -153,7 +153,11 @@ export async function runProductionRound(argv: string[]) {
     throw new Error("The sealed tape must authenticate the same owner for every case");
   const owner = tapePrincipal.login;
   const destination = await outDirectory(out);
-  const datedSource = await datedDispatchSource(values["dispatch-read-socket"], [owner], destination);
+  const datedSource = await datedDispatchSource(
+    values["dispatch-read-socket"],
+    [owner],
+    destination
+  );
   const dispatchCoverage = datedSource
     ? {
         mode: "strict",

@@ -34,7 +34,8 @@ function answerPayload(selected: unknown, text: unknown, request: NeutralSampleA
     (!request.multiple && selected.length > 1) ||
     (text !== null && typeof text !== "string") ||
     (!selected.length && !text?.trim())
-  ) return null;
+  )
+    return null;
   return { selected, text };
 }
 

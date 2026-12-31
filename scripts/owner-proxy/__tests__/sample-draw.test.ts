@@ -1038,10 +1038,12 @@ test("delivery of a ledger-backed draw leaves older uncommitted populations undr
     samplingPopulation({ wakeId: "recorded", wokeAt, share: 0.1, items: [current] }),
     { type: "selection", wakeId: "recorded", selected: [id(current)] }
   );
-  const resumed = { ...wake("resume", [current], session, 0.2), recordedOnly: true };
+  const resumed = { ...wake("resume", [current], session, 0.2), recordedOnly: true as const };
   const result = await runSampleWake(resumed, {
     ...w.ports,
-    random() { throw new Error("delivery cannot draw"); },
+    random() {
+      throw new Error("delivery cannot draw");
+    },
   });
   expect(result.opened.map(({ item }) => item.key)).toEqual([current.key]);
   expect([...readSampleJournal(w.journal).selections.keys()]).toEqual(["recorded"]);
@@ -1101,7 +1103,15 @@ test("the journal reads back as the audit's population, opened draws and direct 
   ]);
   expect(read.opened[0]?.sample.item.verdict.text).toBe("Private verdict for x.");
   expect(read.answers).toEqual([
-    { ask: askRef(1), actor: { kind: "user", id: owner }, user: owner, at, choice: "Keep", selected: ["Keep"], text: null },
+    {
+      ask: askRef(1),
+      actor: { kind: "user", id: owner },
+      user: owner,
+      at,
+      choice: "Keep",
+      selected: ["Keep"],
+      text: null,
+    },
   ]);
   const tampered: [string, (record: SampleJournalRecord) => SampleJournalRecord][] = [
     ["no commitment", (record) => record],
@@ -1331,7 +1341,9 @@ test("sample age uses the source read at the one-hour and 24-hour boundaries", a
     arrivedAt: "2026-03-02T11:00:00.000002Z",
     sourceObservedAt,
   });
-  await expect(runSampleWake(wake("wake-2", [unseen]), ports)).rejects.toThrow(/source observation/);
+  await expect(runSampleWake(wake("wake-2", [unseen]), ports)).rejects.toThrow(
+    /source observation/
+  );
   expect(journal.map(({ type }) => type)).toEqual(["population", "selection"]);
 });
 

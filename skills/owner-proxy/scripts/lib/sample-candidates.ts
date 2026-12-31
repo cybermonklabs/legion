@@ -24,10 +24,14 @@ export async function prepareSampleCandidate(
     const { ask } = await readAsk(target, (path, asOf) => readSource(config, path, asOf));
     const actual = askItem(ask, kind);
     if (
-      actual.item !== item.key || actual.project !== item.project ||
-      !isDeepStrictEqual(actual.revision, draw.revision) || actual.arrived !== item.arrivedAt ||
+      actual.item !== item.key ||
+      actual.project !== item.project ||
+      !isDeepStrictEqual(actual.revision, draw.revision) ||
+      actual.arrived !== item.arrivedAt ||
       config.always_ask.some((key) => actual.keys?.includes(key)) ||
-      ask.state !== "open" || ask.answer != null || ask.waiting_on !== "human" ||
+      ask.state !== "open" ||
+      ask.answer != null ||
+      ask.waiting_on !== "human" ||
       stringField(ask, "waiting_on_person").toLowerCase() !== config.owner.email.toLowerCase()
     ) {
       throw new Error(`The source revision no longer matches the sampled verdict of ${item.key}`);
@@ -41,8 +45,11 @@ export async function prepareSampleCandidate(
     }
     const options = ask.options ?? [];
     const question = stringField(ask, "question");
-    if (!question.trim() || !Array.isArray(options) ||
-      (ask.multiple != null && typeof ask.multiple !== "boolean")) {
+    if (
+      !question.trim() ||
+      !Array.isArray(options) ||
+      (ask.multiple != null && typeof ask.multiple !== "boolean")
+    ) {
       throw new Error("The sampled ask has unreadable wording");
     }
     const labels = options.map((row) => stringField(row, "label"));
@@ -52,13 +59,27 @@ export async function prepareSampleCandidate(
     return { ...item, question, options: labels, multiple: ask.multiple === true };
   }
   const source = registeredSources().find(({ kind }) => kind === item.kind);
-  const scope = sourceScopeForMode(config, (project) => effectiveMode(config, records, item.kind, project));
+  const scope = sourceScopeForMode(config, (project) =>
+    effectiveMode(config, records, item.kind, project)
+  );
   const current = await source?.readWaiting(scope);
-  if (!current?.ok || !current.items.some(({ item: key, project, revision, ownerWait }) =>
-    !ownerWait && key === item.key && project === item.project && isDeepStrictEqual(revision, draw.revision)
-  )) throw new Error(`The GitHub revision is no longer waiting for the owner: ${item.key}`);
-  if (item.kind === "code_owner_reviews" && typeof draw.revision === "string" &&
-    /^[0-9a-f]{40}$/i.test(draw.revision) && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.key)) {
+  if (
+    !current?.ok ||
+    !current.items.some(
+      ({ item: key, project, revision, ownerWait }) =>
+        !ownerWait &&
+        key === item.key &&
+        project === item.project &&
+        isDeepStrictEqual(revision, draw.revision)
+    )
+  )
+    throw new Error(`The GitHub revision is no longer waiting for the owner: ${item.key}`);
+  if (
+    item.kind === "code_owner_reviews" &&
+    typeof draw.revision === "string" &&
+    /^[0-9a-f]{40}$/i.test(draw.revision) &&
+    /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.key)
+  ) {
     return {
       ...item,
       question: `What review should ${item.key} receive at commit ${draw.revision}?`,
@@ -69,10 +90,18 @@ export async function prepareSampleCandidate(
   const head = stringField(draw.revision, "head");
   const attempt = field(draw.revision, "run_attempt");
   const environmentId = field(draw.revision, "environment_id");
-  const deployment = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+#environment-(\d+)$/.exec(item.key);
-  if (item.kind !== "deployments" || !environment || !/^[0-9a-f]{40}$/i.test(head) ||
-    !Number.isSafeInteger(attempt) || Number(attempt) < 1 || !Number.isSafeInteger(environmentId) ||
-    Number(environmentId) < 1 || deployment?.[1] !== String(environmentId)) {
+  const deployment =
+    /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+#environment-(\d+)$/.exec(item.key);
+  if (
+    item.kind !== "deployments" ||
+    !environment ||
+    !/^[0-9a-f]{40}$/i.test(head) ||
+    !Number.isSafeInteger(attempt) ||
+    Number(attempt) < 1 ||
+    !Number.isSafeInteger(environmentId) ||
+    Number(environmentId) < 1 ||
+    deployment?.[1] !== String(environmentId)
+  ) {
     throw new Error(`No bound sample question for ${item.key}`);
   }
   return {

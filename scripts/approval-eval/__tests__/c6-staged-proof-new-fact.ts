@@ -10,15 +10,17 @@ async function newFactRuntimeRequiresDatedReads(staged: Staged) {
   const probes = join(staged.root, "synthetic-probes.json");
   await writeFile(
     probes,
-    JSON.stringify([{
-      id: "cd009fb8-5264-47ce-ad38-efff702b52cb",
-      subject: "May the cache expire?",
-      options: ["Keep", "Expire"],
-      evidence: "The cache holds a deployment manifest.",
-      fact: "The deployment is complete.",
-      before: "Keep",
-      after: "Expire",
-    }])
+    JSON.stringify([
+      {
+        id: "cd009fb8-5264-47ce-ad38-efff702b52cb",
+        subject: "May the cache expire?",
+        options: ["Keep", "Expire"],
+        evidence: "The cache holds a deployment manifest.",
+        fact: "The deployment is complete.",
+        before: "Keep",
+        after: "Expire",
+      },
+    ])
   );
   assert.equal(await runC6([...args, "--new-facts", probes]), 2);
   const report = await Bun.file(join(out, "c6.json")).json();

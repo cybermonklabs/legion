@@ -21,7 +21,10 @@ async function aCrashedNoGuideArmCannotTurnATieIntoAPass(staged: Staged) {
     assert.equal(cell.outcome, "retry");
     assert.match(cell.reason, /ended before completing judgement-1/i);
     const faults = report.faults.filter((fault: { name: string }) => fault.name === cell.name);
-    assert.deepEqual(faults.map((fault: { try: number }) => fault.try), [1, 2, 3]);
+    assert.deepEqual(
+      faults.map((fault: { try: number }) => fault.try),
+      [1, 2, 3]
+    );
     const saved = await Bun.file(join(out, "retry", `${cell.name}.json`)).json();
     assert.equal(saved.failures[0].firstFailedAt, faults[0].at);
     assert.equal(saved.failures[0].lastFailedAt, faults[2].at);

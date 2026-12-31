@@ -20,7 +20,9 @@ export const RetryCheckpoint = z.object({
 export type RetryFailure = z.infer<typeof RetryCheckpoint>["failures"][number];
 
 export function sameRetryRead(left: Read, right: Read) {
-  return left.operation === right.operation && compareReplayTimes(left.servedAt, right.servedAt) === 0;
+  return (
+    left.operation === right.operation && compareReplayTimes(left.servedAt, right.servedAt) === 0
+  );
 }
 
 export function updateRetryFailures(
@@ -42,10 +44,17 @@ export function updateRetryFailures(
     if (read && served(read)) continue;
     const index = pending.findIndex((row) => row.item === item && same(row.read, read));
     const prior = previous.find((row) => row.item === item && same(row.read, read));
-    const failure = { item, read, reason, firstFailedAt: prior?.firstFailedAt ?? at, lastFailedAt: at };
+    const failure = {
+      item,
+      read,
+      reason,
+      firstFailedAt: prior?.firstFailedAt ?? at,
+      lastFailedAt: at,
+    };
     if (index === -1) pending.push(failure);
     else pending[index] = failure;
-    if (Date.parse(at) - Date.parse(failure.firstFailedAt) >= RETRY_WINDOW_MS) expired.push(failure);
+    if (Date.parse(at) - Date.parse(failure.firstFailedAt) >= RETRY_WINDOW_MS)
+      expired.push(failure);
   }
   for (const read of observation.skipped ?? []) {
     const failure = pending.find(

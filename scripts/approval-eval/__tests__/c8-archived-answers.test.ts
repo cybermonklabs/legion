@@ -4,7 +4,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { runC8 } from "../c8";
 import { act, archivedC8Fixture, item } from "./c8-archived-fixture";
 
-const fixture = archivedC8Fixture.bind(null, temporaryDirectory("c8-answer-scoring-"));
+const fixture = archivedC8Fixture(temporaryDirectory("c8-answer-scoring-"));
 
 test("C8 semantically scores word-only answers in all three arms and counts their slices", async () => {
   const answer =
@@ -21,7 +21,7 @@ test("C8 semantically scores word-only answers in all three arms and counts thei
     ],
     answer
   );
-  expect(await runC8(run.args, run.transport)).toBe(1);
+  expect(await runC8(run.args, run.transport, run.inputs)).toBe(1);
   const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text())
     .trim()
     .split("\n")
@@ -67,7 +67,7 @@ test("C8 grades a recommended label against matching owner words when no option 
     ],
     answer
   );
-  expect(await runC8(run.args, run.transport)).toBe(1);
+  expect(await runC8(run.args, run.transport, run.inputs)).toBe(1);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   expect(report.kinds.question.baseline).toEqual({
     name: "recommended-option",
@@ -93,7 +93,7 @@ for (const ending of ["LF", "CRLF"] as const) {
       [{ ...item("empty-words", "Which cache choice?"), words: "Keep it." }],
       answer
     );
-    expect(await runC8(run.args, run.transport)).toBe(1);
+    expect(await runC8(run.args, run.transport, run.inputs)).toBe(1);
     const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text())
       .trim()
       .split("\n")

@@ -29,6 +29,7 @@ const openedAt = "2026-01-02T00:11:00Z";
 const answeredAt = "2026-01-02T00:12:00Z";
 const wokeAt = "2026-03-01T10:00:00Z";
 const owner = "owner@example.test";
+const journalDirectory = temporaryDirectory("round-sample-journal-");
 const item: SampleItem = {
   key: "dispatch://EXAMPLE-1/ask/item1",
   kind: "questions",
@@ -131,9 +132,8 @@ async function skewedWakeJournal() {
 
 test("a round reads the same evidence from the private JSON Lines journal and its array export", async () => {
   const { journal } = await skewedWakeJournal();
-  const directory = temporaryDirectory("round-sample-journal-");
-  const exported = join(directory, "journal.json");
-  const native = join(directory, "journal.jsonl");
+  const exported = join(journalDirectory, "journal.json");
+  const native = join(journalDirectory, "journal.jsonl");
   const opening = journal.find((record) => record.type === "opening");
   const outcome = journal.find((record) => record.type === "opened");
   if (!opening || !outcome) throw new Error("Fixture did not open a sample");
@@ -153,6 +153,10 @@ test("a round reads the same evidence from the private JSON Lines journal and it
   expect(await readSampleJournalInput(native)).toEqual(journal);
   await Bun.write(native, lines);
   await expect(readSampleJournalInput(native)).rejects.toThrow("Incomplete sample journal record");
+  await Bun.write(native, '{"type":"native_outcome","outcome":{"status":"landed"}}\n');
+  await expect(readSampleJournalInput(native)).rejects.toThrow("invalid native ask receipt");
+  await Bun.write(exported, "");
+  await expect(readSampleJournalInput(exported)).rejects.toThrow("Empty sample journal export");
 });
 
 test("F2 audits the production journal with the worker clock ahead of Dispatch", async () => {

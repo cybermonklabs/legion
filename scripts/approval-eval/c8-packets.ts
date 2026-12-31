@@ -401,7 +401,10 @@ export async function sealSampledCase(
   const at = item.kind === "questions" && typeof revision === "string" ? revision : item.arrivedAt;
   if (
     item.project !== target.project ||
-    !(compareReplayTimes(item.arrivedAt, at) <= 0 && compareReplayTimes(at, item.sourceObservedAt) <= 0)
+    !(
+      compareReplayTimes(item.arrivedAt, at) <= 0 &&
+      compareReplayTimes(at, item.sourceObservedAt) <= 0
+    )
   )
     throw new Error(`${item.key}: the sample has no matching request date or project`);
   const path = `/api/v1/asks/${target.id}`;

@@ -665,7 +665,8 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     const asks: JobRecord["asks"] = [];
     for (let attempt = 1; attempt <= TRIES; attempt++) {
       let item: string | undefined;
-      const served: Pick<IncompleteDispatchCoverage["reads"][number], "operation" | "servedAt">[] = [];
+      const served: Pick<IncompleteDispatchCoverage["reads"][number], "operation" | "servedAt">[] =
+        [];
       try {
         for (const replay of replaysFor(job).slice(asks.length)) {
           const replayItem = replay.facts.item.item;
@@ -750,7 +751,11 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
           faults.push(fault);
         }
         const record: JobOutcome = {
-          ...job, runIdentity, outcome, reason, reads,
+          ...job,
+          runIdentity,
+          outcome,
+          reason,
+          reads,
           ...(outcome === "retry" || outcome === "cannot_judge" ? { failures } : {}),
         };
         if (outcome !== "retry") {
@@ -767,8 +772,8 @@ export async function runStagedC6(options: StagedOptions): Promise<number> {
     const record = cellOutcomes.get(name);
     return record ? [record] : [];
   });
-  const incomplete = outcomes.filter(({ outcome }) =>
-    outcome === "unreadable" || outcome === "retry" || outcome === "cannot_judge"
+  const incomplete = outcomes.filter(
+    ({ outcome }) => outcome === "unreadable" || outcome === "retry" || outcome === "cannot_judge"
   );
   const invalid = outcomes.filter(({ outcome }) => outcome === "invalid");
   const leaks = outcomes.filter(({ outcome }) => outcome === "leak");

@@ -38,6 +38,18 @@ export interface RuntimeOptions {
   repository?: string;
   owner?: { email: string; github: string | null };
 }
+
+type OwnerRuntimeInputOptions = Pick<
+  RuntimeOptions,
+  "omp" | "modelsFile" | "previousSkill" | "repository"
+>;
+
+export interface OwnerRuntimeInputs {
+  readonly options: Readonly<OwnerRuntimeInputOptions>;
+  readonly modelsPath: string;
+  readonly previousFiles?: ReadonlyMap<string, string>;
+}
+
 const Result = z.object({
   text: z.string(),
   model: z.string().nullable(),
@@ -116,6 +128,68 @@ async function skillBytes(path: string): Promise<string> {
     })
   );
   return parts.join("\n");
+}
+
+function previousSkillRef(specifier: string) {
+  const separator = specifier.indexOf(":");
+  const revision = specifier.slice(0, separator);
+  const path = specifier.slice(separator + 1).replace(/\/+$/, "");
+  if (separator < 1 || !path || isAbsolute(path) || path.split("/").includes(".."))
+    throw new Error("--previous-skill needs <revision>:<path> within the repository");
+  return { revision, path };
+}
+
+async function previousSkillFileList(revision: string, path: string, repository = ROOT) {
+  const files = (
+    await command(
+      ["jj", "--ignore-working-copy", "file", "list", "-r", revision, path],
+      true,
+      repository
+    )
+  )
+    .split("\n")
+    .filter((file) => file.startsWith(`${path}/`));
+  if (!files.includes(`${path}/SKILL.md`)) throw new Error("The previous skill has no SKILL.md");
+  return files;
+}
+
+async function discoverModelsPath({ omp, modelsFile }: OwnerRuntimeInputOptions) {
+  if (modelsFile !== undefined) return modelsFile;
+  return join(await command([omp, "config", "path"]), "models.yml");
+}
+
+async function readPinnedSkillFiles({
+  previousSkill,
+  repository = ROOT,
+}: OwnerRuntimeInputOptions) {
+  if (!previousSkill) return;
+  const { revision, path } = previousSkillRef(previousSkill);
+  if (!/^commit_id\((?:[0-9a-f]{40}|[0-9a-f]{64})\)$/.test(revision)) return;
+  const files = await previousSkillFileList(revision, path, repository);
+  const contents = new Map<string, string>();
+  await pool(files, 4, async (file) => {
+    const text = await command(
+      ["jj", "--ignore-working-copy", "file", "show", "-r", revision, file],
+      false,
+      repository
+    );
+    contents.set(file, text);
+  });
+  return contents;
+}
+
+export async function prepareOwnerRunInputs({
+  omp,
+  modelsFile,
+  previousSkill,
+  repository,
+}: OwnerRuntimeInputOptions): Promise<OwnerRuntimeInputs> {
+  const options = { omp, modelsFile, previousSkill, repository };
+  const [modelsPath, previousFiles] = await Promise.all([
+    discoverModelsPath(options),
+    readPinnedSkillFiles(options),
+  ]);
+  return { options, modelsPath, previousFiles };
 }
 
 function validLedger(text: string): boolean {
@@ -223,8 +297,18 @@ export async function outsideReads(
 
 export async function prepareOwnerRun(
   options: RuntimeOptions,
-  transport?: AgentTransport
+  transport?: AgentTransport,
+  inputs?: OwnerRuntimeInputs
 ): Promise<OwnerRuntime> {
+  if (
+    inputs &&
+    (inputs.options.omp !== options.omp ||
+      inputs.options.modelsFile !== options.modelsFile ||
+      inputs.options.previousSkill !== options.previousSkill ||
+      inputs.options.repository !== options.repository)
+  )
+    throw new Error("Prepared owner runtime inputs do not match the replay options");
+
   const out = await outDirectory(options.out);
   await mkdir(out, { recursive: true });
   const omp =
@@ -243,35 +327,26 @@ export async function prepareOwnerRun(
     previousBytes = "",
     previousName = "";
   if (options.previousSkill) {
-    const separator = options.previousSkill.indexOf(":");
-    const revision = options.previousSkill.slice(0, separator);
-    const path = options.previousSkill.slice(separator + 1).replace(/\/+$/, "");
-    if (separator < 1 || !path || isAbsolute(path) || path.split("/").includes(".."))
-      throw new Error("--previous-skill needs <revision>:<path> within the repository");
+    const { revision, path } = previousSkillRef(options.previousSkill);
     previousName = basename(path);
     previous = join(out, "previous-skills", digest(options.previousSkill), previousName);
-    const files = (
-      await command(
-        ["jj", "--ignore-working-copy", "file", "list", "-r", revision, path],
-        true,
-        options.repository ?? ROOT
-      )
-    )
-      .split("\n")
-      .filter((file) => file.startsWith(`${path}/`));
-    if (!files.includes(`${path}/SKILL.md`)) throw new Error("The previous skill has no SKILL.md");
+    const snapshot = inputs?.previousFiles;
+    const files = snapshot
+      ? [...snapshot.keys()]
+      : await previousSkillFileList(revision, path, options.repository);
     await pool(files, 4, async (file) => {
-      const text = await command(
-        ["jj", "--ignore-working-copy", "file", "show", "-r", revision, file],
-        false,
-        options.repository ?? ROOT
-      );
+      const text =
+        snapshot?.get(file) ??
+        (await command(
+          ["jj", "--ignore-working-copy", "file", "show", "-r", revision, file],
+          false,
+          options.repository ?? ROOT
+        ));
       await Bun.write(join(previous, file.slice(path.length + 1)), text);
     });
     previousBytes = await skillBytes(previous);
   }
-  const modelsPath =
-    options.modelsFile ?? join(await command([options.omp, "config", "path"]), "models.yml");
+  const modelsPath = inputs?.modelsPath ?? (await discoverModelsPath(options));
   const models = (await Bun.file(modelsPath).exists()) ? await readFile(modelsPath, "utf8") : "";
   const executable = await stat(omp);
   const runtimeIdentity = modelIdentity({

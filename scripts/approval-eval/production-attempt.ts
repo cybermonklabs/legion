@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -338,7 +338,10 @@ async function runProductionLauncher(
       ? ["", "/comments", "/asks"].map((suffix) => `/api/v1/issues/${item.issue}${suffix}`)
       : []),
   ]);
-  const artifacts = new Set([item.artifact, ...item.documents.map(({ artifact_id }) => artifact_id)]);
+  const artifacts = new Set([
+    item.artifact,
+    ...item.documents.map(({ artifact_id }) => artifact_id),
+  ]);
   const dated = makeDatedDispatch(
     { ...input.dispatch, reads: support, withheld, askedAt: item.evidence_at },
     {
@@ -350,7 +353,9 @@ async function runProductionLauncher(
       readAt: opts.readDispatchAt,
       requiredRead: (operation) => {
         const path = operation.split("?")[0];
-        const artifact = /^\/api\/v1\/(?:issues\/[^/]+\/)?artifacts\/([^/]+)(?:\/|$)/.exec(path)?.[1];
+        const artifact = /^\/api\/v1\/(?:issues\/[^/]+\/)?artifacts\/([^/]+)(?:\/|$)/.exec(
+          path
+        )?.[1];
         return (
           itemRoutes.has(path) ||
           path.startsWith(`/api/v1/asks/${item.id}/`) ||
@@ -485,9 +490,12 @@ async function runProductionLauncher(
     specAt: opts.fixedSpec?.at,
   };
   const launcherOutcome = timedOut ? "timed out" : signal ? `received ${signal}` : `exited ${code}`;
-  const launcherFailure = code === 0 ? undefined : new TransientJudgeFailure(
-    `Production judge ${launcherOutcome}${err.trim() ? `: ${err.trim()}` : ""}. See ${root}`
-  );
+  const launcherFailure =
+    code === 0
+      ? undefined
+      : new TransientJudgeFailure(
+          `Production judge ${launcherOutcome}${err.trim() ? `: ${err.trim()}` : ""}. See ${root}`
+        );
   let result: ProductionAttempt;
   try {
     if (launcherFailure && !out.trim()) throw launcherFailure;
@@ -535,7 +543,9 @@ function completedReply(transcript: readonly unknown[], id: string) {
     try {
       return parseModelReply(reply);
     } catch (error) {
-      throw new TransientJudgeFailure(`The model returned malformed JSON for ${id}`, { cause: error });
+      throw new TransientJudgeFailure(`The model returned malformed JSON for ${id}`, {
+        cause: error,
+      });
     }
   }
   throw new TransientJudgeFailure(`The judgement session ended before completing ${id}`);

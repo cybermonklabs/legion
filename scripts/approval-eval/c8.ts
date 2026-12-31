@@ -38,6 +38,7 @@ import {
 import { laterOwnerDecision, PrinciplesHistory, principlesAt } from "./owner-principles";
 import {
   type OwnerArm,
+  type OwnerRuntimeInputs,
   type ProxyResult,
   prepareOwnerRun,
   validProxyAnswer,
@@ -268,7 +269,11 @@ export async function semanticVoteKeys(
   return keys;
 }
 
-export async function runC8(argv: string[], transport?: AgentTransport): Promise<number> {
+export async function runC8(
+  argv: string[],
+  transport?: AgentTransport,
+  inputs?: OwnerRuntimeInputs
+): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -345,7 +350,8 @@ export async function runC8(argv: string[], transport?: AgentTransport): Promise
       previousSkill: values["previous-skill"],
       repository: values["previous-repository"],
     },
-    transport
+    transport,
+    inputs
   );
   const packetResults = await Promise.allSettled(
     selected.map(async (row) => {

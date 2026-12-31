@@ -1,6 +1,6 @@
-import { captureCommand, type CommandResult } from "./commands.ts";
+import { type CommandResult, captureCommand } from "./commands.ts";
 import { asObject, field, stringField } from "./json.ts";
-import { readSampleJournal, sampleIdentityKey, type SampleWakePorts } from "./sample-draw.ts";
+import { readSampleJournal, type SampleWakePorts, sampleIdentityKey } from "./sample-draw.ts";
 import type { SampleJournalStore } from "./sample-journal-file.ts";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -24,13 +24,18 @@ export async function sampleDispatch(
   beforeOpen: (key: string) => Promise<void>,
   runtime: SampleDispatchRuntime
 ) {
-  const { captureKeyedDispatchCreate, isolatedReportOrigin, captureRead = captureCommand } = runtime;
+  const {
+    captureKeyedDispatchCreate,
+    isolatedReportOrigin,
+    captureRead = captureCommand,
+  } = runtime;
   const env = { ...(runtime.env ?? process.env) };
   const origin = isolatedReportOrigin(env);
   if (!origin) throw new Error("Sampling requires attested Dispatch");
   env.DISPATCH_URL = origin;
   async function get(path: string, login?: string): Promise<unknown> {
-    if (isolatedReportOrigin(env) !== origin) throw new Error("Sample Dispatch attestation changed");
+    if (isolatedReportOrigin(env) !== origin)
+      throw new Error("Sample Dispatch attestation changed");
     const result = await captureRead(
       ["dispatch", "api", "--path", path, ...(login ? ["--expect-owner", login] : [])],
       { env, timeoutMs: TIMEOUT_MS }
@@ -41,9 +46,13 @@ export async function sampleDispatch(
   const identity = await get("/auth/whoami");
   const actor = await get("/api/v1/whoami");
   const login = stringField(identity, "login");
-  if (field(identity, "kind") !== "user" || !login.trim() ||
-    field(actor, "kind") !== "agent" || field(actor, "session") !== session ||
-    field(actor, "sign_in_required") === true) {
+  if (
+    field(identity, "kind") !== "user" ||
+    !login.trim() ||
+    field(actor, "kind") !== "agent" ||
+    field(actor, "session") !== session ||
+    field(actor, "sign_in_required") === true
+  ) {
     throw new Error("Could not verify the signed-in Dispatch login and sample writer session");
   }
   const authScope = JSON.stringify([origin, login]);
@@ -56,7 +65,8 @@ export async function sampleDispatch(
       if (field(current, "kind") !== "user" || field(current, "login") !== login)
         throw new Error("The sample writer's Dispatch login changed before creation");
       await beforeOpen(key);
-      if (isolatedReportOrigin(env) !== origin) throw new Error("Sample Dispatch attestation changed");
+      if (isolatedReportOrigin(env) !== origin)
+        throw new Error("Sample Dispatch attestation changed");
       const result = await captureKeyedDispatchCreate(
         `/api/v1/issues/${issue}/asks`,
         key,
