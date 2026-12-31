@@ -132,6 +132,7 @@ type Row struct {
 	StatementCaptures []StatementCapture
 	SQLModes          []SQLMode
 	unlockSQL         string
+	sharedUnlock      bool
 }
 
 const (
@@ -804,7 +805,7 @@ var (
 		Guards:        "Each meaning graph build's connection, which holds the key shared from before its statement is sent until the connection closes, also past the end of the process that sent it.",
 		Why:           "A graph pass, a search or owed index build and an index retirement start nothing while some session holds the key, since a concurrent index build and a partial graph build each wait for the other before they turn valid; the graph builds hold it shared, so none of them waits for another.",
 		KeyCapturedAt: "3925a28f",
-		Statements:    []Statement{{Shared, Session, meaningGraphBuildsShared}}, unlockSQL: meaningGraphBuildsUnlock,
+		Statements:    []Statement{{Shared, Session, meaningGraphBuildsShared}}, unlockSQL: meaningGraphBuildsUnlock, sharedUnlock: true,
 	}
 	MeaningVectorPartition = Row{
 		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,

@@ -773,12 +773,12 @@ func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 type Unlock struct {
 	row  *Row
 	key  string
+	mode Mode
 	args []any
 }
 
 func (t Take) unlocks() bool {
-	return t.statement.Scope == Session && t.row.unlockSQL != "" &&
-		(t.statement.Mode == Shared) == strings.Contains(t.row.unlockSQL, "pg_advisory_unlock_shared")
+	return t.statement.Scope == Session && t.row.unlockSQL != "" && (t.holdMode() == Shared) == t.row.sharedUnlock
 }
 
 // Unlock answers the unlock of a session take: its row's unlock statement, where that statement
@@ -788,7 +788,7 @@ func (t Take) Unlock() Unlock {
 	if !t.unlocks() {
 		panic("advisorystore: no session unlock for " + t.row.Name)
 	}
-	return Unlock{row: t.row, key: t.key, args: t.args}
+	return Unlock{row: t.row, key: t.key, mode: t.holdMode(), args: t.args}
 }
 
 func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }

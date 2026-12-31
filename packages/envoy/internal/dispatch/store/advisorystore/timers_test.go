@@ -354,6 +354,18 @@ func TestTheHoldTable(t *testing.T) {
 			}
 			r.counts(&DocumentRoom, 1, 1)
 		}},
+		{"a shared session hold ends at its unlock", func(r timerTest) {
+			conn := r.conn()
+			lock := LockMeaningGraphBuilds()
+			r.take(conn, lock)
+			r.counts(&MeaningGraphBuilds, 1, 0)
+			freed, err := lock.Unlock().Try(r.ctx, conn)
+			must(r.t, err)
+			if !freed {
+				r.t.Fatal("the shared unlock answered false")
+			}
+			r.counts(&MeaningGraphBuilds, 1, 1)
+		}},
 		{"failed unlock leaves hold until close", func(r timerTest) {
 			conn := r.conn().Hijack()
 			defer func() { _ = conn.Close(context.Background()) }()
