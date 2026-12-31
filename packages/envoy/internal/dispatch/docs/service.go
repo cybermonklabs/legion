@@ -701,7 +701,7 @@ func New(deps Deps) *Service {
 	service.roomBus = roombus.New(transport, processID, roombus.Options{
 		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,
 	})
-	service.roomOwners = roomowner.New(processID, service.roomBus.Probe)
+	service.roomOwners = roomowner.New(processID, service.probeRoomOwner)
 	pg := persist.pgVersioned()
 	pg.processID, pg.owners, pg.roomBus = processID, service.roomOwners, service.roomBus
 	pg.openHere = func(room string) bool { return service.srv.GetDoc(room) != nil }
