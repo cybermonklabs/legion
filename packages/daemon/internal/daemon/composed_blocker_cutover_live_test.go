@@ -18,9 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+//nolint:paralleltest // it sets LEGION_E2E_COMPOSED_EVIDENCE, where its scratch Dispatch and daemons write their logs.
 func TestComposedBlockerDeliveryCutover(t *testing.T) {
-	if os.Getenv(liveNATSURLEnv) == "" {
-		t.Skip("the composed proof requires isolated PostgreSQL and JetStream")
+	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
+		dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+		if dir == "" {
+			dir = t.TempDir()
+		}
+		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", dir)
 	}
 	f := newComposedOutside(t, "blocker-delivery-cutover")
 	f.withholdControllerTicks()
