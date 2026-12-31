@@ -312,6 +312,7 @@ func replaces(session string) func(*native.RoleClaimRequest) {
 func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	t.Parallel()
 	t.Run("a claim that replaces no session of its own", opensNoChain)
+	t.Run("a session that signs in for another principal", startsAChainAnew)
 	r := newRig(t)
 	a, b, c, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agent("ses_c"), r.agentOf(somebodyElse, "ses_stranger")
 	a.holds()
@@ -398,6 +399,26 @@ func opensNoChain(t *testing.T) {
 		}
 		if got := claim.by.release(native.RoleReleaseModeRelease); got != native.RoleEndResultDone {
 			t.Fatalf("the release hears %s", got)
+		}
+	}
+}
+
+func startsAChainAnew(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, turn := range []struct {
+		person, replaced, role string
+	}{{lovelace, "ses_a", "reviewer"}, {somebodyElse, "ses_c", "planner"}} {
+		former, session := r.agentOf(turn.person, turn.replaced), r.agentOf(turn.person, "ses_b")
+		former.role = rolelease.Role{Project: "ACME", Name: turn.role}
+		session.role = former.role
+		former.holds()
+		session.beat()
+		if got := session.claim(native.RoleClaimModeSoft, replaces(turn.replaced)); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("ses_b takes the place of %s and hears %+v", turn.replaced, got)
+		}
+		if got := r.chainOf("ses_b"); !slices.Equal(got, []string{turn.replaced}) {
+			t.Errorf("after it replaced %s, the chain of ses_b names %q, want that one alone", turn.replaced, got)
 		}
 	}
 }
