@@ -55,11 +55,11 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **the project is released**: the release asks the roles of each issue pod whose work needs it to push, stops the pod's claims and deletes its Sandbox by the same suspension (`stopAndDelete`, `internal/daemon/projectrelease_pod.go`; [Releasing a project's pods](releasing-a-projects-pods.md)).
   It leaves a pod standing, and says why, where it could not ask the roles, record the stop of a claim, settle a replacement of the pod or delete the Sandbox, and where the release finished or the daemon stopped as the delete began;
 
-- **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
-  — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since there is no disk left to hand it;
+- **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), except the Sandbox of an issue that now lives in another tree
+  — a child carried into a tree of its own, or one that waits for its slot there — whose Sandbox the cleanup relabels for that tree, leaving its pod and the unpushed work on its disk; while a claim of that issue still runs outside its tree, the cleanup leaves the Sandbox as it is;
 
 - **the orphan sweep** deletes a Sandbox of a tree whose cleanup confirmed or that has no lifecycle (`ReconcileOrphans`, `internal/runtime/sandbox/sandbox.go`), taking its pod, and the pod its disk.
-  It keeps a Sandbox labelled with its issue's own key while the issue is in a live tree, and corrects the label;
+  It keeps a Sandbox whose issue lives in another tree, by the cleanup's rule, and gives it that tree's label;
 
 - **the node goes**, or the kubelet evicts the pod, or anything else outside the pod ends it.
   Agent Sandbox recreates a `Running` Sandbox's pod under the same name at once, and that pod brings a claim of its own:
