@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,7 +71,7 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	subject, envelope, eventID := r.envelopeOf(t, event)
 	consumers, err := intake.OpenConsumers(t.Context(), r.stream, r.w.pool, intake.ConsumerSpec{Project: "CAPTURE",
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
-		Logger: r.w.log, PrepareRepository: r.w.prepareRepository, ReadDispatchEvent: r.client.IssueEvent,
+		Logger: r.w.log, PrepareRepository: r.prepareConsumedIssue, ReadDispatchEvent: r.client.IssueEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the Dispatch consumer of the issue reconcile's tests")})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -94,6 +95,43 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+}
+
+// The workerless consumer needs the same history proof as direct fixture delivery. Read it
+// after intake settles any earlier give-up, since that can move the issue's recorded revision.
+func (r *issueReconcileRig) prepareConsumedIssue(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	recorded, err := r.w.recordOf(ctx, issue.Key)
+	if err != nil {
+		return issue, err
+	}
+	if recorded != nil && r.w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
+		after := recorded.LastDispatchSeq
+		closed, err := intake.ReadUnobservedTaskClose(ctx, r.consumedIssueHistory, issue.Key, after, issue.Seq)
+		if err != nil {
+			return issue, err
+		}
+		if closed.Event != 0 {
+			return issue, fmt.Errorf("the history of %s through revision %d contains an unapplied verified close", issue.Key, issue.Seq)
+		}
+		issue.TaskRootHistory = &intake.TaskRootHistoryRead{After: after, Through: issue.Seq}
+	}
+	return r.w.prepareRepository(ctx, issue)
+}
+
+func (r *issueReconcileRig) consumedIssueHistory(ctx context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	events, err := r.client.EventsAfter(ctx, issue, after)
+	if err != nil {
+		return dispatch.EventPage{}, err
+	}
+	last := after
+	if len(events) > 0 {
+		var final dispatch.Event
+		if err := json.Unmarshal(events[len(events)-1], &final); err != nil {
+			return dispatch.EventPage{}, err
+		}
+		last = final.Seq
+	}
+	return dispatch.EventPage{Events: events, Last: last}, nil
 }
 
 func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailure, held bool) (intake.ReplayAnswer, error) {
