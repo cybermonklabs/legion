@@ -31,8 +31,11 @@ var ErrDeviceLoginReplaced = internal.ErrDeviceLoginReplaced
 // IsFinalRefusal reports whether a trade failed in a way no retry cures.
 func IsFinalRefusal(err error) bool { return internal.IsFinalRefusal(err) }
 
-// BrokerRoute checks whether the environment names the broker and the identity to trade,
-// or names the token-file identity. When no route is configured, it wraps ErrNoBrokerRoute.
+// BrokerRoute reads only the environment and reports which route it selects: nil where it
+// selects a broker trade or the token-file identity, an error wrapping ErrNoBrokerRoute where it
+// names none, and another error where the selected identity lacks a setting it requires. It
+// opens no file and checks no URL, so nil does not mean a trade can be made: a
+// SessionCredential makes those checks on its first request.
 func BrokerRoute(getenv func(string) string) error { return internal.BrokerRoute(getenv) }
 
 // NewSessionCredential validates the config. The first request reads the environment and

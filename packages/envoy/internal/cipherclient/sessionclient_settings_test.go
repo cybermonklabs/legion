@@ -26,16 +26,21 @@ func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 		env           map[string]string
 		gap           string
 		notConfigured bool
+		selected      bool
 	}{
-		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "AGENT_SECRETS_URL names no secrets broker to trade it at", true},
-		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves", true},
-		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, "AGENT_SECRETS_URL is not an http or https URL", false},
-		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR is required by AGENT_SECRETS_MACHINE_IDENTITY=pane", false},
+		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "AGENT_SECRETS_URL names no secrets broker to trade it at", true, false},
+		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves", true, false},
+		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, "AGENT_SECRETS_URL is not an http or https URL", false, true},
+		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " is required by " + IdentityVar + "=" + IdentityTokenFile, false, true},
+		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR is required by AGENT_SECRETS_MACHINE_IDENTITY=pane", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			getenv := getenvOf(row.env)
 			for where, err := range map[string]error{"BrokerRoute": BrokerRoute(getenv), "NewSessionClient": sessionClientSetupError(ctx, getenv)} {
-				if !row.notConfigured && row.name == "wrong scheme" && where == "BrokerRoute" {
+				if where == "BrokerRoute" && row.selected {
+					if err != nil {
+						t.Errorf("BrokerRoute: %v, want nil: the environment selects this route, and NewSessionClient alone refuses it", err)
+					}
 					continue
 				}
 				if err == nil || !strings.Contains(err.Error(), row.gap) || errors.Is(err, ErrNoBrokerRoute) != row.notConfigured {
@@ -287,84 +292,47 @@ func TestSessionClientRequiresTheLauncherToFinishEnrolling(t *testing.T) {
 	})
 }
 
-func TestSessionPrincipalUsesTheIdentityEnvironmentAndTheSelectedSignIn(t *testing.T) {
-	t.Parallel()
-	broker := newStubBroker(t, acceptSessionTrade)
-	env := sessionPodEnv(t, broker.URL())
-	initial := sessionPrincipalFor(t, env)
-	if initial != sessionPrincipalFor(t, env) {
-		t.Fatal("the same environment and files gave different principals")
-	}
-	base := env[IdentityVar]
-	env[IdentityVar] = "pane"
-	env["AGENT_SECRETS_PANE_REGISTRAR"] = "account:system:serviceaccount:example-ns:legion-daemon"
-	if initial == sessionPrincipalFor(t, env) {
-		t.Fatal("changing the identity gave the same principal")
-	}
-	env[IdentityVar] = base
-	delete(env, "AGENT_SECRETS_PANE_REGISTRAR")
-	env[MachineAudienceVar] = "https://other-audience.example"
-	if initial == sessionPrincipalFor(t, env) {
-		t.Fatal("changing a broker environment variable gave the same principal")
-	}
-	delete(env, MachineAudienceVar)
-	store := SignInStore{Dir: env[SignInDirVar]}
-	ada := signedIn(t, sessionTradePerson)
-	if err := store.Write(ada); err != nil {
-		t.Fatal(err)
-	}
-	withAda := sessionPrincipalFor(t, env)
-	if withAda == initial {
-		t.Fatal("adding the selected sign-in record gave the same principal")
-	}
-	if err := os.Remove(store.Path(ada.Person)); err != nil {
-		t.Fatal(err)
-	}
-	grace := signedIn(t, "grace@example.com")
-	grace.Thumbprint = ada.Thumbprint
-	if err := store.Write(grace); err != nil {
-		t.Fatal(err)
-	}
-	withGrace := sessionPrincipalFor(t, env)
-	if withGrace == withAda {
-		t.Fatal("changing the person in the store, holding the thumbprint fixed, gave the same principal")
-	}
-	grace.Thumbprint = "fixture-other-thumbprint"
-	if err := store.Write(grace); err != nil {
-		t.Fatal(err)
-	}
-	if withGrace == sessionPrincipalFor(t, env) {
-		t.Fatal("changing the person's key thumbprint gave the same principal")
-	}
-	if err := store.Write(ada); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := SessionPrincipal(getenvOf(env)); err == nil || !strings.Contains(err.Error(), "2 people are signed in") {
-		t.Fatalf("two sign-ins without a chosen person gave %v", err)
-	}
-	env[PersonVar] = " ADA@EXAMPLE.COM "
-	chosen := sessionPrincipalFor(t, env)
-	if !strings.Contains(chosen, ada.Person) || !strings.Contains(chosen, ada.Thumbprint) {
-		t.Error("the principal omitted the selected record's person or thumbprint")
-	}
-	if len(broker.Requests()) != 0 {
-		t.Fatal("reading the principal made a broker request")
-	}
-}
-
 func sessionClientSetupError(ctx context.Context, getenv func(string) string) error {
 	_, err := NewSessionClient(ctx, getenv, "", nil, SessionClientOptions{})
 	return err
 }
 
-func sessionPrincipalFor(t *testing.T, env map[string]string) string {
+func TestSessionCachePrincipalFollowsTheResolvedRoute(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, acceptSessionTrade)
+	env := sessionPodEnv(t, broker.URL())
+	initial := cachePrincipalFor(t, env)
+	if initial == "" || initial != cachePrincipalFor(t, env) {
+		t.Fatal("the same environment and files gave no principal or two different ones")
+	}
+	env[MachineAudienceVar] = "https://other-audience.example"
+	audience := cachePrincipalFor(t, env)
+	if audience == initial {
+		t.Error("changing a broker environment variable gave the same principal")
+	}
+	env[IdentityVar] = IdentityMetadata
+	if cachePrincipalFor(t, env) == audience {
+		t.Error("changing the identity alone gave the same principal")
+	}
+	device := sessionDeviceEnv(t, broker.URL(), testKey(t))
+	first := cachePrincipalFor(t, device)
+	if first != cachePrincipalFor(t, device) {
+		t.Fatal("the same device login gave two different principals")
+	}
+	writeSessionDeviceLogin(t, device[DeviceLoginFileVar], broker.URL(), testKey(t))
+	if first == cachePrincipalFor(t, device) {
+		t.Error("replacing the device login's key gave the same principal")
+	}
+	if len(broker.Requests()) != 0 {
+		t.Fatal("resolving the principal made a broker request")
+	}
+}
+
+func cachePrincipalFor(t *testing.T, env map[string]string) string {
 	t.Helper()
-	principal, err := SessionPrincipal(getenvOf(env))
+	made, err := newSessionClient(testwait.Context(t), getenvOf(env), "", nil, SessionClientOptions{HTTP: ownHTTPClient(t)}, true)
 	if err != nil {
-		t.Fatalf("read the session principal: %v", err)
+		t.Fatalf("resolve the session principal: %v", err)
 	}
-	if principal == "" || !json.Valid([]byte(principal)) {
-		t.Fatal("the principal was not JSON text")
-	}
-	return principal
+	return made.cachePrincipal
 }

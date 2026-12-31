@@ -85,23 +85,6 @@ func TestSessionClientDeviceLoginRefusesAClientKeyOtherThanTheLogin(t *testing.T
 	}
 }
 
-func TestSessionPrincipalChangesWithTheDeviceLoginKey(t *testing.T) {
-	t.Parallel()
-	broker := newStubBroker(t, acceptSessionTrade)
-	env := sessionDeviceEnv(t, broker.URL(), testKey(t))
-	first := sessionPrincipalFor(t, env)
-	if first != sessionPrincipalFor(t, env) {
-		t.Fatal("the same login file produced a different principal")
-	}
-	writeSessionDeviceLogin(t, env[DeviceLoginFileVar], broker.URL(), testKey(t))
-	if first == sessionPrincipalFor(t, env) {
-		t.Fatal("replacing the login's key produced the same principal")
-	}
-	if len(broker.Requests()) != 0 {
-		t.Fatal("reading the principal made a broker request")
-	}
-}
-
 func sessionDeviceEnv(t *testing.T, broker string, key *ecdsa.PrivateKey) map[string]string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "device-login.json")

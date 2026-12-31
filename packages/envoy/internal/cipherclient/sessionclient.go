@@ -43,8 +43,11 @@ type SessionClient struct {
 	deviceKey      string
 }
 
-// BrokerRoute reads only the environment. It returns nil where it names a broker trade, and an
-// error wrapping ErrNoBrokerRoute where it does not.
+// BrokerRoute reads only the environment and reports which route it selects: nil where it
+// selects a broker trade or the token-file identity, an error wrapping ErrNoBrokerRoute where it
+// names none, and another error where the selected identity lacks a setting it requires. It
+// opens no file and checks no URL, so nil does not mean a trade can be made: NewSessionClient
+// makes those checks.
 func BrokerRoute(getenv func(string) string) error {
 	if strings.TrimSpace(getenv(IdentityVar)) == IdentityTokenFile {
 		return nil
@@ -92,43 +95,6 @@ var sessionBrokerVariables = [...]string{
 	SignInIssuerVar,
 	SignInClientIDVar,
 	SignInClientSecretFileVar,
-}
-
-// SessionPrincipal names who a trade made from this environment trades as, from the environment
-// and local files only: the same text in two processes means the same principal.
-func SessionPrincipal(getenv func(string) string) (string, error) {
-	kind := strings.TrimSpace(getenv(IdentityVar))
-	values := make([]string, 0, 1+len(sessionBrokerVariables)+2)
-	values = append(values, kind)
-	for _, name := range sessionBrokerVariables {
-		values = append(values, getenv(name))
-	}
-	switch kind {
-	case IdentityTokenFile:
-	case IdentityDeviceLogin:
-		if err := requireDevicePersonTrade(getenv); err != nil {
-			return "", err
-		}
-		login, err := deviceLoginSource(getenv, nil)
-		if err != nil {
-			return "", err
-		}
-		thumbprint, err := login.Thumbprint()
-		if err != nil {
-			return "", err
-		}
-		values = append(values, thumbprint)
-	default:
-		record, err := signInForTrade(getenv)
-		if err != nil {
-			return "", err
-		}
-		if record != nil {
-			values = append(values, record.Person, record.Thumbprint)
-		}
-	}
-	principal, err := json.Marshal(values)
-	return string(principal), err
 }
 
 // NewSessionClient makes the client that trades for the session own ("" for the environment's
