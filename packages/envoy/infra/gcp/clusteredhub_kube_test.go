@@ -231,6 +231,10 @@ func gkeClusterRefusals(t *testing.T) []gkeClusterRefusal {
 	t.Helper()
 	ca := newGkeCA(t)
 	cert, certPEM := pemBase64(ca.cert), pem.EncodeToMemory(ca.cert)
+	seed, _ := testnats.User(t)
+	seeded := func(input, endpoint, ca, cluster string) gkeClusterRefusal {
+		return gkeClusterRefusal{"a seed as " + input, endpoint, ca, cluster, input + " holds an nkey seed (not echoed)"}
+	}
 	endpoint := func(name, value string) gkeClusterRefusal {
 		return gkeClusterRefusal{name, value, cert, exampleGkeName, "gkeCluster.endpoint must be the cluster's endpoint as GKE gives it"}
 	}
@@ -268,6 +272,9 @@ func gkeClusterRefusals(t *testing.T) []gkeClusterRefusal {
 		cluster("a 41-character name", "a"+strings.Repeat("b", 40)),
 		cluster("a name with an underscore", "example_cluster"),
 		cluster("a blank name", ""),
+		seeded("gkeCluster.endpoint", seed, cert, exampleGkeName),
+		seeded("gkeCluster.clusterCaCertificate", exampleGkeEndpoint, seed, exampleGkeName),
+		seeded("gkeCluster.name", exampleGkeEndpoint, cert, seed),
 	}
 }
 
@@ -275,8 +282,10 @@ func requireGkeClusterRefusal(t *testing.T, m *pulumitest.Mocks, err error, row 
 	t.Helper()
 	require.ErrorContains(t, err, clusteredHubType+" example-clustered-hub: "+row.want)
 	require.NotContains(t, m.Types(), kubernetesProviderType, "no provider is built from it")
-	for _, value := range []string{row.ca, "example-password", "example-token"} {
-		require.NotContains(t, err.Error(), value)
+	for _, value := range []string{row.ca, row.endpoint, row.cluster, "example-password", "example-token"} {
+		if value != "" && value != exampleGkeEndpoint && value != exampleGkeName {
+			require.NotContains(t, err.Error(), value)
+		}
 	}
 }
 
