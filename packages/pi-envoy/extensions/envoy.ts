@@ -303,7 +303,6 @@ import { connect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
-import { z } from "zod";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
@@ -326,8 +325,10 @@ import {
 import { declareNoCarry } from "../src/carry-rules";
 import {
   assembleControllerFeed,
+  CONTROLLER_FEED_WRITTEN_ENTRY,
   type ControllerFeed,
   readControllerFeed,
+  readWrittenControllerFeeds,
 } from "../src/controller-feed";
 import { controllerInbound } from "../src/controller-inbound";
 import {
@@ -648,13 +649,6 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
 });
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
-
-const CONTROLLER_FEED_WRITTEN_ENTRY = "envoy-controller-feed-written";
-const ControllerFeedWrittenEntry = z.object({
-  type: z.literal("custom"),
-  customType: z.literal(CONTROLLER_FEED_WRITTEN_ENTRY),
-  data: z.object({ session_id: z.string(), digest: z.string().regex(/^[a-f0-9]{64}$/) }),
-});
 
 function controllerFeedFrameDigest(frame: { readonly data: string }): string {
   return createHash("sha256").update(frame.data).digest("hex");
@@ -5301,14 +5295,8 @@ function installDelivery(
   };
   const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
     let persistedFollows = "";
-    const writtenControllerFeeds = new Set<string>();
+    const writtenControllerFeeds = readWrittenControllerFeeds(entries, id);
     const controllerFeedClaims = createDeliveryDedupe();
-    for (const entry of entries) {
-      const parsed = ControllerFeedWrittenEntry.safeParse(entry);
-      if (parsed.success && parsed.data.data.session_id === id) {
-        writtenControllerFeeds.add(parsed.data.data.digest);
-      }
-    }
     const controllerFeedWritten = (frame: { readonly data: string }): boolean =>
       writtenControllerFeeds.has(controllerFeedFrameDigest(frame));
     const delivery: ConsumerDelivery = createConsumerDelivery({

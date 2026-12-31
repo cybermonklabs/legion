@@ -2,6 +2,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { ControllerFeedEventPayloadSchema } from "@legion/contracts";
 import type { InboundEnvelope } from "@legion/envoy-client/delivery";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import { z } from "zod";
 
 const manifestHeader = z
@@ -27,6 +28,25 @@ const manifestShape = manifestHeader.extend({
 
 type FeedManifest = { envelope: InboundEnvelope; event: z.infer<typeof manifestShape> };
 export type ControllerFeed = { role: string; manifest?: FeedManifest };
+
+export const CONTROLLER_FEED_WRITTEN_ENTRY = "envoy-controller-feed-written";
+
+const ControllerFeedWrittenData = z.object({
+  session_id: z.string(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
+export function readWrittenControllerFeeds(
+  entries: readonly unknown[],
+  sessionID: string
+): Set<string> {
+  const written = new Set<string>();
+  for (const data of customEntries(entries, CONTROLLER_FEED_WRITTEN_ENTRY)) {
+    const parsed = ControllerFeedWrittenData.safeParse(data);
+    if (parsed.success && parsed.data.session_id === sessionID) written.add(parsed.data.digest);
+  }
+  return written;
+}
 
 export function readControllerFeed(
   envelope: InboundEnvelope | undefined
