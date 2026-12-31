@@ -161,12 +161,17 @@ type rawField struct {
 	Nullable bool
 }
 
+var openAPIPluginReceiptToAccept = map[string]any{
+	"type": "number", "minimum": 0, "maximum": conversations.MaxPluginReceiptToAcceptMS,
+	"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+}
+
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
-	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
-	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
-		"type": "number", "minimum": 0, "maximum": conversations.MaxPluginReceiptToAcceptMS,
-		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
-	}},
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "envoy_stored_at"}:                  rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}:      rawField{Fragment: openAPIPluginReceiptToAccept},
+	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "envoy_stored_at"}:             rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: openAPIPluginReceiptToAccept},
+
 	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_answer_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:            rawField{Fragment: openAPITimestamp, Nullable: true},
