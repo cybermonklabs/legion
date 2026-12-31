@@ -150,6 +150,9 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
+	if _, err := tx.Exec(ctx, `select from doc_room_state where artifact_id = $1 for no key update`, artifactID); err != nil {
+		t.Fatalf("wait for a writer of the room's ownership: %v", err)
+	}
 	persist := newTakingProcess(database)
 	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
