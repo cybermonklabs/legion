@@ -70,7 +70,7 @@ func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
-	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
+	keyless := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", map[string]any{
 		"body": "Status?", "delivery": "btw",
 	}, "alice")
 	if keyless.Code != http.StatusCreated || apitest.Replayed(keyless) {
@@ -384,7 +384,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/agents/s1/messages", bytes.NewReader(data))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/agents/s1/messages", bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, "abort-1")
@@ -407,7 +407,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 		t.Fatalf("the cut-off send's attempts = %#v, want one attempt settled sent", attempts)
 	}
 
-	retry := apitest.PostAgentMessageKeyed(t, handler, "s1", input, "alice", "abort-1")
+	retry := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages", input, "alice", "abort-1")
 	if retry.Code != http.StatusCreated || !apitest.Replayed(retry) {
 		t.Fatalf("the page's retry: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}

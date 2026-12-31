@@ -213,7 +213,7 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	}
 	root := apitest.DecodeBody[model.Message](t, rootResponse)
 	listener.Replace("original", "successor")
-	response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+	response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
 		"body": "The next release.", "attempt": 1, "actor": map[string]any{"kind": "session", "id": "successor"},
 	})
 	if response.Code != http.StatusCreated {
@@ -345,7 +345,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		rig.Listener.Hold()
 
 		read := func() *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+message.ID+"?session="+successor, nil)
+			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the successor's reply to the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
@@ -430,7 +430,7 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			message := rig.Direct(t, replaced, "Which release carries the fix?")
 			listener.ReplaceAs(replaced, successor, row.named)
 			body := map[string]any{"actor": map[string]any{"kind": "session", "id": successor}, "attempt": 1, "body": "Release 4 carries it."}
-			path := "/api/v1/messages/" + message.ID + "/reply"
+			path := "/api/v2/messages/" + message.ID + "/replies"
 			var reply *httptest.ResponseRecorder
 			if row.shared {
 				reply = apitest.BearerRequest(t, rig.Handler, http.MethodPost, path, body)
