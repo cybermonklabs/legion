@@ -467,7 +467,7 @@ module promise {
     val k = client(c)
     val q = nextVisible(c)
     val upto = if (q == 0) items.length() + 1 else q
-    val f = if (k.gapFlag) markGap(fate, sessionOf(c), expiredBefore(c, upto), "retention") else fate
+    val f = if (k.gapFlag) markGap(fate, sessionOf(c), expiredBefore(c, upto), "retention_planted") else fate
     all {
       readEnabled(c),
       if (k.sid != mailbox.sid) all {
@@ -1538,7 +1538,7 @@ module deliveredTrace {
 module retentionTrace {
   import promise.*
   action init = initProfile("absence")
-  action step = traceStep(settledWith("retention"))
+  action step = traceStep(settledWith("retention_planted"))
 }
 
 module storeLossTrace {
