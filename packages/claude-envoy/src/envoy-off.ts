@@ -15,6 +15,7 @@ export function inboundOffChannelSession(options: {
   const stopping = (): boolean => shutDown || options.stopping()
   return {
     delivery: { enqueue: async () => false, inbox: () => [] },
+    ensureRegistered: async () => undefined,
     topics: () => [],
     role: () => "not known",
     async follow() {

@@ -429,7 +429,7 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
+	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now.Add(-r.tickInterval()/2))
 	if err != nil {
 		return err
 	}

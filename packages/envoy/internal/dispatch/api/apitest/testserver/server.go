@@ -315,7 +315,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	database := options.Store
 	// A database the server's own setup opened is dropped once the test ends, so its document
-	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+	// service's Shutdown leaves the settlements it owes there (LeaveOwedSettlementsAtStopForTest).
 	// A server on a store the test passes shuts down as a production one does: a parent's database
 	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
 	leaveOwed := database == nil || options.LeavesOwedSettlements
@@ -340,8 +340,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	documentService := docs.New(apitest.DocsTestServiceDeps(options.DocsTestOptions, docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.DocumentClock, Identity: socketIdentity,
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
-		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.Metrics,
+		Metrics: options.Metrics,
 	}))
+	if leaveOwed {
+		documentService.LeaveOwedSettlementsAtStopForTest()
+	}
 	apitest.DocsTestServiceHooks(options.DocsTestOptions, documentService)
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)

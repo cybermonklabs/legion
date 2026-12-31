@@ -324,7 +324,7 @@ function projectUnits(project: string): Unit[] {
         try {
           const tree = await get<ApiComponentTree>(
             config,
-            `/api/v1/projects/${encoded}/architecture`,
+            `/api/v2/projects/${encoded}/architecture`,
             rate,
             spend
           );
