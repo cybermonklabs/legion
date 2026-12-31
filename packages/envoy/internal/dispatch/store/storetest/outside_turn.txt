@@ -8,11 +8,9 @@ internal/dispatch/api.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api.(*GateReader).recordTaskCarry
 internal/dispatch/api.(*GateReader).returnTaskHead
 internal/dispatch/api.(*GateReader).settleMergedJoinedInputs
-internal/dispatch/api.(*checkStatesSettler).publish
 internal/dispatch/api.(*issueStateRun).attempt
 internal/dispatch/api.(*server).addLensFinding
 internal/dispatch/api.(*server).appendTestEvent
-internal/dispatch/api.(*server).beginDeliverySettlement
 internal/dispatch/api.(*server).claimWrite
 internal/dispatch/api.(*server).commitRunReport
 internal/dispatch/api.(*server).convertPremortemRoute
@@ -41,10 +39,8 @@ internal/dispatch/api.(*server).recordHandoff
 internal/dispatch/api.(*server).recordIssueAttestation
 internal/dispatch/api.(*server).recordResultSupersession
 internal/dispatch/api.(*server).recordResultUnderOwnerLocks
-internal/dispatch/api.(*server).repairIssueAsksOf
 internal/dispatch/api.(*server).reportUnsubscribeRequest
 internal/dispatch/api.(*server).retractCheckResultAs
-internal/dispatch/api.(*server).settleRelayIntent
 internal/dispatch/api.(*server).storeProjectController
 internal/dispatch/api.(*server).storeProjectProvenSessions
 internal/dispatch/api.(*server).writeConstraint
@@ -87,7 +83,6 @@ internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).indexOwedDocument
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
-internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
 internal/dispatch/docs.(*Service).settleRoomWithin
 internal/dispatch/docs.(*Service).windowDocument
