@@ -665,6 +665,7 @@ type crossProjectLeg struct {
 	reading atomic.Bool
 	took    time.Duration
 	reason  string
+	leftOut int
 }
 
 func (s *Server) AwaitCrossProject(
@@ -691,7 +692,7 @@ func (s *Server) AwaitCrossProject(
 }
 
 func (leg *crossProjectLeg) answered() *asks.CrossProject {
-	return &asks.CrossProject{MS: milliseconds(leg.took), DropReason: leg.reason}
+	return &asks.CrossProject{MS: milliseconds(leg.took), DropReason: leg.reason, LeftOut: leg.leftOut}
 }
 
 func awaitRelatedMeaning(
@@ -855,7 +856,7 @@ func (s *Server) runRelatedMeaningQueue(
 	clock := parameters.boundClock()
 	deadline := clock.Now().Add(bound)
 	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
-	queue.fillUnread = fill == fillUnread
+	queue.fillUnread, queue.leavesOutMoving = fill == fillUnread, parameters.Project == ""
 	if err := queue.join(ctx, tx, vector); err != nil {
 		return nil, err
 	}

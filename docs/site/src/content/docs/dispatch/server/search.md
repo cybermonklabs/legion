@@ -490,4 +490,6 @@ So the embedding starts as soon as the create's request is read, and a create th
 When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
 The wait for the keyword stage has no such second read.
 With `DISPATCH_MEANING_VECTOR_ARMS` on, a check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.
+Another project whose vectors are moving into or out of their partition does not count as such a part: the cross-project search leaves out that project alone, counts it in `related_checks.cross_project_left_out` and names it in a line of the log.
+A check whose caller may not read that project never asks for it, so it counts and names nothing.
 

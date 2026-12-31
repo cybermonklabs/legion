@@ -1241,7 +1241,8 @@ A walk through a project's vectors passes over those that a writer holds, and th
 A walk that moved nothing ends the project's turn if more vectors are left than the last step may take: any at all on the way out, and more than a batch on the way back, where the attach takes the rest.
 A later pass goes on. Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
 During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
-`ReadMeaningReach` answers `MeaningReachMoving` for such a project, and each search that reads it in `meaning_vectors` is marked `meaning_partial` with the cause `graph_missing`.
+`ReadMeaningReach` answers `Moving` for such a project, and each search that reads it in `meaning_vectors` is marked `meaning_partial` with the cause `graph_missing`.
+The related-item check of a question leaves out such a project alone when it reads the answered questions of the other projects, and `related_checks.cross_project_left_out` counts it.
 The search reads the reach of its reader's projects alone, so the mark tells a reader without access nothing of the move.
 Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
 A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
@@ -1411,8 +1412,11 @@ Each move of rows into or out of a partition carries the mark, because a detache
 The marking takes the key of each owner whose marks it changes, because without the key it and a removal of the same document can each hold a row that the other waits for, and PostgreSQL then ends one of them.
 It only tries the key, also before the first graph build, and leaves an owner that a writer holds in `meaning_vectors_repeat_queue` for the repeat pass.
 The gauge `envoy_dispatch_meaning_vector_repeat_queue_rows` has no sample in a process that has run no repeat pass.
-It counts the rows of a public project whose first graph is not built yet too: no repeat pass takes them, so they stand until that graph's build has marked the project.
+It counts the rows of a public project whose first graph is not built yet too: the repeat pass takes only the rows of an owner that holds a mark, and the others stand until that graph's build has marked the project.
+Such a mark comes with a project that turns public again, and a stale one keeps its window out of the filtered reads of a slice too large to read exactly.
 A private project has no graph, so the repeat pass takes its rows.
+While a project's partition stands detached, `meaning_vectors` holds only a part of its vectors, so neither the repeat pass nor the marking before the first graph takes its rows.
+Both ask whether it is detached once they have marked, because their locks then hold off a detach and an attach until they commit.
 
 To drop a graph, for instance to free its disk or to have it built again:
 
