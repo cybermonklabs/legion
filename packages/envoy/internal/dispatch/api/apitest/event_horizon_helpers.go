@@ -23,12 +23,8 @@ func AppendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 		t.Fatalf("begin the lower id's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
-	lowEvent, err := broker.Append(ctx, open, model.Event{
-		IssueKey: new(first),
-		Type:     "test.concurrent",
-		Actor:    model.Actor{Kind: "session", ID: "seed"},
-		Payload:  map[string]any{},
-	})
+	lowEvent, err := broker.Append(ctx, open, model.PlanRecorded.New(
+		model.Event{IssueKey: new(first)}, model.Actor{Kind: "session", ID: "seed"}, model.PlanRecordedEventPayload{}))
 	if err != nil {
 		t.Fatalf("append the lower id: %v", err)
 	}
@@ -37,12 +33,8 @@ func AppendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 		t.Fatalf("begin the higher id's transaction: %v", err)
 	}
 	defer func() { _ = committed.Rollback(context.Background()) }()
-	highEvent, err := broker.Append(ctx, committed, model.Event{
-		IssueKey: new(second),
-		Type:     "test.concurrent",
-		Actor:    model.Actor{Kind: "session", ID: "seed"},
-		Payload:  map[string]any{},
-	})
+	highEvent, err := broker.Append(ctx, committed, model.PlanRecorded.New(
+		model.Event{IssueKey: new(second)}, model.Actor{Kind: "session", ID: "seed"}, model.PlanRecordedEventPayload{}))
 	if err != nil {
 		t.Fatalf("append the higher id while the lower one is open: %v", err)
 	}

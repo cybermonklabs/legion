@@ -88,7 +88,7 @@ type AskRow struct {
 	Edits, Followers []Record
 	// Reach is its claimant and route (askrows.ReachesUnchecked), Parts its part ids
 	// (refs.AskPartRowsStatement), Rewrite its rewrite (askrows.RewordingsUnchecked) and Backlinks its
-	// reference count (refs.BacklinkCountRead); each is absent (Held false) where the read holds
+	// reference count (refs.AskBacklinkCountRead); each is absent (Held false) where the read holds
 	// none, and Parts, Rewrite and Backlinks are never read at a cut.
 	Reach, Parts, Rewrite, Backlinks Record
 }

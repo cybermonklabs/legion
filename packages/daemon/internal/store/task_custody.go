@@ -575,13 +575,19 @@ func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, 
 	})
 }
 
-func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, token claim.Token, generation uint64) error {
+func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
-			from claims c where c.token = l.claim_token and c.token = $1 and c.generation = $2
-			and c.issue = l.issue and c.locator is null and c.state = any($3)
-			and l.process_generation = $2 and l.session = '' and l.process_locator is null and l.ended_at is null`,
-			token, generation, claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
+			from claims c where c.token = l.claim_token and c.token = $7 and c.generation = $8 and $8 > 0
+			and c.issue = l.issue and c.locator is null and c.state = any($9)
+			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
+			and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
+			and l.process_generation in (0, $8) and l.session = '' and l.process_locator is null and l.ended_at is null`,
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
+			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
 		return err
 	})
 }
