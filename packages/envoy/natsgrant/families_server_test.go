@@ -76,8 +76,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("WebhookListener", listener(natsgrant.WebhookListener(machine, storeWords)))
 	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
 	add("Dispatch", listener(natsgrant.Dispatch(machine, storeWords)))
+	add("DispatchListener", listener(natsgrant.DispatchListener(machine, storeWords)))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
-	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
+	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener", "Host"}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
 	for _, builder := range natsgrant.Builders() {
@@ -107,7 +108,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		require.Equal(t, name, string(last.Data), "%s", subject)
 	}
 
-	for _, name := range six {
+	for _, name := range built {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		for _, row := range earlyFamilyRows() {
 			for _, subject := range subjects[row.deny] {
@@ -122,7 +123,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range six {
+	for _, name := range built {
 		if name == "Host" {
 			continue
 		}
@@ -197,7 +198,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for _, subject := range []string{"notifications.envoy.deadletter.s.c", "notifications.envoy.list.ses_a", notice} {
 		require.True(t, published["kind:"+natsgrant.KindCatchupStore+" "+subject], "kind:%s published no %s", natsgrant.KindCatchupStore, subject)
 	}
-	for _, name := range six[:5] {
+	for _, name := range built[:6] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake"} {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}

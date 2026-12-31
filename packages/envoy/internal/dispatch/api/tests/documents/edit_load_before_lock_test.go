@@ -169,7 +169,7 @@ func TestAnEditPreloadFailureKeepsTheRouteRefusalAndReleasesItsTurn(t *testing.T
 	handler, database, broken := testserver.NewBrokenTestServer(t)
 	artifactID := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed preload", "before\n").PrimaryArtifactID
 	broken.FailNextLoad(artifactID)
-	path := "/api/v1/artifacts/" + artifactID + "/edits"
+	path := "/api/v2/artifacts/" + artifactID + "/edits"
 	body := map[string]any{"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}}
 	refused := apitest.SessionRequest(t, handler, http.MethodPost, path, body)
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "DOCUMENT_UNLOADABLE" {

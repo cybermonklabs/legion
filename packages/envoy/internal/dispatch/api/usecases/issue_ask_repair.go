@@ -108,7 +108,7 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
 	}
-	ctx = poolguard.WithTransactionTracking(ctx)
+	ctx = store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx))
 	var issues []string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
 		return total, time.Time{}, nil, fmt.Errorf("list the issues whose asks need repair: %w", err)

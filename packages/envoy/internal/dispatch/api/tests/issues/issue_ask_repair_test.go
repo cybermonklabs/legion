@@ -51,32 +51,16 @@ func closeWithoutWithdrawing(t *testing.T, f testserver.RepairFixture, issue str
 	if actor != nil {
 		testserver.AppendIssueEvent(t, f, issue, "issue.closed", "done", *actor)
 	}
+	testserver.SignalIssueChange(t, f, issue)
 	testserver.AwaitIssueWake(t, f, issue, handled)
 }
 
 func closeIssueUnheard(t *testing.T, f testserver.RepairFixture, issue string) {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	tx, err := f.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the close of %s: %v", issue, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `alter table issues disable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn off the issue-open notification: %v", err)
-	}
-	closed, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue)
+	closed, err := f.Database.Pool.Exec(poolguard.WithTransactionTracking(context.Background()),
+		`update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue)
 	if err != nil || closed.RowsAffected() != 1 {
 		t.Fatalf("close %s: %v (%d rows)", issue, err, closed.RowsAffected())
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatalf("run the deferred triggers of the close of %s: %v", issue, err)
-	}
-	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn on the issue-open notification: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the close of %s: %v", issue, err)
 	}
 }
 
@@ -103,7 +87,7 @@ func TestTheIssueWakeWaitNeedsEachWakeHandledAndNoRoomGone(t *testing.T) {
 		if handled, every := testserver.IssueWakeHandledSince(t, f, before); every {
 			t.Fatalf("the wait for the %s wake ends before it is sent: counts %v past %v", wake, handled, before)
 		}
-		apitest.NotifyChannel(t, f.Database, "dispatch_issue_open_changed", issue.Key)
+		testserver.SignalIssueChange(t, f, issue.Key)
 		testserver.AwaitIssueWake(t, f, issue.Key, before)
 		if rooms := f.Documents.ResidentRooms(); !slices.Contains(rooms, document) {
 			t.Fatalf("the %s wake left the rooms %v, want the spec's %s among them", wake, rooms, document)
@@ -316,6 +300,27 @@ func TestARepairOfAnIssuesAsksWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	if resolved != 1 {
 		t.Errorf("the broker's subscriber got %d ask.resolved events, want 1", resolved)
 	}
+}
+
+func TestAPassOfTheRepairLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	closer := apitest.RepairActor("session-closer")
+	issues := make([]string, 3)
+	for index, project := range []string{"BUSYA", "BUSYB", "FREE"} {
+		issue := apitest.CreateInteractionIssue(t, f.Handler, project, "Repaired after two busy ones", "A spec.\n")
+		apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
+		testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+		closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+		issues[index] = issue.Key
+	}
+	storetest.RequireOneTimeToGiveWay(t, f.Database, store.IssueOwner(issues[0]), store.IssueOwner(issues[1]), func(ctx context.Context) error {
+		repair, err := testserver.RepairIssueAsks(ctx, f.Deps, nil)
+		if err == nil && repair.Withdrawn != len(issues) {
+			err = fmt.Errorf("the repair answered %+v, want %d asks withdrawn", repair, len(issues))
+		}
+		return err
+	})
 }
 
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
