@@ -2442,21 +2442,23 @@ The file names these deployment values, and no other field: the broker refuses a
 | --- | --- |
 | `writer` | The read workload's exact `service`, `issuer` URL and `subject`. Register the service and Kubernetes account in `BROKER_SERVICES`. |
 | `github_installation_id`, `github_owner` | The positive numerical ID of the broker's own GitHub App installation and its lowercase repository owner. |
-| `github_app_secret` | The agent secret name of that App, as a session asks for a secret: uppercase, such as `LINUX_ORDINARY_GRADE_APP`, or dotted. The store holds it under `BROKER_SECRETS_PREFIX` and the name's slug (`linux-ordinary-grade-app`). Set its type to `github-app` or `github-app-kms` and leave its `owner` and `tier` tags absent. For Cloud Key Management Service signing, bind the same name in `BROKER_KMS_APP_SECRETS`. |
+| `github_app_secret` | The agent secret name of that App, as a session asks for a secret: uppercase, such as `EXAMPLE_GRADE_APP`, or dotted. The store holds it under `BROKER_SECRETS_PREFIX` and the name's slug (`example-grade-app`). Set its type to `github-app` or `github-app-kms` and leave its `owner` and `tier` tags absent. For Cloud Key Management Service signing, bind the same name in `BROKER_KMS_APP_SECRETS`. |
 | `protected_workflow`, `protected_workflow_ref` | The approved `owner/repository/.github/workflows/file.yml` and its full `refs/tags/…` ref. |
 | `publication_bucket` | The Cloud Storage bucket of the protected publication's retained results, which every roster row names. |
+| `shared_layout_repository` | The one repository, as `owner/name`, whose retained results use the shared layout; GitHub's names are compared without regard to case. |
 
 For example:
 
 ```json
 {
   "writer": {"service": "linux-grade-writer", "issuer": "https://issuer.example", "subject": "system:serviceaccount:example:grade-writer"},
-  "github_installation_id": 171974194,
-  "github_owner": "theorem-labs",
-  "github_app_secret": "LINUX_ORDINARY_GRADE_APP",
-  "protected_workflow": "theorem-labs/grader/.github/workflows/grade.yml",
+  "github_installation_id": 12345678,
+  "github_owner": "example",
+  "github_app_secret": "EXAMPLE_GRADE_APP",
+  "protected_workflow": "example/grader/.github/workflows/grade.yml",
   "protected_workflow_ref": "refs/tags/reviewed",
-  "publication_bucket": "example-grade-copies"
+  "publication_bucket": "example-grade-copies",
+  "shared_layout_repository": "example/shared-grades"
 }
 ```
 
@@ -2532,7 +2534,7 @@ Its time counts against the row reads' 15 seconds, so a slow rate read leaves le
 A row whose read was cut or never started is unreached: it has no row, it sets `pending_evidence_unavailable`, and the roster still answers `200`.
 The rows are read in turn: first each admission with no observation ticket, then the others by their newest ticket, oldest first, so the next roster reads first the rows that the last one did not reach.
 `remaining` and `writer_remaining` are read after the tip reads whenever the roster selected an admission, also when none got a row, and are `0` when it selected none.
-`publication_bucket` is the configured bucket, and `publication_layout` is `shared-v1` for `theorem-labs/linux-manual` and `ordinary-v1` for any other repository.
+`publication_bucket` is the configured bucket, and `publication_layout` is `shared-v1` for the configured `shared_layout_repository` and `ordinary-v1` for any other repository.
 
 `pending_grade` is the newest grading producer a broker observation verified for the admission. It is absent when that newest producer already has an import receipt: an older producer without a receipt never comes back.
 An observation verifies a producer when its successor holds the completed `grade / merge` job of the selected completed run, at a revision with the admitted caller, or, for a publication-only retry, the merge job of the origin attempt; the broker records it in `ordinary_grade_producers` in the transaction that saves the successor.

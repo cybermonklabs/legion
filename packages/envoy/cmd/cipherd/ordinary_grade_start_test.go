@@ -74,7 +74,8 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		"github_app_secret": %q,
 		"protected_workflow": %q,
 		"protected_workflow_ref": %q,
-		"publication_bucket": "example-copies"
+		"publication_bucket": "example-copies",
+		"shared_layout_repository": "example/shared-grades"
 	}`, service, issuer, account, appSecret, work, tag)
 	if err := os.WriteFile(path, []byte(deployment), 0o600); err != nil {
 		t.Fatal(err)

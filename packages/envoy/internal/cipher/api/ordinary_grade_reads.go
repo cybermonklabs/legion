@@ -44,25 +44,26 @@ const (
 	// ordinaryGradeRosterInFlightWait is how long a tip read waits before it asks again for a
 	// lease that the in-flight limit refused.
 	ordinaryGradeRosterInFlightWait = 50 * time.Millisecond
-	// ordinaryGradeSharedRepository publishes its retained results in the shared layout.
-	ordinaryGradeSharedRepository = "theorem-labs/linux-manual"
 )
 
 // OrdinaryGradeSources supplies the broker's own inputs for grade reads. AllowsRead applies the
 // deployment's static scope to an admission and performs no I/O. InstallationToken gives the
 // broker an already-scoped read token for the exact installation and repository. ReadRate
 // supplies trusted rate evidence when the installation lacks a current allowance.
-// PublicationBucket names the protected publication's retained result bucket. Transport carries
-// the broker's own GitHub reads; nil is the broker's direct HTTPS transport.
+// PublicationBucket names the protected publication's retained result bucket, and
+// SharedLayoutRepository the one repository (owner/name, compared without regard to case) whose
+// retained results use the shared layout. Transport carries the broker's own GitHub reads; nil is
+// the broker's direct HTTPS transport.
 type OrdinaryGradeSources struct {
-	Writer            OrdinaryGradeWriter
-	Installer         *ordinarygrade.InstallEngine
-	InstallationID    int64
-	PublicationBucket string
-	AllowsRead        func(ordinarygrade.InstallAdmission) bool
-	InstallationToken func(ctx context.Context, installationID, repositoryID int64) (string, error)
-	ReadRate          func(ctx context.Context, installationID, repositoryID int64) (store.OrdinaryGradeRateReading, error)
-	Transport         http.RoundTripper
+	Writer                 OrdinaryGradeWriter
+	Installer              *ordinarygrade.InstallEngine
+	InstallationID         int64
+	PublicationBucket      string
+	SharedLayoutRepository string
+	AllowsRead             func(ordinarygrade.InstallAdmission) bool
+	InstallationToken      func(ctx context.Context, installationID, repositoryID int64) (string, error)
+	ReadRate               func(ctx context.Context, installationID, repositoryID int64) (store.OrdinaryGradeRateReading, error)
+	Transport              http.RoundTripper
 }
 
 // NewOrdinaryGrades assembles the broker-owned read service when all required sources
@@ -622,7 +623,7 @@ func (s *ordinaryGradeReadService) ordinaryGradeRow(admission ordinarygrade.Inst
 		pending = &copy
 	}
 	layout := "ordinary-v1"
-	if strings.EqualFold(install.Repository, ordinaryGradeSharedRepository) {
+	if strings.EqualFold(install.Repository, s.sources.SharedLayoutRepository) {
 		layout = "shared-v1"
 	}
 	return OrdinaryGradeRow{AdmissionID: admission.AdmissionID, Cutoff: cutoff,

@@ -21,14 +21,17 @@ const ordinaryGradeSetting = "BROKER_ORDINARY_GRADE_CONFIG_FILE"
 // broker reads every fact through its own GitHub App installation: GitHubAppSecret is the agent
 // secret name (uppercase, or dotted) of that App, which the broker reads as its own credential.
 // PublicationBucket is the protected publication's retained result bucket the writer reads.
+// SharedLayoutRepository is the one repository, owner/name, whose retained results use the shared
+// layout; every other repository's use the ordinary layout.
 type OrdinaryGrades struct {
-	Writer               OrdinaryGradeWriter `json:"writer"`
-	GitHubInstallationID int64               `json:"github_installation_id"`
-	GitHubOwner          string              `json:"github_owner"`
-	GitHubAppSecret      string              `json:"github_app_secret"`
-	ProtectedWorkflow    string              `json:"protected_workflow"`
-	ProtectedWorkflowRef string              `json:"protected_workflow_ref"`
-	PublicationBucket    string              `json:"publication_bucket"`
+	Writer                 OrdinaryGradeWriter `json:"writer"`
+	GitHubInstallationID   int64               `json:"github_installation_id"`
+	GitHubOwner            string              `json:"github_owner"`
+	GitHubAppSecret        string              `json:"github_app_secret"`
+	ProtectedWorkflow      string              `json:"protected_workflow"`
+	ProtectedWorkflowRef   string              `json:"protected_workflow_ref"`
+	PublicationBucket      string              `json:"publication_bucket"`
+	SharedLayoutRepository string              `json:"shared_layout_repository"`
 }
 
 // OrdinaryGradeWriter names the single workload identity allowed to read grade evidence.
@@ -86,6 +89,9 @@ func (c OrdinaryGrades) validate(services map[string]string) error {
 	if !ordinaryGradeBucket.MatchString(c.PublicationBucket) || strings.Contains(c.PublicationBucket, "..") ||
 		ordinaryGradeIPBucket.MatchString(c.PublicationBucket) {
 		return errors.New("set publication_bucket to a Cloud Storage bucket name")
+	}
+	if owner, name, ok := strings.Cut(c.SharedLayoutRepository, "/"); !ok || !githubname.ValidLogin(owner) || !githubname.ValidRepositoryName(name) {
+		return errors.New("set shared_layout_repository to the owner/name of the repository whose results use the shared layout")
 	}
 	return nil
 }

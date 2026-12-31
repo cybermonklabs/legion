@@ -61,8 +61,9 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 	return api.NewOrdinaryGrades(st, api.OrdinaryGradeSources{
 		Writer: api.OrdinaryGradeWriter(settings.Writer), Installer: engine,
 		InstallationID: settings.GitHubInstallationID, PublicationBucket: settings.PublicationBucket,
-		AllowsRead:        s.allowsRead,
-		InstallationToken: s.installationToken, ReadRate: s.readRate, Transport: transport,
+		SharedLayoutRepository: settings.SharedLayoutRepository,
+		AllowsRead:             s.allowsRead,
+		InstallationToken:      s.installationToken, ReadRate: s.readRate, Transport: transport,
 	})
 }
 

@@ -348,6 +348,22 @@ func TestOrdinaryGradeRosterReadsTheTipUnderTheBudget(t *testing.T) {
 	}
 }
 
+// The configured shared layout repository, compared without regard to case, is the one whose
+// rows name the shared layout; every other repository's rows name the ordinary layout.
+func TestOrdinaryGradeRosterNamesTheSharedLayoutOfTheConfiguredRepository(t *testing.T) {
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.SharedLayoutRepository = "Example/Second" })
+	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), 2)
+	f.seedBudget(t, 6000)
+	roster, _ := f.roster(t)
+	layouts := map[string]string{}
+	for _, row := range roster.Rows {
+		layouts[row.Install.Repository] = row.PublicationLayout
+	}
+	if len(roster.Rows) != 2 || layouts["example/grades"] != "ordinary-v1" || layouts["example/second"] != "shared-v1" {
+		t.Fatalf("roster of %d rows, layouts by repository %v; want example/grades ordinary-v1 and example/second shared-v1", len(roster.Rows), layouts)
+	}
+}
+
 // When the budget refuses the tip read, the admission is deferred: no row, no GitHub request,
 // and no unavailable-evidence signal. The admission the budget allowed keeps its row. A
 // deferred admission with a pending grade is the roster's oldest_deferred, so the writer still

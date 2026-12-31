@@ -20,7 +20,8 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 		"github_app_secret": "EXAMPLE_GRADE_APP",
 		"protected_workflow": "example/grader/.github/workflows/grade.yml",
 		"protected_workflow_ref": "refs/tags/reviewed",
-		"publication_bucket": "example-grade-copies"
+		"publication_bucket": "example-grade-copies",
+		"shared_layout_repository": "example/shared-grades"
 	}`
 	services := map[string]string{"system:serviceaccount:example:writer": "grade-writer"}
 	load := func(contents string) (*OrdinaryGrades, error) {
@@ -37,7 +38,7 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 			Subject: "system:serviceaccount:example:writer"},
 		GitHubInstallationID: 12345678, GitHubOwner: "example", GitHubAppSecret: "EXAMPLE_GRADE_APP",
 		ProtectedWorkflow: "example/grader/.github/workflows/grade.yml", ProtectedWorkflowRef: "refs/tags/reviewed",
-		PublicationBucket: "example-grade-copies",
+		PublicationBucket: "example-grade-copies", SharedLayoutRepository: "example/shared-grades",
 	}
 	if err != nil || got == nil || *got != want {
 		t.Fatalf("valid configuration = %+v, %v; want %+v", got, err, want)
@@ -46,11 +47,13 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 		{"a removed evidence bucket", `"publication_bucket"`, `"evidence_bucket": "example-evidence", "publication_bucket"`},
 		{"removed download hosts", `"publication_bucket"`, `"download_hosts": ["example.blob.core.windows.net"], "publication_bucket"`},
 		{"a secret name that is not an agent secret name", `"EXAMPLE_GRADE_APP"`, `"example-grade-app"`},
-		{"no publication bucket", `,
-		"publication_bucket": "example-grade-copies"`, ``},
+		{"no publication bucket", `
+		"publication_bucket": "example-grade-copies",`, ``},
 		{"a publication bucket with a doubled dot", `"example-grade-copies"`, `"example..copies"`},
 		{"an address for a publication bucket", `"example-grade-copies"`, `"10.0.0.1"`},
 		{"no installation", `12345678`, `0`},
+		{"a shared layout repository with no owner", `"example/shared-grades"`, `"shared-grades"`},
+		{"a shared layout repository with a path", `"example/shared-grades"`, `"example/shared-grades/more"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := strings.Replace(valid, tc.old, tc.new, 1)
@@ -64,7 +67,8 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 	}
 	// Each member the deployment writes is required: the file without it is refused.
 	for _, field := range []string{"writer", "writer.service", "writer.issuer", "writer.subject", "github_installation_id",
-		"github_owner", "github_app_secret", "protected_workflow", "protected_workflow_ref", "publication_bucket"} {
+		"github_owner", "github_app_secret", "protected_workflow", "protected_workflow_ref", "publication_bucket",
+		"shared_layout_repository"} {
 		t.Run("without "+field, func(t *testing.T) {
 			var object map[string]any
 			if err := json.Unmarshal([]byte(valid), &object); err != nil {
