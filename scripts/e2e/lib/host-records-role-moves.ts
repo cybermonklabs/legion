@@ -143,13 +143,20 @@ class Roles<Host extends Omit<MovingSession, "asksFor">> {
 }
 
 const isOk = ({ status }: RoleCall): boolean => status !== undefined && status >= 200 && status < 300;
+/** The plugin blanks out each secret that it holds, and this rig has one with the value "host-records", which stands in the roles' names. */
+const plain = (text: string | null): string | null => text?.replaceAll(/<withheld>|host-records-?/g, "") ?? null;
 const takesRole = (call: RoleCall, role: string): boolean => call.role === role || call.role === `_.${role}`;
 const givesBack = ({ topics }: RoleCall, role: string): boolean =>
   topics.some((topic) => topic.replace(/^notifications\./, "").replace(/^role\.(_\.)?/, "") === role);
 
-/** Whether the older role was given back before the listener had given the new one. */
-function wasLeftFirst(calls: readonly RoleCall[], older: string, newer: string): boolean {
-  const givenAt = calls.find((call) => takesRole(call, newer) && isOk(call))?.answeredAt;
+/** Whether the older role was given back before the listener had said that the session has the new one. */
+function wasLeftFirst(
+  calls: readonly RoleCall[],
+  older: string,
+  newer: string,
+  saysSo: (call: RoleCall) => boolean = isOk
+): boolean {
+  const givenAt = calls.find((call) => takesRole(call, newer) && saysSo(call))?.answeredAt;
   return calls.some((call) => givesBack(call, older) && (givenAt === undefined || call.at < givenAt));
 }
 
@@ -194,7 +201,7 @@ async function moves(roles: Roles<MovingSession>, note: Note): Promise<void> {
   assert(leftTheOlder, `The session keeps the role that it left: ${JSON.stringify(seen)}`);
   assert(!isLeftFirst, `The session gave its role back before it had the new one: ${JSON.stringify(seen)}`);
   assert(!seen.rowsOfTheOlder, `A post to the role that the session left came to it: ${JSON.stringify(seen)}`);
-  assert.equal(second.released, older, `The answer does not name the role that was given back: ${JSON.stringify(seen)}`);
+  assert.equal(plain(second.released), plain(older), `The answer does not name the role that was given back: ${JSON.stringify(seen)}`);
   assert.equal(again.released, null, `Taking the same role again gave one back: ${JSON.stringify(seen)}`);
   assert(
     seen.afterARestart.hasTheNewer && !seen.afterARestart.hasTheOlder,
@@ -278,6 +285,10 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
   const killedAt = Date.now();
   await host.comeBack();
   // The listener names the session, and it refuses the claim of the session's next process for minutes. A post must come all the same.
+  // The next process gives the older role back once the listener has said that the session has the new one.
+  const leaving = soon(async () => !(await roles.has(older)), TAKES_AGAIN_MS + LEAVES_MS).then((hasLeft) =>
+    hasLeft ? Date.now() - killedAt : null
+  );
   const answersNow = (status: number): boolean =>
     calls().some((call) => call.at >= killedAt && takesRole(call, newer) && call.status === status);
   await soon(() => answersNow(409) || answersNow(200), CLAIMED_MS);
@@ -291,12 +302,8 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
       : null;
   // The listener can still name the session as the holder from before the kill, so only an answer to its next process counts.
   const hasTheNewer = await roles.hasAgain(newer, killedAt);
-  // The next process gives the older role back only once the listener would give that one to it, too.
-  const leftTheOlder = await soon(
-    async () => !(await roles.has(older)),
-    Math.max(LEAVES_MS, killedAt + TAKES_AGAIN_MS + LEAVES_MS - Date.now())
-  );
-  const leftAfterMs = leftTheOlder ? Date.now() - killedAt : null;
+  const leftAfterMs = await leaving;
+  const leftTheOlder = leftAfterMs !== null;
   const words = hasTheNewer ? await roles.post(newer, "after-the-kill") : undefined;
   const seen = {
     cut,
@@ -307,10 +314,15 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
     hasTheNewer,
     leftTheOlder,
     leftAfterMs,
-    isLeftFirst: [
-      calls().filter(({ at }) => at < killedAt),
-      calls().filter(({ at }) => at >= killedAt),
-    ].some((each) => wasLeftFirst(each, older, newer)),
+    // Where the listener names the session as the holder, its 409 to the next process says that the dead one got the role.
+    isLeftFirst:
+      wasLeftFirst(calls().filter(({ at }) => at < killedAt), older, newer) ||
+      wasLeftFirst(
+        calls().filter(({ at }) => at >= killedAt),
+        older,
+        newer,
+        (call) => isOk(call) || (atTheKill.hasTheNewer && call.status === 409)
+      ),
     rowsOfTheNewer: words === undefined ? null : await roles.rowsOf(words),
     earlyShownAfterMs,
     rowsWhileTheClaimWasRefused: early === undefined ? null : await roles.rowsOf(early.words),
@@ -405,7 +417,7 @@ export async function legionRoleStays(host: Omit<MovingSession, "asksFor">, give
     given,
     newer,
     answer,
-    isTold: answer.includes(`Legion gave this agent the role ${given}, and it stays`),
+    isTold: plain(answer)!.includes(plain(`Legion gave this agent the role ${given}, and it stays`)!),
     isAskedFor: calls().some((call) => takesRole(call, newer)),
     isGivenBack: calls().some((call) => givesBack(call, given)),
     afterIt,
