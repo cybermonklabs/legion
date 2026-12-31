@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -95,7 +96,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 				return err == nil
 			}},
 			{name: "the Inbox's urgency filter", also: []string{core.QueryNone}, takes: func(value string) bool {
-				_, err := api.ParseInboxScopeFiltersForTest(api.InboxScopeFiltersForTest{Urgency: []string{value}})
+				_, err := inbox.ParseInboxScopeFiltersForTest(inbox.InboxScopeFiltersForTest{Urgency: []string{value}})
 				return err == nil
 			}},
 		}},

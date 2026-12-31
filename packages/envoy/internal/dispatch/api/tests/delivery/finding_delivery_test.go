@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,10 +33,10 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 		state, failure   string
 	}{
 		{fix: held, sends: 1, state: model.DeliveryStateSent},
-		{fix: ended, state: model.DeliveryStateFailed, failure: api.ErrStaleFixFindingForTest.Error()},
-		{fix: checkedPastTheBound, state: model.DeliveryStateFailed, failure: fmt.Sprintf(api.IntentPastBoundFormatForTest, 72)},
+		{fix: ended, state: model.DeliveryStateFailed, failure: conversations.ErrStaleFixFindingForTest.Error()},
+		{fix: checkedPastTheBound, state: model.DeliveryStateFailed, failure: fmt.Sprintf(conversations.IntentPastBoundFormatForTest, 72)},
 		{fix: held, gone: true, published: 1, state: model.DeliveryStateQueued},
-		{fix: ended, gone: true, state: model.DeliveryStateFailed, failure: api.ErrStaleFixFindingForTest.Error()},
+		{fix: ended, gone: true, state: model.DeliveryStateFailed, failure: conversations.ErrStaleFixFindingForTest.Error()},
 		{fix: checkedPastTheBound, gone: true, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
 	} {
 		t.Run(fmt.Sprintf("the fix is %s, its session gone %t", row.fix, row.gone), func(t *testing.T) {

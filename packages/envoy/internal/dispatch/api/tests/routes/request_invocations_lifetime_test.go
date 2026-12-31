@@ -5,19 +5,23 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -79,7 +83,7 @@ func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 	if _, err := rig.Database.Pool.Exec(t.Context(), `update request_invocations set created_at = now() - interval '25 hours' where invocation_id = 'late-call'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	if apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, oldPhysical) != 1 {
@@ -120,26 +124,49 @@ func TestALateStepsRefusalListsNoStepOfALaterInvocation(t *testing.T) {
 		<-release
 		core.WriteErrorForTest(w, r, apicode.InvalidQuery, "the step is refused")
 	})
-	send := func(thing, step string) *httptest.ResponseRecorder {
-		return apitest.InvocationRequest(t, mux, http.MethodPost, "/api/v2/test/"+thing+"/writes", nil, "alice", "reused-call", strings.Repeat("a", 64), step)
+	request := func(thing, step string, body io.Reader) *http.Request {
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/test/"+thing+"/writes", body)
+		request.Header.Set("X-Dispatch-User", "alice")
+		request.Header.Set("Dispatch-Invocation-Id", "reused-call")
+		request.Header.Set("Dispatch-Invocation-Digest", strings.Repeat("a", 64))
+		request.Header.Set(contracts.IdempotencyKeyHeader, step)
+		return request
 	}
-	requireSteps := func(what string, response *httptest.ResponseRecorder, want string) {
+	serve := func(request *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return response
+	}
+	send := func(thing, step string) *httptest.ResponseRecorder { return serve(request(thing, step, nil)) }
+	requireSteps := func(what string, response *httptest.ResponseRecorder, status int, want string) {
 		t.Helper()
-		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["steps"]); response.Code != http.StatusBadRequest || steps != want {
-			t.Errorf("%s: %d %s, want 400 with the steps %s", what, response.Code, response.Body, want)
+		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["steps"]); response.Code != status || steps != want {
+			t.Errorf("%s: %d %s, want %d with the steps %s", what, response.Code, response.Body, status, want)
 		}
 	}
 	apitest.RequireTaken(t, "the first invocation's step", send("taken", "first"), http.StatusCreated)
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- send("refused", "late") }()
 	testwait.Receive(t, "the first invocation's late step", holding)
+	body, arriving := io.Pipe()
+	testcleanup.Add(t, func() { arriving.CloseWithError(io.ErrUnexpectedEOF) })
+	repeated := make(chan *httptest.ResponseRecorder, 1)
+	repeat := request("refused", "late", body)
+	go func() { repeated <- serve(repeat) }()
+	if _, err := arriving.Write(nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := rig.Database.Pool.Exec(t.Context(), `update request_invocations set created_at = now() - interval '25 hours' where invocation_id = 'reused-call'`); err != nil {
 		t.Fatal(err)
 	}
 	apitest.RequireTaken(t, "the later invocation's step", send("taken", "second"), http.StatusCreated)
+	if err := arriving.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requireSteps("the late step's repeat", apitest.AwaitResponse(t, repeated), http.StatusConflict, `[]`)
 	releaseOnce()
-	requireSteps("the late step", apitest.AwaitResponse(t, answer), `[]`)
-	requireSteps("a step of the later invocation", send("refused", "third"), `[{"key":"second","state":"answered","status":201}]`)
+	requireSteps("the late step", apitest.AwaitResponse(t, answer), http.StatusBadRequest, `[]`)
+	requireSteps("a step of the later invocation", send("refused", "third"), http.StatusBadRequest, `[{"key":"second","state":"answered","status":201}]`)
 }
 
 func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {

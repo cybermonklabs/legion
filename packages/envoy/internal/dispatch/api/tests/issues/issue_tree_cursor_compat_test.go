@@ -16,10 +16,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -374,7 +374,7 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
 				}, "alice")
 				apitest.RequireTaken(t, "invoke a lens on the long document", created, http.StatusCreated)
-				want = append(want, apitest.DecodeBody[api.LensInvokedForTest](t, created).ID)
+				want = append(want, apitest.DecodeBody[issues.LensInvokedForTest](t, created).ID)
 			}
 			slices.Sort(want)
 			apitest.SeedExec(t, database, "tie document child timestamps", `
@@ -458,7 +458,7 @@ func TestTreeCheckpointAnswersAHiddenDocumentAsAnAbsentOne(t *testing.T) {
 	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
 		map[string]any{"on": "dispatch://" + issue, "kind": "trade-off"}, "alice")
 	apitest.RequireTaken(t, "invoke a lens on the issue", invoked, http.StatusCreated)
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked).ID
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked).ID
 	apitest.SeedExec(t, database, "fill the first page with comments", `
 		insert into comments (issue_key,author,body)
 		select $1,'{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,60) n`, issue)

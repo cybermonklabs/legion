@@ -2572,7 +2572,7 @@ func payloadSummary(event model.Event, slug string) string {
 	switch {
 	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
 		// The delivery-rank cutover's event carries the project row as every project.updated does,
-		// so its summary names the rule that changed (api.DeliveryRankCutover).
+		// so its summary names the rule that changed (issues.DeliveryRankCutover).
 		detail = deliveryRankCutoverSummary
 	case undecoded:
 	case event.Type == "ask.answered":

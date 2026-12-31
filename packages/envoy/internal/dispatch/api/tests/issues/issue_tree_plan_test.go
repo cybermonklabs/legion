@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -256,7 +256,7 @@ Probe the Plan.
 		for _, change := range []struct{ name, value string }{
 			{"Reader", "another-reader"}, {"View", ""}, {"Snapshot", "another-snapshot"},
 		} {
-			var cursor api.TreeCursorForTest
+			var cursor issues.TreeCursorForTest
 			data, err := base64.RawURLEncoding.DecodeString(firstCursor)
 			if err != nil || json.Unmarshal(data, &cursor) != nil {
 				t.Fatal("the Plan emitted an undecodable cursor")
@@ -269,7 +269,7 @@ Probe the Plan.
 			case "Snapshot":
 				cursor.Snapshot = change.value
 			}
-			at := base + url.Values{"view": {"plan"}, "cursor": {*api.TreeCursorEncodeForTest(cursor, nil)}}.Encode()
+			at := base + url.Values{"view": {"plan"}, "cursor": {*issues.TreeCursorEncodeForTest(cursor, nil)}}.Encode()
 			request := httptest.NewRequest(http.MethodGet, at, nil)
 			request.Header.Set("X-Dispatch-User", "alice")
 			if trees {

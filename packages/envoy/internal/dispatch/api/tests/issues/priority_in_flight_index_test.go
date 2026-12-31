@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -18,7 +18,7 @@ func TestTheInFlightIndexHoldsTheStatusesInFlight(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	plan, raw := explaintest.AnalyzedPlan(t, ctx, database.Pool, `select i.key from issues i
-		where i.closed_at is null and i.status in (`+store.QuoteLiterals(api.PriorityInFlightStatusesForTest)+`)`)
+		where i.closed_at is null and i.status in (`+store.QuoteLiterals(issues.PriorityInFlightStatusesForTest)+`)`)
 	for _, scan := range explaintest.IndexScans(t, plan) {
 		if scan.Index == "issues_in_flight_projects" {
 			return

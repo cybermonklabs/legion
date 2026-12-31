@@ -580,3 +580,22 @@ func SessionOf(actor model.Actor) string {
 	}
 	return ""
 }
+
+func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+}
+
+func (s *Server) RequireIssueExists(ctx context.Context, key string) error {
+	err := s.RefuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Errorf(apicode.NotFound, "issue not found")
+	}
+	return err
+}
+
+func NonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}

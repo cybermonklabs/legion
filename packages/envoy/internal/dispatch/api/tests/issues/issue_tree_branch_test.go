@@ -16,10 +16,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
@@ -539,7 +539,7 @@ func TestTreeDocumentGrandchildrenResumeThroughTheEmittedCursor(t *testing.T) {
 		"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "pre-mortem",
 	}, "alice")
 	apitest.RequireTaken(t, "invoke the ordinary document's lens", invoked, http.StatusCreated)
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	want := make(map[string]string)
 	for n := range 51 {
 		heading := fmt.Sprintf("Risk **%02d** prevents the release.", n)
@@ -548,7 +548,7 @@ func TestTreeDocumentGrandchildrenResumeThroughTheEmittedCursor(t *testing.T) {
 			"early_warning": "The *queue* grows.", "prevention": "Keep a **replica**.",
 		}, "alice")
 		apitest.RequireTaken(t, "write a document lens risk", created, http.StatusCreated)
-		want[apitest.DecodeBody[api.RiskWrittenForTest](t, created).ID] = heading
+		want[apitest.DecodeBody[issues.RiskWrittenForTest](t, created).ID] = heading
 	}
 	path := "/api/v2/issues/" + issue + "/tree"
 	for _, trees := range []bool{false, true} {
@@ -659,7 +659,7 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
 				}, "alice")
 				apitest.RequireTaken(t, "invoke a lens on the supported long document", created, http.StatusCreated)
-				wantLenses = append(wantLenses, apitest.DecodeBody[api.LensInvokedForTest](t, created).ID)
+				wantLenses = append(wantLenses, apitest.DecodeBody[issues.LensInvokedForTest](t, created).ID)
 			}
 			apitest.SeedExec(t, database, "order the long checkpoint before the remaining document", `
 				update artifacts set created_at='2026-01-02'::timestamptz
@@ -939,8 +939,8 @@ func TestATreeCursorADeployedBuildIssuedIsTaken(t *testing.T) {
 		"a person":               {model.Actor{Kind: "user", ID: "alice"}, "05fe03c16337516e073abfaf44cfc070"},
 		"a credential of nobody": {model.Actor{}, "879752336dd135e976a27c70c84f68e1"},
 	} {
-		cursor := api.TreeCursorForTest{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
-		if _, err := api.ParseIssueTreeQueryForTest(api.IssueTreeQueryForTest{Cursor: *api.TreeCursorEncodeForTest(
+		cursor := issues.TreeCursorForTest{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
+		if _, err := issues.ParseIssueTreeQueryForTest(issues.IssueTreeQueryForTest{Cursor: *issues.TreeCursorEncodeForTest(
 			cursor, nil)}, issued.who, "TRBR"); err != nil {
 			t.Errorf("%s: a cursor a deployed build issued is refused: %v", name, err)
 		}

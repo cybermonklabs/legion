@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,7 +53,7 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 	if len(encoded) != exact {
 		t.Fatalf("wire accounting: got %d, want independently framed %d", len(encoded), exact)
 	}
-	source := api.NewIssueTreeTextSourceForTest(api.IssueTreeTextSourceFieldsForTest{Trees: true})
+	source := issues.NewIssueTreeTextSourceForTest(issues.IssueTreeTextSourceFieldsForTest{Trees: true})
 	got := newNode()
 	if err := source.Prepare(t.Context(), &got, exact); err != nil {
 		t.Fatalf("exact fit: %v", err)

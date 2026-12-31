@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -101,7 +102,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 				}
 			}
 
-			if roots, err := api.ParseSpecRootsForTest(c.Input); c.IssueKey && (err != nil || !slices.Equal(roots, []string{c.Input})) || !c.IssueKey && err == nil {
+			if roots, err := documents.ParseSpecRootsForTest(c.Input); c.IssueKey && (err != nil || !slices.Equal(roots, []string{c.Input})) || !c.IssueKey && err == nil {
 				t.Errorf("parseSpecRoots(%q) = %q, %v, want it taken as the one root exactly where issue_key is %t", c.Input, roots, err, c.IssueKey)
 			}
 
