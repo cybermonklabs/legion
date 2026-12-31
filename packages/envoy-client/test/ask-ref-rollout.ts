@@ -667,7 +667,10 @@ try {
               assert.ok(id, opened);
               const route = `/api/v1/asks/${id}`;
               const attachments = `\n\nRef: ${target}\n\n${picture(index + 1)}`;
-              assert.equal((await api("GET", route)).ask.question, `${beforeWording}${attachments}`);
+              assert.equal(
+                (await api("GET", route)).ask.question,
+                `${beforeWording}${attachments}`
+              );
               await good(candidate, "edit-ask", "--ask", id, "--question", wording);
               assert.equal(
                 (await api("GET", route)).ask.question,

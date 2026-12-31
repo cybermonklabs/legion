@@ -1120,8 +1120,18 @@ describe("asks check their pictures before any upload", () => {
     const footer = `\n\nRef: ${OLD_REF}`;
     const fits = "x".repeat(DISPATCH_ASK_QUESTION_MAX_UNITS - footer.length);
     const accepted = askDispatch([]);
-    expect(await dryRun("dispatch_ask", { issue: "DSP-41", question: fits, ref: OLD_REF }, accepted.fetchImpl)).toEqual({ kind: "passed" });
-    await run("dispatch_ask", { issue: "DSP-41", question: fits, ref: OLD_REF }, accepted.fetchImpl);
+    expect(
+      await dryRun(
+        "dispatch_ask",
+        { issue: "DSP-41", question: fits, ref: OLD_REF },
+        accepted.fetchImpl
+      )
+    ).toEqual({ kind: "passed" });
+    await run(
+      "dispatch_ask",
+      { issue: "DSP-41", question: fits, ref: OLD_REF },
+      accepted.fetchImpl
+    );
     expect(accepted.posted).toMatchObject([{ question: `${fits}${footer}` }]);
 
     const ask = { issue: "DSP-41", question: `${fits}x`, ref: OLD_REF };
@@ -1232,9 +1242,15 @@ describe("asks check their pictures before any upload", () => {
   });
 
   test.each([
-    ["--image with --question", (): Record<string, unknown> => ({ question: REWORDED, images: [file("south.png", PNG)] })],
+    [
+      "--image with --question",
+      (): Record<string, unknown> => ({ question: REWORDED, images: [file("south.png", PNG)] }),
+    ],
     ["--image", (): Record<string, unknown> => ({ images: [file("south.png", PNG)] })],
-    ["--clear-images with --question", (): Record<string, unknown> => ({ question: REWORDED, images: null })],
+    [
+      "--clear-images with --question",
+      (): Record<string, unknown> => ({ question: REWORDED, images: null }),
+    ],
     ["--clear-images", (): Record<string, unknown> => ({ images: null })],
   ] as const)(
     "edit-ask %s on a server with no edit preflight is refused before any upload or write, in the call and in its dry run",
@@ -1390,14 +1406,22 @@ describe("asks check their pictures before any upload", () => {
     const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`, {
       listed: [EDIT_PREFLIGHT_ROUTE],
     });
-    const ask = { issue: "DSP-41", question: "Which ridge?", options, images: [file("ridge.png", PNG)] };
+    const ask = {
+      issue: "DSP-41",
+      question: "Which ridge?",
+      options,
+      images: [file("ridge.png", PNG)],
+    };
     const edit = { ask: ASK_ID, question: REWORDED, options, images: [file("south.png", PNG)] };
 
     const refused = [
       await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
       await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
     ];
-    const checked = [await checkCall("dispatch_ask", ask), await checkCall("dispatch_edit_ask", edit)];
+    const checked = [
+      await checkCall("dispatch_ask", ask),
+      await checkCall("dispatch_edit_ask", edit),
+    ];
 
     for (const failure of refused) {
       expect(failure).toBeInstanceOf(ToolInputError);
@@ -1416,7 +1440,12 @@ describe("asks check their pictures before any upload", () => {
       label: `Route ${index + 1}`,
     }));
     const server = askDispatch([ASK_PREFLIGHT_ROUTE]);
-    const ask = { issue: "DSP-41", question: "Which ridge?", options, images: [file("ridge.png", PNG)] };
+    const ask = {
+      issue: "DSP-41",
+      question: "Which ridge?",
+      options,
+      images: [file("ridge.png", PNG)],
+    };
 
     expect((await checkCall("dispatch_ask", ask)).problems).toEqual([]);
     await run("dispatch_ask", ask, server.fetchImpl);
