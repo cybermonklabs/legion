@@ -420,7 +420,18 @@ func LiveCheckBlocks(ctx context.Context, q Queryer, documents docs.API, artifac
 		return nil, err
 	}
 	newest := &IssueStateVerification{Artifact: artifactID, Version: version}
-	return checks, stampPreparedVersion(ctx, q, newest, rendered, offsets, checks)
+	if err := stampPreparedVersion(ctx, q, newest, rendered, offsets, checks); err != nil {
+		return nil, err
+	}
+	// The index can hold unchanged words in another build's spelling, and a close reads that stamp.
+	for i, check := range checks {
+		if at := slices.IndexFunc(held, func(row indexedCheck) bool {
+			return row.blockID == check.BlockID && row.version == check.Version
+		}); at >= 0 {
+			checks[i].SHA256 = held[at].sha256
+		}
+	}
+	return checks, nil
 }
 
 func completeLiveCheckIndex(ctx context.Context, q Queryer, artifactID string, checks []displaymodel.CheckBlock) error {
