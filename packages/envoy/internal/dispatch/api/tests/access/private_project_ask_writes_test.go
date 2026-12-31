@@ -206,20 +206,67 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 // that names nothing does, on both versions of the reply route: the session its side question went
 // to and any other one learn nothing, and no answer is kept. The same session's answer is kept
 // while the project is not private.
+func storeSideQuestion(t *testing.T, rig *testserver.PrivateProjectRig, source, sourceID, project, writer string) string {
+	t.Helper()
+	var id string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		insert into definitions (id, person, `+source+`, project, words, writer, agent_question)
+		values (gen_random_uuid(), $1, $2::uuid, $3, '{node}', $4, 'What is a node?')
+		returning id::text`, apitest.ListedPerson, sourceID, project, writer).Scan(&id); err != nil {
+		t.Fatalf("store a definition whose side question went to %s: %v", writer, err)
+	}
+	return id
+}
+
+func TestASessionAnswersTheSideQuestionsOfTheProjectsItsPersonSees(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	type words struct{ source, id, project string }
+	var asked []words
+	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
+		asked = append(asked,
+			words{"ask_id", rig.OpenAsk(t, rig.Issue(t, project, "The walk", nil)), project},
+			words{"artifact_id", testserver.CreateProjectDocument(t, rig.Handler, project, "The nodes", "# The nodes\n").ID, project})
+	}
+	rig.MakePrivate(t)
+
+	for _, person := range []string{apitest.ListedPerson, apitest.UnlistedPerson} {
+		token := rig.NamingTokenOf(person)
+		for _, path := range []string{"/api/v1/messages/{id}/reply", "/api/v2/messages/{id}/replies"} {
+			reply := func(id string) *httptest.ResponseRecorder {
+				return rig.Send(t, token, http.MethodPost, strings.ReplaceAll(path, "{id}", id), map[string]any{
+					"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession}, "attempt": 1, "body": "The machine it runs on.",
+				})
+			}
+			missing := reply(apitest.MissingAsk)
+			for _, of := range asked {
+				id := storeSideQuestion(t, rig, of.source, of.id, of.project, apitest.BrokerTestSession)
+				name := fmt.Sprintf("the answer of %s's session on %s to a definition of %s in %s", person, path, of.source, of.project)
+				answer, want := reply(id), int64(1)
+				if person == apitest.UnlistedPerson && of.project == apitest.PrivateTestProject {
+					want = 0
+					for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer(apitest.MissingAsk, id)) {
+						t.Errorf("%s %s", name, difference)
+					}
+				} else if answer.Code != http.StatusAccepted {
+					t.Errorf("%s: %d %s, want 202", name, answer.Code, answer.Body.String())
+				}
+				if kept := apitest.CountRows(t, rig.Database,
+					`select count(*) from definitions where id::text = $1 and agent_answer = 'The machine it runs on.'`, id); kept != want {
+					t.Errorf("%s is kept %d times, want %d", name, kept, want)
+				}
+			}
+		}
+	}
+}
+
 func TestAReplyToAPrivateProjectsDefinitionAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
 	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "The walk", nil))
 	define := func(writer string) string {
 		t.Helper()
-		var id string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `
-			insert into definitions (id, person, ask_id, project, words, writer, agent_question)
-			values (gen_random_uuid(), $1, $2::uuid, $3, '{node}', $4, 'What is a node?')
-			returning id::text`, apitest.ListedPerson, ask, apitest.PrivateTestProject, writer).Scan(&id); err != nil {
-			t.Fatalf("store a definition whose side question went to %s: %v", writer, err)
-		}
-		return id
+		return storeSideQuestion(t, rig, "ask_id", ask, apitest.PrivateTestProject, writer)
 	}
 	token := rig.NamingTokenOf(apitest.UnlistedPerson)
 	reply := func(path, id string) *httptest.ResponseRecorder {

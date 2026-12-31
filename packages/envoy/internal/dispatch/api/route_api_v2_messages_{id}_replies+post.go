@@ -52,7 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope: core.ScopeSessionForAPI,
-		IDs:   v2MessageIDs(),
+		IDs:   &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound, OrDefinition: true},
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},

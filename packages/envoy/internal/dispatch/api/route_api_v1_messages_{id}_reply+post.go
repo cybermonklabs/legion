@@ -24,7 +24,7 @@ var routePostV1MessagesIdReply = core.DeclareRoute(core.RouteDecl{
 	Successor:  core.SuccessorIs(http.MethodPost, "/messages/{id}/replies"),
 	WriteClass: core.ScopeSessionForAPI,
 	Delegation: core.DelegationMessageReplyForAPI,
-	ID:         &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	ID:         &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound, OrDefinition: true},
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ReplyRead{}, Request: messageReplyInput{}, Params: messageReplyQuery{},
 		Also: []core.RouteAnswer{
