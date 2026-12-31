@@ -199,7 +199,7 @@ func commentPayload(body string) model.CommentEventPayload {
 
 func (rig *privacyRig) storeParties(t *testing.T, agents ...string) string {
 	t.Helper()
-	id, parties := uuid.NewString(), []string{graphstore.PartyPerson("alice")}
+	id, parties := uuid.NewString(), []string{"person:alice"}
 	for _, agent := range agents {
 		parties = append(parties, graphstore.PartySession(agent))
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,11 @@ type messageConversation struct {
 	hidden int
 	// answers maps each reader to what the first message, the hidden agent's and the last one answer it.
 	answers map[string][]string
+}
+
+type broadcastCount struct {
+	ID                  string
+	Recipients, Replies int
 }
 
 const (
@@ -119,8 +125,30 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	copied := sent.Recipients[0].Message.ID
 	post(member, visibleAgent, visibleAnswer, copied)
 	post(hidden, visibleAgent, "To the broadcast: "+broadcastWord+".", copied)
+	asking := agent(askingAgent, apitest.SightOutsider, apitest.SightSeen)
+	// Dispatch sends no broadcast to an agent that its sender may not see. This one stands for a broadcast from before the project was private.
+	askedCopy := post(asking, apitest.SightHiddenSession, "Who is done?", "")
+	var askedOfAll string
+	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `with sent as (
+			insert into broadcasts (id, author, body, delivery, created_at)
+			select gen_random_uuid(), author, body, 'btw', created_at from messages where id = $1 returning id)
+		update messages set broadcast_id = (select id from sent) where id = $1 returning broadcast_id::text`, askedCopy).Scan(&askedOfAll); err != nil {
+		t.Fatalf("make the message a copy of a broadcast: %v", err)
+	}
+	answer(hidden, askedCopy, "I am.")
 	readBroadcasts := func(when string, holds bool) {
 		t.Helper()
+		for _, reader := range []messageCaller{asking, member} {
+			counted := broadcastCount{ID: askedOfAll, Recipients: 1}
+			if holds || reader.who == member.who {
+				counted.Replies = 1
+			}
+			response := serve(reader.request(t, http.MethodGet, "/api/v2/broadcasts", nil))
+			var page struct{ Items []broadcastCount }
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &page) != nil || !slices.Contains(page.Items, counted) {
+				t.Errorf("%s, %s lists the broadcasts: %d %s, want %+v", when, reader.who, response.Code, response.Body.String(), counted)
+			}
+		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the repeat under its key": broadcast(),
 			"the read":                 serve(outsider.request(t, http.MethodGet, "/api/v1/broadcasts/"+sent.ID, nil)),
@@ -151,7 +179,6 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole},
 			outsider.who: {none, none, none}, visible.who: {none, none, none}, visiblePerson: {none, none, none},
 		}}
-	asking := agent(askingAgent, apitest.SightOutsider, apitest.SightSeen)
 	question := post(asking, apitest.SightHiddenSession, "Which port is it?", "")
 	askedByAgent := messageConversation{name: "an outsider's agent writes to the hidden agent, which answers", word: "hiddenwordfive",
 		ids: []string{question, answer(hidden, question, "It is: hiddenwordfive.")}, hidden: 1, answers: map[string][]string{
