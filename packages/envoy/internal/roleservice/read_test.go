@@ -143,6 +143,23 @@ func TestWhatNamesNoProjectIsReadByAHolderThatSeesEachPrivateProject(t *testing.
 	}
 }
 
+func TestAnEventThatCannotBeCutWaitsWhileNobodyKnowsWhatToCut(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	s.world.Private("SECRET", rolelease.Unknown)
+	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":7}`))
+	s.send(dispatch, "m-2", nil)
+	if page := s.page(a, 0); page.Result != native.RoleCatchupResultPage || len(page.Copies) != 0 || page.Next != 0 || page.More {
+		t.Fatalf("while nobody can say which projects are private the page = %+v, want an empty one that goes past nothing", page)
+	}
+	s.world.Private("SECRET", rolelease.Yes)
+	s.engine = s.world.Engine()
+	page := s.page(a, 0)
+	if len(page.Copies) != 2 || eventOf(t, page.Copies[0].Body) != "event-of-m-1" || eventOf(t, page.Copies[1].Body) != "event-of-m-2" || page.Next != 2 {
+		t.Errorf("once no project is private the page = %+v, want both in their order", page)
+	}
+}
+
 // What a listener takes out of an event for a session while a project is private, the role service takes out too.
 func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 	const (
