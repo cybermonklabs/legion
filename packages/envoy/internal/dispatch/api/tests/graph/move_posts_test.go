@@ -424,3 +424,55 @@ func TestAMoveToWhereANodeStandsChangesNothing(t *testing.T) {
 	rig.wantOrder("after a move one place on", question, rules[1], rules[0], rules[2])
 	rig.refused("a move after a node of another parent", rig.send("alice", moveOp(rules[1], question, "after", first)), http.StatusBadRequest, "UNDER_INPUT")
 }
+
+// If this test fails because it is brittle, delete it.
+func TestAWriteOfSeveralMovesNamesOnlyTheNodesItLeavesElsewhere(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	top := "dispatch://" + rig.issue
+	question, other := rig.ask(top, ""), rig.post("Another post.", top, "")
+	rig.answer(question)
+	rules := []string{rig.rule(question, ""), rig.rule(question, ""), rig.rule(question, ""), rig.rule(question, "")}
+	for _, address := range rules {
+		if node := rig.held(address); node.State != graphstore.StateSettled {
+			rig.write("accept "+address, "alice", nodeOp("settle", node))
+		}
+	}
+	a, b, c, d := rules[0], rules[1], rules[2], rules[3]
+	after := func(node, sibling string) map[string]any { return moveOp(node, question, "after", sibling) }
+	roots := rig.order(top)
+	for _, tc := range []struct {
+		name  string
+		ops   []map[string]any
+		order []string
+		moved []string
+	}{
+		{"one away and back", []map[string]any{after(b, c), after(b, a)}, []string{a, b, c, d}, nil},
+		{"one under another post and back", []map[string]any{moveOp(b, other), after(b, a)}, []string{a, b, c, d}, nil},
+		{"each past the last in turn", []map[string]any{after(a, d), after(b, a), after(c, b), after(d, c)}, []string{a, b, c, d}, nil},
+		{"one away and back, and one that stays away", []map[string]any{after(b, c), after(b, a), after(c, d)}, []string{a, b, d, c}, []string{c}},
+		{"three together past the fourth", []map[string]any{after(a, c), after(b, a), after(d, b)}, []string{c, a, b, d}, []string{a, b, d}},
+	} {
+		before := len(nodeChangedEvents(t, rig.database, rig.issue))
+		rig.write(tc.name, "alice", tc.ops...)
+		rig.wantOrder(tc.name, question, tc.order...)
+		var named []string
+		for _, event := range nodeChangedEvents(t, rig.database, rig.issue)[before:] {
+			for _, node := range event.payload.Nodes {
+				named = append(named, node.Address)
+			}
+		}
+		slices.Sort(named)
+		slices.Sort(tc.moved)
+		if !slices.Equal(named, tc.moved) {
+			t.Errorf("%s: the event names %q as changed, want %q", tc.name, named, tc.moved)
+		}
+	}
+
+	events := eventRows(t, rig)
+	rig.write("a root under another root and back", "alice", moveOp(other, question), moveOp(other, top, "after", question))
+	rig.wantOrder("a root under another root and back", top, roots...)
+	if got := eventRows(t, rig) - events; got != 0 {
+		t.Errorf("a root moved under another root and back appended %d events, want none", got)
+	}
+}

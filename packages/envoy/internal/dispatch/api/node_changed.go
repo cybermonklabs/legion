@@ -26,6 +26,14 @@ type nodeSnapshot struct {
 	author                                           model.Actor
 	fields                                           map[string]string
 	serves, informedBy                               []string
+	siblings                                         []graphstore.Sibling
+}
+
+func (n nodeSnapshot) parent(issue string) conversationKey {
+	if n.underKind == "" {
+		return conversationKey{graphstore.KindIssue, issue}
+	}
+	return conversationKey{n.underKind, n.underID}
 }
 
 var nodeSnapshotSQL = `
@@ -124,6 +132,9 @@ func (s *server) applyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := readSiblingsOfMoves(ctx, tx, issue, ops, before); err != nil {
+		return nil, nil, err
+	}
 	written, err := conversationnodes.Apply(ctx, tx, writer, issue, ops)
 	if err != nil {
 		return nil, nil, err
@@ -136,6 +147,50 @@ func (s *server) applyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	}
 	changed, err := s.queueNodeChanged(ctx, tx, writer, issue, keys, before)
 	return written, changed, err
+}
+
+func readSiblingsOfMoves(ctx context.Context, q store.Queryer, issue string, ops []conversationnodes.NodeOperation, held map[conversationKey]nodeSnapshot) error {
+	var moved []conversationKey
+	for _, op := range ops {
+		if kind, id, ok := conversationnodes.NamedNode(issue, op.Node); ok && op.Op == conversationnodes.OpMove {
+			moved = append(moved, conversationKey{kind, id})
+		}
+	}
+	if len(moved) < 2 {
+		return nil
+	}
+	for _, key := range moved {
+		node, found := held[key]
+		if !found || node.siblings != nil {
+			continue
+		}
+		parent := node.parent(issue)
+		siblings, err := graphstore.Siblings(ctx, q, parent.kind, parent.id)
+		if err != nil {
+			return err
+		}
+		node.siblings = siblings
+		held[key] = node
+	}
+	return nil
+}
+
+func standsAsBefore(before, after []graphstore.Sibling, key conversationKey) bool {
+	was, now := siblingPlaces(before), siblingPlaces(after)
+	for sibling, place := range was {
+		if other, stays := now[sibling]; stays && (place < was[key]) != (other < now[key]) {
+			return false
+		}
+	}
+	return true
+}
+
+func siblingPlaces(siblings []graphstore.Sibling) map[conversationKey]string {
+	places := make(map[conversationKey]string, len(siblings))
+	for _, sibling := range siblings {
+		places[conversationKey{sibling.Kind, sibling.ID}] = sibling.Place
+	}
+	return places
 }
 
 func (s *server) queueNodeStateChanged(ctx context.Context, tx pgx.Tx, writer model.Actor, issue, kind, id, previous string) ([]model.Event, error) {
@@ -164,6 +219,16 @@ func (s *server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 			continue
 		}
 		was, existed := snapshots[key]
+		if was.siblings != nil && was.place != now.place && was.parent(issue) == now.parent(issue) {
+			parent := now.parent(issue)
+			siblings, err := graphstore.Siblings(ctx, tx, parent.kind, parent.id)
+			if err != nil {
+				return nil, err
+			}
+			if standsAsBefore(was.siblings, siblings, key) {
+				was.underKind, was.underID, was.place = now.underKind, now.underID, now.place
+			}
+		}
 		var act string
 		if existed {
 			act = nodeAct(&was, now, writer)
