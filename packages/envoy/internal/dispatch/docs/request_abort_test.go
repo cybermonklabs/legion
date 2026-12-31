@@ -575,7 +575,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			where pg_backend_pid() = any(pg_blocking_pids(pid)) and datname = current_database()`).Scan(&statement); err != nil {
 			t.Fatalf("read the blocked load-wait statement: %v", err)
 		}
-		if !strings.Contains(statement, "set_config('idle_in_transaction_session_timeout'") {
+		if !strings.Contains(statement, "current_setting('idle_in_transaction_session_timeout')") {
 			t.Fatalf("the blocked statement is %q, want the first AllowIdleDuring statement", statement)
 		}
 		endClient()

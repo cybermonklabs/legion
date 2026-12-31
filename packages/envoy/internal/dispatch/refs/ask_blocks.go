@@ -187,11 +187,16 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 //
 // It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
 // binds no visibility predicate.
+//
+// The types come from the block schema the store holds, not from this build, so they are written
+// by store.QuoteLiteral, which reads as written whatever the connection's
+// standard_conforming_strings. They stay a literal, not a parameter: each caller splices this
+// fragment into its own statement and numbers that statement's parameters itself.
 func AskBlockHeldSQL(alias string) string {
 	return alias + `.block_id is not null and exists (
 		select 1 from document_blocks held
 		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
-		  and held.type = any (string_to_array('` + strings.Join(pmdoc.WaitingTypes(), ",") + `', ',')))`
+		  and held.type = any (string_to_array(` + store.QuoteLiteral(strings.Join(pmdoc.WaitingTypes(), ",")) + `, ',')))`
 }
 
 // PartLinks is the text the links of part, one of the ask's parts (AskParts), are read from: the
