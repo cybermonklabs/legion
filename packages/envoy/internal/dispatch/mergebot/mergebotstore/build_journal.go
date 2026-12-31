@@ -1,6 +1,7 @@
 package mergebotstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,10 +22,39 @@ func stagingTester(tester string) string {
 
 const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`
 
+// jsonNUL is how encoding/json writes a NUL character in a string.
+var jsonNUL = []byte(`\u0000`)
+
+// buildEventPayload is e as the journal stores it: its JSON, with U+FFFD for each NUL character in
+// its text. jsonb holds no U+0000, and a container's termination message or a test's log can carry
+// one; the insert would fail, and the run's every later step with it.
+func buildEventPayload(e mergebot.BuildEvent) ([]byte, error) {
+	payload, err := json.Marshal(e)
+	if err != nil || !bytes.Contains(payload, jsonNUL) {
+		return payload, err
+	}
+	out := make([]byte, 0, len(payload))
+	for i := 0; i < len(payload); i++ {
+		switch {
+		case payload[i] != '\\':
+			out = append(out, payload[i])
+		case bytes.HasPrefix(payload[i:], jsonNUL):
+			out = append(out, `\ufffd`...)
+			i += len(jsonNUL) - 1
+		default:
+			// Any other escape: its backslash and the byte after it go over together, so the
+			// second backslash of an escaped one never starts an escape of its own.
+			out = append(out, payload[i], payload[i+1])
+			i++
+		}
+	}
+	return out, nil
+}
+
 // AppendBuildEvent inserts one event of the build-service tester's journal. Rows are never
 // updated or deleted.
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
-	payload, err := json.Marshal(e)
+	payload, err := buildEventPayload(e)
 	if err != nil {
 		return err
 	}
@@ -93,7 +123,7 @@ func appendConfirmedMainIntent(ctx context.Context, tx pgx.Tx, id int64, at time
 	if e.MainCommit == "" || e.MainBase == "" || e.MainTree == "" || e.MainCommit == e.MainBase {
 		return fmt.Errorf("the final confirmed layer of %s staging %s needs a commit, its first parent, and its tree", e.Repo, e.Staging)
 	}
-	payload, err := json.Marshal(e)
+	payload, err := buildEventPayload(e)
 	if err != nil {
 		return err
 	}
@@ -227,14 +257,19 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 		return mergebot.Cause{}, err
 	}
 	e.Kind, e.Job = mergebot.BuildEvidence, ""
-	payload, err := json.Marshal(e)
+	payload, err := buildEventPayload(e)
 	if err != nil {
 		return mergebot.Cause{}, err
 	}
 	if _, err := tx.Exec(ctx, appendBuildEventSQL, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload); err != nil {
 		return mergebot.Cause{}, err
 	}
-	return *e.Cause, tx.Commit(ctx)
+	// The cause as journaled, so this first answer is the one each later call reads back.
+	var journaled mergebot.BuildEvent
+	if err := json.Unmarshal(payload, &journaled); err != nil {
+		return mergebot.Cause{}, err
+	}
+	return *journaled.Cause, tx.Commit(ctx)
 }
 
 func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]mergebot.BuildEvent, error) {
