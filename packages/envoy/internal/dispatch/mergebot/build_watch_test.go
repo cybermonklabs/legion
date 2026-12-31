@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -1201,6 +1202,89 @@ func TestBuildWatchKeepsAManagerCompletionAgainstAnOlderVersionItReplays(t *test
 	w.mu.Unlock()
 	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) || len(r.jr.kinds(BuildJobLost)) != 0 {
 		t.Fatalf("a read after the manager removed a Job whose completion the recovery list gave, while the replay from the old cursor had given an older running version of it: state %v (%s), %d parts, losses %+v; want the plan's result read and its parts started",
+			read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildJobLost))
+	}
+}
+
+func TestBuildWatchKeepsOnlyARunItReadsOfTheManagerJobsARelistLacks(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	parts := r.toParts(jobRun{})
+	for _, part := range parts {
+		r.admit(part)
+	}
+	r.read()
+	for i, part := range parts {
+		r.run(part, jobRun{objects: r.partObjects(i+1, 0, nil)})
+	}
+	read := r.read()
+	if read.State != BuildPassed {
+		t.Fatalf("control: the first run's parts: state %v (%s); want passed", read.State, read.Reason)
+	}
+	if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), r.now, false); err != nil {
+		t.Fatalf("the save of the first run's verdict: %v", err)
+	}
+	var finished []string
+	for _, run := range append([]string{r.jobsOf(BuildRolePlan)[0]}, parts...) {
+		finished = append(finished, r.jobName(run))
+	}
+	cached := func() map[string]map[string]BuildJob {
+		r.tester.mu.Lock()
+		defer r.tester.mu.Unlock()
+		out := map[string]map[string]BuildJob{}
+		for token, jobs := range r.tester.watched.manager {
+			out[token] = maps.Clone(jobs)
+		}
+		return out
+	}
+	r.loseConnection(r.mgr.fakeWatch, BuildWatchJobs)
+	r.tester.mu.Lock()
+	reads := len(r.tester.watched.tokens)
+	r.tester.mu.Unlock()
+	if c := cached(); len(c) != len(finished) || reads != 0 {
+		t.Fatalf("control: after a relist the watch caches the Jobs of %d run tokens and reads %d; want the %d Jobs of the finished run cached and no token read",
+			len(c), reads, len(finished))
+	}
+	r.push = StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2"}
+	r.read()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	r.admit(plan)
+	r.read()
+	r.publish(plan, jobRun{objects: r.planObjects()})
+	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+		t.Fatalf("control: the second run's read after its plan's succeeded pod: state %v (%s), %d parts; want pending", read.State, read.Reason, len(r.jobsOf(BuildRolePart)))
+	}
+	r.finishJob(plan, jobRun{})
+	token := r.token(plan)
+	w := r.mgr.fakeWatch
+	before := w.streamState(BuildWatchJobs)
+	var gone []BuildJob
+	r.mgr.mu.Lock()
+	for _, name := range append(finished, r.jobName(plan)) {
+		gone = append(gone, r.mgr.jobs[name].job)
+		delete(r.mgr.jobs, name)
+	}
+	r.mgr.mu.Unlock()
+	uid := gone[len(gone)-1].UID
+	w.mu.Lock()
+	s := w.stream(BuildWatchJobs)
+	s.lose = true
+	for i := range gone {
+		s.events = append(s.events, fakeWatchEvent{object: BuildWatchObject{Token: gone[i].Labels[rigLabel], Job: &gone[i], Version: strconv.Itoa(len(s.events) + 1)}, deleted: true})
+	}
+	last := len(s.events)
+	s.expiresBefore = last
+	w.notify()
+	w.mu.Unlock()
+	w.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.lists == before.lists+1 && s.active == 1 })
+	if opened := w.streamState(BuildWatchJobs).starts[len(before.starts):]; !slices.Equal(opened, []int{before.ack, last}) {
+		t.Fatalf("control: after the lost connection the manager's Job watch opened at %v; want %v", opened, []int{before.ack, last})
+	}
+	if c := cached(); len(c) != 1 || len(c[token]) != 1 || !c[token][uid].Complete {
+		t.Fatalf("after a relist that lacks the finished run's Jobs and the read run's completed Job, deleted while the cursor expired, the watch caches %+v; want only the read run's completion", c)
+	}
+	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) || len(r.jr.kinds(BuildJobLost)) != 0 {
+		t.Fatalf("the read run after that relist: state %v (%s), %d parts, losses %+v; want the plan's result read and its parts started",
 			read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildJobLost))
 	}
 }
