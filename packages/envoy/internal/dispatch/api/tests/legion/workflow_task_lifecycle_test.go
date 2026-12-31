@@ -93,7 +93,8 @@ func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testin
 		apitest.SeedExec(t, f.Database, "record the pull's verified repository at its exact head", `
 			update pull_request_heads set attribution_complete = true,
 				verified_head_repository = repo, verified_repository_head_sha = head_sha,
-				verified_repository_event_at = event_at
+				verified_repository_event_at = event_at, verified_repository_pull_repository_id = pull_repository_id,
+				verified_repository_pull_request_id = pull_request_id
 			where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4`,
 			apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key, revision)
 		head, err := workflowstore.ReadTaskPullHead(t.Context(), f.Database.Pool, apitest.SettlementRepo, apitest.SettlementPull)

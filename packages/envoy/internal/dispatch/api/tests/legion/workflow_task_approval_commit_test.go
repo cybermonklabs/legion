@@ -462,7 +462,8 @@ func (r *approvalCommitRig) readHead(t *testing.T, head, baseRef string) {
 		on conflict (repo, number, head_sha) do update set event_at = excluded.event_at`, mergewindowtest.Repo, apitest.SettlementPull, head)
 	apitest.WriteHeadOnBase(t, r.f.Database, mergewindowtest.Repo, apitest.SettlementPull, head, "open", r.f.Issue.Key, baseRef)
 	r.h.Exec(`update pull_request_heads set attribution_complete = true,
-		verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at
+		verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
+		verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
 		where repo = $1 and number = $2 and issue_key = $3`, mergewindowtest.Repo, apitest.SettlementPull, r.f.Issue.Key)
 }
 
