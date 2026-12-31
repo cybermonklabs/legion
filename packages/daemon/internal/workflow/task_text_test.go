@@ -149,7 +149,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		return err
 	})
 
-	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, resumedText), text)
+	resumed := daemonsLines(t, "resumed reviewer", resumedText, text)
 	hasPrefix(t, "resumed reviewer", resumed, copyLine+continued+"reviewing.")
 	if !namesInOrder(resumed,
 		" Task: a.", " Step 2 of 2: reviewer.", steps, " Step 1 (implementer) reported: implement version 1.",
