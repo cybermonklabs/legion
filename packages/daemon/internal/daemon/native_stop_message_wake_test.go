@@ -78,6 +78,47 @@ func TestAPersonsAnswerDoesNotStartARootArchitectThatWasStopped(t *testing.T) {
 	}
 }
 
+// On an active issue whose root architect no stop holds, a message starts the architect whose
+// session the daemon ended, and the end that took that session, carried out again after the
+// message's start, does not end the new session before its first turn: the end is older than the
+// start (workflow.StopActs).
+func TestASessionAMessageStartedOnAnActiveIssueOutlastsAnEarlierEndThroughItsFirstTurn(t *testing.T) {
+	t.Parallel()
+	r, m, ended := nativeStopRootArchitect(t, nativeStopDaemonEnd)
+	end := mustOutboxRow(t, ended.Issue, record.SuperviseRequest{Op: "end_session", Tree: ended.Tree, Role: claim.RoleArchitect,
+		Generation: 1, Reason: "the daemon ends the idle session"}, r.clock.Now())
+	enqueueOutbox(t, r.pool, r.records, end)
+	if err := r.pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and payload->>'op' = 'end_session'`, ended.Issue).Scan(&end.ID); err != nil {
+		t.Fatalf("read the id of the end row of %s: %v", ended.Token, err)
+	}
+	nativeStopReport(t, r, ended, intake.ListenerWakeRole)
+	starts := nativeStopArchitectStarts(t, r, ended.Issue)
+	if len(starts) != 1 {
+		t.Fatalf("the role message queued %d architect start rows for %s, want one", len(starts), ended.Token)
+	}
+	if end.ID <= 0 || end.ID >= starts[0].ID {
+		t.Fatalf("UNKNOWN: the end row %d is not older than the message's start row %d", end.ID, starts[0].ID)
+	}
+	nativeStopWantStarts(t, r, m, ended, true, "a role message")
+	stops := len(r.rt.fake().CallsOf("Stop"))
+	if err := r.runner.execute(t.Context(), end); err != nil {
+		t.Fatalf("carry out the earlier end of %s again: %v", ended.Token, err)
+	}
+	m.Wait()
+	if got := m.Claim(); got.State == supervise.StateQueued || got.LastStartRow != starts[0].ID || len(r.rt.fake().CallsOf("Stop")) != stops {
+		t.Fatalf("after the earlier end ran again, %s stands %s with last start row %d after %d stops, want the session the message started "+
+			"still up on start row %d with no stop", ended.Token, got.State, got.LastStartRow, len(r.rt.fake().CallsOf("Stop"))-stops, starts[0].ID)
+	}
+	readyUpAs(t.Context(), t, m, ended.Token, ended.Session)
+	if err := m.Handle(t.Context(), supervise.StreamTurnStart{Claim: ended.Token}); err != nil {
+		t.Fatalf("the first turn of %s: %v", ended.Token, err)
+	}
+	m.Wait()
+	if got := m.Claim(); got.State != supervise.StateWorking {
+		t.Fatalf("at its first turn %s stands %s, want working", ended.Token, got.State)
+	}
+}
+
 type nativeStopEnd func(t *testing.T, m *supervise.Machine, token claim.Token)
 
 func nativeStopBy(by supervise.Asker) nativeStopEnd {
