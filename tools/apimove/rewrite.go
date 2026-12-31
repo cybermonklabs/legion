@@ -137,7 +137,7 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			}
 			// A name an earlier move already declared in the destination package takes a suffix,
 			// and a name that another package now reads is exported.
-			collides := embedded[obj] == nil && rw.dest[d] != p.home() && existing[rw.namespace(d, obj)][obj.Name()]
+			collides := embedded[obj] == nil && rw.dest[d] != p.home() && rw.joinsNames(d, obj) && existing[rw.namespace(d, obj)][obj.Name()]
 			exports := !obj.Exported() && embedded[obj] == nil &&
 				(export[obj] || isField(obj) && rw.sharedServerFields(d))
 			if !collides && !exports {
@@ -296,6 +296,13 @@ func (rw *rewriter) declaredObjects(d *decl) []types.Object {
 		return true
 	})
 	return found
+}
+
+// joinsNames says whether obj stands among names that its destination declares already. The members of
+// a type do so for the server alone: another type that moves beside one of its name takes a suffix,
+// so its members are its own.
+func (rw *rewriter) joinsNames(d *decl, obj types.Object) bool {
+	return d.recv == rw.p.serverName() || d.recv == "" && !isField(obj)
 }
 
 func (rw *rewriter) namespace(d *decl, obj types.Object) string {

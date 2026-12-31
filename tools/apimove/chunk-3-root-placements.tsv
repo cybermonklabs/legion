@@ -976,7 +976,7 @@ route_callers_late.go	server.gateUploadActor	usecases
 route_declarations.go	RouteDeclaration	core/requestkit
 route_declarations.go	RouteDeclarations	api
 route_layers.go	decodeFileUpload	core/requestkit
-route_layers.go	layerJudge	core/requestkit
+route_layers.go	layerJudge	api
 route_layers.go	layerJudgement	core/requestkit
 route_layers.go	routeUsesControllerRule	core/requestkit
 route_layers.go	server.judgeApproveOnlyAskAnswer	core/requestkit

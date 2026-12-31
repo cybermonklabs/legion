@@ -4,6 +4,7 @@ import (
 	"errors"
 	"go/build"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -229,6 +230,42 @@ func Rank() int { return core.Rank(core.Hit{N: 1}) }
 	}
 	if got := string(output[filepath.Join(root, "documents", "fixture.go")]); strings.Contains(got, "apirefusal") {
 		t.Errorf("documents lists no function for apirefusal, but names it:\n%s", got)
+	}
+}
+
+// TestMovedTypeKeepsTheNamesOfItsMembers covers a type that moves beside another of its name: it
+// takes a suffix, and its fields and methods keep the names that other packages use.
+func TestMovedTypeKeepsTheNamesOfItsMembers(t *testing.T) {
+	tree := newFixtureTree(t)
+	p := tree.add(t, "internal/dispatch/api/core", "package core\n\ntype Risk struct{ Number int }\n\nfunc (r Risk) Low() bool { return r.Number < 2 }\n")
+	const source = `package documents
+
+import "example.com/fixture/internal/dispatch/api/core"
+
+type Risk struct{ Number int }
+
+func (r Risk) Low() bool { return core.Risk{Number: r.Number}.Low() }
+`
+	c := tree.add(t, "internal/dispatch/api/documents", source)
+	rw, err := newRewrite(p, tree.fset, map[*decl]string{
+		moveFixtureDecl(t, p, "Risk"): "documents", moveFixtureDecl(t, p, "Risk.Low"): "documents",
+	})
+	if err != nil {
+		t.Fatalf("plan rewrites: %v", err)
+	}
+	text, err := rw.callerText(&callerPackage{path: c.path, types: c.types, info: c.info}, c.files[0].ast, []byte(source))
+	if err != nil {
+		t.Fatalf("rewrite documents: %v", err)
+	}
+	const want = "return RiskForAPI{Number: r.Number}.Low()"
+	if !strings.Contains(string(text), want) {
+		t.Errorf("documents lacks %q:\n%s", want, text)
+	}
+	for _, name := range []string{"Number", "Low"} {
+		member, _, _ := types.LookupFieldOrMethod(p.types.Scope().Lookup("Risk").Type(), true, p.types, name)
+		if got := rw.renamed(member); got != name {
+			t.Errorf("Risk.%s is written as %s", name, got)
+		}
 	}
 }
 
