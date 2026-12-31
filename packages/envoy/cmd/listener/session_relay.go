@@ -3593,7 +3593,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	edge := countedWithheld || withheld
-	if withheld && (sent.heard || namesEarlierSending(msg, sent.number)) {
+	if withheld && (namesEarlierSending(msg, sent.number) || sent.heard && reply == bus.RelayReplyDone) {
 		m.edgeRefusedLocked(answered, record, identity, reply, countedWithheld, reason)
 		m.framesMu.Unlock()
 		return
