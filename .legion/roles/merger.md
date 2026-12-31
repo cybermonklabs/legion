@@ -8,7 +8,7 @@
 
 - **For a pull request of cybermonklabs/legion whose trunk is `main`, read the pull request and the effective rules on each wake.**
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
-  Read the rules with `gh api repos/cybermonklabs/legion/rules/branches/main`.
+  Read all pages of the rules with `gh api repos/cybermonklabs/legion/rules/branches/main`.
   If GitHub reports the pull request merged, follow “After GitHub confirms each merge” under “Working with Legion”.
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
@@ -33,7 +33,7 @@
 
 - **If you selected the train, send it accepted heads.**
   Submit the accepted head to the train in place of merging or enqueuing it yourself.
-  For the current head, or the head your merge of main started from, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
+  For the current head, or the last head before your merges of main, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
   If the acceptance is missing, ask the architect once to record it and wait as below.
   Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
   Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
@@ -56,7 +56,7 @@
   Where `main` requires the window’s check, read it as “Route” in the merger prompt says: `Legion merge order` first, and `merge-window` only where the head has no `Legion merge order` run.
   A read of it that has not passed, such as a failed, pending or `action_required` run, or a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
   If a GitHub request fails, declare the timed wait below and retry the read on the next wake.
-  Send a missing required review to the reviewer, or to the architect where only a person can give it or a merge of main removed it.
+  Send a missing required review to the reviewer, or to the architect where only a person can give it or GitHub requires again an approval given before a merge of main.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
   Follow “Diagnosis” and “Return” for a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it`, or the line `This unit is held until a new head.`
   Read the staging run named in that comment. Leave its jobs as they ran.
