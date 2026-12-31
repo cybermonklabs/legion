@@ -171,11 +171,15 @@ func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) 
 		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event("", actor, nil)); err != nil {
 			return err
 		}
-		var found int
-		err := tx.QueryRow(ctx, `select 1 from public.issues i where i.key = $1 and `+
-			access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2")), issueKey, credential).Scan(&found)
-		return core.IssueNotFoundOf(err, issueKey)
+		return requireVisibleIssue(ctx, tx, issueKey, credential)
 	})
+}
+
+func requireVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, credential []byte) error {
+	var found int
+	err := q.QueryRow(ctx, `select 1 from public.issues i where i.key = $1 and `+
+		access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2")), issueKey, credential).Scan(&found)
+	return core.IssueNotFoundOf(err, issueKey)
 }
 
 func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, commentID string) (string, error) {
@@ -472,9 +476,17 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
 		return
 	}
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer := issueCheckInView{Reminders: []checkInReminderView{}}
-	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
 		ctx := r.Context()
+		if err := requireVisibleIssue(ctx, tx, key, credential); err != nil {
+			return err
+		}
 		views, err := s.checkInViews(ctx, tx, `ci.issue_key = $1 and ci.state <> 'removed'`, key)
 		switch {
 		case err != nil:

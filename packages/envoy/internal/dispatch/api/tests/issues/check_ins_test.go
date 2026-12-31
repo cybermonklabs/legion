@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -1117,6 +1118,47 @@ func TestASessionListReadsProjectAccessWithTheCheckIns(t *testing.T) {
 	if got := apitest.DecodeBody[sessionCheckIns](t, response); len(got.CheckIns) != 0 {
 		t.Fatalf("the caller without project access saw check-ins %+v", got.CheckIns)
 	}
+}
+
+type snapshotGate struct {
+	armed            atomic.Bool
+	started, release chan struct{}
+}
+
+func (g *snapshotGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "begin isolation level repeatable read") && g.armed.CompareAndSwap(true, false) {
+		g.started <- struct{}{}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (*snapshotGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAnIssuesCheckInReadsProjectAccessWithTheCheckIn(t *testing.T) {
+	t.Parallel()
+	gate := &snapshotGate{started: make(chan struct{}, 1), release: make(chan struct{})}
+	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{Tracer: gate})
+	f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	token := personTokenListing(t, f, "mallory", "ANS")
+	read := func() *httptest.ResponseRecorder {
+		return f.bearer(t, token, http.MethodGet, checkInTarget(f.Issue), "", "")
+	}
+	requireStatus(t, "the read of the open project", read(), http.StatusOK, "")
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	gate.armed.Store(true)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- read() }()
+	testwait.Receive(t, "the read's snapshot", gate.started)
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	release()
+	requireStatus(t, "the read whose snapshot follows the visibility change",
+		testwait.Receive(t, "the read after its snapshot", answered), http.StatusNotFound, "ISSUE_NOT_FOUND")
 }
 
 func TestACheckInChangeAndDeleteReplayRecheckProjectAccess(t *testing.T) {
