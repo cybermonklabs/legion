@@ -1,0 +1,11 @@
+# nats-mailrules-gap-join-loses-open-start: a known-time loss clears another loss's open-start evidence.
+# package: ./internal/catchup/mailrules/
+# must fail: TestEveryReconciliationGapKeepsItsContractStart
+# must fail: TestAProgramListTakeoverReturnsTheFinishingGap
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -59,3 +59,3 @@
+ 		g.since = min(g.since, next.since)
+-		g.openStart = g.openStart || next.openStart
++		g.openStart = g.openStart && next.openStart
+ 	}

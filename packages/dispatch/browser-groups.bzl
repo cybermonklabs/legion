@@ -720,7 +720,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
-            "e2e/search-tiers.e2e.ts",
+            "e2e/conversation-tree-contents-depth.e2e.ts",
         ],
     },
 ]
