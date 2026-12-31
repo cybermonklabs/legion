@@ -783,9 +783,13 @@ func TestAFarSearchBehindALeaderThatAnswersTooLateGoesOnWithNoLimit(t *testing.T
 		searches <- found{stored, searched, err}
 	}()
 
+	timedOut := 0
 	asked := testwait.Until(t, "the search to end, or to ask its leader without end", func() (int, bool) {
-		clk.Advance(time.Second)
 		sent := infos.Sent()
+		if sent > timedOut {
+			timedOut = sent
+			clk.Advance(time.Second)
+		}
 		return sent, len(searches) != 0 || sent > manyAsks
 	})
 
