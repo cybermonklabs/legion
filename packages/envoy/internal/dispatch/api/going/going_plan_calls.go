@@ -19,13 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func goingCallEffect(effect *goingplan.Effect) bool {
 	return effect != nil && (effect.Kind == "call" || effect.Kind == "made")
 }
 
-func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
+func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, atCommit store.BeforeCommit) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	effect := l.Effect
 	if l.Reversal != nil {
@@ -84,7 +85,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err := s.confirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
 		return line, false, err
 	}
-	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
+	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row), atCommit)
 	if err != nil {
 		return line, false, err
 	}
