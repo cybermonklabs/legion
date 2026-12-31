@@ -290,24 +290,25 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	if err := crdt.ApplyUpdateV1(writer, loaded.Update, nil); err != nil {
 		t.Fatalf("decode the document before filling it: %v", err)
 	}
-	filler, err := sharedCloseFiller()
-	if err != nil {
-		t.Fatal(err)
-	}
-	update, err := filler.updateFor(writer, fill)
+	update, reused, err := sharedCloseFiller.updateFor(writer, fill)
 	if err != nil {
 		t.Fatal(err)
 	}
 	version, err := persisted.AppendUpdate(t.Context(), document, update)
 	if err != nil {
-		t.Fatalf("append the checked filler update: %v", err)
+		t.Fatalf("append the filler update: %v", err)
 	}
-	var agrees bool
-	err = database.Pool.QueryRow(t.Context(), `
-		select update = $3 from doc_updates where artifact_id = $1 and version = $2
-	`, document, int64(version), update).Scan(&agrees)
-	if err != nil || !agrees {
-		t.Fatalf("the stored filler differs from the checked update: %v", err)
+	if reused {
+		var agrees bool
+		err = database.Pool.QueryRow(t.Context(), `
+			select update = $3 from doc_updates where artifact_id = $1 and version = $2
+		`, document, int64(version), update).Scan(&agrees)
+		if err != nil || !agrees {
+			t.Fatalf("the stored filler differs from the checked update: %v", err)
+		}
+		t.Logf("the stored update reused %d items from the live filler", fill)
+	} else {
+		t.Logf("the live filler wrote %d items", fill)
 	}
 	if folded, err := persisted.Compact(t.Context(), document, 1); err != nil || folded == 0 {
 		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
@@ -323,23 +324,24 @@ type checkedCloseFiller struct {
 	ends  []int
 }
 
-var sharedCloseFiller = sync.OnceValues(func() (checkedCloseFiller, error) {
-	const client crdt.ClientID = 1
-	full := docs.MaxUpdateItems()
-	reference := crdt.New(crdt.WithClientID(client))
-	reference.Transact(func(tx *crdt.Transaction) { docs.FillItemsForTest(tx, "stored", full) })
-	want := crdt.EncodeStateAsUpdateV1(reference, nil)
-	reference.Destroy()
+type closeFillerReference struct {
+	mu    sync.Mutex
+	count int
+	prove func() (checkedCloseFiller, error)
+}
 
+var sharedCloseFiller closeFillerReference
+
+func checkCloseFiller(update, deletes []byte, count int, client crdt.ClientID) (checkedCloseFiller, error) {
 	encoded := encoding.NewEncoder()
-	writeFillerHeader(encoded, full, client)
-	if !bytes.HasPrefix(want, encoded.Bytes()) {
-		return checkedCloseFiller{}, fmt.Errorf("the shared filler header differs from the live %d-item transaction", full)
+	writeFillerHeader(encoded, count, client)
+	if !bytes.HasPrefix(update, encoded.Bytes()) {
+		return checkedCloseFiller{}, fmt.Errorf("the shared filler header differs from the live %d-item transaction", count)
 	}
-	body := want[len(encoded.Bytes()):]
+	body := update[len(encoded.Bytes()):]
 	key := append(make([]byte, 0, 32), "stored"...)
-	ends := make([]int, full+1)
-	for item := range full {
+	ends := make([]int, count+1)
+	for item := range count {
 		const namedParentWithKeyAndAny, namedRoot = 0x28, 1
 		encoded.Reset()
 		encoded.WriteUint8(namedParentWithKeyAndAny)
@@ -349,18 +351,16 @@ var sharedCloseFiller = sync.OnceValues(func() (checkedCloseFiller, error) {
 		encoded.WriteVarUint(1)
 		encoded.WriteAny(true)
 		if !bytes.HasPrefix(body[ends[item]:], encoded.Bytes()) {
-			return checkedCloseFiller{}, fmt.Errorf("the shared filler item %d differs from the live %d-item transaction", item, full)
+			return checkedCloseFiller{}, fmt.Errorf("the shared filler item %d differs from the live %d-item transaction", item, count)
 		}
 		ends[item+1] = ends[item] + len(encoded.Bytes())
 	}
-	items := body[:ends[full]]
-	encoded.Reset()
-	encoded.WriteVarUint(0)
-	if !bytes.Equal(body[len(items):], encoded.Bytes()) {
-		return checkedCloseFiller{}, fmt.Errorf("the shared filler delete set differs from the live %d-item transaction", full)
+	items := body[:ends[count]]
+	if !bytes.Equal(body[len(items):], deletes) {
+		return checkedCloseFiller{}, fmt.Errorf("the shared filler delete set differs from the live %d-item transaction", count)
 	}
 	return checkedCloseFiller{items: items, ends: ends}, nil
-})
+}
 
 func writeFillerHeader(enc *encoding.Encoder, items int, client crdt.ClientID) {
 	enc.WriteVarUint(1)
@@ -369,16 +369,35 @@ func writeFillerHeader(enc *encoding.Encoder, items int, client crdt.ClientID) {
 	enc.WriteVarUint(0)
 }
 
-func (f checkedCloseFiller) updateFor(doc *crdt.Doc, items int) ([]byte, error) {
+func (r *closeFillerReference) updateFor(doc *crdt.Doc, items int) ([]byte, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	before := doc.StateVector()
-	if items <= 0 || items >= len(f.ends) || before.Clock(doc.ClientID()) != 0 || len(doc.GetMap("item-limit-filler").Keys()) != 0 {
-		return nil, fmt.Errorf("the document cannot take the checked %d-item filler", items)
+	client := doc.ClientID()
+	if items <= 0 || before.Clock(client) != 0 || len(doc.GetMap("item-limit-filler").Keys()) != 0 {
+		return nil, false, fmt.Errorf("the document cannot take the checked %d-item filler", items)
 	}
 	delta := crdt.EncodeStateAsUpdateV1(doc, before)
 	if len(delta) == 0 || delta[0] != 0 {
-		return nil, fmt.Errorf("the document's existing state has an unsettled update")
+		return nil, false, fmt.Errorf("the document's existing state has an unsettled update")
+	}
+	deletes := delta[1:]
+	if items > r.count {
+		doc.Transact(func(tx *crdt.Transaction) { docs.FillItemsForTest(tx, "stored", items) })
+		update := crdt.EncodeStateAsUpdateV1(doc, before)
+		r.count = items
+		r.prove = sync.OnceValues(func() (checkedCloseFiller, error) {
+			return checkCloseFiller(update, deletes, items, client)
+		})
+		return update, false, nil
+	}
+	filler, err := r.prove()
+	if err != nil {
+		return nil, false, err
 	}
 	header := encoding.NewEncoder()
-	writeFillerHeader(header, items, doc.ClientID())
-	return bytes.Join([][]byte{header.Bytes(), f.items[:f.ends[items]], delta[1:]}, nil), nil
+	writeFillerHeader(header, items, client)
+	update := bytes.Join([][]byte{header.Bytes(), filler.items[:filler.ends[items]], deletes}, nil)
+	return update, true, nil
 }
