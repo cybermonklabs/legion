@@ -243,6 +243,48 @@ func TestAnAdoptingRestartKeepsItsConsumerWhileNATSNamesAnOldEnd(t *testing.T) {
 	}
 }
 
+func TestARestartCountsTheMessageTheLostRelayTookAsHandedOutBefore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		adopting bool
+	}{
+		{name: "adopted: the held copy", adopting: true},
+		{name: "control: put back"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newAdoptRig(t, "ses_handed_out")
+			ctx := testwait.Context(t)
+			taken := publishStored(t, r.owner, r.filters[0], "taken")
+			lost := pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+			requireNext(t, lost, taken, "the message the lost relay takes and never acknowledges")
+			waitForAckPending(t, r.adopter, r.session, 1)
+			var options []RestartOption
+			if row.adopting {
+				r.awaitCopy(t, taken, 1)
+				options = append(options, RestartAdopting(r.heldCopies))
+			}
+			pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+			start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, options...)
+			if err != nil || start.Created || (start.HeldThrough != 0) != row.adopting {
+				t.Fatalf("restart = %+v, %v; want the consumer kept, the delivery held %v", start, err, row.adopting)
+			}
+			if err := pull.Adopt(ctx, start, r.copiesOf(0, start.HeldThrough)); err != nil {
+				t.Fatalf("adopt: %v", err)
+			}
+			again := requireNext(t, pull, taken, "the message the lost relay took")
+			if !start.HandedOutBefore(again) {
+				t.Errorf("the message the lost relay took came delivered %d times, with HandedOut %d, and counts as never handed out", again.Delivered, start.HandedOut)
+			}
+			later := requireNext(t, pull, publishStored(t, r.owner, r.filters[0], "stored after the restart"), "the message stored after the restart")
+			if start.HandedOutBefore(later) {
+				t.Errorf("control: the message stored after the restart came delivered %d times, with HandedOut %d, and counts as handed out before", later.Delivered, start.HandedOut)
+			}
+		})
+	}
+}
+
 func TestASeededPullHandsOnEachDeliveryTheRestartReadOnceAndEachLaterOne(t *testing.T) {
 	t.Parallel()
 	r := newAdoptRig(t, "ses_seeded")

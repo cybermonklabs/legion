@@ -362,7 +362,8 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 
 // SessionConsumerStart is where a restart left a session's consumer. HandedOut is the last sequence that an earlier
 // consumer of the same name can have handed out, and 0 where this one has no word of any. So it is after a clamped start
-// too: the stream then holds other messages at those sequences.
+// too: the stream then holds other messages at those sequences. A start that holds copies (HeldThrough) counts them as
+// handed out too, as the relay that took them can have shown or acknowledged them.
 type SessionConsumerStart struct {
 	Name            string
 	CreatedAt       time.Time
@@ -594,7 +595,7 @@ func restartOptionsOf(options []RestartOption) restartOptions {
 // held: a read again that finds the consumer gone makes it again, and one that fails otherwise is
 // the restart's error. The option implies RestartDeferred. A start that keeps the consumer under it
 // with no message put back, as no message awaits an acknowledgement or held said the caller holds
-// their copies, has AdoptedRequests set.
+// their copies, has AdoptedRequests set, and a start that holds copies counts them in HandedOut.
 func RestartAdopting(held func(ctx context.Context, pending PendingDeliveries) bool) RestartOption {
 	return func(opts *restartOptions) { opts.held, opts.deferred = held, true }
 }
@@ -913,6 +914,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, Unsettled: unsettled, HeldThrough: heldThrough, AdoptedRequests: opts.held != nil && (!redeliver || heldThrough != 0), HandedOut: handedOutBefore(info)}.withPrior(info)
 	if heldThrough != 0 {
 		start.Requeued = 0
+		start.HandedOut = max(start.HandedOut, info.Delivered.Stream)
 	}
 	if opts.deferred {
 		start.ReadDelivered = readDelivered
