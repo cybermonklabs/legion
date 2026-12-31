@@ -637,6 +637,7 @@ export function IssueTree({
     opening.current = from === undefined ? { done: false } : { done: false, from };
     taken.current?.acts.abort();
     taken.current = undefined;
+    readerZoom.current = undefined;
     setArrival((count) => count + 1);
   }, []);
   useLayoutEffect(() => {
