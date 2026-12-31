@@ -3,8 +3,6 @@ package session
 import (
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -35,8 +33,4 @@ func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		o.watch = append(o.watch, options...)
 	}
-}
-
-func withKnownSessionOpenings(wrap func(nats.JetStreamContext) nats.JetStreamContext) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.openings = wrap }
 }

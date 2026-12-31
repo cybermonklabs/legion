@@ -59,6 +59,8 @@ var (
 	NodeChanged          = v2Only("NODE_CHANGED", http.StatusConflict, "The node changed since the revision the op names, or the op names none and would replace what a person last wrote with approve. The answer carries the node and its current_revision: read the node and send that revision.")
 	NodeNotSettled       = v2Only("NODE_NOT_SETTLED", http.StatusConflict, "The node is not settled, and only a settled node is unsettled; the error names the state it holds.")
 	NodeNotGone          = v2Only("NODE_NOT_GONE", http.StatusConflict, "The node is not gone, and only a gone node is restored; the error names the state it holds.")
+	NodeUnderItself      = v2Only("NODE_UNDER_ITSELF", http.StatusConflict, "The move would put the node under itself or under a node that stands below it; the error names the node, so choose an under outside the node's own branch.")
 	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden, "The credential does not hold approve, and the requirement or check is not one it wrote itself that was never settled, or its delete is not one it wrote itself.")
 	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict, "The write would leave a check serving no requirement that is not gone. The answer carries the checks: delete or move them in the same write, or keep a requirement they serve.")
+	InformedByUnreadable = v2Only("INFORMED_BY_UNREADABLE", http.StatusBadRequest, "informed_by names an ask, comment, message or constraint that is not of this issue, or that the writer cannot read; the error names that address; name only nodes of the issue that you can read.")
 )

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -35,11 +36,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the conversation's rule does not let it read.",
 		Handler:  (&server{Server: s}).putCommentStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"open":     commentStateInput{},
-			"resolved": resolveCommentStateInput{},
-			"accepted": commentStateInput{},
-			"rejected": commentStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"open":     reflect.TypeFor[commentStateInput](),
+			"resolved": reflect.TypeFor[resolveCommentStateInput](),
+			"accepted": reflect.TypeFor[commentStateInput](),
+			"rejected": reflect.TypeFor[commentStateInput](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.ShapedComment{},
@@ -51,13 +52,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 		},
-		Refusals: core.DocumentContentRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
+		Refusals: core.DocumentContentRefusals(core.PlanDocumentWriteRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
 			core.EditLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
-		),
+			core.RetiredDecisionsWrittenRefusal,
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

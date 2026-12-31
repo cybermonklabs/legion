@@ -37,7 +37,11 @@ import {
   type TranscriptSources,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
-import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import {
+  type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  readAgentStreamEventKind,
+} from "@legion/contracts/agent-stream";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
@@ -104,6 +108,7 @@ export interface AgentStreamEvent {
   readonly origin: string;
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
   readonly content?: unknown;
+  readonly eventKind?: AgentStreamEventKind;
 }
 
 export interface AgentStreamPosition {
@@ -132,6 +137,7 @@ interface HostMessage {
   readonly id?: unknown;
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
+  readonly eventKind?: unknown;
   readonly delivered?: unknown;
 }
 
@@ -396,6 +402,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     timestamp: host.timestamp,
     readBackgroundJobs: host.readBackgroundJobs,
     content: kept,
+    ...(host.eventKind !== undefined && { eventKind: host.eventKind }),
   };
   describeImages(detachedHost, content);
   return detachedHost;
@@ -729,6 +736,8 @@ function frameFor(
   if (message.role === "custom" || message.role === "event" || delivered !== undefined) {
     if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
     const parts: EventTextPart[] = [];
+    const eventKind =
+      message.role === "event" ? readAgentStreamEventKind(message.host.eventKind) : undefined;
     const frame = {
       kind: "message",
       message: {
@@ -741,6 +750,7 @@ function frameFor(
         parts,
         role: "user",
         ...(delivered === undefined ? {} : { sender: delivered.message.sender }),
+        ...(eventKind === undefined ? {} : { eventKind }),
         streaming: false,
       },
       seq: entry.seq,
@@ -1284,35 +1294,37 @@ export class AgentStreamPublisher {
     this.#fitCommands(subject);
   }
 
-  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[]): void {
-    const kept = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
-    const omitted = entries.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
+  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[], kept = false): void {
+    const listed = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
+    const omitted = entries.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
     if (json === this.#planJson) return;
     this.#planJson = json;
     this.#seq += 1;
     this.#plan = {
-      entries: kept,
+      entries: listed,
       kind: "plan",
       ...(omitted > 0 && { omitted }),
+      ...(kept && { kept }),
       seq: this.#seq,
       v: AGENT_STREAM_PROTOCOL,
     };
     if (this.watched) this.#publishState(subject, this.#plan);
   }
 
-  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
-    const kept = keptSubagents(subagents).map(workSubagent);
-    const omitted = subagents.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
+    const listed = keptSubagents(subagents).map(workSubagent);
+    const omitted = subagents.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
     if (json === this.#subagentsJson) return;
     this.#subagentsJson = json;
     this.#seq += 1;
     this.#subagents = {
       kind: "subagents",
       ...(omitted > 0 && { omitted }),
+      ...(kept && { kept }),
       seq: this.#seq,
-      subagents: kept,
+      subagents: listed,
       v: AGENT_STREAM_PROTOCOL,
     };
     if (this.watched) this.#publishState(subject, this.#subagents);
@@ -1903,7 +1915,7 @@ export class AgentStreamPublisher {
       return { frames: [], session_id: sessionID, transcriptSources, v: AGENT_STREAM_PROTOCOL };
     }
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return { ...this.#replay(sessionID, history), transcriptSources };
+    return { ...this.#replay(sessionID, history), seq: this.#seq, transcriptSources };
   }
 
   #replay(
