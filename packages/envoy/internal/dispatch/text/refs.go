@@ -633,15 +633,7 @@ func countIn(s, substr string) int {
 	return strings.Count(s, substr)
 }
 
-// trimmedBytes counts what trimWork answers.
 var trimmedBytes atomic.Uint64
-
-// trimWork is how many bytes trimReference has read, in all, since the process started: each
-// span once for each parenthesis count it makes, and every byte its walk back steps over. It is
-// what holds the trim to one pass over a closing run (TestExtractTrimsALongClosingRunInLinearTime),
-// where a trim that counted the parentheses again for every byte it dropped read a 1 MiB run in 13
-// to 26 seconds.
-func trimWork() uint64 { return trimmedBytes.Load() }
 
 // ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
 // the reference grammar there (referencePattern), cut where a link's address ends and less what

@@ -34,6 +34,7 @@ import (
 type rig struct {
 	database *store.Store
 	bucket   *envoybus.PrivateProjects
+	conn     *nats.Conn
 	admin    nats.JetStreamContext
 	logs     *logtest.Buffer
 	server   string
@@ -67,7 +68,7 @@ func newRig(t *testing.T, grant natsgrant.Permissions) *rig {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err, "the notification stream a bus client reads at connect")
-	r := &rig{database: database, admin: js, logs: &logtest.Buffer{}, server: server.URL(), seed: seed}
+	r := &rig{database: database, conn: admin, admin: js, logs: &logtest.Buffer{}, server: server.URL(), seed: seed}
 	r.bucket = r.connect(t, "writer")
 	return r
 }
@@ -183,7 +184,170 @@ func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r.awaitKeys(t, "PRIV", "PUB")
 }
 
-// A deleted bucket stays missing until the provisioner creates it again.
+type wait struct {
+	visibility string
+	err        error
+}
+
+func await(t *testing.T, writer *Writer, project string) <-chan wait {
+	ended := make(chan wait, 1)
+	go func() {
+		visibility, err := writer.AwaitListed(t.Context(), project)
+		ended <- wait{visibility, err}
+	}()
+	return ended
+}
+
+var (
+	listedPrivate = wait{visibility: "private"}
+	foundPublic   = wait{visibility: "public"}
+	notListed     = wait{"private", errNotListed}
+)
+
+// A person's switch to private is awaited until the bucket holds the key of that very switch: not
+// while the key of an earlier one stands, and an error where no pass writes it in time. The same
+// switch sent again after that error stores none of its own, and its wait ends on the first one's key.
+func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	wake := make(chan struct{}, 1)
+	writer := r.writer(time.Hour, wake)
+	writer.listenersRead = time.Millisecond
+	start(t, writer)
+	r.awaitKeys(t, "PRIV")
+
+	require.NoError(t, switchTo(t.Context(), r.database, "PRIV", "public", "private"))
+	writer.listWait = 200 * time.Millisecond
+	require.Equal(t, notListed, testwait.Receive(t, "the wait whose key is the switch before's", await(t, writer, "PRIV")))
+
+	first := r.newestRow(t, "PRIV")
+	r.setVisibility(t, "PRIV", "private")
+	require.Equal(t, first, r.newestRow(t, "PRIV"), "the newest switch after the same one was sent again")
+	writer.listWait = time.Minute
+	listed := await(t, writer, "PRIV")
+	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
+		t.Fatalf("the wait ended before a pass wrote the key: %+v", ended)
+	}
+	wake <- struct{}{}
+	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait to end once the key stands", listed))
+	require.Equal(t, first, r.value(t, "PRIV"))
+
+	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
+	r.setVisibility(t, "PUB", "private")
+	wake <- struct{}{}
+	writer.listWait = 200 * time.Millisecond
+	require.Equal(t, notListed, testwait.Receive(t, "the wait with no bucket", await(t, writer, "PUB")))
+	writer.listWait = time.Minute
+	listed = await(t, writer, "PUB")
+	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
+		t.Fatalf("the wait ended with no bucket and the project private: %+v", ended)
+	}
+	r.setVisibility(t, "PUB", "public")
+	require.Equal(t, foundPublic, testwait.Receive(t, "the wait to end with no pass, once the project is public", listed))
+}
+
+// While the listeners' time to read the key runs, a switch by somebody else still counts: one to
+// public ends the wait, and one to public and back to private starts that time again once the key of
+// the newest switch stands.
+func TestASwitchDuringTheListenersReadIsAwaitedToo(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	wake := make(chan struct{}, 1)
+	writer := r.writer(time.Hour, wake)
+	writer.listWait, writer.listenersRead = time.Minute, time.Minute
+	start(t, writer)
+	r.awaitKeys(t, "PRIV")
+	pass := func(what, visibility string) {
+		t.Helper()
+		_, passed := writer.lastListed()
+		r.setVisibility(t, "PRIV", visibility)
+		wake <- struct{}{}
+		testwait.Receive(t, what, passed)
+	}
+
+	listed := await(t, writer, "PRIV")
+	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
+		t.Fatalf("the wait ended before the listeners had their time: %+v", ended)
+	}
+	r.setVisibility(t, "PRIV", "public")
+	require.Equal(t, foundPublic, testwait.Receive(t, "the wait to end once the project is public", listed))
+
+	const read = 2 * time.Second
+	pass("the pass after the switch to private", "private")
+	writer.listenersRead = read
+	listed = await(t, writer, "PRIV")
+	if ended, early := testwait.Within(listed, 200*time.Millisecond); early {
+		t.Fatalf("the wait ended before the listeners had their time: %+v", ended)
+	}
+	require.NoError(t, switchTo(t.Context(), r.database, "PRIV", "public", "private"))
+	if ended, early := testwait.Within(listed, read+time.Second); early {
+		t.Fatalf("the wait ended on the key of the switch before the newest: %+v", ended)
+	}
+	woken := time.Now()
+	wake <- struct{}{}
+	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait to end once the newest key has stood", listed))
+	require.GreaterOrEqual(t, time.Since(woken), read, "the time that the listeners have to read the newest key")
+	require.Equal(t, r.newestRow(t, "PRIV"), r.value(t, "PRIV"))
+}
+
+// With the timed pass an hour away, only the pass that follows a lost write at once can tell the wait
+// that the key stands.
+func TestAPassThatAnotherProcessOvertookRunsAgainAtOnce(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	writer, held := r.withheldWriter(t, "PRIV")
+	writer.listenersRead = time.Millisecond
+	start(t, writer)
+	testwait.Receive(t, "the pass to send its key", held.Held())
+	r.writer(time.Hour, nil).pass(t.Context())
+	r.awaitKeys(t, "PRIV")
+	held.Release()
+	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait to end", await(t, writer, "PRIV")))
+}
+
+// A pass that another process overtook does not mark the bucket synced, and a listener holds nobody
+// to a bucket without that mark: no wait may end on a pass that leaves the bucket without it.
+func TestAPassThatLeavesTheBucketUnmarkedEndsNoWait(t *testing.T) {
+	r := newRig(t, dispatchAnswer())
+	r.provision(t)
+	r.setVisibility(t, "PRIV", "private")
+	r.setVisibility(t, "PUB", "private")
+	writer, held := r.withheldWriter(t, "PUB")
+	compared := make(chan error, 1)
+	go func() {
+		_, err := writer.sync(t.Context())
+		compared <- err
+	}()
+	testwait.Receive(t, "the comparison to send its key", held.Held())
+	r.putByHand(t, "PUB")
+	held.Release()
+	require.NoError(t, testwait.Receive(t, "the comparison to end", compared))
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	_, err = kv.Get(envoybustest.PrivateProjectsSyncedKey)
+	require.ErrorIs(t, err, nats.ErrKeyNotFound, "the mark after the overtaken comparison")
+	listed, _ := writer.lastListed()
+	require.Empty(t, listed, "what the overtaken comparison told the waits")
+
+	_, err = writer.sync(t.Context())
+	require.NoError(t, err)
+	_, err = kv.Get(envoybustest.PrivateProjectsSyncedKey)
+	require.NoError(t, err, "the mark after the next comparison")
+	listed, _ = writer.lastListed()
+	require.Contains(t, listed, "PRIV")
+}
+
+func (r *rig) withheldWriter(t *testing.T, key string) (*Writer, *testnats.Withheld) {
+	t.Helper()
+	proxy := testnats.StartProxy(t, r.server)
+	held := proxy.Withhold("$KV."+topology.PrivateProjectsBucket+"."+key, "")
+	behind := *r
+	behind.server = proxy.URL()
+	writer := r.writer(time.Hour, nil)
+	writer.Bucket = behind.connect(t, "overtaken")
+	return writer, held
+}
+
 func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)

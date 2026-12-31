@@ -36,8 +36,6 @@ import (
 	hubtopology "github.com/sjawhar/envoy/topology"
 )
 
-const bootReadsWait = 90 * time.Second
-
 const bootReadsBaseAhead = 20 * time.Minute
 
 var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
@@ -125,9 +123,10 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.listener = startRulesListenerFromEvent(t, s.natsURL, "", "boot-reads")
 	s.deliverConflictingR2()
 	s.awaitLoops(first, true)
-	s.gap(first)
+	endGap := s.gap(first)
 	s.awaitLoops(s.process, false)
 	s.deliverH1()
+	endGap()
 	s.completeRetainedRuns()
 	s.markedFlow()
 	s.readResultsAndWindow()
@@ -263,14 +262,14 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 		if loop.firstBootOnly && !firstBoot {
 			continue
 		}
-		bootReadsAwait(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
+		testwait.Until(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
 			return "no such line yet", process.loggedLine(loop.line)
 		})
 		s.t.Logf("%s: %s", loop.name, process.linesMatching(loop.line)[0].Raw)
 	}
 }
 
-func (s *bootReadsServer) gap(first *dispatchProcess) {
+func (s *bootReadsServer) gap(first *dispatchProcess) func() {
 	t := s.t
 	t.Helper()
 	run, suite, workflowRun := bootReadsMergeGroup(bootReadsMergeGroupHead, 91, s.base)
@@ -346,11 +345,11 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	second := s.start("the boot after the purge")
 	recordedOutside := bootReadsGapLine.at("ERROR").with("reason", "recorded_outside_the_intake")
-	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
+	testwait.Until(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
 		return rawLines(second.linesMatching(bootReadsGapLine)), second.loggedLine(recordedOutside)
 	})
 	t.Logf("the gap's ERROR line, %s: %s", recordedOutside, rawLines(second.linesMatching(bootReadsGapLine)))
-	bootReadsAwait(t, bootReadsGapCounter+" up by ci_copy_count(ci_lane_lost(epoch)) and every row counted", func() (string, bool) {
+	testwait.Until(t, bootReadsGapCounter+" up by ci_copy_count(ci_lane_lost(epoch)) and every row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows, why := s.purgeRows(epoch, planFirst, raw, lastApplied, cutoff, true)
 		lost := s.lostCopies(epoch)
@@ -380,17 +379,32 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	// after them, as a gap that held those copies ends, once the repair of R2 has used the row as
 	// ci-purge wrote it.
 	var gapTo, closedAt time.Time
-	if err := s.database.Pool.QueryRow(t.Context(), `select gap_to, closed_at from ci_event_gaps where stream_epoch = $1 and last_seq = $2`,
-		epoch, int64(raw)).Scan(&gapTo, &closedAt); err != nil {
+	if err := s.database.Pool.QueryRow(t.Context(), `select gap_to, closed_at from ci_event_gaps
+		where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and operator_purge`,
+		epoch, int64(planFirst), int64(raw)).Scan(&gapTo, &closedAt); err != nil {
 		t.Fatalf("read the end of the lane gap that ci-purge wrote: %v", err)
 	}
 	if !gapTo.Equal(closedAt) || gapTo.Before(purgeStarted.Add(-time.Second)) || gapTo.After(purgeEnded.Add(time.Second)) || !gapTo.Before(s.base) {
 		t.Fatalf("ci-purge ended the lane gap at %s and closed it at %s, want both at the purge's own time, between %s and %s, before the run's GitHub times at %s",
 			gapTo, closedAt, purgeStarted, purgeEnded, s.base)
 	}
-	if tag, err := s.database.Pool.Exec(t.Context(), `update ci_event_gaps set gap_to = $1 where stream_epoch = $2 and last_seq = $3`,
-		s.base.Add(2*time.Minute), epoch, int64(raw)); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("end the lane gap after the statuses it held (%v rows): %v", tag.RowsAffected(), err)
+	// An earlier observation would take precedence over the simulated cutoff. Wait for the copy
+	// intake to advance beyond the purge, when it can no longer observe that loss again.
+	return func() {
+		t.Helper()
+		rows := s.gapRows()
+		if len(rows) == 0 {
+			t.Fatal("no gap observations remain after the post-purge copies applied")
+		}
+		if tag, err := s.database.Pool.Exec(t.Context(), `update ci_event_gaps set gap_to = $1
+			where stream_epoch = $2 and last_seq <= $3 and not unmeasured
+				and (first_seq > $4 or (operator_purge and first_seq = $5))
+				and exists (select from ci_event_positions where durable = $6 and worker = 0
+					and stream_epoch = $2 and last_applied_seq > $3)`,
+			s.base.Add(2*time.Minute), epoch, int64(raw), int64(lastApplied), int64(planFirst),
+			envoybustest.DispatchCICopiesPosition); err != nil || tag.RowsAffected() != int64(len(rows)) {
+			t.Fatalf("end the lane gap after the statuses it held (%v of %d rows): %v", tag.RowsAffected(), len(rows), err)
+		}
 	}
 }
 
@@ -594,7 +608,7 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
 	passes := len(s.process.linesMatching(bootReadsDeliveryPassLine))
-	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
+	testwait.Until(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
 		now := len(s.process.linesMatching(bootReadsDeliveryPassLine))
 		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
 	})
@@ -656,7 +670,7 @@ func (s *bootReadsServer) requireIncomplete(when string) {
 
 func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) {
+	testwait.Until(s.t, what, func() (string, bool) {
 		status, held, incomplete := s.marked()
 		holds := held && !incomplete && status.ID == want.ID && status.State == want.State && status.CreatedAt.Equal(want.CreatedAt)
 		return fmt.Sprintf("ci/marked %+v, held %t, incomplete %t; want %+v", status, held, incomplete, want), holds
@@ -675,7 +689,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
 	passes := len(s.process.linesMatching(bootReadsWindowPassLine))
-	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
+	testwait.Until(t, "one more merge window reconcile pass", func() (string, bool) {
 		now := len(s.process.linesMatching(bootReadsWindowPassLine))
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
@@ -995,6 +1009,6 @@ func (s *bootReadsServer) head(sha string) cievents.Head {
 
 func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (string, bool)) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
+	testwait.Until(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
 	s.t.Logf("the record holds %s", what)
 }

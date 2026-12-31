@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -42,6 +43,12 @@ func (answer Answer) Named(origins text.Origins) threads.Parties {
 // Answer answers an open ask, or replaces the person's own answer. The answer to an approval
 // request is also a review of each document that the request names.
 func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
+		return a.answer(ctx, askID, answer, who, read)
+	})
+}
+
+func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var appended []*model.Event
 	named := answer.Named(a.Origins)
@@ -139,6 +146,14 @@ func (a *Asks) Decline(ctx context.Context, askID, note string, who model.Actor,
 }
 
 func (a *Asks) close(
+	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
+) (Written, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
+		return a.closeOnce(ctx, askID, who, read, refuse, resolve)
+	})
+}
+
+func (a *Asks) closeOnce(
 	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
 ) (Written, error) {
 	var written Written
@@ -249,6 +264,9 @@ func refuseEnded(ask asks.Ask) error {
 // approval request that another session than who asked for. personPod says that who is a session on a
 // person's pod, whose credential decides nothing for that person.
 func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
+	if err := apiform.RefuseLongWriter(who, graphstore.MaxAddressBytes); err != nil {
+		return err
+	}
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -84,9 +85,6 @@ const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"
 
-// ReadTokenScopes are the words a read-only personal token may hold.
-var ReadTokenScopes = []string{ScopeRead, ScopePerson}
-
 // ActorAct names the credential or session that acted: a person's agent, an owned session's
 // own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
 // name a personal token. Scopes snapshots the credential's scopes that an approval reader
@@ -124,8 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
-// tests rely on.
+// only read. LostProjects is a broker token that listed projects and may reach none of them any
+// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
+// this package's callers and its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -144,6 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
+	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -457,12 +457,7 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 }
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
-type AnchorInput struct {
-	Artifact   string  `json:"artifact" required:"true"`
-	Quote      *string `json:"quote,omitempty"`
-	Occurrence *int    `json:"occurrence,omitempty"`
-	MarkID     *string `json:"mark_id,omitempty"`
-}
+type AnchorInput = posts.AnchorInput
 
 //carry:part projects_model.go
 
@@ -1919,7 +1914,7 @@ type ReferenceLink struct {
 // ChangedBy and ChangedAt, who last changed its own text or fields and when (its maker while
 // nothing has changed it since); Parent, the node it belongs to; ParentVersion, the version of
 // the parent it belongs to; and State and Visibility, the node state and the visibility the node
-// and tuple store holds for it (graphstore.NodeStates; graphstore.VisibilityProject or
+// and tuple store holds for it (graphstore.StateLive and its siblings; graphstore.VisibilityProject or
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
 // Every answer of this build carries both, but a server of the release before answers the same

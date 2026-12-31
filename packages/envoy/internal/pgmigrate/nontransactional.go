@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -171,12 +172,12 @@ type ExecOptions struct {
 	// longer cancels the statement, which runs on in its backend, and the settings restore runs on
 	// ctx without its cancellation. A drop ignores it.
 	Sent func()
-	// Answered, where set, is called once Postgres has answered the build's statement, with success
-	// or an error, and before the settings restore; it is not called where the statement was never
+	// Answered, where set, is called with Postgres's answer to the build's statement, nil or its
+	// error, and before the settings restore; it is not called where the statement was never
 	// sent or its connection broke before an answer. So a caller that lets a build outlive ctx (Sent)
 	// tells a build still running in its backend from one with only that restore left, which then
 	// runs under diagnosisCleanupTimeout or l's Deadline. A drop ignores it.
-	Answered func()
+	Answered func(error)
 	// Before, where set, runs on conn's session right before the statement: after the pin, the
 	// statement's bounds, the build settings and the leftover's drop or deferral. Its error comes
 	// back unchanged, with the statement unsent; settings are restored on every return, so a setting
@@ -188,6 +189,7 @@ type ExecOptions struct {
 	// build budget, or with bounds and progress checks of its own, can leave that cleanup to a
 	// background job rather than wait in setup before it can bound the build.
 	DeferLeftover bool
+	settings      *BuildSettings
 }
 
 // ErrIndexBuildLeftover means an executor deferring leftover cleanup (ExecOptions.DeferLeftover)
@@ -199,9 +201,36 @@ type IndexBuild struct {
 	Name                 string
 	Schema, Table, Index string
 	Definition           string
+	Settings             *BuildSettings
 	// Before, where set, runs on conn's session right before the build's statement, as
 	// ExecOptions.Before does.
 	Before func(ctx context.Context, conn *pgx.Conn) error
+}
+
+// ErrBuildSettingsRefused is what ExecIndexBuildOutlivingCancel answers, having sent nothing, for an
+// IndexBuild whose Settings it does not take: on a Definition that does not use hnsw, or with a
+// worker count outside 0 to maxBuildWorkers.
+var ErrBuildSettingsRefused = errors.New("the build's own memory and workers are refused")
+
+func (b IndexBuild) settingsRefusal() error {
+	switch {
+	case b.Settings == nil:
+		return nil
+	case !usesHNSW(b.Definition):
+		return fmt.Errorf("%w: index %s is not built using hnsw, and every other build keeps the serial %s rule", ErrBuildSettingsRefused, b.Index, IndexBuildMaintenanceWorkMem)
+	case b.Settings.ParallelWorkers < 0 || b.Settings.ParallelWorkers > maxBuildWorkers:
+		return fmt.Errorf("%w: index %s asks for %d parallel workers, and a build takes 0 to %d", ErrBuildSettingsRefused, b.Index, b.Settings.ParallelWorkers, maxBuildWorkers)
+	}
+	return nil
+}
+
+func usesHNSW(definition string) bool {
+	fields := strings.Fields(definition)
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "using") {
+		return false
+	}
+	method, _, _ := strings.Cut(fields[1], "(")
+	return strings.EqualFold(method, "hnsw")
 }
 
 func (b IndexBuild) migration() (Migration, concurrentStatement) {
@@ -215,15 +244,23 @@ func (b IndexBuild) migration() (Migration, concurrentStatement) {
 	return Migration{Name: b.Name, SQL: sql, NonTransactional: true}, statement
 }
 
+// ExecIndexBuildOutlivingCancel runs build as ExecNonTransactionalWith runs a marked migration that
+// builds one index, with sent as its ExecOptions.Sent: the same session settings, but for build's
+// own Settings where it has them, the same drop of the build's own INVALID leftover, the same lock
+// watch, and a statement that outlives ctx's end once it is sent. It calls no parser (IndexBuild). Settings it
+// does not take it refuses first, before it touches the session (settingsRefusal).
 func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	migration, statement := build.migration()
+	if err := build.settingsRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Sent: sent, Before: build.Before})
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Sent: sent, Before: build.Before, settings: build.Settings})
 }
 
 type IndexDrop struct {
@@ -335,7 +372,11 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		return fmt.Errorf("migration %s: set the statement's lock_timeout and statement_timeout: %w", migration.Name, err)
 	}
 	if !statement.Drop {
-		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
+		var own BuildSettings
+		if options.settings != nil {
+			own = *options.settings
+		}
+		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem, own.MaintenanceWorkMem, own.ParallelWorkers); err != nil {
 			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
 		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn, options.DeferLeftover); err != nil {
@@ -353,7 +394,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		timedOut.Drop = true
 	}
 	if statement.Build.Unique {
-		return uniqueBuildError(execErr, statement.Build)
+		return uniqueBuildError(execErr, statement.Build, options.DeferLeftover)
 	}
 	return execErr
 }
@@ -364,7 +405,7 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 
 const uniqueViolation = "23505"
 
-func uniqueBuildError(err error, index indexStatement) error {
+func uniqueBuildError(err error, index indexStatement, callerDrops bool) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
 		return err
@@ -373,7 +414,11 @@ func uniqueBuildError(err error, index indexStatement) error {
 	if detail != "" {
 		detail += " "
 	}
-	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
+	next := ", and the next attempt drops it and builds it again: delete or change the rows that share a key first"
+	if callerDrops {
+		next = ": delete or change the rows that share a key before its next build"
+	}
+	return fmt.Errorf("%w: %sThe build left the index %s INVALID%s", err, detail, pgx.Identifier{index.Idxname}.Sanitize(), next)
 }
 
 // IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name

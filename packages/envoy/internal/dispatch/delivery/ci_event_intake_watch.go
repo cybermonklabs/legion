@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -60,11 +61,7 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 // watch judges messages only as the delivery of the consumer that from, the read before their
 // fetch, named.
 func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...bus.CIMessage) error {
-	defer func() {
-		if hook := c.tuning.watched.Load(); hook != nil {
-			(*hook)()
-		}
-	}()
+	defer c.tuning.runAfterWatch()
 	read := func(ctx context.Context, stored ciPosition) (reading ciStreamReading, consumer bus.CIConsumerState, err error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()
@@ -80,7 +77,7 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 			return reading, consumer, err
 		}
 		_, reading.wentBack, err = c.settleEnd(bounded, stored, reading.answer)
-		if reading.oldEnd = errors.Is(err, errOldEnd); !reading.oldEnd {
+		if reading.oldEnd = errors.Is(err, bus.ErrOldStreamEnd); !reading.oldEnd {
 			return reading, consumer, err
 		}
 		return reading, consumer, nil
@@ -127,11 +124,11 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	c.epoch.Store(finding.position.epoch)
 	c.frontier = finding.frontier
 	if checked.wentBack {
-		c.oldEnd.forget()
+		c.oldEnd.Forget()
 	}
 	if finding.recreated {
 		c.open.clear()
-		if c.stream == bus.Stream {
+		if c.stream == bus.Stream && len(recorded) == 0 {
 			c.tuning.log.Error("dispatch ci intake: the stream lost messages that the intake fetched or was created again; the intake goes on at start_seq",
 				"durable", c.durable, "fetched_seq", was.fetchedSeq, "stream_epoch", checked.epoch, "stream_last_seq", checked.lastSeq,
 				"start_seq", finding.position.fetchedSeq+1)
@@ -161,7 +158,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 		}
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
 			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "copies", gap.count, "unknown_extent", gap.unknownExtent,
-			"proved", gap.proved, "gap_from", gap.from, "gap_to", gap.to)
+			"proved", gap.proved, "gap_from", gap.from, "gap_to", gap.to, "start_seq", finding.position.fetchedSeq+1)
 		if !gap.proved && gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
 			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
 				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
@@ -198,15 +195,22 @@ func (c *CIIntake) forgetSettledHandbacks(finding ciGapFinding, consumer bus.CIC
 	c.open.forgetHandbacksNamed(spans)
 }
 
-// readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
-// copies, so its retained head and the first unacknowledged delivery can supply age evidence.
-func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRead, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
-	if hook := c.tuning.beforeRead.Load(); hook != nil {
-		(*hook)(len(messages))
-	}
+func (c *CIIntake) dedicatedStreamInfo(ctx context.Context) (bus.NotificationStreamState, error) {
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
+	if err == nil && !stream.FromLeader && c.stream != bus.Stream {
+		err = bus.ErrNotFromLeader
+	}
 	if err != nil {
-		return ciStreamReading{}, bus.CIConsumerState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
+		return bus.NotificationStreamState{}, fmt.Errorf("read stream %s: %w", c.stream, err)
+	}
+	return stream, nil
+}
+
+func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRead, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
+	c.tuning.runBeforeRead(len(messages))
+	stream, err := c.dedicatedStreamInfo(ctx)
+	if err != nil {
+		return ciStreamReading{}, bus.CIConsumerState{}, err
 	}
 	consumer, err := c.nats.CIConsumerInfoOn(ctx, c.stream, c.durable)
 	if err != nil {
@@ -220,11 +224,9 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 	c.seen = ciConsumerRead{of: ciDeliveryFrontier{epoch: stream.Epoch, created: consumer.Created},
 		covers: c.stream == cievidence.CopiesStream && covers}
 	var after bus.NotificationStreamState
-	if hook := c.tuning.beforeClock.Load(); hook != nil {
-		err = (*hook)(consumer.Created)
-	}
+	err = c.tuning.runBeforeClock(consumer.Created)
 	if err == nil {
-		after, err = c.nats.CIStreamInfo(ctx, c.stream)
+		after, err = c.dedicatedStreamInfo(ctx)
 	}
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
@@ -232,18 +234,21 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 	if after.Epoch != stream.Epoch {
 		return ciStreamReading{}, consumer, fmt.Errorf("stream %s changed during its position watch", c.stream)
 	}
-	if hook := c.tuning.streamFirst.Load(); hook != nil {
-		stream.FirstSeq = (*hook)(stream.FirstSeq)
+	var corroboratedFirst uint64
+	if c.stream == cievidence.CopiesStream && validCopyStreamPosition(stream) && validCopyStreamPosition(after) {
+		corroboratedFirst = min(stream.FirstSeq, after.FirstSeq)
 	}
+	stream.FirstSeq = c.tuning.readStreamFirst(stream.FirstSeq)
 	reading := ciStreamReading{
 		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		delivered: consumer.DeliveredStreamSeq,
 		now:       stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true,
-		answer:        after,
-		proveLoss:     c.stream == cievidence.CopiesStream,
-		filterCovers:  covers,
-		startsAtFirst: consumer.Config.DeliverPolicy == natsgo.DeliverAllPolicy,
+		corroboratedFirst: corroboratedFirst,
+		answer:            after,
+		proveLoss:         c.stream == cievidence.CopiesStream,
+		filterCovers:      covers,
+		startsAtFirst:     consumer.Config.DeliverPolicy == natsgo.DeliverAllPolicy,
 		// Counted after the consumer read: an acknowledgement since then only makes this larger.
 		othersPending: uint64(consumer.NumAckPending) > uint64(len(messages)+c.open.unacknowledged()),
 	}
@@ -279,6 +284,11 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, from ciConsumerRea
 		reading.oldestFound = !reading.oldest.IsZero()
 	}
 	return c.withUnjudged(reading), consumer, nil
+}
+
+func validCopyStreamPosition(stream bus.NotificationStreamState) bool {
+	return stream.Epoch > 0 && stream.FirstSeq > 0 && stream.FirstSeq <= math.MaxInt64 &&
+		stream.LastSeq >= stream.FirstSeq-1 && stream.LastSeq <= math.MaxInt64 && !stream.Now.IsZero()
 }
 
 // ciConsumerCoversStream reports whether the consumer delivers every message the stream stores:
@@ -381,9 +391,9 @@ func (c *CIIntake) withUnjudged(reading ciStreamReading) ciStreamReading {
 }
 
 func (c *CIIntake) settleEnd(ctx context.Context, position ciPosition, stream bus.NotificationStreamState) (start uint64, wentBack bool, err error) {
-	place := streamPlace{start: position.fetchedSeq + 1, handed: position.fetchedSeq, epoch: position.epoch}
-	start, wentBack, err = c.oldEnd.startAt(ctx, place, stream, c.nats.MessageStoredAt)
-	if errors.Is(err, errOldEnd) && c.oldEnd.due(c.tuning.now()) {
+	place := bus.StreamPlace{Start: position.fetchedSeq + 1, Handed: position.fetchedSeq, Epoch: position.epoch}
+	start, wentBack, err = c.oldEnd.StartAt(ctx, place, stream, c.nats.MessageStoredAt)
+	if errors.Is(err, bus.ErrOldStreamEnd) && c.oldEnd.due(c.tuning.now()) {
 		c.tuning.log.Error("dispatch ci intake: NATS names an end of the stream before what the intake fetched; the intake changes no position and asks again",
 			"durable", c.durable, "fetched_seq", position.fetchedSeq, "stream_last_seq", stream.LastSeq, "answered_at", stream.Now, "error", err)
 	}

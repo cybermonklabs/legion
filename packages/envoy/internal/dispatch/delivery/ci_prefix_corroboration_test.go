@@ -27,6 +27,11 @@ func TestOrdinaryPrefixRequiresCorroboration(t *testing.T) {
 	}
 }
 
+func TestAFetchedRangeNeedsBothStreamRepliesPastItsLastCopy(t *testing.T) {
+	t.Parallel()
+	checkOrdinaryPrefix(t, "fetched_range")
+}
+
 func checkOrdinaryPrefix(t *testing.T, path string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -70,7 +75,7 @@ func checkOrdinaryPrefix(t *testing.T, path string) {
 	if err != nil || consumer.AckFloor.Stream != 1 {
 		t.Fatalf("prefix checkpoint: %v, %v", consumer, err)
 	}
-	if path != "durable_delivers" {
+	if path != "durable_delivers" && path != "fetched_range" {
 		if err := rig.js.PurgeStream(stream, &natsgo.StreamPurgeRequest{Sequence: 5}); err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +138,7 @@ func checkOrdinaryPrefix(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	switch path {
-	case "durable_delivers":
+	case "durable_delivers", "fetched_range":
 		relay.Misdirect(0, 1, inbox)
 	case "second_read_fails":
 		relay.Misdirect(1, 1, inbox)
@@ -146,19 +151,38 @@ func checkOrdinaryPrefix(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	epoch := bus.StreamEpoch(info.Created)
+	applied := int64(1)
+	if path == "fetched_range" {
+		applied = 4
+		if _, err := rig.pool.Exec(ctx, `insert into ci_event_gaps
+			(stream_epoch, first_seq, last_seq, gap_from, gap_to, reason, durable_proved, unmeasured)
+			values ($1, 2, 3, $2, $2, 'fetched_not_applied', true, false)`, epoch, meta.Timestamp); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.pool.Exec(ctx, `insert into ci_loss_recovery
+			(stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
+			values ($1, 2, 3, 3, $2, $3, 'unknown', 'receipt_window_incomplete')`,
+			epoch, meta.Timestamp.Add(-time.Second), meta.Timestamp); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := rig.pool.Exec(ctx, `insert into ci_event_positions
 		(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch,
 		 consumer_created, behind_since, last_applied_published_epoch, last_applied_published_bound)
-		values ($1, 0, 1, $2, now(), 1, $3, $4, $2, $3, $2)`, bus.DispatchCICopiesPosition, meta.Timestamp, epoch, bus.StreamEpoch(consumer.Created)); err != nil {
+		values ($1, 0, $5, $2, now(), $5, $3, $4, $2, $3, $2)`,
+		bus.DispatchCICopiesPosition, meta.Timestamp, epoch, bus.StreamEpoch(consumer.Created), applied); err != nil {
 		t.Fatal(err)
 	}
 	meters := metrics.New()
 	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(meters)
+	watch := func() error {
+		return intake.recordPosition(ctx, func(ctx context.Context, _ ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
+			return intake.readDedicatedCIStream(ctx, ciConsumerRead{}, nil)
+		})
+	}
 	before := len(proxy.Traffic().APIRequests)
-	err = intake.recordPosition(ctx, func(ctx context.Context, _ ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
-		return intake.readDedicatedCIStream(ctx, ciConsumerRead{}, nil)
-	})
+	err = watch()
 	requests := proxy.Traffic().APIRequests[before:]
 	var streamReads, consumerReads int
 	for _, request := range requests {
@@ -179,6 +203,42 @@ func checkOrdinaryPrefix(t *testing.T, path string) {
 		}
 	} else if err != nil {
 		t.Fatal(err)
+	}
+	if path == "fetched_range" {
+		requireGrant := func(want int64) {
+			t.Helper()
+			var watermark int64
+			var cutoff *time.Time
+			err := rig.pool.QueryRow(ctx, `select coalesce(request_retained_through, 0), request_earliest_at
+				from ci_loss_recovery where stream_epoch=$1 and first_seq=2 and last_seq=3`, epoch).Scan(&watermark, &cutoff)
+			if err != nil || watermark != want || want == 0 && cutoff != nil ||
+				want != 0 && (cutoff == nil || !cutoff.Equal(meta.Timestamp.Truncate(time.Microsecond))) {
+				t.Fatalf("the watch granted %d at %v (%v), want watermark %d with the fetch proof's cutoff if granted", watermark, cutoff, err, want)
+			}
+		}
+		requireGrant(0)
+		relay.Misdirect(1, 1, inbox)
+		if err := watch(); err != nil {
+			t.Fatal(err)
+		}
+		if got := relay.Sent(); got != 2 {
+			t.Fatalf("the second-reply check sent %d stream-info requests, want 2", got)
+		}
+		requireGrant(0)
+		for _, first := range []uint64{3, 4} {
+			if err := rig.js.PurgeStream(stream, &natsgo.StreamPurgeRequest{Sequence: first}); err != nil {
+				t.Fatal(err)
+			}
+			if err := watch(); err != nil {
+				t.Fatal(err)
+			}
+			if first == 3 {
+				requireGrant(0)
+			} else {
+				requireGrant(4)
+			}
+		}
+		return
 	}
 	if path == "durable_delivers" {
 		batch, err := reader.Fetch(3, natsgo.MaxWait(5*time.Second))

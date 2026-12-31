@@ -74,7 +74,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 					count++
 				}
 			}
-			countResponse := personRequest(http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login, http.StatusOK)
+			countResponse := personRequest(http.MethodGet, "/api/v2/me/asks/waiting-count", nil, login, http.StatusOK)
 			if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
 			}
@@ -176,7 +176,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	}
 
 	until := clock.Now().Add(time.Hour)
-	personRequest(http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
+	personRequest(http.MethodPatch, "/api/v2/me/marks/ask/"+ask,
 		map[string]string{"snoozed_until": until.Format(time.RFC3339)}, "bob", http.StatusOK)
 	check("snoozed", ask, "")
 	clock.Advance(time.Hour)
@@ -293,7 +293,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		if got, err := platform.AskWaitsOn(ctx, database.Pool, askID, "bob", now); err != nil || got != listed[askID] {
 			t.Errorf("AskWaitsOn(%s, bob) = %t, %v; want %t, nil", askID, got, err, listed[askID])
 		}
-		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, "bob")
+		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/asks/waiting-count", nil, "bob")
 		apitest.RequirePushAnswer(t, count, http.StatusOK, "")
 		if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and counted %d", listed, got)
@@ -307,7 +307,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	check()
 	apitest.SeedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
-	for _, path := range []string{"/api/v1/inbox", "/api/v1/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
+	for _, path := range []string{"/api/v1/inbox", "/api/v2/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
 		apitest.RequirePushAnswer(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
 	}
 	if pairs, err := platform.WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now); err != nil || len(pairs) != 0 {

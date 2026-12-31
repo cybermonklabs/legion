@@ -21,19 +21,19 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		listed, scoped, err := s.CallerProject(r)
+		listed, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if scoped {
+		if listed.Tied() {
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
 			if resolved {
-				apiaccess.HoldListedProject(r.Context(), viewer, listed)
+				apiaccess.HoldListedProject(r.Context(), viewer, listed.Key())
 			}
 			next(w, r)
 			return
@@ -97,6 +97,10 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 		case route.AccessAccountsReach && !slices.Contains(accessAccountsReachRows, reachPath(route)):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
+		case route.Caller.Kind == core.CallerExclusionRosterReaderForAPI &&
+			(route.Method != http.MethodGet || route.Version != core.ApiV2 || reachPath(route) != core.ExclusionRosterPattern):
+			refused = append(refused, name+": callerExclusionRosterReader lets a caller reach a project it does not see, "+
+				"and this route is not the read of a project's exclusion roster at v2")
 		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
 				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")

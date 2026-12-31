@@ -150,6 +150,220 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 	}
 }
 
+// A check still running on an older attempt A0 keeps its own inputs. When a changed input gives the
+// task a new attempt A1, the failure group of A1 holds only the checks of A1, so A1 returns without
+// waiting for the A0 check, also when every attempt has the same Git head. The A0 check's delayed
+// report neither joins nor changes the group, the returned attempt A2 or its queued or running
+// check, and it supplies no pass for A2. A launch of the A2 check that its replacement launch
+// superseded keeps its pass as history only; the replacement launch alone passes A2.
+func TestOlderAttemptCheckStaysOutOfTheNewerAttemptsGroup(t *testing.T) {
+	t.Parallel()
+	const fixedBase = "dddddddddddddddddddddddddddddddddddddddd"
+	for _, heads := range []struct{ name, h0, h1, h2 string }{
+		{"distinct heads", strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)},
+		{"one head", strings.Repeat("a", 40), strings.Repeat("a", 40), strings.Repeat("a", 40)},
+	} {
+		for _, running := range []bool{false, true} {
+			for _, verdict := range []string{"pass", "fail"} {
+				state := "queued"
+				if running {
+					state = "running"
+				}
+				t.Run(heads.name+"/"+state+" current check/old "+verdict, func(t *testing.T) {
+					t.Parallel()
+					olderAttemptCheckStaysOutOfTheNewerGroup(t, fixedBase, heads.h0, heads.h1, heads.h2, running, verdict)
+				})
+			}
+		}
+	}
+}
+
+func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h2 string, running bool, verdict string) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "base", "role": "implementer", "merges": false},
+		map[string]any{"id": "base-review", "role": "reviewer", "attests": []string{"base"}},
+		map[string]any{"id": "work", "role": "implementer", "needs": []string{"base"}, "merges": false},
+		map[string]any{"id": "old", "role": "reviewer", "attests": []string{"work"}},
+		map[string]any{"id": "check", "role": "reviewer", "attests": []string{"work"}})
+	implementer := f.Worker(t, "session-implementer")
+	produce := func(attempt, checkout, head string) report.Receipt {
+		t.Helper()
+		receipt := f.ReportFor(t, attempt, f.ConfirmAt(t, attempt, implementer, checkout), implementer,
+			report.Facts{Summary: "Implemented the change", Commit: head, Body: "{}"})
+		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, "open", f.Issue.Key)
+		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+		return receipt
+	}
+	review := func(attempt, binding string, worker testserver.TourCaller, verdict, head string) report.Receipt {
+		t.Helper()
+		return f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Review " + verdict, Verdict: verdict, Commit: head, Body: "{}"})
+	}
+	// Dispatch returns failed work when its failure round settles; returned reads that next attempt.
+	returned := func(task, previous string, findings ...string) string {
+		t.Helper()
+		view := f.Workflow(t)
+		next := apitest.TaskAttemptIn(t, view, apitest.TaskSlotIn(t, view, task).Attempt)
+		if next.ID == previous || next.Previous != previous || !slices.Equal(next.Findings, findings) {
+			t.Fatalf("%s did not return %s once with the findings %v: %+v", task, previous, findings, next)
+		}
+		return next.ID
+	}
+	pinned := func(view workflowstore.TaskWorkflow, attempt, input, head string) workflowstore.TaskAttempt {
+		t.Helper()
+		a := apitest.TaskAttemptIn(t, view, attempt)
+		if latest := a.LatestLaunch(); !slices.Equal(a.Inputs, []workflowstore.AttemptInput{{Attempt: input, Attests: true}}) ||
+			latest == nil || latest.Placement == nil || latest.Placement.Revision != head {
+			t.Fatalf("check %s must stay pinned to attempt %s at %s: %+v", attempt, input, head, a)
+		}
+		return a
+	}
+
+	// A0 is reported at H0 and the check of A0 starts and keeps running.
+	base0 := f.Take(t, "base", f.Team)
+	produce(base0, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	baseReview := f.Take(t, "base-review", f.Team)
+	baseReviewer := f.Worker(t, "session-base-reviewer")
+	baseReviewBinding := f.ConfirmAt(t, baseReview, baseReviewer, apitest.TaskWorkflowHead)
+	a0 := f.Take(t, "work", f.Team)
+	produce(a0, apitest.TaskWorkflowHead, h0)
+	old := f.Take(t, "old", f.Team)
+	oldWorker := f.Worker(t, "session-older-attempt-checker")
+	oldBinding := f.ConfirmAt(t, old, oldWorker, h0)
+
+	// The base input changes, so the work gets attempt A1 at H1 while the A0 check runs.
+	baseFailure := review(baseReview, baseReviewBinding, baseReviewer, "fail", apitest.TaskWorkflowHead)
+	base1 := returned("base", base0, baseFailure.ID)
+	produce(base1, h0, fixedBase)
+	a1 := f.Take(t, "work", f.Team)
+	produce(a1, fixedBase, h1)
+	if a1 == a0 || apitest.TaskAttemptIn(t, f.Workflow(t), a1).Previous != a0 {
+		t.Fatalf("the changed input did not give the work a new attempt after %s: %s", a0, a1)
+	}
+	check1 := f.Take(t, "check", f.Team)
+	checker := f.Worker(t, "session-current-checker")
+	finding := review(check1, f.ConfirmAt(t, check1, checker, h1), checker, "fail", h1)
+	held := f.Workflow(t)
+	if a := pinned(held, old, a0, h0); !a.Current || a.Report != nil || a.LatestLaunch().Retired {
+		t.Fatalf("the A0 check %s must still be running: %+v", old, a)
+	}
+
+	// A1 returns at once with only the A1 finding while the A0 check runs, and A2 is reported at H2.
+	a2 := returned("work", a1, finding.ID)
+	var members, inputs, failed, reports []string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select members::text[], inputs::text[], failed::text[], reports::text[]
+		from workflow_task_failure_rounds where issue_key = $1 and $2::uuid = any(failed)`, f.Issue.Key, a1).Scan(&members, &inputs, &failed, &reports); err != nil ||
+		!slices.Equal(members, []string{check1}) || !slices.Equal(inputs, []string{a1}) ||
+		!slices.Equal(failed, []string{a1}) || !slices.Equal(reports, []string{finding.ID}) {
+		t.Fatalf("the A1 group must hold only its own check %s, not the A0 check %s: members %v, inputs %v, failed %v, reports %v (%v)",
+			check1, old, members, inputs, failed, reports, err)
+	}
+	a2Receipt := produce(a2, h1, h2)
+	check2 := f.Take(t, "check", f.Team)
+	revision := f.LaunchRevision(t, check2)
+	confirm := func(number int64, worker testserver.TourCaller, readiness int64) (*httptest.ResponseRecorder, string) {
+		binding := uuid.NewString()
+		return f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d%s", check2, number, apitest.DurableReportBind), f.Daemon, report.Binding{
+			TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding, Repository: apitest.SettlementRepo,
+			PullRequest: apitest.SettlementPull, Revision: h2, ReadinessRevision: readiness,
+		}), binding
+	}
+	var check2Binding string
+	if running {
+		var started *httptest.ResponseRecorder
+		started, check2Binding = confirm(1, checker, revision)
+		apitest.WantStatus(t, "start the current check of A2", started, http.StatusOK)
+	}
+
+	// The A0 check delivers its delayed report.
+	before := f.Workflow(t)
+	facts := report.Facts{Summary: "Delayed review of the older attempt", Verdict: verdict, Commit: h0, Body: "{}"}
+	late := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "deliver the A0 check's delayed report",
+		f.Submit(t, old, oldBinding, oldWorker, facts), http.StatusOK))
+	if late.ID == "" || !late.ForLaunch(f.Issue.Key, old, 1, oldWorker.Token) || !late.Facts.SameAs(facts) || late.Status != report.Accepted {
+		t.Fatalf("the A0 check's report was not accepted as its own receipt: %+v", late)
+	}
+	after := f.Workflow(t)
+	if !running {
+		var started *httptest.ResponseRecorder
+		started, check2Binding = confirm(1, checker, revision)
+		apitest.WantStatus(t, "start the queued check of A2 with the revision it was taken at", started, http.StatusOK)
+	}
+	decision := report.TaskStale
+	if verdict == "fail" {
+		decision = report.TaskFail
+	}
+	if a := pinned(after, old, a0, h0); a.PassStands || a.Decision != decision || a.Report == nil || a.Report.ID != late.ID {
+		t.Fatalf("the A0 check's report must stay with A0 with decision %q and give no pass: %+v", decision, a)
+	}
+	for _, attempt := range []string{a2, check2} {
+		if got, want := apitest.TaskAttemptIn(t, after, attempt), apitest.TaskAttemptIn(t, before, attempt); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the A0 report changed attempt %s: before %+v, after %+v", attempt, want, got)
+		}
+	}
+	for _, task := range []string{"check", "work"} {
+		if got, want := apitest.TaskSlotIn(t, after, task), apitest.TaskSlotIn(t, before, task); !reflect.DeepEqual(got, want) {
+			t.Fatalf("the A0 report changed task %s: before %+v, after %+v", task, want, got)
+		}
+	}
+	current := apitest.TaskAttemptIn(t, after, check2)
+	if running {
+		current = pinned(after, check2, a2, h2)
+	}
+	if !slices.Equal(current.Inputs, []workflowstore.AttemptInput{{Attempt: a2, Attests: true}}) ||
+		running == (current.LatestLaunch() == nil) || current.LatestLaunch() != nil && current.LatestLaunch().Retired ||
+		current.Report != nil || !current.Current {
+		t.Fatalf("the current check %s of A2 must stay queued or running with no report: %+v", check2, current)
+	}
+	if len(after.Attempts) != len(before.Attempts) || len(after.FailureRounds) != 0 || len(after.Defects) != 0 ||
+		apitest.TaskSlotIn(t, after, "work").Attempt != a2 {
+		t.Fatalf("the A0 report created an attempt, a group or a defect: before %+v, after %+v", before, after)
+	}
+	passesA2 := func(view workflowstore.TaskWorkflow) []string {
+		var passes []string
+		for _, a := range view.Attempts {
+			if a.PassStands && slices.Contains(a.Inputs, workflowstore.AttemptInput{Attempt: a2, Attests: true}) {
+				passes = append(passes, a.ID+"/"+a.Report.ID)
+			}
+		}
+		return passes
+	}
+	if passes := passesA2(after); len(passes) != 0 {
+		t.Fatalf("A2 has a standing pass before its own check reports: %v", passes)
+	}
+
+	// The current check's launch is superseded by an authorized replacement launch.
+	apitest.WantStatus(t, "retire the current check's first launch", f.Call(t, http.MethodDelete,
+		"/runs/"+check2+"/launches/1", f.Daemon, nil), http.StatusOK)
+	replacementWorker := f.Worker(t, "session-replacement-checker")
+	replaced, replacementBinding := confirm(2, replacementWorker, f.LaunchRevision(t, check2))
+	apitest.WantStatus(t, "authorize the replacement launch", replaced, http.StatusOK)
+	pass := report.Facts{Summary: "Review pass", Verdict: "pass", Commit: h2, Body: "{}"}
+	superseded := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "keep the superseded launch's pass",
+		f.Submit(t, check2, check2Binding, checker, pass), http.StatusOK))
+	if superseded.Status != report.Historical || !superseded.ForLaunch(f.Issue.Key, check2, 1, checker.Token) {
+		t.Fatalf("the superseded launch's pass must be history only: %+v", superseded)
+	}
+	view := f.Workflow(t)
+	if a := apitest.TaskAttemptIn(t, view, check2); a.Report != nil || a.PassStands || a.Decision != "" {
+		t.Fatalf("the superseded launch passed the replacement: %+v", a)
+	}
+	if passes := passesA2(view); len(passes) != 0 {
+		t.Fatalf("A2 has a standing pass from the superseded launch: %v", passes)
+	}
+	accepted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the replacement launch's pass",
+		f.Serve(f.ReportRequest(t, check2, replacementWorker, report.Submission{Launch: 2, BindingID: replacementBinding, Facts: pass}, uuid.NewString())), http.StatusOK))
+	final := f.Workflow(t)
+	if a := apitest.TaskAttemptIn(t, final, check2); accepted.Status != report.Accepted || a.Report == nil || a.Report.ID != accepted.ID || a.Report.Launch != 2 {
+		t.Fatalf("the replacement launch's own pass must be the check's report: receipt %+v, attempt %+v", accepted, a)
+	}
+	if a := apitest.TaskAttemptIn(t, final, a2); !a.Current || a.Report == nil || a.Report.ID != a2Receipt.ID {
+		t.Fatalf("A2 lost its own report %s: %+v", a2Receipt.ID, a)
+	}
+	if passes := passesA2(final); !slices.Equal(passes, []string{check2 + "/" + accepted.ID}) {
+		t.Fatalf("A2's standing passes = %v, want only the replacement launch's %s", passes, accepted.ID)
+	}
+}
+
 func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
@@ -451,20 +665,40 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	tour := testserver.NewRouteTour(t)
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	input, public, waiter := testserver.DefaultDependencyIssue(t, tour), testserver.DefaultDependencyIssue(t, tour), testserver.DefaultDependencyIssue(t, tour)
-	const privateTask = "late-private-plan-input"
+	const privateTask, publicTask, addedPublicTask = "late-private-plan-input", "visible-plan-input", "additional-visible-plan-input"
 	input.SetPlan(t, apitest.GraphTask(privateTask))
-	public.SetPlan(t, apitest.GraphTask("visible-plan-input"))
-	privateRef := "dispatch://" + input.Issue.Key + "/tasks/default/" + privateTask
-	publicRef := "dispatch://" + public.Issue.Key + "/tasks/default/visible-plan-input"
-	tasks := []map[string]any{apitest.GraphTask("wait", privateRef, publicRef)}
-	write := func(generation int) model.PlanRecord {
+	public.SetPlan(t, apitest.GraphTask(publicTask), apitest.GraphTask(addedPublicTask))
+	privateIssue := "dispatch://" + input.Issue.Key
+	publicIssue := "dispatch://" + public.Issue.Key
+	privateRef := privateIssue + "/tasks/default/" + privateTask
+	publicRef := publicIssue + "/tasks/default/" + publicTask
+	privateNeeds := []model.TaskNeed{
+		{Reference: privateIssue, Issue: input.Issue.Key},
+		{Reference: privateRef, Issue: input.Issue.Key, TaskKey: "default/" + privateTask},
+	}
+	publicNeeds := []model.TaskNeed{
+		{Reference: publicIssue, Issue: public.Issue.Key},
+		{Reference: publicRef, Issue: public.Issue.Key, TaskKey: "default/" + publicTask},
+		{Reference: publicIssue + "/tasks/default/" + addedPublicTask, Issue: public.Issue.Key, TaskKey: "default/" + addedPublicTask},
+	}
+	needsByGeneration := map[int64][]model.TaskNeed{
+		1: slices.Concat(privateNeeds, publicNeeds[:2]),
+		2: slices.Concat(privateNeeds, publicNeeds),
+	}
+	write := func(generation int64) model.PlanRecord {
 		t.Helper()
+		expected := needsByGeneration[generation]
+		var references []string
+		for _, need := range expected {
+			references = append(references, need.Reference)
+		}
+		tasks := []map[string]any{apitest.GraphTask("wait", references...)}
 		id := uuid.NewString()
 		response := apitest.WantStatus(t, "the proven source daemon records the qualified plan", waiter.Call(t, http.MethodPut,
 			"/plans/"+id, waiter.Daemon, map[string]any{"source": "default", "generation": generation, "tasks": tasks}), http.StatusOK)
 		plan := apitest.DecodeBody[model.PlanRecord](t, response)
-		if plan.ID != id || len(plan.Tasks) != 1 || len(plan.Tasks[0].QualifiedNeeds) != 2 {
-			t.Fatalf("writer did not retain both canonical dependency references: %+v", plan)
+		if plan.ID != id || plan.Generation != generation || len(plan.Tasks) != 1 || len(plan.Tasks[0].QualifiedNeeds) != len(expected) {
+			t.Fatalf("writer did not retain generation %d's canonical dependencies: %+v", generation, plan)
 		}
 		return plan
 	}
@@ -498,23 +732,36 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	apitest.WantStatus(t, "administratively close the issue for its ordinary finished-plan readers", waiter.Call(t, http.MethodPatch, "", approved,
 		map[string]string{"status": "done"}), http.StatusOK)
 	marker := tour.Issue(t)
+	generationByID := map[string]int64{original.ID: 1, current.ID: 2}
+	visibleNeeds := func(generation int64, authorized bool) []model.TaskNeed {
+		needs := needsByGeneration[generation]
+		if authorized {
+			return needs
+		}
+		return needs[len(privateNeeds):]
+	}
+	checkAuthored := func(t *testing.T, generation int64, needs *[]string, authorized bool) {
+		t.Helper()
+		want := visibleNeeds(generation, authorized)
+		if needs == nil || !slices.EqualFunc(*needs, want, func(ref string, expected model.TaskNeed) bool {
+			return ref == expected.Reference
+		}) {
+			t.Errorf("generation %d authored needs = %v, want %+v for approved=%t", generation, needs, want, authorized)
+		}
+	}
 	checkPlan := func(t *testing.T, plan model.PlanRecord, wantID string, authorized bool) {
 		t.Helper()
-		if plan.ID != wantID || plan.Issue != waiter.Issue.Key || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "wait" {
+		generation, known := generationByID[wantID]
+		if !known || plan.ID != wantID || plan.Generation != generation || plan.Issue != waiter.Issue.Key || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "wait" {
 			t.Fatalf("visible plan or task changed: %+v", plan)
 		}
 		task := plan.Tasks[0]
-		want := []string{publicRef}
-		if authorized {
-			want = []string{privateRef, publicRef}
-		}
-		if task.Needs == nil || !slices.Equal(*task.Needs, want) {
-			t.Errorf("plan %s authored needs = %v, want %v for approved=%t", wantID, task.Needs, want, authorized)
-		}
-		if len(task.QualifiedNeeds) != len(want) || !slices.EqualFunc(task.QualifiedNeeds, want, func(need model.TaskNeed, ref string) bool {
-			return need.Reference == ref && (need.Issue != input.Issue.Key || authorized) && need.TaskKey != ""
+		checkAuthored(t, generation, task.Needs, authorized)
+		want := visibleNeeds(generation, authorized)
+		if !slices.EqualFunc(task.QualifiedNeeds, want, func(need, expected model.TaskNeed) bool {
+			return need.Reference == expected.Reference && need.Issue == expected.Issue && need.TaskKey == expected.TaskKey
 		}) {
-			t.Errorf("plan %s qualified needs = %+v, want %v for approved=%t", wantID, task.QualifiedNeeds, want, authorized)
+			t.Errorf("plan %s qualified needs = %+v, want %+v for approved=%t", wantID, task.QualifiedNeeds, want, authorized)
 		}
 	}
 	readerFor := func(authorized bool) testserver.TourCaller {
@@ -594,6 +841,12 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 		return apitest.WantStatus(t, path, tour.Serve(tour.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: path}}),
 			testserver.TourRequest{As: readerFor(authorized)}, "")), http.StatusOK)
 	}
+	checkPrivateKey := func(t *testing.T, body string, authorized bool) {
+		t.Helper()
+		if !authorized && strings.Contains(body, input.Issue.Key) {
+			t.Errorf("%s exposed the private issue key %q to the limited reader: %s", t.Name(), input.Issue.Key, body)
+		}
+	}
 	for _, path := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + waiter.Issue.Key + "/events", "/api/v2/issues/" + waiter.Issue.Key + "/events"} {
 		t.Run(path, func(t *testing.T) {
 			for _, authorized := range []bool{true, false} {
@@ -625,24 +878,60 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 			}
 		})
 	}
-	for _, path := range []string{"/api/v1/issues/" + waiter.Issue.Key + "/steps", "/api/v2/issues/" + waiter.Issue.Key + "/step-tasks", "/api/v2/issues/" + waiter.Issue.Key + "?include=blocker_evidence"} {
-		t.Run(path, func(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"-step-tasks", func(t *testing.T) {
 			for _, authorized := range []bool{true, false} {
-				body := read(t, path, authorized).Body.String()
-				if !strings.Contains(body, publicRef) {
-					t.Errorf("%s lost the visible need for approved=%t: %s", path, authorized, body)
+				var tasks []model.StepTask
+				if version == "v1" {
+					response := read(t, "/api/v1/issues/"+waiter.Issue.Key+"/steps", authorized)
+					checkPrivateKey(t, response.Body.String(), authorized)
+					tasks = apitest.DecodeBody[model.IssueSteps](t, response).Tasks
+				} else {
+					response := read(t, "/api/v2/issues/"+waiter.Issue.Key+"/step-tasks", authorized)
+					checkPrivateKey(t, response.Body.String(), authorized)
+					tasks = apitest.DecodeBody[core.PageForTest[model.StepTask]](t, response).Items
 				}
-				if strings.Contains(body, privateRef) != authorized {
-					t.Errorf("%s names the private need = %t for approved=%t: %s", path, !authorized, authorized, body)
+				if len(tasks) != 1 || tasks[0].Task != "wait" {
+					t.Fatalf("current Steps lost its task: %+v", tasks)
 				}
+				checkAuthored(t, 2, tasks[0].Needs, authorized)
 			}
 		})
 	}
+	t.Run("blocker-evidence-plan-versions", func(t *testing.T) {
+		for _, authorized := range []bool{true, false} {
+			response := read(t, "/api/v2/issues/"+waiter.Issue.Key+"?include=blocker_evidence", authorized)
+			checkPrivateKey(t, response.Body.String(), authorized)
+			answer := apitest.DecodeBody[struct {
+				Evidence struct {
+					Plans []struct {
+						Generation int64 `json:"generation"`
+						Tasks      []struct {
+							ID    string    `json:"id"`
+							Needs *[]string `json:"needs"`
+						} `json:"tasks"`
+					} `json:"plans"`
+				} `json:"blocker_evidence"`
+			}](t, response)
+			seen := make(map[int64]bool)
+			for _, plan := range answer.Evidence.Plans {
+				if needsByGeneration[plan.Generation] == nil || seen[plan.Generation] || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "wait" {
+					t.Fatalf("unexpected blocker evidence plan: %+v", plan)
+				}
+				checkAuthored(t, plan.Generation, plan.Tasks[0].Needs, authorized)
+				seen[plan.Generation] = true
+			}
+			if len(seen) != len(needsByGeneration) {
+				t.Fatalf("blocker evidence omitted a generation: %v", seen)
+			}
+		}
+	})
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version+"-finished-plans", func(t *testing.T) {
 			path := "/api/" + version + "/projects/" + core.LegionProjectOfForTest(waiter.Issue.Key) + "/plans"
 			for _, authorized := range []bool{true, false} {
 				response := read(t, path, authorized)
+				checkPrivateKey(t, response.Body.String(), authorized)
 				listed := apitest.DecodeBody[struct {
 					Issues []model.FinishedIssue `json:"issues"`
 					Items  []model.FinishedIssue `json:"items"`

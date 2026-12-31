@@ -181,7 +181,7 @@ func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const b, role = "ses_forged_mark_b", "forged-mark"
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, withdrawnFrameKeyPrefix+uuid.NewString())
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.WithdrawnCopyPrefix+uuid.NewString())
 	item.PayloadSummary = "a message whose key looks like a mark's"
 	if err := rig.lane.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatal(err)

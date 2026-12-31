@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/settings/new-issue", Caller: core.CallerRule{Kind: core.CallerSettingsForAPI},
+		Method: http.MethodDelete, Pattern: "/settings/new-issue", Caller: core.CallerRule{Kind: core.CallerSettingsForAPI}, Versions: core.OnlyV2ForAPI,
 		Resource: "new-issue", Kind: core.KindSingletonForAPI,
 		Sight:       core.SightOpenOnlyForAPI,
 		OwnerRules:  []store.OwnerRule{store.OwnerWritesNewIssueSettings},

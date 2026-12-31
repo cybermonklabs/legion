@@ -96,6 +96,7 @@ type ciStreamReading struct {
 	oldest            time.Time
 	oldestFound       bool
 	answer            bus.NotificationStreamState
+	corroboratedFirst uint64
 	oldEnd, wentBack  bool
 	// startsAtFirst says the durable delivers from the stream's first copy (deliver policy all), so a
 	// replacement durable delivers every copy stored after it existed.
@@ -885,6 +886,11 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 		inserted, _, changed, err := storeCIGaps(ctx, tx, finding)
 		if err != nil {
 			return finding, nil, err
+		}
+		if copyLane && reading.corroboratedFirst > 1 {
+			if err := authorizeExpiredCopyFetches(ctx, tx, reading.epoch, reading.corroboratedFirst, reading.lastSeq); err != nil {
+				return finding, nil, err
+			}
 		}
 		for id := range unverified {
 			inserted[id] = cievents.CIGapFetchLedgerUnverified

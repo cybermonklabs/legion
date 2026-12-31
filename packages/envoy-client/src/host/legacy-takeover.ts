@@ -12,6 +12,7 @@ import {
 import type {
   Binding,
   CommandPayload,
+  CommandProcess,
   DurableEffect,
   HostRead,
   HostRecord,
@@ -240,6 +241,11 @@ function startedCopy(
 
 export function hasStarted(view: RecordView, identity: HandledIdentity): boolean {
   return startedCopy(view, identity, undefined) !== undefined;
+}
+
+export function starterOf(view: RecordView, identity: HandledIdentity): CommandProcess | undefined {
+  const command = startedCopy(view, identity, undefined);
+  return command?.state === "started" ? command.process : undefined;
 }
 
 export function queuedCommand(

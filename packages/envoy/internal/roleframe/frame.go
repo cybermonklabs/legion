@@ -49,21 +49,25 @@ func Read(data []byte) (Frame, error) {
 	topic, topicErr := FieldText("topic", frame.Topic)
 	mark, markErr := FieldText("role", frame.Mark)
 	frame.TopicText, frame.MarkText = topic, mark
-	if role, ok := RoleOfTopic(topic); ok {
-		frame.Role = role
+	if frame.Role = roleOf(topic, mark); frame.Role != "" {
 		return frame, nil
-	}
-	if mark != "" {
-		claim, _ := contracts.RoleClaimOf(mark)
-		frame.Role = claim.Key
-		if frame.Role != "" {
-			return frame, nil
-		}
 	}
 	if err := errors.Join(topicErr, markErr); err != nil {
 		return Frame{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
 	return frame, nil
+}
+
+// RoleOf returns the canonical key of the role that item names, or "" where it names none. A role
+// topic takes precedence over an explicit role mark.
+func RoleOf(item contracts.Envelope) string { return roleOf(item.Topic, item.Role) }
+
+func roleOf(topic, mark string) string {
+	if role, ok := RoleOfTopic(topic); ok {
+		return role
+	}
+	claim, _ := contracts.RoleClaimOf(mark)
+	return claim.Key
 }
 
 // RoleOfTopic reads the canonical role key from a role-lane topic.

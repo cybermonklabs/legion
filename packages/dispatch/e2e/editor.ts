@@ -107,8 +107,13 @@ export function connectedDot(scope: Page | Locator): Locator {
   return scope.getByRole("status", { name: "connected" });
 }
 
-export async function openSpec(page: Page, issueKey: string, text: string): Promise<void> {
-  await page.goto(`/issues/${issueKey}/spec`);
+export async function openSpec(
+  page: Page,
+  issueKey: string,
+  text: string,
+  options?: Parameters<Page["goto"]>[1]
+): Promise<void> {
+  await page.goto(`/issues/${issueKey}/spec`, options);
   await expect(documentEditor(page)).toContainText(text);
   await expect(connectedDot(page)).toHaveText("connected");
 }
@@ -613,7 +618,7 @@ export async function documentTransport(
       socket.server = server;
       live.push(socket);
       server.onClose((code, reason) => {
-        if (!closedBy("server", code, reason)) return;
+        closedBy("server", code, reason);
         void route.close({
           ...(code === undefined ? {} : { code }),
           ...(reason === undefined ? {} : { reason }),

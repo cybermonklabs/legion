@@ -11,8 +11,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -203,19 +202,19 @@ func routedIn(ctx context.Context, database *store.Store, eventID int64, role st
 }
 
 type storedCopyRig struct {
-	client *bus.Client
+	client *envoybustest.Client
 	reader *natsgo.Conn
 }
 
 func newStoredCopyRig(t *testing.T) storedCopyRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return storedCopyRig{client: client, reader: testnats.Connect(t, url)}
 }
 
@@ -258,7 +257,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
 			}
-			want := []string{bus.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
+			want := []string{envoybustest.ForwardMsgID(batch[index].item.DedupeKey, sessionForms[0])}
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the batch's copy to %s under %q, want %q", form, got, want)
 			}
@@ -276,7 +275,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			t.Fatalf("open the project's follower stream: %v", err)
 		}
 		follower, err := js.SubscribeSync(contracts.DispatchIssueTopicPrefix+"TT.>",
-			natsgo.BindStream(bus.Stream), natsgo.Durable("project-form-follower"),
+			natsgo.BindStream(testnatsstream.NotificationsStream), natsgo.Durable("project-form-follower"),
 			natsgo.DeliverNew(), natsgo.ManualAck(), natsgo.AckExplicit())
 		if err != nil {
 			t.Fatalf("subscribe to the project's stored issues: %v", err)
@@ -297,7 +296,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		for _, subject := range []string{
 			contracts.LegacyDispatchIssueSubject("TT-1", event.Type), contracts.DispatchIssueSubject("TT", "TT-1", event.Type),
 		} {
-			if got, want := storedMsgIDs(t, rig.reader, subject), []string{bus.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
+			if got, want := storedMsgIDs(t, rig.reader, subject), []string{envoybustest.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
 				t.Errorf("the stream holds the issue's copy on %s under %q, want %q", subject, got, want)
 			}
 		}
@@ -344,7 +343,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				if got := storedMsgIDs(t, rig.reader, row.recorded); len(got) != 0 {
 					t.Errorf("the stream holds %d copies on %s, which was reached before, want none", len(got), row.recorded)
 				}
-				if got, want := storedMsgIDs(t, rig.reader, row.owed), []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), row.owed)}; !slices.Equal(got, want) {
+				if got, want := storedMsgIDs(t, rig.reader, row.owed), []string{envoybustest.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), row.owed)}; !slices.Equal(got, want) {
 					t.Errorf("the stream holds the copy on %s under %q, want %q", row.owed, got, want)
 				}
 			})
@@ -369,11 +368,11 @@ func (s *sentIDs) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.add("published on " + item.Topic)
 }
 
-func (s *sentIDs) Request(_ string, _ contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (s *sentIDs) Request(_ string, _ contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	return s.add(opts.MsgID)
 }
 
-func (s *sentIDs) PublishStoredAsync(_ string, _ contracts.Envelope, msgID string) <-chan error {
+func (s *sentIDs) PublishStoredAsync(_ string, _ contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return s.add(msgID)
 }
 
@@ -389,7 +388,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 	holderTopic := contracts.LegacyAgentSubject(namedSession)
 	for _, role := range []string{namedLegion, namedFreeForm} {
 		old := contracts.RoleTopicPrefix + role
-		keptID := bus.KeptMsgID("dispatch-61", role)
+		keptID := envoybustest.KeptMsgID("dispatch-61", role)
 		for _, row := range []struct {
 			name      string
 			forward   roleForward
@@ -397,7 +396,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 			keys, ids []string
 		}{
 			{name: "to its holder", forward: roleForward{holder: namedSession}, keys: []string{holderTopic},
-				ids: []string{bus.ForwardMsgID(contracts.RoleForwardDedupePrefix+"dispatch-61", holderTopic)}},
+				ids: []string{envoybustest.ForwardMsgID(contracts.RoleForwardDedupePrefix+"dispatch-61", holderTopic)}},
 			{name: "kept for its next holder", forward: roleForward{keptFor: role}, keys: []string{old}, ids: []string{keptID}},
 			{name: "kept, with a mention of the role behind it", forward: roleForward{keptFor: role}, mentioned: true,
 				keys: []string{old, old}, ids: []string{keptID, mentionID}},

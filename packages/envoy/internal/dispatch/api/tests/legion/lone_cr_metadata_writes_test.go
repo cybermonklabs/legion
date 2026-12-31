@@ -115,8 +115,8 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 		return actor
 	}
 	actorUnproven := func(t *testing.T, _ string) {
-		id := idOf(t, answered(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue(t)+"/handoffs/plan", map[string]any{
-			"actor": map[string]any{"kind": "session", "id": "session-plain", "origin": origin}, "body": `{"note":"handed off"}`,
+		id := idOf(t, answered(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue(t)+"/handoffs", map[string]any{
+			"phase": "plan", "actor": map[string]any{"kind": "session", "id": "session-plain", "origin": origin}, "body": `{"note":"handed off"}`,
 		}), http.StatusCreated, "write the handoff under the shared token"))
 		author := readActor(t, "the handoff's author", `select author::text from handoffs where id = $1::uuid`, id)
 		requireOrigin(t, "the handoff's author", author.Origin)

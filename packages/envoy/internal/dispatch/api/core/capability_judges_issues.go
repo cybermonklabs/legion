@@ -21,10 +21,23 @@ var (
 )
 
 func IssueWriterOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *model.Actor) (IssueWriter, error) {
+	return writerOf(ctx, q, caller, supplied, SessionActorOf)
+}
+
+// WriterOrPersonOf is IssueWriterOf for a call that decides later whether the caller's person writes
+// instead, and refuses a session with too long an id where that session writes.
+func WriterOrPersonOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *model.Actor) (IssueWriter, error) {
+	return writerOf(ctx, q, caller, supplied, sessionActorOfAnyLength)
+}
+
+func writerOf(
+	ctx context.Context, q Queryer, caller RuleCaller, supplied *model.Actor,
+	session func(context.Context, Queryer, model.Actor, *model.Actor) (model.Actor, error),
+) (IssueWriter, error) {
 	actor := caller.Actor
 	if !caller.Human {
 		var err error
-		if actor, err = SessionActorOf(ctx, q, caller.Actor, supplied); err != nil {
+		if actor, err = session(ctx, q, caller.Actor, supplied); err != nil {
 			return IssueWriter{}, err
 		}
 	}
@@ -95,7 +108,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 	if _, err := planBoardMove(ctx, q, call); err != nil {
 		return nil, err
 	}
-	if read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren {
+	if read.writesGraph(input) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.targets, read.parentKey); err != nil {
 			return nil, err
 		}

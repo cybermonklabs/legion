@@ -206,6 +206,31 @@ func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64,
 	return gaps, rows.Err()
 }
 
+func authorizeExpiredCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, first, through uint64) error {
+	const rangesPerWatch = 8
+	_, err := tx.Exec(ctx, `with expired as materialized (
+		select l.id, witness.gap_from
+		from ci_loss_recovery l
+		cross join lateral (
+			select g.gap_from from ci_event_gaps g
+			where (g.stream_epoch, g.first_seq, g.last_seq) = (l.stream_epoch, l.first_seq, l.last_seq)
+				and g.reason=$4 and g.durable_proved and not g.unmeasured
+			order by g.id limit 1
+		) witness
+		where l.stream_epoch=$1 and l.last_seq < $2
+			and l.request_phase in ('waiting','ready')
+			and l.request_retained_through is null and l.request_earliest_at is null
+		order by l.id limit $5 for update of l skip locked
+	)
+	update ci_loss_recovery l
+	set request_retained_through=$3, request_earliest_at=expired.gap_from
+	from expired where l.id=expired.id`, epoch, int64(first), int64(through), ciGapFetchedNotApplied, rangesPerWatch)
+	if err != nil {
+		return fmt.Errorf("authorize repair of expired CI copy fetches: %w", err)
+	}
+	return nil
+}
+
 func earlierTime(a, b time.Time) time.Time {
 	if b.Before(a) {
 		return b

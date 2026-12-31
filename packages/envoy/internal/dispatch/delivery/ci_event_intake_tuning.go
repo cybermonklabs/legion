@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"cmp"
-	"context"
 	"log/slog"
 	"slices"
 	"sync"
@@ -26,22 +25,14 @@ const (
 )
 
 type ciIntakeTuning struct {
+	ciIntakeHooks
+
 	fetchWait, bindEvery                        time.Duration
 	retryLaterDelay, failureBackoff, stopBudget time.Duration
 	replayRetryPause                            time.Duration
 	maxHeld                                     int
 	log                                         *slog.Logger
 	offset                                      atomic.Int64
-	beforeCommit                                atomic.Pointer[func() error]
-	beforeFetchRecord                           atomic.Pointer[func() error]
-	afterFetch                                  atomic.Pointer[func(ctx context.Context, n int, err error)]
-	fetched                                     atomic.Pointer[func(n int)]
-	watched                                     atomic.Pointer[func()]
-	beforePublish                               atomic.Pointer[func() error]
-	beforeCreate                                atomic.Pointer[func() error]
-	streamFirst                                 atomic.Pointer[func(seq uint64) uint64]
-	beforeRead                                  atomic.Pointer[func(batch int)]
-	beforeClock                                 atomic.Pointer[func(consumerCreated int64) error]
 }
 
 func newCIIntakeTuning() *ciIntakeTuning {

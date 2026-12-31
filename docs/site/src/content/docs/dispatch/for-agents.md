@@ -226,7 +226,10 @@ EOF
 ```
 
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
-`--body-file -`.
+`--body-file -`. A text flag that has a `-file` twin, such as `--question`, `--body`, `--summary` or
+`--query`, refuses a value that is only `/dev/stdin`, `/dev/fd/0` or `/proc/self/fd/0`, which would
+send that path as the text; the refusal names the twin, such as `--question-file -`.
+`artifact --path /dev/stdin` still uploads what stdin holds.
 
 ## Reading delivery rank
 
@@ -373,7 +376,8 @@ the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
 It asks nothing, and the person reviews it on the issue's Decisions tab.
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
-it as a `:::reading` block.
+it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
+words back, and the answer to your `dispatch doc-edit` names the ask.
 
 When every ask block is settled and the spec proposes something the person has not already
 agreed to, run `dispatch request-approval` with a short `--summary` of what is new.
@@ -640,7 +644,7 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
 `DELETE` take no `Idempotency-Key`.
-The observation-history route validates its own windows and paging at both versions.
+The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
 tag `testhooks`, serves, keep their `/api/v1` rules the same way.
@@ -654,8 +658,10 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
+`dispatch artifact-delete`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
-Raw `dispatch api` requests also carry no key.
+`dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
+Their other requests carry no key.
 Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
 The command asks again under that key when an attempt fails on the way, gets no answer for 20
 seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`,
@@ -690,6 +696,7 @@ no run-wait notice.
 The check an upload runs first of a Markdown `--path` file has its own bound, whatever the file's
 size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
 answer.
+The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again when the write's search by meaning ran out of time has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
 Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.
@@ -700,7 +707,9 @@ resolve, reopen, accept, reject or reply, or of an issue message's edit or reply
 it stands now.
 Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
 answer over 1 MiB, or a success holding a comment or an issue message deleted before the repeat or
-a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
+a document version a delete renamed, or, while a project is private, an answer or a refusal that names
+no project and that your person or another of their agents got), the first answer's status and the code
+`ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.
@@ -732,9 +741,9 @@ nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown,
 it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
-`dispatch unfollow` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment` and `dispatch delete-message`, carry no key.
+Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
+`dispatch unfollow --comment` and `dispatch claim --release`, and the `DELETE` of
+`dispatch delete-comment` and `dispatch delete-message`, are not repeated under a key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
@@ -746,11 +755,11 @@ old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
-so and to check whether it did before retrying. A document `DELETE` that returns
+so and to check whether it did before retrying. Such a `DELETE` that returns
 `503 TRANSACTION_TIMEOUT` wrote nothing. `503 TRANSACTION_OUTCOME_UNKNOWN` says that the outcome
 is unknown and that sending the delete again is safe.
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
-`dispatch api`'s request, a write too, carries no key either: it is sent again after
+`dispatch api`'s request, a write too, is not repeated under a key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline, and once more after Dispatch calls the
@@ -806,7 +815,8 @@ more with the new token.
 The proxy sends two kinds of request, and refuses every other one:
 
 - a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
-- a POST to `/api/v1/issues/<key>/comments` that carries an `Idempotency-Key` header
+- a POST to `/api/v2/issues/<key>/comments` or `/api/v1/issues/<key>/comments` that carries an
+  `Idempotency-Key` header
 
 It sends no other write. A tool reads much and writes little. Where a `dispatch` command sends a
 write, the write goes through that command, and the proxy's refusal of the write names that
@@ -817,7 +827,8 @@ reservation, `POST /api/v2/session-moves`, and its refusal says so. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
-So the tool sends the comment again itself, with the same key.
+So the tool sends the comment again itself, with the same key and to the same path: Dispatch
+refuses a key that it took on the other path with `422 KEY_REUSED`.
 
 A role that holds the bearer of `DISPATCH_TOKEN_FILE` can already send the same comment with
 `curl`. The proxy keeps that reach for a role under `DISPATCH_TOKEN_BROKER=1`, and only for a
@@ -859,7 +870,7 @@ print(answer.status, json.load(answer))
 
 connection.request(
     "POST",
-    "/api/v1/issues/DSP-1/comments",
+    "/api/v2/issues/DSP-1/comments",
     body=json.dumps({"body": "The run ended."}),
     headers={"Content-Type": "application/json", "Idempotency-Key": "run-42-end"},
 )

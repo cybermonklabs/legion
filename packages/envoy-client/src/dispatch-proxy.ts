@@ -53,7 +53,7 @@ const TRADE_REFUSED = { status: 502, code: "PROXY_TRADE_REFUSED" } as const;
 const DISPATCH_UNREACHABLE = { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" } as const;
 
 const SENDS =
-  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
+  "The proxy sends a GET whose path starts with /api/, a GET whose path is /metrics, and a POST to /api/v2/issues/<key>/comments or /api/v1/issues/<key>/comments that carries an Idempotency-Key header, and nothing else.";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -77,7 +77,7 @@ const NOT_COPIED = new Set([
   "content-length",
 ]);
 
-const COMMENT_PATH = /^\/api\/v1\/issues\/[^/]+\/comments$/;
+const COMMENT_PATH = /^\/api\/v[12]\/issues\/[^/]+\/comments$/;
 
 class Tally {
   requests = 0;
@@ -316,9 +316,9 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
       return `${SENDS} ${method} ${quoted} is another write, and no dispatch command sends it.`;
     }
     if (path.startsWith("/api/v2")) {
-      return `${SENDS} ${method} ${quoted} is another write. Send it with its own dispatch command, if dispatch --help lists one, or with dispatch api --method ${method} --path <path>, which sends no Idempotency-Key.`;
+      return `${SENDS} ${method} ${quoted} is another write. Send it with its own dispatch command, if dispatch --help lists one, or with dispatch api --method ${method} --path <path>, which does not repeat a write after a lost answer.`;
     }
-    return `${SENDS} ${method} ${quoted} is another write, and no named dispatch command sends it. Send it with dispatch api --method ${method} --path <path>.`;
+    return `${SENDS} ${method} ${quoted} is another write. If a dispatch command does it (dispatch --help lists them), use that command. If none does, send it with dispatch api --method ${method} --path <path>.`;
   }
   return `${SENDS} ${method} is no method it sends. Read the route with a GET, or with dispatch api.`;
 }

@@ -836,18 +836,20 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 		t.Helper()
 		answered := httptest.NewRecorder()
 		w.serve(answered, httptest.NewRequest(http.MethodGet, path, nil))
-		var page []json.RawMessage
-		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &page) != nil {
-			t.Fatalf("GET %s answered %d %s, want 200 and a list of events", path, answered.Code, answered.Body.String())
+		var page struct {
+			Items []json.RawMessage `json:"items"`
 		}
-		return page
+		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &page) != nil || page.Items == nil {
+			t.Fatalf("GET %s answered %d %s, want 200 and a page of events", path, answered.Code, answered.Body.String())
+		}
+		return page.Items
 	}
 	numbered := map[int64]string{}
 	for _, issue := range []string{"T-1", "T-2"} {
 		board.show(issue, "in_progress")
 		board.sequence(issue, "a", 2)
 		w.held[issue] = []idleRigTaskGiven{{key: "implementer", attempt: "a-1", team: "team-1", revision: 2}}
-		first, again := read("/api/v1/issues/"+issue+"/events?after=0"), read("/api/v1/issues/"+issue+"/events?after=0")
+		first, again := read("/api/v2/issues/"+issue+"/events?after=0"), read("/api/v2/issues/"+issue+"/events?after=0")
 		if len(first) != 2 || len(again) != 2 {
 			t.Fatalf("the pages of %s hold %d and %d events, want its 2 filled events in each", issue, len(first), len(again))
 		}
@@ -867,13 +869,13 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 			if string(again[i]) != string(raw) {
 				t.Errorf("a second read gave %s as %s, want the event the first read gave, %s", name, again[i], raw)
 			}
-			if byID := read(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, filled.ID)); len(byID) != 1 || string(byID[0]) != string(raw) {
+			if byID := read(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", issue, filled.ID)); len(byID) != 1 || string(byID[0]) != string(raw) {
 				t.Errorf("a read of %s by its id %d answered %s, want the event the page gave, %s", name, filled.ID, byID, raw)
 			}
 			if reads := board.idReadsOf(filled.ID); len(reads) != 1 || reads[0].Issue != issue {
 				t.Errorf("the board recorded the reads %+v of %s by its id %d, want the one read of %s", reads, name, filled.ID, issue)
 			}
-			if byID := read(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d&after=%d", issue, filled.ID, len(first))); len(byID) != 1 || string(byID[0]) != string(raw) {
+			if byID := read(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d&after=%d", issue, filled.ID, len(first))); len(byID) != 1 || string(byID[0]) != string(raw) {
 				t.Errorf("a read of %s by its id %d with a position past it answered %s, want the event by its id, %s: Dispatch reads ids before a position", name, filled.ID, byID, raw)
 			}
 			if reads := board.idReadsOf(filled.ID); len(reads) != 2 {
@@ -881,12 +883,12 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 			}
 		}
 	}
-	if log := read("/api/v1/events/log?after=0"); len(log) != 0 {
+	if log := read("/api/v2/events?after=0"); len(log) != 0 {
 		t.Errorf("the board's global log holds %s, want none of the filled events, which no test stored", log)
 	}
 	for _, after := range []string{"2147483648", "9223372036854775807"} {
 		answered := httptest.NewRecorder()
-		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v1/issues/T-1/events?after="+after+"&limit=1", nil))
+		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v2/issues/T-1/events?after="+after+"&limit=1", nil))
 		if answered.Code != http.StatusBadRequest {
 			t.Errorf("a page of T-1 after %s answered %d %s, want 400: Dispatch refuses a position past its integer column", after, answered.Code, answered.Body.String())
 		}
@@ -908,12 +910,14 @@ func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *test
 	page := func(issue string) []event {
 		t.Helper()
 		answered := httptest.NewRecorder()
-		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue+"/events?after=0", nil))
-		var events []event
-		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &events) != nil {
-			t.Fatalf("a page of %s answered %d %s, want 200 and a list of events", issue, answered.Code, answered.Body.String())
+		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+issue+"/events?after=0", nil))
+		var events struct {
+			Items []event `json:"items"`
 		}
-		return events
+		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &events) != nil {
+			t.Fatalf("a page of %s answered %d %s, want 200 and a page of events", issue, answered.Code, answered.Body.String())
+		}
+		return events.Items
 	}
 	for _, tc := range []struct {
 		issue string
@@ -932,7 +936,7 @@ func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *test
 			t.Fatalf("the page of %s before the write holds %+v, want its 2 filled events", tc.issue, before)
 		}
 		wrote := httptest.NewRecorder()
-		w.serve(wrote, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+tc.issue+"/comments", strings.NewReader(`{"body":"a note"}`)))
+		w.serve(wrote, httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+tc.issue+"/comments", strings.NewReader(`{"body":"a note"}`)))
 		if wrote.Code != http.StatusOK {
 			t.Fatalf("the comment on %s answered %d %s, want 200", tc.issue, wrote.Code, wrote.Body.String())
 		}
@@ -970,11 +974,14 @@ type taskFakeChange struct {
 
 func taskFakeChanges(t *testing.T, w *idleRigTaskWork, issue string) ([]json.RawMessage, []taskFakeChange) {
 	t.Helper()
-	answered := callTaskFake(t, w, http.MethodGet, "/api/v1/issues/"+issue+"/events?after=0", nil)
-	var raw []json.RawMessage
-	if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &raw) != nil {
-		t.Fatalf("the page of %s answered %d %s, want 200 and a list of events", issue, answered.Code, answered.Body)
+	answered := callTaskFake(t, w, http.MethodGet, "/api/v2/issues/"+issue+"/events?after=0", nil)
+	var page struct {
+		Items []json.RawMessage `json:"items"`
 	}
+	if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &page) != nil {
+		t.Fatalf("the page of %s answered %d %s, want 200 and a page of events", issue, answered.Code, answered.Body)
+	}
+	raw := page.Items
 	events := make([]taskFakeChange, len(raw))
 	for i := range raw {
 		if err := json.Unmarshal(raw[i], &events[i]); err != nil {

@@ -37,9 +37,6 @@ func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool)
 		}
 		fallthrough
 	case core.SightPathForTest:
-		if route.ProjectOf == core.ProjectPathSessionForTest {
-			return hiddenPrivate || login == apitest.SightRestricted
-		}
 		return login != apitest.SightControl && (hiddenPrivate || login == apitest.SightRestricted)
 	case core.SightUntilPrivateForTest:
 		return login == apitest.SightRestricted
@@ -292,12 +289,10 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		apitest.SeedExec(t, fixture.Rig.Database, "place "+session+" in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 		apitest.SeedExec(t, fixture.Rig.Database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
 	}
-	if tied, missing := upload("session-of-SEEN-tied-hidden", apitest.SightOutsider), upload("session-nobody-has-used-0002", apitest.SightOutsider); tied.Code != http.StatusNotFound || tied.Body.String() != missing.Body.String() {
-		t.Errorf("an upload by %s into a SEEN session tied to a person on HIDDEN's list: %d %s, and into a session nobody has used %d %s; want one 404",
-			apitest.SightOutsider, tied.Code, tied.Body.String(), missing.Code, missing.Body.String())
-	}
-	if own := upload("session-of-SEEN-tied-outsider", apitest.SightOutsider); own.Code != http.StatusCreated {
-		t.Errorf("an upload by %s into a SEEN session tied to itself: %d %s, want 201", apitest.SightOutsider, own.Code, own.Body.String())
+	for _, session := range []string{"session-of-SEEN-tied-hidden", "session-of-SEEN-tied-outsider"} {
+		if taken := upload(session, apitest.SightOutsider); taken.Code != http.StatusCreated {
+			t.Errorf("an upload by %s into %s: %d %s, want 201", apitest.SightOutsider, session, taken.Code, taken.Body.String())
+		}
 	}
 	fixture.HiddenNoLonger(t)
 	if taken := upload(apitest.SightHiddenSession, apitest.SightOutsider); taken.Code != http.StatusCreated {
@@ -419,6 +414,9 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return api.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: caller}, Sight: core.SightPathForTest,
 			PrivacyStoresReach: true, Versions: core.OnlyV2ForTest})[0]
 	}
+	roster := row(http.MethodGet, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest)
+	rosterV1 := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster",
+		Caller: core.CallerRuleForTest{Kind: core.CallerExclusionRosterReaderForTest}, Sight: core.SightPathForTest})[0]
 	for _, rule := range []struct {
 		name          string
 		breaks, keeps core.ApiRouteForTest
@@ -444,6 +442,11 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
+		{"an exclusion roster's service reaches a project's roster alone", row(http.MethodGet, "/projects/{key}/issues", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest),
+			roster, "this route is not the read of a project's exclusion roster"},
+		{"an exclusion roster's service writes no roster", row(http.MethodPost, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest),
+			roster, "this route is not the read of a project's exclusion roster"},
+		{"an exclusion roster's service reads the roster at v2 alone", rosterV1, roster, "this route is not the read of a project's exclusion roster"},
 		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
 			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerSignedInForTest),

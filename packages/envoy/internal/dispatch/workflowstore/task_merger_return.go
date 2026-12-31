@@ -34,10 +34,14 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 	return nil
 }
 
-// mergerHolds reports whether a launched generated merger holds source's unmerged work. During
-// merge a CI failure starts no separate fix: the merger reads it and returns the work itself
-// (R7a, R13).
+// mergerHolds reports whether source's unmerged work is held from a separate CI fix. A launched
+// generated merger holds the work it merges: during merge a CI failure starts no separate fix,
+// and the merger reads it and returns the work itself (R7a, R13). Work that reaches main only
+// through a checker that attests it and merges it is held too (checkerDelivers).
 func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
+	if w.checkerDelivers(source) {
+		return true
+	}
 	for i := range w.Attempts {
 		merger := &w.Attempts[i]
 		if !merger.Current || merger.Report != nil {
@@ -51,6 +55,54 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 		}
 	}
 	return false
+}
+
+// checkerDelivers reports whether source's work reaches main only through checking tasks that
+// attest it and merge it (workMergers). That work has no implementer of its own: a CI failure at
+// its head goes to the checker, and only the checker's report names the work that returns (R7a).
+func (w *TaskWorkflow) checkerDelivers(source *TaskAttempt) bool {
+	task := w.Plan.TaskByKey(source.TaskKey)
+	return task != nil && !w.SeparatelyMerges(*task) && w.workMergers(*task, map[string]workMerger{}) == mergedByAttester
+}
+
+// workMerger names the kind of task that merges a task's work to main.
+type workMerger int
+
+const (
+	mergedByNone workMerger = iota
+	// mergedByAttester: only checking tasks that attest the work merge it, and their reports can
+	// return it.
+	mergedByAttester
+	// mergedByOther: a producer merges the work, or a task whose report cannot return it.
+	mergedByOther
+)
+
+// workMergers follows task's work to the tasks that merge it. A local task that needs or attests
+// the work and merges separately merges it; a producer that carries the work without merging
+// passes it on, as MergeContributors does. A checking task returns only the work it attests
+// (TaskFailureTargets), so one that merges the work through its needs alone counts as another
+// merger. A plan has no cycle of needs or attests, and known keeps the walk linear.
+func (w *TaskWorkflow) workMergers(task PlanTask, known map[string]workMerger) workMerger {
+	if merger, found := known[task.ID]; found {
+		return merger
+	}
+	merger := mergedByNone
+	for _, carrier := range w.Plan.Tasks {
+		if carrier.ChildIssue != "" || !slices.Contains(taskNeeds(carrier), task.ID) && !slices.Contains(carrier.Attests, task.ID) &&
+			!slices.ContainsFunc(carrier.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == w.Plan.Issue && need.TaskKey == task.TaskKey() }) {
+			continue
+		}
+		switch {
+		case w.SeparatelyMerges(carrier) && !carrier.ProducesWork() && slices.Contains(carrier.Attests, task.ID):
+			merger = max(merger, mergedByAttester)
+		case w.SeparatelyMerges(carrier):
+			merger = mergedByOther
+		case carrier.ProducesWork():
+			merger = max(merger, w.workMergers(carrier, known))
+		}
+	}
+	known[task.ID] = merger
+	return merger
 }
 
 // MergerReturnChecks returns the work a generated merger merges, that work's pull request and the
@@ -125,10 +177,13 @@ func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *T
 // startMergerReturn starts the CI fix that a launched merger held when the merger's own failing
 // report returns the work it merges, and makes the merger a member of that fix's round. The
 // round then carries the merger's report, with the failed check and any defect it names, to the
-// fix (R7a, R13, R23). A merger report with no failed required check starts nothing here.
+// fix (R7a, R13, R23). A merger report with no failed required check starts nothing here. Nor
+// does the return of a checker's work: a checker produced no change to fix, so its return is the
+// ordinary failure round of the merger's report, which hands the report to the checker's next
+// attempt and records no CI fix (R7a).
 func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt) error {
 	source, pull, failed := w.mergerReturnChecks(merger)
-	if len(failed) == 0 {
+	if len(failed) == 0 || !PlanTask(source.Definition).ProducesWork() {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)

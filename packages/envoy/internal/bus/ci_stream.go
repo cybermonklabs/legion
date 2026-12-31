@@ -33,6 +33,7 @@ type NotificationStreamState struct {
 	Now                 time.Time
 	MaxAge              time.Duration
 	Replicas            int
+	FromLeader          bool
 	// Subjects are the stream's declared subjects. A consumer whose filters are not all of them
 	// passes over stored messages, so a jump in its stream sequences proves nothing.
 	Subjects []string
@@ -369,8 +370,8 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
+		Replicas: response.Config.Replicas, FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
 		Subjects: response.Config.Subjects,
-		Replicas: response.Config.Replicas,
 	}, nil
 }
 
@@ -432,7 +433,7 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		}
 		switch {
-		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+		case response.Error != nil && LeaderReturnedNoMessage(response.Error):
 		case response.Error != nil:
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
 		case response.Message == nil || response.Message.Time.IsZero():

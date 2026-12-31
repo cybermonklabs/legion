@@ -17,12 +17,13 @@ export function ChordIndicator(): ReactNode {
   }
   return (
     <output
-      // biome-ignore lint/plugin: the indicator keeps its 6 px gap; the scale has no such step
-      className={`fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] ${floatLayer("chord", innermostModal())} flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
+      className={`fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] ${floatLayer("chord", innermostModal())} flex items-center gap-1 rounded-full border px-3 py-1 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
       data-testid="chord-indicator"
       ref={indicatorRef}
     >
-      <kbd className={`rounded px-1.5 py-0.5 font-mono text-xs font-medium ${kbdHint}`}>
+      <kbd
+        className={`flex min-h-5 min-w-5 items-center justify-center rounded-md px-1 font-mono text-xs font-medium ${kbdHint}`}
+      >
         {pending}
       </kbd>
       <span aria-hidden="true">…</span>

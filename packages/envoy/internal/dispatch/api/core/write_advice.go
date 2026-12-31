@@ -401,7 +401,18 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		}
 		gates = append(gates, gate)
 	}
-	return gates, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	issues := make([]string, len(gates))
+	for at, gate := range gates {
+		issues[at] = gate.Issue
+	}
+	seen, err := SeenIssueKeys(ctx, q, issues)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(gates, func(gate displaymodel.SupersededApprovalGate) bool { return !slices.Contains(seen, gate.Issue) }), nil
 }
 
 func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*displaymodel.SupersededApproval, error) {
@@ -422,6 +433,29 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
 	}
+}
+
+func (s *Server) answeredAsksRevertingAdvice(
+	ctx context.Context,
+	tx pgx.Tx,
+	route string,
+	issueKey string,
+	artifactID string,
+	edit docs.EditOutcome,
+) []displaymodel.AdviceAsk {
+	var reverting []displaymodel.AdviceAsk
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
+		reworded, err := edit.RewordedAnsweredAsks(ctx, adviceTx, artifactID)
+		for _, ask := range reworded {
+			reverting = append(reverting, displaymodel.AdviceAsk{ID: ask.ID, Question: ask.Question})
+		}
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
+		s.logAdviceError(route, issueKey, "answered_asks_reverting", err)
+		return nil
+	}
+	return reverting
 }
 
 func (s *Server) movedApprovalRequestAdvice(

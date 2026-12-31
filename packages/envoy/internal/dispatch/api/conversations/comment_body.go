@@ -103,7 +103,7 @@ func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 
 func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.RequireCommentV2(w, r, id) {
 		return
 	}
 	var answer commentBodyV2
@@ -116,7 +116,7 @@ func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.AnswerNotModified(w, r, answer.etag()) {
+	if core.AnswerTagNotModified(w, r, answer.etag()) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

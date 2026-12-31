@@ -74,7 +74,7 @@ The intake creates `dispatch-ci-notifications` to deliver every repair answer th
 If it is missing after Dispatch has recorded its position on the same stream epoch, it is recreated from the next fetched sequence, or the stream's first sequence when that is later.
 With no recorded position, or on a stream created later than the recorded epoch, it starts with every repair answer the stream holds.
 An answer of NATS whose last sequence is before the position, or whose stream was created earlier than the recorded epoch, can be an old one, and the intake settles it as [the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) does.
-For a stream with an earlier creation time, the time of the stream's own last message decides.
+For a stream with an earlier creation time, the time of the last message that the answer itself names decides, since a read of that message would answer from the stream that exists now.
 While it asks again, the intake keeps its hold, because no other process knows of that answer.
 Where the stream did lose messages, the intake moves its position to before the stream's first message and then creates the consumer there, unless the stored position is no longer the one it decided on.
 An ERROR line names the old position and the new start.
@@ -84,7 +84,9 @@ The intake checks the copy lane for gaps at each bind and after each fetch, befo
 It checks candidate loss spans from `dispatch-ci` deliveries against the copy stream ([CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss").
 It keeps the publish time of the first copy the durable has not acknowledged, where it knows it, or the server's time when the consumer is quiet (`behind_since`).
 A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
-On the two dedicated streams an old answer still reads as a re-created stream and writes a row, because Dispatch's NATS user may not read their messages by number to tell the two apart.
+On the two dedicated streams the intake refuses an answer that names no leader and asks again.
+The watch treats an old answer from their leader as stream re-creation.
+Only the check of `ENVOY_CI_COPIES` then writes a row.
 A gap is a row of `ci_event_gaps`, one row for each observation:
 a writer inserts a row and never changes the evidence of a stored row, and each decision is a read over the rows.
 A row keeps the reason it was recorded for, and a row written before migration `20261230053321` has none.
@@ -112,6 +114,7 @@ It counts possible loss, not proved loss: a delivery proof says that the stream 
 `envoy_dispatch_ci_intake_gap_unknown_extent_total` adds 1 for each counted row whose copies are unknown: an age finding, a replaced consumer, an empty replacement span, a re-created stream, and the unverified span of fetch rows an earlier release left.
 The two replace `envoy_dispatch_ci_intake_gap_messages_total`, which counted rows; a dashboard or monitor that read it reads the two instead.
 Each counted row that adds a copy or has an unknown extent logs one ERROR line, `dispatch ci intake: messages left the stream before Dispatch read them`, with `durable`, `stream_epoch`, `reason`, `first_seq`, `last_seq`, `copies` (the copies the row added), `unknown_extent`, `proved` (whether a durable proof of the copy durable names its copies), `gap_from` and `gap_to`.
+The `start_seq` field names the next sequence the intake will fetch.
 The `reason` identifies the observation.
 The intake logs `fetch_ledger_unverified` for an uncertain fetch epoch or fetch rows invalidated by an earlier writer.
 A row another writer recorded, such as an operator purge, logs `recorded_outside_the_intake`.
@@ -151,7 +154,7 @@ Every other consumer of the copy stream loses those copies too: Dispatch's `disp
 The receipts of the copies it removes stay in `ENVOY_CI_RECEIPTS`, so the repair reads their objects where a covered loss range reaches them.
 Before you run the command, confirm that each of those readers can lose the copies below the cutoff.
 It is the only purge that writes gap rows.
-The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
+The one other documented purge, `legacy-subjects-purge.sh`, removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.

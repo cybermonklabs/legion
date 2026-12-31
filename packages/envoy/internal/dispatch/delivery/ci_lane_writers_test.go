@@ -334,7 +334,7 @@ func TestTheCIIntakeRecordsItsWriterBeforeItsFirstFetch(t *testing.T) {
 			seen <- firstWatch{fetches: fetches, record: record, err: err}
 		})
 	}
-	r.tuning.watched.Store(&watched)
+	setWatched(t, r.tuning, &watched)
 	intake, _ := r.startLane(bus.DispatchCIDurable)
 	first := testwait.Receive(t, "the copy intake's first watch", seen)
 	if first.err != nil {

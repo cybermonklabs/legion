@@ -28,8 +28,10 @@ import (
 // the oldest event at or below ID of the destination arm's kind (a person's, of the five types
 // that carry a person's words) whose publication the outbox had not settled when the read took
 // the position, zero where none was: the outbox records each destination it reached as it reaches
-// it (outbox.recordBatch), and stops changing an event's destinations only once it sets
-// published_at, so such an event can reach the session after the read, below ID.
+// it (outbox.recordBatch), and, but for one late write, stops changing an event's destinations once
+// it sets published_at, so such an event can reach the session after the read, below ID. The late
+// write is of a process that could not record a session's copy in time: it names the session once
+// the event is published (outbox's late_copies.go), and no position shows it.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time
@@ -316,10 +318,10 @@ func reachStatement(commandOutcomes bool) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$9", false) + `
 	where ` + readablePost("$9", false) + `
 	union all
-	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", "$9", false) + `
 	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
 	union all
 	select 'message', x.id
@@ -364,6 +366,10 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 			return err
 		}
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
+			return err
+		}
+		hidden, err := OutOfSight(ctx, tx, viewer, session)
+		if err != nil || hidden {
 			return err
 		}
 		forms, err := readOtherForms(ctx, tx, session)

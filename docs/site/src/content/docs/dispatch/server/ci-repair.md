@@ -53,7 +53,7 @@ Once the durable's acknowledgement floor passes a row, the durable will not deli
 The durable reports its floor past a copy whose delivery limit is spent only at its next acknowledgement, so that copy is judged once a later copy is acknowledged.
 At each watch the intake deletes the rows the floor passed, and records each run of consecutive copies among them as lost, one gap row of the durable's proof (reason `fetched_not_applied`, with `durable_proved`) from its first copy's publish time to its last one's, unless a copy's delivery has a claim of its kind with no hold pending, or the copy was parked.
 A copy whose claim still waits on a hold counts as lost.
-The repair may read the objects in that proved range once the stream’s first sequence in the same epoch passes the whole range, subject to the same receipt coverage and request limits as a checkpoint prefix or an operator purge.
+The repair may read the objects in that proved range once both of the copy watch's stream replies for the same epoch put the first retained sequence beyond the whole range, subject to the receipt and request checks below.
 A copy in the batch that the watch judges keeps its row, though the floor passed it: the lane may still apply the copy it holds after the stream removed it, and a later watch judges the row if the lane hands the copy back.
 A run is an observation of its own: it may name copies a quiet tail, a jump's span or a purge also names, and each copy still counts once ([CI intake](/legion/dispatch/server/ci-intake/)).
 A copy this lane handed back for a retry keeps its fetch row, so the intake both records it in a quiet tail and proves it lost once the floor passes it.
@@ -70,8 +70,8 @@ A delivery proof or a run of the fetch record is retained through its own last c
 A quiet tail and a jump's span prove nothing and another reader may still hold their copies, so they, like a replaced consumer's span, are retained through the stream's last sequence at the watch, and the applied gate waits for them.
 Repeat observations reuse the loss range of the same extent.
 The intake records permission to read GitHub for copies between the persisted applied position and the first retained sequence.
-The repair records permission for a proved fetch range or an operator purge once the copy stream's first sequence in the same epoch has passed the whole range.
-It records the request watermark from the stream's last sequence at that check.
+The copy watch records permission for an exact fetch proof only after both stream replies put the first retained sequence past the whole range, using the second reply's last sequence as the request watermark.
+The repair records permission for an operator purge once the copy stream's first sequence in the same epoch passes its whole range, with the watermark from that read.
 Receipt coverage and exact proof can narrow a warning before the range qualifies for a request.
 The first request also needs a retained receipt window that reaches the request's own lower bound.
 After the copy stream passes the authorized range and reaches its request watermark, the repair records that receipt cutoff separately.
@@ -98,7 +98,7 @@ The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) retr
 Dispatch uses the accepted sequence to prove the delivery belongs to a lost range before it asks GitHub for the object.
 A receipt from a copy-first listener already names the accepted sequence.
 A receipt with only a lower bound leaves its object incomplete until a redelivery, an applied copy, or a matching answer supplies the missing evidence.
-A retained copy of the same delivery still takes precedence over a recovery read, and the repair waits for it without reading a copy: the first pass that would read a receipt keeps the copy stream's last sequence as the receipt's copy wait (`copy_wait_through`), and the repair claims and reads nothing for the receipt until Dispatch's committed copy position (`last_applied_seq` of `dispatch-ci-copies` at the receipt's stream epoch) reaches that sequence or the stream's first sequence passes it.
+In the ordinary scan, a retained copy of the same delivery takes precedence over a recovery read, and the repair waits for it without reading a copy: the first pass that would read a receipt keeps the copy stream's last sequence as the receipt's copy wait (`copy_wait_through`), and the repair claims and reads nothing for the receipt until Dispatch's committed copy position (`last_applied_seq` of `dispatch-ci-copies` at the receipt's stream epoch) reaches that sequence or the stream's first sequence passes it.
 The copy intake has then applied every copy up to it, its own copy among them, or the stream no longer holds it.
 A copy stored after that first pass, a redelivery, is not waited for, and costs the one read the receipt needs anyway.
 The wait sends no request to the hub: the pass reads the copy stream once, and the committed position is a database row.
@@ -173,6 +173,7 @@ Before sending a GitHub request, the pass requires a range with recorded permiss
 The pass can record receipt coverage for a proved range while a request is ineligible.
 The ordinary scan waits for the copy intake to apply through `retained_through`, or for the stream to pass that sequence too.
 While the applied position is short, a range wholly contained in the durable's proofs can read its own receipts in stage 1.
+Before spending a request, stage 1 checks for a retained copy of the same delivery with at most 256 copy lookups per eligible object attempt.
 Stage 1 keeps a cursor of its own for each range (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), so receipts declined early in a range never keep a later one from its read, and at the range's end it starts again from the range's first copy.
 Only the ordinary scan can finish the range.
 It resumes at `after_raw`, `after_receipt`, and `after_guid`.

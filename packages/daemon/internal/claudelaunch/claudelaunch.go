@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -172,15 +173,57 @@ type ModelRouteSettings struct {
 // An absent proxy alias takes the host's other spelling so clients that prefer lowercase use the host proxy.
 // The helper subprocess receives the original host proxy and trust environment.
 func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, []string, error) {
-	caFiles := []string{
+	dir := shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable)
+	return prepareModelRoute(ctx, env, settingsFileIn(dir), checkModelKeyCommand, systemCAFiles, systemCADirectories)
+}
+
+// PrepareModelRouteOfRole is PrepareModelRoute for a launcher, which is outside the role. The settings file goes
+// into dir, and no symlink is followed on the way there. The command that prints the credential runs through run, as
+// a command of the role, and its output stays there: the launcher never holds the credential.
+func PrepareModelRouteOfRole(
+	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
+) (ModelRouteSettings, []string, error) {
+	check := func(ctx context.Context, path string, env []string) error {
+		return checkModelKeyCommandOfRole(ctx, path, env, run)
+	}
+	file := settingsFile{
+		create: func() (*os.File, error) {
+			path := filepath.Join(dir, settingsFilePrefix+rand.Text()+settingsFileSuffix)
+			return rolefile.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		},
+		remove: rolefile.Remove,
+	}
+	return prepareModelRoute(ctx, env, file, check, systemCAFiles, systemCADirectories)
+}
+
+const settingsFilePrefix, settingsFileSuffix = ".legion-model-route-", ".json"
+
+// settingsFile makes the file of the launch settings, and removes one that could not be written.
+type settingsFile struct {
+	create func() (*os.File, error)
+	remove func(path string) error
+}
+
+func settingsFileIn(dir string) settingsFile {
+	return settingsFile{
+		create: func() (*os.File, error) { return os.CreateTemp(dir, settingsFilePrefix+"*"+settingsFileSuffix) },
+		remove: os.Remove,
+	}
+}
+
+var (
+	systemCAFiles = []string{
 		"/etc/ssl/cert.pem", "/usr/lib/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
 		"/etc/pki/tls/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
 		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
 	}
-	return prepareModelRoute(ctx, env, caFiles, []string{"/etc/ssl/certs", "/etc/pki/tls/certs"})
-}
+	systemCADirectories = []string{"/etc/ssl/certs", "/etc/pki/tls/certs"}
+)
 
-func prepareModelRoute(ctx context.Context, env, caFiles, caDirectories []string) (ModelRouteSettings, []string, error) {
+func prepareModelRoute(
+	ctx context.Context, env []string, made settingsFile, check func(ctx context.Context, path string, env []string) error,
+	caFiles, caDirectories []string,
+) (ModelRouteSettings, []string, error) {
 	path := shimwire.EnvValue(env, runtime.ClaudeModelKeyCommandFileVariable)
 	if path != "" {
 		env = shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable)
@@ -191,7 +234,7 @@ func prepareModelRoute(ctx context.Context, env, caFiles, caDirectories []string
 	if path == "" {
 		return ModelRouteSettings{}, env, nil
 	}
-	if err := checkModelKeyCommand(ctx, path, env); err != nil {
+	if err := check(ctx, path, env); err != nil {
 		return ModelRouteSettings{}, nil, err
 	}
 	routeEnv := map[string]string{fetchDebugEnv: "0"}
@@ -225,12 +268,12 @@ func prepareModelRoute(ctx context.Context, env, caFiles, caDirectories []string
 		command = "unset " + strings.Join(unsetEnv, " ") + "; " + command
 	}
 	settings := map[string]any{"apiKeyHelper": command, "env": routeEnv, "model": ""}
-	file, err := os.CreateTemp(shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable), ".legion-model-route-*.json")
+	file, err := made.create()
 	if err != nil {
 		return ModelRouteSettings{}, nil, fmt.Errorf("create Claude Code launch settings: %w", err)
 	}
 	if err := errors.Join(json.NewEncoder(file).Encode(settings), file.Close()); err != nil {
-		_ = os.Remove(file.Name())
+		_ = made.remove(file.Name())
 		return ModelRouteSettings{}, nil, fmt.Errorf("write Claude Code launch settings: %w", err)
 	}
 	env = shimwire.WithoutEnv(env, providerManagedByHost)
@@ -274,8 +317,27 @@ func firstSystemCAPath(directory bool, paths ...string) string {
 	return ""
 }
 
+const modelKeyCheckTimeout = 30 * time.Second
+
+// The first line keeps a shell that traces its commands from writing the key to standard error.
+const roleModelKeyCheck = `exec 2>/dev/null
+key=$(/bin/sh "$1") || { echo "model_key_command failed (exit status $?)"; exit 1; }
+case $key in *[![:space:]]*) ;; *) echo "model_key_command produced empty output"; exit 1 ;; esac`
+
+func checkModelKeyCommandOfRole(
+	ctx context.Context, path string, env []string, run func(ctx context.Context, argv, env []string) error,
+) error {
+	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)
+	defer cancel()
+	err := run(ctx, []string{"/bin/sh", "-c", roleModelKeyCheck, "model_key_command", path}, runtime.WithoutNATSSeeds(env))
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("model_key_command did not finish: %w", ctx.Err())
+	}
+	return err
+}
+
 func checkModelKeyCommand(ctx context.Context, path string, env []string) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", path)
 	cmd.Env = runtime.WithoutNATSSeeds(env)

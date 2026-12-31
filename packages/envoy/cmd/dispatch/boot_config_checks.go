@@ -1,8 +1,7 @@
 package main
 
 type checksBootConfig struct {
-	VerdictAppID       string
-	CIReconcileAtStart bool
+	VerdictAppID string
 }
 
 func collectBootChecksFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

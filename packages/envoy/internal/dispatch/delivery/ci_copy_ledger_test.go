@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -18,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -315,6 +318,67 @@ func (c *copyRepairRig) requireRetainedCopyIsNotRead(seq uint64) {
 	c.t.Log("LEDGER RETAINED: 0 HTTP requests")
 }
 
+func (c *copyRepairRig) requireRetainedCopyIsNotReadAfterOneOldAnswer(seq uint64) {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), 5*time.Second)
+	defer cancel()
+	subject := "$JS.API.STREAM.INFO." + cievidence.CopiesStream
+	relay := testnats.StartUnansweredRelayOn(c.t, c.url, subject)
+	client, err := bus.Connect([]string{relay.URL()})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer client.Close()
+	control := testnats.Connect(c.t, c.url)
+	defer control.Close()
+	inbox := control.NewInbox()
+	var sent atomic.Bool
+	answer, err := control.Subscribe(inbox, func(msg *natsgo.Msg) {
+		existing, err := control.RequestWithContext(ctx, subject, msg.Data)
+		if err != nil {
+			c.t.Error(err)
+			return
+		}
+		var info struct {
+			natsgo.StreamInfo
+			Now time.Time `json:"ts"`
+		}
+		if err := json.Unmarshal(existing.Data, &info); err != nil {
+			c.t.Error(err)
+			return
+		}
+		if info.Now.IsZero() || info.State.FirstSeq > seq || info.State.LastSeq < seq {
+			c.t.Errorf("the broker reported %+v at %v, want it to report retained copy %d", info.State, info.Now, seq)
+			return
+		}
+		info.State.FirstSeq, info.State.Msgs = info.State.LastSeq+1, 0
+		data, err := json.Marshal(info)
+		if err != nil {
+			c.t.Error(err)
+			return
+		}
+		sent.Store(true)
+		if err := msg.Respond(data); err != nil {
+			c.t.Error(err)
+		}
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer answer.Unsubscribe()
+	if err := control.FlushWithContext(ctx); err != nil {
+		c.t.Fatal(err)
+	}
+	relay.Misdirect(0, 1, inbox)
+	original := c.publisher.Bus
+	c.publisher.Bus = client
+	defer func() { c.publisher.Bus = original }()
+	c.requireRetainedCopyIsNotRead(seq)
+	if !sent.Load() {
+		c.t.Fatal("control: repair did not read the substituted first stream reply")
+	}
+}
+
 func TestAnOlderUnappliedCopyCanReadOnlyAfterItLeavesTheStream(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 125)
@@ -366,8 +430,80 @@ func TestACopyADeliveryLimitPassedCanReadOnlyAfterItLeavesTheStream(t *testing.T
 		t.Fatalf("the copy durable keeps a delivery limit of %d, want none", info.Config.MaxDeliver)
 	}
 	c.requireProofWithoutRead(held)
+	c.requireRetainedCopyIsNotReadAfterOneOldAnswer(held)
+	if _, err := c.pool.Exec(t.Context(), `update ci_loss_recovery
+		set phase='unknown', unknown_reason='receipt_window_incomplete'
+		where first_seq=$1 and last_seq=$1`, int64(held)); err != nil {
+		t.Fatal(err)
+	}
 	c.remove(held)
 	c.requireOneReadOf(object, held)
+}
+
+func TestAnExpiredFetchedCopyWaitsForARetainedRedelivery(t *testing.T) {
+	t.Parallel()
+	const wantGrant = true
+	const object = 79001
+	const deliveryID = "needs-repair-with-a-retained-redelivery"
+	c := newCopyRepairRig(t, 129)
+	c.failCommitOf(deliveryID)
+	receipt, expired := c.copy(deliveryID, object)
+	_, applied := c.copy("the-later-committed-copy", object+1)
+	receiptSeq := c.publishReceipt(receipt)
+	c.set(runRead(object), http.StatusOK, c.seed(object).json())
+	stop := c.startFast()
+	defer stop()
+	c.awaitApplied("the-later-committed-copy")
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	c.awaitRedelivered(expired, 3)
+	_, retained := c.copy(deliveryID, object)
+	c.remove(expired)
+	c.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, applied)
+	wantWatermark := int64(0)
+	wantGets := 0
+	if wantGrant {
+		wantWatermark, wantGets = int64(retained), 1
+	}
+	testwait.Until(t, "the watcher to record the exact removed range and its request watermark", func() (string, bool) {
+		var proved bool
+		var watermark int64
+		err := c.pool.QueryRow(t.Context(), `select ci_loss_proved(stream_epoch, first_seq, last_seq), coalesce(request_retained_through, 0)
+			from ci_loss_recovery where first_seq=$1 and last_seq=$1`, int64(expired)).Scan(&proved, &watermark)
+		return fmt.Sprintf("proved %t, watermark %d: %v", proved, watermark, err), err == nil && proved && watermark == wantWatermark
+	})
+	position, err := readCIPosition(t.Context(), c.pool, envoybustest.DispatchCICopiesPosition, false)
+	if err != nil || !position.stored || position.lastAppliedSeq != applied || position.lastAppliedSeq >= retained {
+		t.Fatalf("the applied position = %d (%v), want %d, short of retained redelivery %d", position.lastAppliedSeq, err, applied, retained)
+	}
+	if floor := c.copyConsumer().AckFloor.Stream; floor != applied {
+		t.Fatalf("the durable's acknowledgement floor = %d, want %d before redelivery %d", floor, applied, retained)
+	}
+	if _, err := c.js.GetMsg(cievidence.CopiesStream, retained); err != nil {
+		t.Fatalf("the redelivery %d is not retained: %v", retained, err)
+	}
+	proxy := testnats.StartProxy(t, c.url)
+	client, err := bus.Connect([]string{proxy.URL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	c.publisher.Bus = client
+	c.clock.set(time.Now().UTC())
+	c.step.Run(t.Context(), time.Now().Add(5*time.Second))
+	gets, info := 0, 0
+	for _, request := range proxy.Traffic().APIRequests {
+		switch request.Subject {
+		case "$JS.API.STREAM.MSG.GET." + cievidence.CopiesStream:
+			gets++
+		case "$JS.API.STREAM.INFO." + cievidence.CopiesStream:
+			info++
+		}
+	}
+	charged, total := len(c.callers()), len(c.gh.Requests())
+	if gets != wantGets || charged != 0 || total != 0 {
+		t.Fatalf("retained redelivery sent %d copy GETs, %d charged / %d total GitHub requests, want %d copy GETs and no HTTP", gets, charged, total, wantGets)
+	}
+	t.Logf("LEDGER WIRE retained_redelivery grant=%t nats_copy_get=%d nats_copy_info=%d github_charged=%d github_total=%d", wantGrant, gets, info, charged, total)
 }
 
 func TestACopyExpiresAfterADifferentObjectIsApplied(t *testing.T) {
@@ -376,8 +512,9 @@ func TestACopyExpiresAfterADifferentObjectIsApplied(t *testing.T) {
 	const object, later = 78001, 78002
 	c.failCommitOf("the-copy-that-expires")
 	receipt, lost := c.copy("the-copy-that-expires", object)
-	_, applied := c.copy("the-different-copy", later)
-	receiptSeq := c.publishReceipt(receipt)
+	laterReceipt, applied := c.copy("the-different-copy", later)
+	c.publishReceipt(receipt)
+	receiptSeq := c.publishReceipt(laterReceipt)
 	c.set(runRead(object), http.StatusOK, c.seed(object).json())
 	stop := c.startFast()
 	defer stop()
@@ -400,8 +537,8 @@ func TestACopyExpiresAfterADifferentObjectIsApplied(t *testing.T) {
 	c.setCopyMaxAge(0)
 	c.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, applied)
 	c.requireOneReadOf(object, lost)
-	if got := len(c.gh.Requests()); got != 3 {
-		t.Fatalf("expiry repair sent %d total HTTP requests, want one object read and two credential requests", got)
+	if charged, total := len(c.callers()), len(c.gh.Requests()); charged != 3 || total != 3 {
+		t.Fatalf("expiry repair sent %d charged / %d total HTTP requests, want one object read and two credential requests", charged, total)
 	}
 	t.Logf("LEDGER EXPIRED: one object read for %d, none for %d, 3 charged / 3 total including credentials", object, later)
 }

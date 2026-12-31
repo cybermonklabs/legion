@@ -103,7 +103,7 @@ func newLateEchoScratch(t *testing.T) *lateEchoScratch {
 	if err != nil {
 		t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	s := &lateEchoScratch{t: t, board: board, issue: key, client: client, pool: pool, records: records, engine: engine, admission: admission,
 		runner: &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, closeState: client.ReadCloseState, handlers: []intake.Handler{engine, admission},
 			now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}

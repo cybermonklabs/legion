@@ -336,20 +336,17 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 	for _, publicKey := range []string{"", apitest.PushTestPublicKey} {
 		t.Run(fmt.Sprintf("key configured: %t", publicKey != ""), func(t *testing.T) {
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{PushPublicKey: publicKey})
-			for _, version := range []string{"v1", "v2"} {
-				get := apitest.PushTestRequest(t, handler, http.MethodGet, "/api/"+version+"/me/push", "alice", "", nil)
-				apitest.RequirePushAnswer(t, get, 200, "")
-				got := apitest.DecodeBody[map[string]*string](t, get)
-				if key, present := got["public_key"]; !present || (publicKey == "" && key != nil) || (publicKey != "" && (key == nil || *key != publicKey)) {
-					t.Fatalf("GET me/push = %s, does not answer the configured key or explicit null", get.Body.String())
-				}
-				path := "/api/" + version + "/me/push-subscriptions"
-				good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-				if publicKey == "" {
-					apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", apitest.TestServerURL, good), 404, "PUSH_OFF")
-					continue
-				}
-				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", "", good), 403, "ORIGIN_REFUSED")
+			get := apitest.PushTestRequest(t, handler, http.MethodGet, "/api/v2/me/push", "alice", "", nil)
+			apitest.RequirePushAnswer(t, get, 200, "")
+			got := apitest.DecodeBody[map[string]*string](t, get)
+			if key, present := got["public_key"]; !present || (publicKey == "" && key != nil) || (publicKey != "" && (key == nil || *key != publicKey)) {
+				t.Fatalf("GET me/push = %s, does not answer the configured key or explicit null", get.Body.String())
+			}
+			good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+			if publicKey == "" {
+				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, good), 404, "PUSH_OFF")
+			} else {
+				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", "", good), 403, "ORIGIN_REFUSED")
 				shortPublicKey := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
 				shortPublicKey["keys"].(map[string]string)["p256dh"] = "AA"
 				shortAuth := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
@@ -371,8 +368,8 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 					{"missing endpoint", missingEndpoint},
 					{"missing keys", missingKeys},
 				} {
-					t.Run(version+" "+row.name, func(t *testing.T) {
-						apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
+					t.Run(row.name, func(t *testing.T) {
+						apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
 					})
 				}
 			}

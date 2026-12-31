@@ -50,10 +50,6 @@ const (
 	ParkedLockConflict = "lock_conflict"
 )
 
-// ParkedReasons are every reason a message is parked with: ci_event_parked's reason check holds
-// exactly these.
-var ParkedReasons = []string{ParkedUndecodable, ParkedNoHandler, ParkedPoison, ParkedLockConflict}
-
 // Outcome is what the intake does with a live message once its batch commits.
 type Outcome int
 

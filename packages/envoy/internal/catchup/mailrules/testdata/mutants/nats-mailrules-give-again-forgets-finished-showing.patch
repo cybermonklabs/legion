@@ -1,0 +1,14 @@
+# nats-mailrules-give-again-forgets-finished-showing: after the open stretch ends, a new showing reuses or precedes the last showing's time.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAGiveAgainIsDatedAfterAFinishedShowing
+--- a/packages/envoy/internal/catchup/mailrules/give_again.go
++++ b/packages/envoy/internal/catchup/mailrules/give_again.go
+@@ -76,7 +76,7 @@
+ 	if f.Place < from {
+ 		return GiveAgainDecision{Status: "nothing"}
+ 	}
+-	givenAt := NextGivenAt(f.Now, f.LastGivenAt)
++	givenAt := f.Now
+ 	if f.Open != nil {
+ 		givenAt = max(givenAt, f.Open.GivenAt+1)
+ 	}

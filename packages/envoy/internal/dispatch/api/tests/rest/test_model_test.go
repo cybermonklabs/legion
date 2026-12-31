@@ -87,7 +87,7 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 		body   any
 	}{
 		{"/api/v2/definitions", define},
-		{"/api/v1/asks/" + rig.ask + "/rewrites", nil},
+		{"/api/v2/asks/" + rig.ask + "/rewrites", nil},
 	} {
 		refused := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 			return testModelRequest(t, rig.handler, http.MethodPost, route.target, route.body, "alice", testModelName)
@@ -111,7 +111,7 @@ func wantModels(t *testing.T, rig *testModelRig, from int, send func() *httptest
 		t.Fatalf("status %d %s, want %d", response.Code, response.Body.String(), status)
 	}
 	if len(want) != 0 {
-		apitest.PollUntil(t, 10*time.Second, "the model receives the request", func() bool {
+		apitest.WaitUntil(t, "the model receives the request", func() bool {
 			return len(rig.modelsSince(from)) >= len(want)
 		})
 	}

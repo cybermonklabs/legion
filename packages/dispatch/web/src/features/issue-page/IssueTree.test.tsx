@@ -17,7 +17,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import {
@@ -37,6 +37,7 @@ import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -5961,6 +5962,45 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
   expect(rowsFor(view.container, "head")).toHaveLength(1);
   expect(view.container.querySelector("[data-crumb]")).toBeNull();
 });
+
+test.each(["pointer", "key"] as const)(
+  "a branch's counted line opened by %s gives its focus to the first row it opens, not to a control in that row",
+  async (by) => {
+    setViewport(390);
+    const user = userEvent.setup();
+    const turn = (id: string, children: TreeNode[] = []) =>
+      node({
+        children,
+        held: children.reduce((total, child) => total + child.held + 1, 0),
+        id,
+        reference: buildDispatchReference({ id, key: KEY, kind: "comment" }),
+        text: `Turn ${id}.`,
+        type: "comment",
+      });
+    const view = renderTree(
+      node({
+        children: [turn("head", [turn("first", [turn("second", [turn("third")])])])],
+        id: KEY,
+        type: "issue",
+      })
+    );
+    await user.click(
+      within(rowsFor(view.container, "head")[0] as HTMLElement).getByRole("button", {
+        name: "Unfold",
+      })
+    );
+    const open = await waitFor(() => view.getByRole("button", { name: /more rows below$/ }));
+    if (by === "pointer") await user.click(open);
+    else {
+      await act(async () => open.focus());
+      await user.keyboard("{Enter}");
+    }
+    await afterFrameAndTasks();
+    expect(open.isConnected).toBe(false);
+    expect(rowsFor(view.container, "first")).toHaveLength(1);
+    expect(document.activeElement).toBe(rowsFor(view.container, "first")[0] ?? null);
+  }
+);
 
 test("a row keeps its key, and its pin, through a zoom in and back out", async () => {
   setViewport(1440);

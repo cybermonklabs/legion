@@ -19,7 +19,7 @@ export type ChannelConnection = InboundConnection
 
 export interface ChannelTopics {
   follow(topic: string): void
-  unfollow(topics: readonly string[]): void
+  unfollow(topics: readonly string[], named?: "widened" | "exact"): void
   topics(): readonly string[]
   isClosed(): boolean
   close(): Promise<void>
@@ -75,12 +75,13 @@ export function createChannelTopics(
     follow(topic) {
       for (const subject of expandSubscriptionTopics([topic])) following.add(subject)
     },
-    unfollow(topics) {
+    unfollow(topics, named = "widened") {
       if (topics.length === 0) {
         following.clear()
         return
       }
-      for (const subject of expandSubscriptionTopics(topics)) following.delete(subject)
+      const subjects = named === "exact" ? topics : expandSubscriptionTopics(topics)
+      for (const subject of subjects) following.delete(subject)
     },
     topics() {
       return [...following]

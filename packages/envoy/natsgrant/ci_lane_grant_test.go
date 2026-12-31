@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -231,12 +232,14 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 				if string(result.Message.Data) != "stored copy" {
 					t.Fatalf("exact GET returned %q, want the copy already available through Dispatch's durable", result.Message.Data)
 				}
+				readableStreams := []string{stream, bus.Stream, topology.ControlStream}
+				buckets := append(bus.ListenerBuckets(), bus.PrivacyAnswerBucket, bus.WebhookRedeliveryBucket,
+					native.PresenceBucket, native.TransfersBucket)
+				for _, bucket := range buckets {
+					readableStreams = append(readableStreams, "KV_"+bucket)
+				}
 				for _, item := range topology.Declared() {
-					if item.Stream == nil {
-						continue
-					}
-					switch item.Stream.Name {
-					case stream, bus.Stream, topology.ControlStream:
+					if item.Stream == nil || slices.Contains(readableStreams, item.Stream.Name) {
 						continue
 					}
 					get := "$JS.API.STREAM.MSG.GET." + item.Stream.Name

@@ -133,6 +133,7 @@ type Registry struct {
 	roleHolders     kvwatch.Copy[string]
 	roleRepair      roleClaimRepair
 	renewalFailures renewalFailures
+	removals        openRemovals
 	legacySubjects  LegacySubjectCounter
 	timers          clock.Clock
 	reaperCounters  ReaperCounters

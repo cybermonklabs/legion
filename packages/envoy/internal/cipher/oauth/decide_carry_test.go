@@ -1,8 +1,12 @@
 package oauth
 
 import (
-	"maps"
+	"net/url"
+	"reflect"
+	"slices"
 	"testing"
+
+	"authelia.com/provider/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -27,43 +31,49 @@ func TestDecideDropsTheAccountAndTimeASessionCarries(t *testing.T) {
 	}
 }
 
-func TestDecideDropsTheOwnerASubjectTokenNames(t *testing.T) {
+func TestDecideKeepsNoClaimOfASubjectTokenButThoseATradeKeeps(t *testing.T) {
 	t.Parallel()
-	provider, subjects := claimsDecider(t)
-	owners := map[string]map[string]any{
-		"a Legion daemon's session": {oauthwire.ClaimLegionOwner: "legion-elsewhere"},
-		"an actor's binding": {
-			oauthwire.ClaimActorUID: "actor-elsewhere", oauthwire.ClaimOwner: "theorem-session", oauthwire.ClaimBindingGeneration: float64(3),
-		},
+	provider, _ := claimsDecider(t)
+	kept := []string{"CredentialID", "RecordID", "Operator", "Host", "DispatchScopes", "Act"}
+	decided := func(claims oauthwire.Claims) oauthwire.Claims {
+		t.Helper()
+		session := oauthstore.NewExchangeSession()
+		request := &oauth2.Request{Form: url.Values{FormSubjectTokenType: {tokenTypeAccessToken}, oauthwire.FormSession: {claimsSessionName}}, Session: session}
+		if _, err := provider.decide(t.Context(), request, map[string]any{"sub": claimsPerson}, claims); err != nil {
+			t.Fatalf("decide on a machine login's token: %v", err)
+		}
+		return session.Decided
 	}
-	traded := 0
-	for _, subject := range subjects {
-		if subject.tokenType != tokenTypeAccessToken {
-			continue
+	var every, needed oauthwire.Claims
+	from, only := reflect.ValueOf(&every).Elem(), reflect.ValueOf(&needed).Elem()
+	for i := range from.NumField() {
+		name, field := from.Type().Field(i).Name, from.Field(i)
+		switch field.Kind() {
+		case reflect.String:
+			field.SetString("carried-" + name)
+		case reflect.Bool:
+			field.SetBool(true)
+		case reflect.Int64:
+			field.SetInt(7)
+		case reflect.Slice:
+			field.Set(reflect.ValueOf([]string{"carried-" + name}))
+		case reflect.Pointer:
+			field.Set(reflect.New(field.Type().Elem()))
+		default:
+			t.Fatalf("the claim %s is a %s, which this test cannot fill", name, field.Kind())
 		}
-		plain := oauthstore.NewExchangeSession()
-		decideOn(t, provider, subject, plain)
-		want, err := oauthwire.Authority(plain.Decided, nil)
-		if err != nil {
-			t.Fatalf("the authority of a token traded for one with no owner: %v", err)
-		}
-		for name, owner := range owners {
-			traded++
-			owned, session := subject, oauthstore.NewExchangeSession()
-			owned.token = maps.Clone(subject.token)
-			maps.Copy(owned.token, owner)
-			decideOn(t, provider, owned, session)
-			if got, err := oauthwire.Authority(session.Decided, nil); err != nil || string(got) != string(want) {
-				t.Errorf("a token traded for one of %s has the authority %s (%v), want %s", name, got, err, want)
-			}
-			for claim := range owner {
-				if value, carried := session.Extra[claim]; carried {
-					t.Errorf("a token traded for one of %s keeps its %s = %v, want it dropped", name, claim, value)
-				}
-			}
+		if slices.Contains(kept, name) {
+			only.Field(i).Set(field)
 		}
 	}
-	if traded == 0 {
-		t.Fatal("no fixture trades an access token")
+	got, want := reflect.ValueOf(decided(every)), reflect.ValueOf(decided(needed))
+	for i := range got.NumField() {
+		name := got.Type().Field(i).Name
+		if !reflect.DeepEqual(got.Field(i).Interface(), want.Field(i).Interface()) {
+			t.Errorf("the traded token's %s is %v, which the token before it carried in; want %v", name, got.Field(i), want.Field(i))
+		}
+		if slices.Contains(kept, name) && !reflect.DeepEqual(got.Field(i).Interface(), from.Field(i).Interface()) {
+			t.Errorf("the traded token's %s is %v, want %v, which a trade keeps", name, got.Field(i), from.Field(i))
+		}
 	}
 }

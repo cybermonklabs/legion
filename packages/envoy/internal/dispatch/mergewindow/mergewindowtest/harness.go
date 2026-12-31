@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -919,9 +920,10 @@ func (h *Harness) Done(key string) {
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
 // deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout and queue no search work.
-// PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
-// task_progress_owe_issues, so the switches stand outside it.
+// statement, so these writes run without its statement_timeout, and with the triggers
+// issues_embeddings_enqueue and search_coverage_issues_rows switched off. PostgreSQL refuses to
+// switch a trigger while the transaction's inserts still owe task_progress_owe_issues, so the
+// switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
@@ -951,7 +953,7 @@ func (h *Harness) Dependents(issue, project string, n int) {
 // pull request's head row (UpsertPullRequestHead) with GitHub's ids of it (RepositoryID,
 // PullRequestID), as the listener's envelope of every pull request event carries them, linked to
 // the issue its harness-only field issue_key names, a read that found none where that is ""; then
-// the payload goes through delivery.RecordWindowEnvelope.
+// the payload goes through delivery's RecordEnvelope.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -977,13 +979,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	record := delivery.RecordWindowEnvelope
-	if h.readsOnClock {
-		record = func(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
-			return delivery.RecordWindowEnvelopeAt(ctx, pool, repos, payload, h.Clock.Now())
-		}
-	}
-	if _, err := record(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
+	if _, err := h.forTest(h.windowReconcile()).RecordEnvelope(ctx, string(encoded)); err != nil {
 		h.t.Fatalf("record %s: %v", encoded, err)
 	}
 }
@@ -1231,10 +1227,11 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
 	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck}
+	ctx := h.t.Context()
 	if h.readsOnClock {
-		window.ReadClock = h.Clock.Now
+		ctx = h.forTest(h.windowReconcile()).ReadAt(ctx)
 	}
-	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
+	if err := window.RecordHead(ctx, h.Store.Pool, h.CI, Repo, head); err != nil {
 		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
 	}
 }
@@ -1305,10 +1302,32 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
+type testWindow interface {
+	WithClock(clock.Clock) *delivery.WindowReconcile
+	ReadAt(context.Context) context.Context
+	RecordEnvelope(ctx context.Context, payload string) (bool, error)
+	CaughtUp() *delivery.WindowReconcile
+}
+
+func (h *Harness) forTest(reconcile *delivery.WindowReconcile) testWindow {
+	h.t.Helper()
+	window, ok := any(reconcile).(testWindow)
+	if !ok {
+		h.t.Fatal("this harness calls methods that only a build with -tags testhooks has")
+	}
+	return window
+}
+
+// CaughtUp gives reconcile a feed whose events are all applied.
+func (h *Harness) CaughtUp(reconcile *delivery.WindowReconcile) *delivery.WindowReconcile {
+	h.t.Helper()
+	return h.forTest(reconcile).CaughtUp()
+}
+
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
 	if h.readsOnClock {
-		reconcile.WithClock(h.Clock)
+		h.forTest(reconcile).WithClock(h.Clock)
 	}
 	if h.readsHeads {
 		reconcile.WithHeads(h.Attributor, nil)
@@ -1323,7 +1342,8 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return h.reconcile().Repair(h.t.Context())
+	_, err := h.reconcile().Sweep(h.t.Context(), false)
+	return err
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
@@ -1339,7 +1359,7 @@ func (h *Harness) reconcile() *delivery.WindowReconcile {
 	if _, err := h.Store.Pool.Exec(h.t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, Repo); err != nil {
 		h.t.Fatalf("have %s owe a complete read: %v", Repo, err)
 	}
-	return h.windowReconcile().WithEventFeed(delivery.CaughtUpWindowEventFeed())
+	return h.CaughtUp(h.windowReconcile())
 }
 
 func (h *Harness) refresh() {

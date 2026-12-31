@@ -18,6 +18,7 @@ go_library(
         "doc.go",
         "envelope_generated.go",
         "fanout_generated.go",
+        "follow.go",
         "forms.go",
         "frame.go",
         "frames_generated.go",
@@ -30,6 +31,7 @@ go_library(
         "leaseread.go",
         "marks.go",
         "marks_generated.go",
+        "per_session_form.go",
         "position.go",
         "presence.go",
         "publishersource.go",
@@ -39,6 +41,7 @@ go_library(
         "role_calls_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
+        "role_pass.go",
         "role_push.go",
         "role_service.go",
         "role_service_generated.go",
@@ -51,6 +54,7 @@ go_library(
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
+        "task_subagent.go",
         "token_generated.go",
         "tokenanswer.go",
         "transfer.go",
@@ -73,10 +77,12 @@ go_test(
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "fanout_vectors_test.go",
+        "follow_test.go",
         "frames_vectors_test.go",
         "heartbeat_vectors_test.go",
         "lane_message_id_vectors_test.go",
         "marks_vectors_test.go",
+        "member_test.go",
         "position_vectors_test.go",
         "presence_fit_test.go",
         "presence_vectors_test.go",
@@ -85,6 +91,7 @@ go_test(
         "role_chain_vectors_test.go",
         "role_lease_read_vectors_test.go",
         "role_pass_test.go",
+        "role_pass_vectors_test.go",
         "role_push_vectors_test.go",
         "role_service_vectors_test.go",
         "session_list_vectors_test.go",
@@ -118,6 +125,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/role-calls.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-pass.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-push.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-list.json",  # keep
@@ -128,6 +136,7 @@ go_test(
     ],
     embed = [":native"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",

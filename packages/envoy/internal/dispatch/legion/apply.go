@@ -68,9 +68,7 @@ func (in *Intake) callRead(project string, current cursor) {
 		called()
 		return
 	}
-	if in.callQueued != nil {
-		in.callQueued(project)
-	}
+	in.intakeHooks.afterCallQueued(project)
 }
 
 // messageAttempt is one message on its runner, across the attempts untilDone makes at it.

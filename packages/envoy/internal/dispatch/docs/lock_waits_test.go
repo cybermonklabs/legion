@@ -30,14 +30,12 @@ func TestTheDocumentWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	copies := func(ctx context.Context, tx pgx.Tx) error {
 		return lockProjectCopies(ctx, tx, artifactOwner{Project: "WAIT"})
 	}
-	queue := func(ctx context.Context, tx pgx.Tx) error { return lockConditionalEditQueue(ctx, tx, artifactID) }
 	fence := func(ctx context.Context, tx pgx.Tx) error { return lockSettlementFence(ctx, tx, artifactID) }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a document's room (lockDocumentRoom)", Hold: room, Wait: room},
 		{Name: "a document's owner (lockArtifactOwner)", Hold: owner, Wait: owner},
 		{Name: "a project's documents (LockProjectArtifacts)", Hold: projectArtifacts, Wait: projectArtifacts},
 		{Name: "a project's copied asks (lockProjectCopies)", Hold: copies, Wait: copies},
-		{Name: "a document's conditional edit queue (lockConditionalEditQueue)", Hold: queue, Wait: queue},
 		{Name: "a document's revision fence (lockSettlementFence)", Hold: fence, Wait: fence},
 	})
 }

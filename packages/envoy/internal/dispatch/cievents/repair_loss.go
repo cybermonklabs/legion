@@ -325,32 +325,6 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 	return err
 }
 
-func (s *RepairStep) authorizeExpiredFetchedRange(ctx context.Context, c *lossCursor, stream bus.NotificationStreamState) error {
-	if stream.LastSeq > math.MaxInt64 || stream.LastSeq < stream.FirstSeq-1 || stream.Now.IsZero() {
-		return nil
-	}
-	watermark := int64(stream.LastSeq)
-	err := s.Pool.QueryRow(ctx, `update ci_loss_recovery l
-		set request_retained_through=$2, request_earliest_at=g.gap_from
-		from (
-			select gap_from from ci_event_gaps
-			where stream_epoch=$3 and first_seq=$4 and last_seq=$5
-				and reason=$6 and durable_proved and not unmeasured
-			order by id limit 1
-		) g
-		where l.id=$1 and l.earliest_at=$7 and l.request_phase in ('waiting','ready')
-			and l.request_retained_through is null and l.request_earliest_at is null
-		returning l.request_earliest_at`,
-		c.id, watermark, c.epoch, c.first, c.last, CIGapFetchedNotApplied, c.earliest).Scan(&c.requestEarliest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err == nil {
-		c.requestWatermark = watermark
-	}
-	return err
-}
-
 const rangeReceipts = `with page as materialized (
 	select r.* from ci_receipt_debts r
 	where r.stream_epoch = $1 and ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) between $2 and $3 and r.raw_seq <= $3
@@ -571,12 +545,6 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 		if !legacy {
 			pastRange := stream.FirstSeq > uint64(c.last)
 			streamPassed := pastRange && stream.LastSeq >= uint64(c.watermark)
-			if pastRange && c.proved && c.requestWatermark == 0 && c.requestEarliest == nil &&
-				s.Publisher.CopyStream() == cievidence.CopiesStream {
-				if err := s.authorizeExpiredFetchedRange(ctx, &c, stream); err != nil {
-					return err
-				}
-			}
 			if streamPassed && c.requestWatermark == 0 && c.requestEarliest != nil && stream.LastSeq <= math.MaxInt64 {
 				updated, err := s.Pool.Exec(ctx, `update ci_loss_recovery set request_retained_through=$2
 					where id=$1 and request_retained_through is null and request_earliest_at=$3`,

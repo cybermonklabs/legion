@@ -2493,6 +2493,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "hub-file-restart-kind.sh's fetch_pinned names the checkout's .github/scripts/ci-tools.sh under $root as argument 0, which the scan reads. Its other arguments are the name of a row of .github/ci-tools.yaml and the file that the download goes to.",
+        refused: [
+          'scripts/e2e/hub-file-restart-kind.sh:34: . "$0": a source in text another shell runs, whose file this reader cannot name',
+        ],
+      },
+      {
         why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs bash -pc command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_MOVED holds the fixed local moved awk program or nothing. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
         refused: [
           'scripts/e2e/lib/process-tree.sh:908: bash "$batch": a command string that is not literal text, which this reader does not read',

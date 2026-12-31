@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A task whose launch failed, for example because its role was undefined or its model was not
+  listed, now starts when its architect sends a corrected attempt. Before, the corrected attempt
+  reached the same claim, which stayed failed, so the daemon refused to start it with
+  `the task claim is failed` until the issue was re-admitted. The first launch of a new attempt now
+  queues the failed claim again with whole budgets. A repeat of the attempt that failed still only
+  repeats its notice to the architect.
+time: 2026-12-31T05:23:58Z
+custom:
+  Issue: INFRA-3570

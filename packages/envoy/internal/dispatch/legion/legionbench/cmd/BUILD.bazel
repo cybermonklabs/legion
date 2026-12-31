@@ -7,7 +7,6 @@ go_library(
         "drive.go",
         "main.go",
         "report.go",
-        "statements.go",
         "wait.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd",
