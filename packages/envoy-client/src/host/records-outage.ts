@@ -3,9 +3,15 @@ import type { Unavailable } from "./records";
 
 const TOLD_AFTER_MS = 60_000;
 
+export interface StatusLine {
+  readonly of: string;
+  readonly isOver: boolean;
+}
+
 export interface RecordsOutageOptions {
-  readonly show: (text: string) => void;
+  readonly show: (text: string, isOver: boolean) => void;
   readonly stopping: () => boolean;
+  readonly removalLoses?: string;
   readonly now?: () => number;
 }
 
@@ -14,6 +20,7 @@ export interface RecordsOutage {
   refused(answer: Unavailable, place: string, askedAt?: number): void;
   openRefused(answer: Unavailable, place: string, askedAt?: number): void;
   answered(): void;
+  sessionChanged(): void;
   close(): void;
 }
 
@@ -23,26 +30,37 @@ const RESTORED = envoyNoticeText({
     "Envoy can use this session's message records again, and each message that waited arrives now.",
 });
 
-function outageText({ reason, lost }: Unavailable, place: string): string {
-  const end =
-    lost === true
-      ? " The record is gone while the session runs. A restart of the session makes it again from the conversation."
-      : "";
+const LOST =
+  " The record is gone while the session runs. A restart of the session makes it again from the conversation.";
+
+const DAMAGED =
+  " The file is damaged. Repair it, or remove it and restart the session, which makes it again from the conversation. A removal loses what the conversation does not hold: each answer that Dispatch did not get yet, and the note of each handled message that left no line there, so a copy of it shows again.";
+
+function adviceFor({ lost, damaged }: Unavailable, removalLoses: string | undefined): string {
+  if (lost === true) return LOST;
+  if (damaged !== true) return "";
+  return removalLoses === undefined ? DAMAGED : `${DAMAGED} It also loses ${removalLoses}.`;
+}
+
+function outageText({ reason }: Unavailable, place: string, advice: string): string {
   return envoyNoticeText({
     notice: "Envoy inbound unavailable",
     error: reason,
-    detail: `Envoy cannot use this session's message records (${place}). Messages wait until it can, and none is lost. Everything else works.${end}`,
+    detail: `Envoy cannot use this session's message records (${place}). Messages wait until it can, and none is lost. Everything else works.${advice}`,
   });
 }
 
 export function recordsOutage({
   show,
   stopping,
+  removalLoses,
   now = Date.now,
 }: RecordsOutageOptions): RecordsOutage {
   const waiting = new Set<{ readonly since: number }>();
   let began: number | undefined;
-  let isTold = false;
+  let endedAt = Number.NEGATIVE_INFINITY;
+  let told: string | undefined;
+  let wasTold = false;
   let closed = false;
   let opening = false;
   let last: { readonly answer: Unavailable; readonly place: string } | undefined;
@@ -57,24 +75,27 @@ export function recordsOutage({
     const heldSince = opening ? Number.NEGATIVE_INFINITY : oldest?.since;
     if (
       closed ||
-      isTold ||
       began === undefined ||
       last === undefined ||
       heldSince === undefined ||
       stopping()
     )
       return;
+    const advice = adviceFor(last.answer, removalLoses);
+    if (told !== undefined && (advice === "" || advice === told)) return;
     const remaining = TOLD_AFTER_MS + 1 - (now() - Math.max(began, heldSince));
     if (remaining > 0) {
       timer = setTimeout(check, remaining);
       timer.unref?.();
       return;
     }
-    isTold = true;
-    show(outageText(last.answer, last.place));
+    told = advice;
+    wasTold = true;
+    show(outageText(last.answer, last.place, advice), false);
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {
-    began = Math.min(began ?? askedAt, askedAt);
+    const since = Math.max(askedAt, endedAt);
+    began = Math.min(began ?? since, since);
     last = { answer, place };
     check();
   };
@@ -99,12 +120,17 @@ export function recordsOutage({
     answered() {
       closed = false;
       cancel();
+      endedAt = now();
       began = undefined;
       last = undefined;
       opening = false;
-      if (!isTold || stopping()) return;
-      isTold = false;
-      show(RESTORED);
+      if (!wasTold || stopping()) return;
+      told = undefined;
+      wasTold = false;
+      show(RESTORED, true);
+    },
+    sessionChanged() {
+      told = undefined;
     },
     close() {
       waiting.clear();
