@@ -17,8 +17,8 @@ import {
   panelBox,
   planned,
   runsStarted,
-  searchBox,
   type Shell,
+  searchBox,
 } from "./panel-fixture";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
