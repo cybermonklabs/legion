@@ -650,4 +650,25 @@ describe("HistoryView", () => {
         0
       );
   });
+
+  test("each line of a detail has its own key, also when two lines share a link and a time", () => {
+    const history = fixture();
+    const span = history.rows.flatMap((row) => row.work).find((item) => item.state === "work");
+    const [first, last] = span?.causes ?? [];
+    expect(first?.ref.href).toBe(last?.ref.href);
+    expect(first?.from).toBe(last?.from);
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.map(String).join(" "));
+    try {
+      const { container } = render(<HistoryView history={history} />);
+      for (const button of container.querySelectorAll<HTMLElement>(
+        ".history-chart button[aria-label]"
+      ))
+        fireEvent.click(button);
+    } finally {
+      console.error = original;
+    }
+    expect(errors.filter((text) => text.includes("same key"))).toEqual([]);
+  });
 });

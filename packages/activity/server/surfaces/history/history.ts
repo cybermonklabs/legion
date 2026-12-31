@@ -104,6 +104,23 @@ function assigneeAt(record: IssueRecord, at: number): string | null {
   return before ? before.who : (record.assignees[0]?.who ?? record.assignee);
 }
 
+/** How an ask a person closed without an answer ended, in a wait or a detail line. */
+export const closedBy = (person: string) => `closed by ${person} without an answer`;
+
+/** How many asks a person closed without an answer, in the summary. */
+export const closedCount = (closer: string, count: number) =>
+  `${closer} closed ${count} without an answer`;
+
+/** The legend words for the asks a person closed without an answer. */
+export const closedText = "closed by a person without an answer";
+
+/**
+ * The longest wait for an answer leaves out the asks an agent withdrew, which did not wait for
+ * one, and says so: one of them can be open longer.
+ */
+export const longestWords = "the longest of those not withdrawn by an agent";
+export const longestText = "the longest wait for an answer, of those not withdrawn by an agent";
+
 /** How an ask ended, in words: "answered by Avery Lee"; null while it is open. */
 export function askEnded(ask: IssueRecord["asks"][number]): string | null {
   const person = personName(ask.endedBy) ?? "a person";
@@ -113,7 +130,7 @@ export function askEnded(ask: IssueRecord["asks"][number]): string | null {
     case "proxy":
       return `answered by an agent for ${person}`;
     case "closed":
-      return `declined by ${person}`;
+      return closedBy(person);
     case "withdrawn":
       return withdrawn;
     case null:
@@ -495,7 +512,7 @@ export function assembleHistory({
 
   // The questions and approval requests to the person most of them went to, by how each ended:
   // that person answered it (first or later), an agent answered it for that person, another
-  // person answered it, a person declined it (closed it without an answer), an agent withdrew it,
+  // person answered it, a person closed it without an answer, an agent withdrew it,
   // or it still waits; how many went to others; and the longest wait for an answer. A withdrawn
   // ask is not a wait for an answer. One still open counts to now.
   const asksOf = (items: readonly Built[]) =>
@@ -539,7 +556,7 @@ export function assembleHistory({
         ["Answered", `answered by ${person}`, counts.own],
         ["Proxy", `answered by an agent for ${person}`, counts.proxy],
         ["Other", "answered by another person", counts.other],
-        ["Closed", "declined: closed by a person without an answer", counts.closed],
+        ["Closed", closedText, counts.closed],
         ["Withdrawn", "withdrawn by an agent without an answer", counts.withdrawn],
         ["Open", "still waiting", counts.open],
         ["NotAnswered", "not answered: closed, withdrawn or still waiting", counts.none],
@@ -553,7 +570,7 @@ export function assembleHistory({
       all.own.length > 0 ? `${person} answered ${all.own.length}` : null,
       all.proxy.length > 0 ? `an agent answered ${all.proxy.length} for ${person}` : null,
       all.other.length > 0 ? `another person answered ${all.other.length}` : null,
-      all.closed.length > 0 ? `${closer} declined ${all.closed.length}` : null,
+      all.closed.length > 0 ? closedCount(closer, all.closed.length) : null,
       all.withdrawn.length > 0 ? `agents withdrew ${all.withdrawn.length}` : null,
       all.open.length > 0
         ? `${all.open.length} still ${all.open.length === 1 ? "waits" : "wait"}`
@@ -586,7 +603,7 @@ export function assembleHistory({
           : duration(longest.ms);
       facts.push({
         id: "askLongest",
-        text: "the longest wait for an answer",
+        text: longestText,
         value: most.value,
         unit: most.unit,
         exact: longest.ms,
@@ -595,7 +612,7 @@ export function assembleHistory({
       const whom =
         longest.who === mainWho ? "" : `, to ${personName(longest.who) ?? "another person"},`;
       summary.push(
-        `${sentence}; the longest${whom} ${
+        `${sentence}; ${longestWords}${whom} ${
           longest.closedAt === null
             ? `has waited ${most.text} and still waits`
             : `waited ${most.text} until it was ${askEnded(longest)}`

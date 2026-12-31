@@ -542,8 +542,8 @@ export function Detail({ picked, history }: { picked: Picked | null; history: Hi
       )}
       {!isWait && span.causes.length > 0 && (
         <ul>
-          {span.causes.slice(0, 20).map((cause) => (
-            <li key={`${cause.ref.href}-${cause.from}`}>
+          {span.causes.slice(0, 20).map((cause, index) => (
+            <li key={`${index}-${cause.what}-${cause.ref.href}-${cause.from}`}>
               {cause.what}: <span title={cause.subject}>{shortened(cause.subject)}</span>,{" "}
               {timeLabel(cause.from)} to {cause.to ? timeLabel(cause.to) : "now"}.{" "}
               <a href={cause.ref.href} target="_blank" rel="noreferrer">

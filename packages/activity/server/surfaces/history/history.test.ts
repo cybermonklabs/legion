@@ -368,7 +368,7 @@ describe("assembleHistory", () => {
     ref: ref(`ask-${id}`),
   });
 
-  test("the asks in four groups: answered by the person, by an agent for the person, declined by a person, withdrawn by an agent; and the longest wait for an answer", () => {
+  test("the asks in four groups: answered by the person, by an agent for the person, closed by a person without an answer, withdrawn by an agent; and the longest wait for an answer of those not withdrawn", () => {
     const issues = new Map<string, IssueRecord>([
       [
         "DEMO-7",
@@ -435,19 +435,32 @@ describe("assembleHistory", () => {
       "hours",
       [ref("ask-e")],
     ]);
+    // A closed ask is not called declined: the records say only that a person closed it.
+    expect([facts.asksClosed?.text, facts.asksRootClosed?.text, facts.askLongest?.text]).toEqual([
+      "closed by a person without an answer",
+      "closed by a person without an answer on DEMO-7 itself",
+      "the longest wait for an answer, of those not withdrawn by an agent",
+    ]);
     expect(history.summary.at(-1)).toBe(
-      "8 questions and approval requests went to the owner, Avery Lee: Avery Lee answered 2, an agent answered 1 for Avery Lee, another person answered 1, Avery Lee declined 1, agents withdrew 2 and 1 still waits; 1 more went to Sam Lee; the longest has waited 10 hours and still waits."
+      "8 questions and approval requests went to the owner, Avery Lee: Avery Lee answered 2, an agent answered 1 for Avery Lee, another person answered 1, Avery Lee closed 1 without an answer, agents withdrew 2 and 1 still waits; 1 more went to Sam Lee; the longest of those not withdrawn by an agent has waited 10 hours and still waits."
     );
     // A withdrawn ask is not among the longest waits; the others say how they ended.
     expect(history.waits.map((item) => [item.subject, item.ended])).toEqual([
       ["Question e?", null],
       ["Question c?", "answered by Avery Lee"],
-      ["Question h?", "declined by Avery Lee"],
+      ["Question h?", "closed by Avery Lee without an answer"],
       ["Question f?", "answered by Kim"],
       ["Question g?", "answered by Sam Lee"],
       ["Question b?", "answered by an agent for Avery Lee"],
       ["Question a?", "answered by Avery Lee"],
     ]);
+    const closed = [history.all, ...history.rows]
+      .flatMap((row) => row.spans.flatMap((span) => span.causes))
+      .filter((cause) => cause.subject === "Question h?");
+    expect(closed.length).toBeGreaterThan(0);
+    expect(new Set(closed.map((cause) => cause.ended))).toEqual(
+      new Set(["closed by Avery Lee without an answer"])
+    );
   });
 
   test("the longest wait for an answer names the person it went to when that is not the main one, and how it ended", () => {
@@ -470,7 +483,7 @@ describe("assembleHistory", () => {
       workHours: 2,
     });
     expect(history.summary.at(-1)).toBe(
-      "1 question or approval request went to the owner, Avery Lee: Avery Lee answered 1; 1 more went to Sam Lee; the longest, to Sam Lee, waited 2 days until it was answered by Avery Lee."
+      "1 question or approval request went to the owner, Avery Lee: Avery Lee answered 1; 1 more went to Sam Lee; the longest of those not withdrawn by an agent, to Sam Lee, waited 2 days until it was answered by Avery Lee."
     );
   });
 
