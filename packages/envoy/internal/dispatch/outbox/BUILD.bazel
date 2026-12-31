@@ -125,6 +125,7 @@ go_test(
         "attempt_test.go",
         "claim_test.go",
         "controller_addressed_test.go",
+        "controller_feed_cutover_test.go",
         "controller_feed_test.go",
         "controller_feed_writes_test.go",
         "controller_wake_test.go",
