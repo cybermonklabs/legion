@@ -630,11 +630,15 @@ _DISPATCH_TEST_PARTS = [
         ) | _MERGE_BOT_RUNTIME,
     ),
     dict(
+        cases = ["TestMergeBotOneJobLandRead"],
+        rule = dict(name = "dispatch_merge_bot_one_job_runtime_test") | _MERGE_BOT_RUNTIME,
+    ),
+    dict(
         cases = [
-            "TestMergeBotOneJobLandRead",
+            "TestMergeBotOneJobBuildLandRead",
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
         ],
-        rule = dict(name = "dispatch_merge_bot_one_job_runtime_test") | _MERGE_BOT_RUNTIME,
+        rule = dict(name = "dispatch_merge_bot_one_job_build_runtime_test") | _MERGE_BOT_RUNTIME,
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],

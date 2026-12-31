@@ -555,6 +555,7 @@
 //packages/envoy/cmd/dispatch:dispatch_memory_history_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_memory_test	medium	moderate	300
 //packages/envoy/cmd/dispatch:dispatch_memory_write_limits_test	medium	moderate	120
+//packages/envoy/cmd/dispatch:dispatch_merge_bot_one_job_build_runtime_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_one_job_runtime_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_recovery_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_results_runtime_test	medium	moderate	120
