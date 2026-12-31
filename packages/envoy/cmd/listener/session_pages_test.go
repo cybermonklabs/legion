@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -12,7 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -429,11 +435,22 @@ func TestASessionListRefusesAPagingKeyOrTokenItCannotRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode the issued page token %q: %v", issued, err)
 	}
-	fields["stream"] = 1
-	replaced, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
+	tokenWith := func(change func(map[string]any)) string {
+		t.Helper()
+		changed := make(map[string]any, len(fields))
+		for key, value := range fields {
+			changed[key] = value
+		}
+		change(changed)
+		token, err := json.Marshal(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(token)
 	}
+	replaced := tokenWith(func(token map[string]any) { token["stream"] = 1 })
+	streamless := tokenWith(func(token map[string]any) { delete(token, "stream") })
+	unsequenced := tokenWith(func(token map[string]any) { delete(token, "applied") })
 	encoded := func(token string) string { return base64.RawURLEncoding.EncodeToString([]byte(token)) }
 
 	for _, refused := range []struct {
@@ -453,11 +470,17 @@ func TestASessionListRefusesAPagingKeyOrTokenItCannotRead(t *testing.T) {
 		{"page_token=" + encoded(`{"v":2,"after":"s1","selectors":"x","total":2}`), "page_token_invalid", "page_token"},
 		{"page_token=" + encoded(`{"v":1,"after":"","selectors":"x","total":2}`), "page_token_invalid", "page_token"},
 		{"page_token=" + encoded(`{"v":1,"after":"s1","selectors":"x","total":-1}`), "page_token_invalid", "page_token"},
-		{"limit=1&page_token=" + encoded(string(replaced)), "page_token_invalid", "page_token"},
+		{"limit=1&page_token=" + replaced, "page_token_invalid", "page_token"},
+		{"limit=1&page_token=" + streamless, "page_token_invalid", "page_token"},
+		{"limit=1&page_token=" + unsequenced, "page_token_invalid", "page_token"},
 		{"machine=a&machine=b", "", "machine"},
 		{"subagents=maybe", "", "subagents"},
 		{"subagents=false&subagents=false", "", "subagents"},
 		{"untitled=true&untitled=false", "", "untitled"},
+		{"limit=50&machine=%ZZ", "", "machine"},
+		{"subagents=fals%e", "", "subagents"},
+		{"untitled=%ZZ", "", "untitled"},
+		{"exclude_ids=s1,%ZZ", "", "exclude_ids"},
 	} {
 		refusedSessionsQuery(t, getSessionsRaw(t, server, refused.query), "/v1/sessions?"+refused.query, http.StatusBadRequest, refused.code, refused.key)
 	}
@@ -506,5 +529,293 @@ func TestAPrivateProjectsSessionNeitherFillsNorCountsInAPageOfATokenThatDoesNotN
 			t.Errorf("%s's GET %s lists %d rows (%s shown: %t) with Envoy-Total %q and Link %q; want only %s, total %s and a next link %t",
 				reader.name, target, len(rows), reader.want, shown, answer.Header().Get("Envoy-Total"), answer.Header().Get("Link"), reader.want, reader.total, reader.next)
 		}
+	}
+}
+
+type laggingSessions struct {
+	behind  chan jetstream.KeyValueEntry
+	deliver chan jetstream.KeyValueEntry
+}
+
+func newLaggingSessions() *laggingSessions {
+	return &laggingSessions{behind: make(chan jetstream.KeyValueEntry, 16), deliver: make(chan jetstream.KeyValueEntry)}
+}
+
+func (l *laggingSessions) wrap(kv jetstream.KeyValue) jetstream.KeyValue {
+	return laggingSessionsKV{KeyValue: kv, lag: l}
+}
+
+func (l *laggingSessions) forward(ctx context.Context, source <-chan jetstream.KeyValueEntry, updates chan<- jetstream.KeyValueEntry) {
+	defer close(updates)
+	send := func(entry jetstream.KeyValueEntry) bool {
+		select {
+		case updates <- entry:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	scanning := true
+	for {
+		select {
+		case entry, open := <-source:
+			switch {
+			case !open:
+				return
+			case scanning:
+				scanning = entry != nil
+				if !send(entry) {
+					return
+				}
+			default:
+				l.behind <- entry
+			}
+		case entry := <-l.deliver:
+			if !send(entry) {
+				return
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (l *laggingSessions) held(t *testing.T, keys ...string) []jetstream.KeyValueEntry {
+	t.Helper()
+	entries, got := make([]jetstream.KeyValueEntry, 0, len(keys)), make([]string, 0, len(keys))
+	for range keys {
+		entry := testwait.Receive(t, "the next session entry the lagging copy's consumer holds", l.behind)
+		entries, got = append(entries, entry), append(got, entry.Key())
+	}
+	if !slices.Equal(got, keys) {
+		t.Fatalf("the lagging copy's consumer holds entries of %v, want %v", got, keys)
+	}
+	return entries
+}
+
+type laggingSessionsKV struct {
+	jetstream.KeyValue
+	lag *laggingSessions
+}
+
+func (kv laggingSessionsKV) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	watcher, err := kv.KeyValue.Watch(ctx, keys, opts...)
+	if err != nil {
+		return nil, err
+	}
+	held := &heldScanWatcher{KeyWatcher: watcher, updates: make(chan jetstream.KeyValueEntry)}
+	go kv.lag.forward(ctx, watcher.Updates(), held.updates)
+	return held, nil
+}
+
+type sessionEntryBehind struct {
+	jetstream.KeyValueEntry
+	behind uint64
+}
+
+func (e sessionEntryBehind) Delta() uint64 { return e.behind }
+
+func TestALaterPageWaitsWhileItsCopyLacksASessionWrittenAgainBehindTheFirstPagesHorizon(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	replica := stalledSessionsReplica(t, d.client, now)
+	replica.clock = nil
+	register(t, d, "a", session.SessionEntry{MachineID: "test-machine", Title: "worker a"})
+	lag := newLaggingSessions()
+	replaceWatcher(t, replica.sessions, "watcher", "session registry", lag.wrap)
+	awaitSessionCopy(t, replica, "a")
+	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
+	register(t, d, "c", session.SessionEntry{MachineID: "test-machine", Title: "worker c"})
+	awaitSessionCopy(t, d, "a", "b", "c")
+	current, lagging := sessionListServer(t, d), sessionListServer(t, replica)
+	first := readSessionPage(t, current, "/v1/sessions?limit=1")
+	if !slices.Equal(first.ids, []string{"a"}) || first.total != 3 || first.next == "" {
+		t.Fatalf("the first page of 1 holds %v with total %d and next link %q, want a, total 3 and a next link", first.ids, first.total, first.next)
+	}
+	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b, written again"})
+	held := lag.held(t, "b", "c", "b")
+
+	lag.deliver <- sessionEntryBehind{held[1], 1}
+	testwait.Until(t, "the lagging copy to apply c", func() (uint64, bool) {
+		applied := replica.sessions.CopyHorizon().Applied
+		return applied, applied >= held[1].Revision()
+	})
+	awaitSessionCopy(t, replica, "a", "c")
+	refusedSessionsQuery(t, getSessions(t, lagging, first.next), first.next, http.StatusServiceUnavailable, "refilling")
+
+	lag.deliver <- sessionEntryBehind{held[2], 0}
+	awaitSessionCopy(t, replica, "a", "b", "c")
+	pages := append([]sessionPage{first}, readSessionPages(t, lagging, first.next)...)
+	if want := [][]string{{"a"}, {"b"}, {"c"}}; !slices.EqualFunc(pageIDs(pages), want, slices.Equal) || !slices.Equal(pageTotals(pages), []int{3, 3, 3}) {
+		t.Errorf("once its copy applies b's second entry, the lagging listener answers the pages %v with totals %v; want %v with total 3 on each",
+			pageIDs(pages), pageTotals(pages), want)
+	}
+}
+
+func TestAFirstPagesHorizonHoldsASessionItsListenerWroteBeforeItsWatcherAppliedIt(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	replica := stalledSessionsReplica(t, d.client, now)
+	replica.clock = nil
+	for _, id := range []string{"a", "c"} {
+		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
+	}
+	own, other := newLaggingSessions(), newLaggingSessions()
+	replaceWatcher(t, d.sessions, "watcher", "session registry", own.wrap)
+	replaceWatcher(t, replica.sessions, "watcher", "session registry", other.wrap)
+	awaitSessionCopy(t, d, "a", "c")
+	awaitSessionCopy(t, replica, "a", "c")
+	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
+	own.held(t, "b")
+	behind := other.held(t, "b")
+
+	first := readSessionPage(t, sessionListServer(t, d), "/v1/sessions?limit=1")
+	if !slices.Equal(first.ids, []string{"a"}) || first.total != 3 || first.next == "" {
+		t.Fatalf("the first page of 1 holds %v with total %d and next link %q, want a, total 3 and a next link", first.ids, first.total, first.next)
+	}
+	lagging := sessionListServer(t, replica)
+	refusedSessionsQuery(t, getSessions(t, lagging, first.next), first.next, http.StatusServiceUnavailable, "refilling")
+	other.deliver <- sessionEntryBehind{behind[0], 0}
+	awaitSessionCopy(t, replica, "a", "b", "c")
+	pages := append([]sessionPage{first}, readSessionPages(t, lagging, first.next)...)
+	if want := [][]string{{"a"}, {"b"}, {"c"}}; !slices.EqualFunc(pageIDs(pages), want, slices.Equal) || !slices.Equal(pageTotals(pages), []int{3, 3, 3}) {
+		t.Errorf("once its copy applies b, the other listener answers the pages %v with totals %v; want %v with total 3 on each", pageIDs(pages), pageTotals(pages), want)
+	}
+}
+
+func TestWhileThePrivateProjectsAreUnknownNoNewSelectorOrCursorTellsOfAHiddenSession(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	for id, entry := range map[string]session.SessionEntry{
+		"a":          {MachineID: "box-1", Title: "worker a", Projects: []string{"INFRA"}},
+		"b":          {MachineID: "box-1", Title: "worker b", Projects: []string{"PRIV"}},
+		"b-subagent": {MachineID: "box-1", Title: "build (@Scout subagent)", Projects: []string{"PRIV"}},
+		"b-untitled": {MachineID: "box-1", Projects: []string{"PRIV"}},
+		"c":          {MachineID: "box-1", Title: "worker c", Projects: []string{"INFRA"}},
+		"d":          {MachineID: "box-1", Title: "worker d", Projects: []string{"INFRA"}},
+	} {
+		register(t, d, id, entry)
+	}
+	private := listedCopy("PRIV")
+	private.stale = time.Hour
+	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, private)
+	ask := func(target string) *http.Response {
+		t.Helper()
+		ctx := withBrokerCaller(testwait.Context(t), ciphertoken.Caller{Session: "ses_reader", Projects: []string{"INFRA"}})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil))
+		return response.Result()
+	}
+	first := sessionPageOf(t, ask("/v1/sessions?limit=2"), "/v1/sessions?limit=2")
+	if !slices.Equal(first.ids, []string{"a", "c"}) || first.total != 3 || first.next == "" {
+		t.Fatalf("an INFRA caller's first page of 2 holds %v with total %d and next link %q, want a and c, total 3 and a next link", first.ids, first.total, first.next)
+	}
+
+	private.stale = 0
+	for _, target := range []string{
+		"/v1/sessions?ids=b&machine=box-1&limit=1",
+		"/v1/sessions?ids=b&machine=box-2&limit=1",
+		"/v1/sessions?ids=b&machine=box-2",
+		"/v1/sessions?ids=b&exclude_ids=b&limit=1",
+		"/v1/sessions?ids=b-untitled&untitled=false&limit=1",
+		"/v1/sessions?ids=b-subagent&subagents=false",
+		first.next,
+	} {
+		response := ask(target)
+		var answer listenerwire.EdgeRefusal
+		err := json.NewDecoder(response.Body).Decode(&answer)
+		response.Body.Close()
+		if response.StatusCode != http.StatusServiceUnavailable || err != nil || answer.Reason != "private_projects_unknown" {
+			t.Errorf("while the private projects are unknown, an INFRA caller's GET %s answers %d %+v (%v); want 503 private_projects_unknown,"+
+				" the answer whether or not its selectors and cursor keep the PRIV sessions", target, response.StatusCode, answer, err)
+		}
+	}
+}
+
+type boundHook struct {
+	askedAt, endedAt int
+	asked, ended     int
+	hook             func()
+}
+
+func (c *boundHook) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	c.asked++
+	if c.asked == c.askedAt {
+		c.fire()
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	return ctx, func() {
+		cancel()
+		c.ended++
+		if c.ended == c.endedAt {
+			c.fire()
+		}
+	}
+}
+
+func (c *boundHook) fire() {
+	if hook := c.hook; hook != nil {
+		c.hook = nil
+		hook()
+	}
+}
+
+func TestAPageWhoseSessionBucketIsReplacedWhileItIsReadAnswersFromNeitherBucket(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		first  bool
+		hook   boundHook
+		status int
+		code   string
+		want   []string
+	}{
+		{"a later page, replaced after its wait and before its list", false, boundHook{endedAt: 1}, http.StatusBadRequest, "page_token_invalid", []string{"page_token"}},
+		{"a first page, replaced after its list and before its horizon", true, boundHook{askedAt: 2}, http.StatusServiceUnavailable, "refilling", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			d, _ := stalledSessionsRig(t)
+			d.clock = nil
+			for _, id := range []string{"a", "b", "c"} {
+				register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "original " + id})
+			}
+			const firstTarget = "/v1/sessions?limit=1"
+			server := sessionListServer(t, d)
+			first := readSessionPage(t, server, firstTarget)
+			if !slices.Equal(first.ids, []string{"a"}) || first.total != 3 || first.next == "" {
+				t.Fatalf("the original bucket's first page of 1 holds %v with total %d and next link %q, want a, total 3 and a next link", first.ids, first.total, first.next)
+			}
+			replaced := false
+			clk := test.hook
+			clk.hook = func() {
+				js := d.client.JS()
+				if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
+					t.Fatalf("delete the session bucket: %v", err)
+				}
+				testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour})
+				if err := d.sessions.Rewatch(testwait.Context(t), d.client.Conn); err != nil {
+					t.Fatalf("watch the replaced session bucket: %v", err)
+				}
+				for _, id := range []string{"c", "d"} {
+					register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "replacement " + id})
+				}
+				awaitSessionCopy(t, d, "c", "d")
+				replaced = true
+			}
+			target := first.next
+			if test.first {
+				target = firstTarget
+			}
+			reply := httptest.NewRecorder()
+			sessionsHandler(&clk, d.registry, d.sessions, nil, nil).ServeHTTP(reply, httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil))
+			if !replaced {
+				t.Fatalf("GET %s answered %d before the session bucket was replaced", target, reply.Code)
+			}
+			refusedSessionsQuery(t, reply.Result(), target, test.status, test.code, test.want...)
+			if again := readSessionPage(t, server, firstTarget); !slices.Equal(again.ids, []string{"c"}) || again.total != 2 {
+				t.Errorf("the replacement bucket's first page of 1 holds %v with total %d, want c and total 2", again.ids, again.total)
+			}
+		})
 	}
 }

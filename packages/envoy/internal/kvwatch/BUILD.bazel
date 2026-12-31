@@ -48,6 +48,7 @@ go_test(
         "end_test.go",
         "export_hooks_test.go",
         "export_test.go",
+        "horizon_behind_test.go",
         "horizon_test.go",
         "keys_test.go",
         "kvwatch_test.go",
