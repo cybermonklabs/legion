@@ -660,7 +660,7 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 	self := os.Getpid()
 	drain := func() (bool, error) { return reapNamespace() }
 	if cfg.MicroVM {
-		drain = func() (bool, error) { return reapDescendants(self) }
+		drain = func() (bool, error) { return reapDescendants(self, func(int) {}) }
 	}
 	if !terminated {
 		if err := terminateRole(cfg); err != nil {

@@ -43,7 +43,7 @@ func rolePair() (*net.UnixConn, *os.File, error) {
 	return conn.(*net.UnixConn), theirs, nil
 }
 
-func (m *manager) runInHome(ctx context.Context, command roleCommand, role *net.UnixConn) error {
+func (m *manager) runInHome(ctx context.Context, command roleCommand, active *child) error {
 	line, theirs, err := rolePair()
 	if err != nil {
 		return fmt.Errorf("the line to %s for role %s: %w", command.Argv[0], m.role, err)
@@ -64,7 +64,7 @@ func (m *manager) runInHome(ctx context.Context, command roleCommand, role *net.
 			_ = read.Close()
 		})
 	}
-	ending := err == nil && !roleInitTakes(role, unix.UnixRights(rights...))
+	ending := err == nil && !roleInitTakes(active.status, unix.UnixRights(rights...))
 	for _, file := range given {
 		_ = file.Close()
 	}
@@ -84,11 +84,23 @@ func (m *manager) runInHome(ctx context.Context, command roleCommand, role *net.
 		if status := parseStatus(raw); status != nil {
 			return exitedRoleCommand(command, exitOfStatus(*status, command.Generation))
 		}
-		if !roleInitTakes(role, nil) {
+		if !roleInitTakes(active.status, nil) {
+			m.awaitRoleEnd(active)
 			return context.Canceled
 		}
 		return fmt.Errorf("%w: %s for role %s", errCommandLost, command.Argv[0], m.role)
 	}, func() { _ = line.CloseWrite() })
+}
+
+func (m *manager) awaitRoleEnd(active *child) {
+	for ; ; time.Sleep(namespaceReapPoll) {
+		m.mu.Lock()
+		held := m.spaces[active.space]
+		m.mu.Unlock()
+		if !held && errors.Is(active.process.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+			return
+		}
+	}
 }
 
 func roleInitTakes(role *net.UnixConn, rights []byte) bool {
@@ -173,6 +185,8 @@ func (p *homeParent) wait() error {
 	for errors.Is(unix.Waitid(unix.P_PID, p.cmd.Process.Pid, nil, unix.WEXITED|unix.WSTOPPED|unix.WNOWAIT, nil), unix.EINTR) {
 	}
 	_ = p.cmd.Process.Kill()
+	reaping.Lock()
+	defer reaping.Unlock()
 	return p.cmd.Wait()
 }
 
@@ -182,6 +196,7 @@ func (p *homeParent) endRest(program int) error {
 	if err := unix.Fstat(int(p.user.Fd()), &space); err != nil {
 		return err
 	}
+	seen := map[descendant]bool{}
 	return endEvery(func() ([]descendant, error) {
 		pids, err := procPIDs("/proc")
 		slices.Sort(pids)
@@ -196,10 +211,14 @@ func (p *homeParent) endRest(program int) error {
 			if !in {
 				continue
 			}
+			same := descendant{pid: pid, start: process.start}
 			if process.live {
-				killGroup(process)
+				seen[same] = true
 				_ = killListed(process)
 			} else {
+				if seen[same] && process.parent == os.Getpid() {
+					killGroup(pid)
+				}
 				_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
 			}
 			left = append(left, process)

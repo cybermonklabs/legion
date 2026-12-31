@@ -127,7 +127,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 			return errNoRoleProgram
 		}
 		command.Generation = generation
-		return m.runInHome(ctx, command, active.status)
+		return m.runInHome(ctx, command, active)
 	}
 	home, err := m.commandHome()
 	if err != nil {

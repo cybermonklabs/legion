@@ -21,7 +21,7 @@ func roleInit(context.Context, RoleInitConfig) error { return errRoleNamespacesN
 
 func rolePair() (*net.UnixConn, *os.File, error) { return nil, nil, errRoleNamespacesNeedLinux }
 
-func (m *manager) runInHome(context.Context, roleCommand, *net.UnixConn) error {
+func (m *manager) runInHome(context.Context, roleCommand, *child) error {
 	return errRoleNamespacesNeedLinux
 }
 

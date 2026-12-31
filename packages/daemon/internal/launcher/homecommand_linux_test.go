@@ -30,31 +30,45 @@ import (
 const roleShimEnv = "LEGION_LAUNCHER_TEST_ROLE_SHIM"
 
 const (
-	restEnv  = "LEGION_LAUNCHER_TEST_REST"
-	groupEnv = "LEGION_LAUNCHER_TEST_GROUP"
+	restEnv   = "LEGION_LAUNCHER_TEST_REST"
+	insideEnv = "LEGION_LAUNCHER_TEST_INSIDE"
+	takeEnv   = "LEGION_LAUNCHER_TEST_TAKE"
+	groupEnv  = "LEGION_LAUNCHER_TEST_GROUP"
 )
 
 func init() {
 	mainHelpers[roleShimEnv] = roleShimWithoutMounts
 	mainHelpers[restEnv] = endsTheRestBesideTwoDeadChildren
+	mainHelpers[insideEnv] = endsTheRestInAnotherUserNamespace
+	mainHelpers[takeEnv] = waitsForAParentDuringAKill
 	mainHelpers[groupEnv] = endsItsChildrenWhenAsked
 }
 
 func endsItsChildrenWhenAsked() {
 	child, companion := exec.Command("/bin/sleep", "600"), exec.Command("/bin/sleep", "600")
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := errors.Join(child.Start(), companion.Start()); err != nil {
+	parent := exec.Command("/bin/bash", "-c", "set -m; sleep 20 & echo $!; wait")
+	said, err := parent.StdoutPipe()
+	if err := errors.Join(err, child.Start(), companion.Start(), parent.Start()); err != nil {
 		fmt.Println(err)
 		return
 	}
-	fmt.Println(child.Process.Pid)
+	var grandchild int
+	if _, err := fmt.Fscan(said, &grandchild); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(child.Process.Pid, grandchild)
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	fmt.Println(killDescendants(os.Getpid()))
 }
 
 func endsTheRestBesideTwoDeadChildren() {
-	orphan, program := exec.Command("/bin/true"), exec.Command("/bin/true")
+	orphan, program, neighbour := exec.Command("/bin/true"), exec.Command("/bin/true"), exec.Command("/bin/sleep", "600")
+	neighbour.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	other, err := os.Open(os.DevNull)
+	err = errors.Join(err, neighbour.Start())
+	orphan.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: neighbour.Process.Pid}
 	err = errors.Join(err, orphan.Start(), program.Start())
 	for _, dead := range []*exec.Cmd{orphan, program} {
 		err = errors.Join(err, unix.Waitid(unix.P_PID, dead.Process.Pid, nil, unix.WEXITED|unix.WNOWAIT, nil))
@@ -62,7 +76,39 @@ func endsTheRestBesideTwoDeadChildren() {
 	err = errors.Join(err, (&homeParent{user: other, line: other}).endRest(program.Process.Pid))
 	_, taken := syscall.Wait4(orphan.Process.Pid, nil, syscall.WNOHANG, nil)
 	_, kept := syscall.Wait4(program.Process.Pid, nil, syscall.WNOHANG, nil)
-	fmt.Printf("%v; the orphan: %v; the program: %v", err, taken, kept)
+	dead, gone := syscall.Wait4(neighbour.Process.Pid, nil, syscall.WNOHANG, nil)
+	_ = neighbour.Process.Kill()
+	fmt.Printf("%v; the orphan: %v; the program: %v; the neighbour of the orphan runs: %t", err, taken, kept, dead == 0 && gone == nil)
+}
+
+func endsTheRestInAnotherUserNamespace() {
+	rest, neighbour := exec.Command("/bin/sleep", "600"), exec.Command("/bin/sleep", "5")
+	attr, err := roleNamespaceAttr(true)
+	rest.SysProcAttr = attr
+	err = errors.Join(err, rest.Start())
+	neighbour.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: rest.Process.Pid}
+	user, opened := holdRoleNamespace(rest.Process.Pid)
+	err = errors.Join(err, opened, neighbour.Start())
+	err = errors.Join(err, (&homeParent{user: user, line: user}).endRest(neighbour.Process.Pid))
+	fmt.Printf("%v; the neighbour of the rest: %v", err, neighbour.Wait())
+}
+
+func waitsForAParentDuringAKill() {
+	parent, waited := &homeParent{cmd: exec.Command("/bin/true")}, make(chan struct{})
+	err := parent.cmd.Start()
+	pid := parent.cmd.Process.Pid
+	err = errors.Join(err, unix.Waitid(unix.P_PID, pid, nil, unix.WEXITED|unix.WNOWAIT, nil))
+	taken := errors.New("the kill did not come to the parent")
+	_, failed := reapDescendants(os.Getpid(), func(int) {
+		go func() {
+			_ = parent.wait()
+			close(waited)
+		}()
+		time.Sleep(200 * time.Millisecond)
+		taken = unix.Waitid(unix.P_PID, pid, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT, nil)
+	})
+	<-waited
+	fmt.Printf("%v; the look for the dead parent: %v", errors.Join(err, failed), taken)
 }
 
 func holdsStarts(rig string) (release func()) {
@@ -164,6 +210,10 @@ passes() { echo x >>"$RIG/passes"; sleep 0.01; passes & }
 echo said
 while [ ! -e "$RIG/shell-ends" ]; do sleep 0.02; done
 exit 7`
+
+const homeCommandWithADeafProcessInItsOwnUserNamespace = homeTick + `
+( setsid unshare -U bash -c 'trap "" TERM; tick nested' "$TAG-nested" </dev/null >/dev/null 2>&1 || touch "$RIG/no-nested" ) &
+while :; do sleep 0.02; done`
 
 type homeRig struct {
 	*testing.T
@@ -581,21 +631,127 @@ func TestACommandWhoseParentIsGoneAtItsLimitHasNoKnownEnd(t *testing.T) {
 	})
 }
 
-func TestALookForTheRestTakesEachDeadChildButTheProgram(t *testing.T) {
+func TestACommandOfAClientIsNotToldAsEndedBeforeThatIsKnown(t *testing.T) {
 	t.Parallel()
+	inEachForm(t, allForms, func(t *testing.T, form string) {
+		for name, tc := range map[string]struct {
+			then func(r *homeRig, run *homeRun)
+			want string
+		}{
+			"the agent ends":   {func(r *homeRig, _ *homeRun) { r.touch("agent-ends") }, "closing"},
+			"its context ends": {func(_ *homeRig, run *homeRun) { run.cancel() }, "unknown"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := newHomeRig(t, form, "trap '' TERM"+homeAgent)
+				run := r.runs(homeCommandWithADeafProcessInItsOwnUserNamespace)
+				r.grow("agent")
+				testwait.Eventually(t, "the process in another user namespace", func() bool { return r.size("nested") > 0 || r.has("no-nested") })
+				if err := r.process.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case early := <-run.ended:
+					if left := r.processesOf("nested"); len(left) > 0 && endedWith(early) != "unknown" {
+						t.Errorf("the command was told as %s while its processes %v run", endedWith(early), left)
+					}
+					run.ended <- early
+				case <-time.After(time.Second):
+				}
+				tc.then(r, run)
+				if got := endedWith(r.ends(run)); got != tc.want {
+					t.Errorf("the command ended with %s, want %s", got, tc.want)
+				}
+				r.touch("agent-ends")
+				r.untilTheRoleEnded()
+				r.nothingLeftOf("nested", "nested")
+			})
+		}
+	})
+}
+
+func TestACommandOfAClientIsNotToldAsEndedByTheEndOfRoleInitAlone(t *testing.T) {
+	t.Parallel()
+	r := newHomeRig(t, processesForm, "\nwhile :; do sleep 0.05; done")
+	r.m.mu.Lock()
+	space, err := r.m.holdLocked(r.process.cmd.Process.Pid)
+	r.m.child.space = space
+	r.m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, pid := range slices.Concat(r.processesOf("command"), r.processesOf("agent")) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	run := r.runs(homeTick + "\ntick runs")
+	r.grow("runs")
+	parent := r.parentOfTheCommand()
+	if err := errors.Join(r.process.cmd.Process.Kill(), syscall.Kill(parent, syscall.SIGKILL)); err != nil {
+		t.Fatal(err)
+	}
+	r.untilTheRoleEnded()
+	select {
+	case early := <-run.ended:
+		t.Errorf("the command was told as %s while its processes %v run", endedWith(early), r.processesOf("command"))
+		run.ended <- early
+	case <-time.After(roleCommandDrain + 500*time.Millisecond):
+	}
+	r.grow("runs")
+	for _, pid := range r.processesOf("command") {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			t.Error(err)
+		}
+	}
+	r.m.mu.Lock()
+	r.m.letGoLocked(space)
+	r.m.mu.Unlock()
+	if got := endedWith(r.ends(run)); got != "closing" {
+		t.Errorf("the command ended with %s, want closing", got)
+	}
+}
+
+func saysTheHelper(t *testing.T, env string) string {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	helper := exec.Command(self)
-	helper.Env = append(os.Environ(), restEnv+"=1")
+	helper.Env = append(os.Environ(), env+"=1")
 	said, err := helper.CombinedOutput()
-	if want := "<nil>; the orphan: no child processes; the program: <nil>"; err != nil || string(said) != want {
-		t.Errorf("the look for the rest said %q (%v), want %q", said, err, want)
+	if err != nil {
+		t.Errorf("the helper ended with %v", err)
+	}
+	return string(said)
+}
+
+func TestALookForTheRestTakesEachDeadChildButTheProgram(t *testing.T) {
+	t.Parallel()
+	want := "<nil>; the orphan: no child processes; the program: <nil>; the neighbour of the orphan runs: true"
+	if said := saysTheHelper(t, restEnv); said != want {
+		t.Errorf("the look for the rest said %q, want %q", said, want)
 	}
 }
 
-func TestAKillTakesAProcessGroupInOneStepButNotItsOwn(t *testing.T) {
+func TestALookForTheRestTakesAProcessGroupInOneStep(t *testing.T) {
+	t.Parallel()
+	want := "<nil>; the neighbour of the rest: signal: killed"
+	if said := saysTheHelper(t, insideEnv); said != want {
+		t.Errorf("the look for the rest said %q, want %q", said, want)
+	}
+}
+
+func TestAKillHoldsADeadParentOfACommandUntilItsGroupIsKilled(t *testing.T) {
+	t.Parallel()
+	want := "<nil>; the look for the dead parent: <nil>"
+	if said := saysTheHelper(t, takeEnv); said != want {
+		t.Errorf("the kill said %q, want %q", said, want)
+	}
+}
+
+func TestAKillTakesAProcessGroupInOneStepButNotItsOwnNorThatOfAGrandchild(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
@@ -615,13 +771,15 @@ func TestAKillTakesAProcessGroupInOneStepButNotItsOwn(t *testing.T) {
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
 	}
-	var group int
-	if _, err := fmt.Fscan(said, &group); err != nil {
+	var group, apart int
+	if _, err := fmt.Fscan(said, &group, &apart); err != nil {
 		t.Fatal(err)
 	}
-	unlisted := exec.Command("/bin/sleep", "5")
+	unlisted, beside := exec.Command("/bin/sleep", "5"), exec.Command("/bin/cat")
 	unlisted.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: group}
-	if err := errors.Join(unlisted.Start(), asks.Close()); err != nil {
+	beside.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: apart}
+	leaves, err := beside.StdinPipe()
+	if err := errors.Join(err, unlisted.Start(), beside.Start(), asks.Close()); err != nil {
 		t.Fatal(err)
 	}
 	if err := unlisted.Wait(); err == nil || err.Error() != "signal: killed" {
@@ -632,6 +790,9 @@ func TestAKillTakesAProcessGroupInOneStepButNotItsOwn(t *testing.T) {
 	}
 	if err := helper.Wait(); err != nil {
 		t.Error(err)
+	}
+	if err := errors.Join(leaves.Close(), beside.Wait()); err != nil {
+		t.Errorf("a process in the group of a grandchild, which its own parent can take away at any time, ended with %v, want it to run on", err)
 	}
 }
 
@@ -749,18 +910,24 @@ func TestARoleThatIsStoppedTakesNoCommand(t *testing.T) {
 	inEachForm(t, allForms, func(t *testing.T, form string) {
 		r := newHomeRig(t, form, "trap '' TERM"+homeAgent)
 		r.grow("agent")
-		run := r.runs("echo said; sleep 600")
+		run := r.runs("echo said; while :; do sleep 0.05; done")
 		testwait.Eventually(t, "the command to speak", func() bool { return run.heard.String() == "said\n" })
+		parent := r.parentOfTheCommand()
 		if err := r.process.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}
-		if got := endedWith(r.ends(run)); got != "closing" {
-			t.Errorf("the command that ran at the stop ended with %s, want closing", got)
-		}
+		testwait.Eventually(t, "the parent of the command to end", func() bool {
+			_, _, _, _, runs, err := readStat("/proc", parent)
+			return err == nil && !runs
+		})
 		if got := endedWith(r.ends(r.runs(`echo x >"$RIG/ran-late"`))); got != "closing" || r.size("ran-late") != 0 {
 			t.Errorf("a command after the stop ended with %s and wrote %d bytes, want closing and nothing", got, r.size("ran-late"))
 		}
 		r.grow("agent")
+		r.touch("agent-ends")
+		if got := endedWith(r.ends(run)); got != "closing" {
+			t.Errorf("the command that ran at the stop ended with %s, want closing", got)
+		}
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -113,7 +114,11 @@ func signalDescendants(self int, sig syscall.Signal) error {
 	return first
 }
 
-func reapDescendants(self int) (bool, error) {
+var reaping sync.Mutex
+
+func reapDescendants(self int, dead func(child int)) (bool, error) {
+	reaping.Lock()
+	defer reaping.Unlock()
 	listed, err := roleDescendants(self)
 	if err != nil {
 		return false, err
@@ -121,6 +126,7 @@ func reapDescendants(self int) (bool, error) {
 	remaining := false
 	for _, process := range listed {
 		if process.parent == self && !process.live {
+			dead(process.pid)
 			_, err := syscall.Wait4(process.pid, nil, syscall.WNOHANG, nil)
 			if f := fault.ProcDescendantWaitError(err); f != nil && f.Class != fault.Gone {
 				return false, fmt.Errorf("reap role process %d: %w", process.pid, f.Err)
@@ -144,15 +150,21 @@ func killDescendants(self int) error {
 			if !process.live {
 				continue
 			}
-			killGroup(process)
 			if err := signalDescendant(self, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
 				return err
 			}
 		}
-		if _, err := reapDescendants(self); err != nil {
+		if _, err := reapDescendants(self, killGroup); err != nil {
 			return err
 		}
 		time.Sleep(namespaceReapPoll)
+	}
+}
+
+func killGroup(child int) {
+	_, _, group, ok := statStateParentAndGroup("/proc", child)
+	if ok && group > 1 && group != syscall.Getpgrp() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
 	}
 }
 
@@ -184,13 +196,6 @@ func (g *pidGuard) below() ([]descendant, error) {
 
 // killListed kills the process that was listed, and no other one that has got its number since. One
 // that was listed by its place below this process has to be there still.
-func killGroup(process descendant) {
-	_, _, group, start, _, _ := readStat("/proc", process.pid)
-	if start == process.start && group > 1 && group != syscall.Getpgrp() {
-		_ = syscall.Kill(-group, syscall.SIGKILL)
-	}
-}
-
 func killListed(process descendant) error {
 	return signalThroughPidfd(process.pid, syscall.SIGKILL, "signal", func() (bool, error) {
 		_, _, _, start, ok, err := readStat("/proc", process.pid)

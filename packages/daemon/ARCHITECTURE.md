@@ -130,7 +130,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A parent process of its own ends all its processes when its shell ends, at the limit, when the agent ends, and when the launcher is gone.
   When the agent kills or stops that parent, role-init knows the rest by its user namespace and ends it, and the answer says that the end is not known.
   Under gVisor, which does not name the parent of a user namespace, a process that the command had put into another one then lives until the agent ends.
-  An answer says `limit` or `closing` only when the launcher saw the command end.
+  An answer says `limit` or `closing` only when that parent saw all of them end, or the agent ended.
   Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
   The next prompt begins with what ran and what came out, and the clients do not see that as words of the person.
   A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.
