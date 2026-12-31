@@ -154,14 +154,7 @@ func (s *server) sightPassesUnread(route core.ApiRoute, key string, caller model
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
 }
 
-type codegraphOwnerPath string
-
-func (key codegraphOwnerPath) PathValue(string) string { return string(key) }
-
 func (s *server) sightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
-	if route.ProjectOf == core.ProjectPathCodegraphOwner {
-		path = codegraphOwnerPath(s.Deps.CodegraphOwnerProject)
-	}
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
 	if err != nil || found && sees {
 		return nil, err

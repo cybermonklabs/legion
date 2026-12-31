@@ -51,7 +51,7 @@ func NewSightFixture(t *testing.T) *SightFixture {
 
 func NewSightFixtureServing(t *testing.T, register RegisterServer) *SightFixture {
 	t.Helper()
-	return SightFixtureOn(t, NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register}), nil)
+	return SightFixtureOn(t, NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register, CodegraphOwnerProject: apitest.CodegraphTourProject}), nil)
 }
 
 func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {

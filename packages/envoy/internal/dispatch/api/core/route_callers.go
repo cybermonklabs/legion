@@ -64,7 +64,6 @@ const (
 	CallerWorkflowWaitSession
 	CallerIssueCloser
 	CallerResultSupersession
-	CallerCodegraphRegistration
 )
 
 type CallerRefusal func(s *Server, r *http.Request, actor model.Actor, human bool) bool
@@ -276,10 +275,6 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerResultSupersession", Auth: "any", code: apicode.ResultSupersessionForbidden,
 			Message: "a signed-in person or a credential that proves its session must record the explanation",
 			Path:    "id", LateGate: (*Server).gateResultSupersession}
-	case CallerCodegraphRegistration:
-		return CallerKindFacts{Name: "callerCodegraphRegistration", Auth: "any", Scopes: V2PersonScope, code: apicode.AdminRequired,
-			Message:  "the CodeGraph registration requires the release gate's Google identity or an administrator of the owner project",
-			LateGate: (*Server).gateCodegraphRegistration}
 	}
 	return CallerKindFacts{}
 }
@@ -357,37 +352,29 @@ func refusesAPersonsPod(_ *Server, _ *http.Request, actor model.Actor, _ bool) b
 	return actor.Credential != nil && actor.Credential.PersonPod
 }
 
-// CodegraphGateCredential identifies the verified release-gate caller on the registration route.
+// CodegraphGateCredential identifies the verified release-gate caller, which the server resolves
+// on the registration route alone (decideCodegraphRegistrationToken).
 var CodegraphGateCredential = &model.Credential{}
 
-func (s *Server) gateCodegraphRegistration(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		caller, human, ok := s.AdmittedCaller(w, r)
-		if !ok {
-			return
-		}
-		if caller.Credential == CodegraphGateCredential {
-			next(w, r)
-			return
-		}
-		r, _, _, err := s.RequestViewerOf(r)
-		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
-		}
-		if RefusesWithoutCodegraphOwnerAdmin(s, r, caller, human) {
-			s.RefuseCaller(w, r, route.Caller)
-			return
-		}
-		next(w, r)
-	}
-}
+// AdminRule is whom a callerAdmin or callerAdminApprove route admits beside an administrator of
+// this Dispatch signed in as themselves (AdminReaches, refusesAllButAnAdmin).
+type AdminRule uint8
 
-// RefusesWithoutCodegraphOwnerAdmin checks the deployment's configured owner project.
-func RefusesWithoutCodegraphOwnerAdmin(s *Server, r *http.Request, _ model.Actor, _ bool) bool {
-	viewer, read := ViewerFrom(r.Context())
-	owner := s.Deps.CodegraphOwnerProject
-	return !read || owner == "" || !s.AdminReaches(r, viewer, owner)
+const (
+	// AdminSignedIn admits nobody else: the members routes.
+	AdminSignedIn AdminRule = iota
+	// AdminCodegraphOwner also admits an administrator's agent credential whose project list names
+	// DISPATCH_CODEGRAPH_OWNER_PROJECT, and the CodeGraph release gate's verified Google identity
+	// (CodegraphGateCredential): the CodeGraph operator routes.
+	AdminCodegraphOwner
+)
+
+const codegraphAdminRequiredText = "this CodeGraph operation requires an administrator and a credential for its owner project or the administrator's own sign-in"
+
+// AdminScopesWaived reports whether rule admits caller before the scopes of its kind are read: the
+// release gate's identity holds no scope, and only a CodeGraph operator route admits it.
+func AdminScopesWaived(rule CallerRule, caller model.Actor) bool {
+	return rule.Admins == AdminCodegraphOwner && caller.Credential == CodegraphGateCredential
 }
 
 func refusesAPerson(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool {
@@ -404,6 +391,10 @@ type Caller struct {
 	// a writer that is no daemon of the issue names it: "a step record", "a plan"
 	// (refuseNotTheDaemon).
 	Record string
+	// Admins is whom a callerAdmin or callerAdminApprove route admits beside an administrator
+	// signed in as themselves (AdminRule), and register refuses a rule of another kind that names
+	// one.
+	Admins AdminRule
 }
 
 func CallerRuleRefusalCode(rule Caller) apicode.Code {
@@ -469,8 +460,8 @@ func (s *Server) AdmittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 }
 
 func (s *Server) RefuseCaller(w http.ResponseWriter, r *http.Request, rule CallerRule) {
-	if route, ok := mountedRoute(r.Context()); ok && route.ProjectOf == ProjectPathCodegraphOwner {
-		WriteError(w, r, apicode.AdminRequired, "this CodeGraph operation requires an administrator and a credential for its owner project or the administrator's own sign-in")
+	if rule.Admins == AdminCodegraphOwner {
+		WriteError(w, r, apicode.AdminRequired, codegraphAdminRequiredText)
 		return
 	}
 	facts := CallerKindFactsOf(rule.Kind)

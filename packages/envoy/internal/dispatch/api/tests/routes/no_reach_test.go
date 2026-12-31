@@ -242,6 +242,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		CodegraphOwnerProject:    apitest.CodegraphTourProject,
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	handler, served := broker.Handler, broker.Served

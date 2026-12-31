@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -405,6 +406,58 @@ func TestCodegraphOperatorRoutesRefuseUnauthorizedCallers(t *testing.T) {
 				if strings.Contains(answer.Body.String(), repo) || strings.Contains(answer.Body.String(), job) {
 					t.Fatalf("refusal exposed the repository or probe receipt: %s", answer.Body)
 				}
+			}
+		})
+	}
+}
+
+// TestCodegraphOperatorRoutesRefuseEveryCallerWithNoOwnerProject holds an unset
+// DISPATCH_CODEGRAPH_OWNER_PROJECT to the operator API off: an administrator signed in as
+// themselves is refused 403 ADMIN_REQUIRED on every CodeGraph operator route, where the same
+// request on a server that names an owner project passes the administrator check.
+func TestCodegraphOperatorRoutesRefuseEveryCallerWithNoOwnerProject(t *testing.T) {
+	t.Parallel()
+	engine := codegraphTestEngine(true)
+	hold := map[string]any{"kind": "hold-replacement", "test": true, "repository_id": 711, "engine_hash": engine.Hash}
+	arm := maps.Clone(hold)
+	arm["seconds"] = 3600
+	repo := codegraphOperatorFixtureRepo
+	calls := []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/api/v2/codegraph-sources", nil},
+		{http.MethodGet, "/api/v2/codegraph-engines", nil},
+		{http.MethodGet, "/api/v2/codegraph-fetch-probes/codegraph-probe-fixture", nil},
+		{http.MethodGet, "/api/v2/codegraph-test-hold-status?kind=hold-replacement&test=true&repository_id=711&engine_hash=" + engine.Hash, nil},
+		{http.MethodGet, codegraphRegistrationPath + "?hash=" + engine.Hash + "&test=true", nil},
+		{http.MethodPost, "/api/v2/codegraph-sources", map[string]any{"repo": repo, "branch": "main"}},
+		{http.MethodPost, "/api/v2/codegraph-source-removals", map[string]any{"repo": repo}},
+		{http.MethodPost, "/api/v2/codegraph-source-faults", map[string]any{"repo": repo, "kind": "invariant"}},
+		{http.MethodPost, "/api/v2/codegraph-withdrawals", map[string]any{"generation": "e264ab63-9a6f-4371-a0d5-890ba4d316f8"}},
+		{http.MethodPost, "/api/v2/codegraph-engines", engine},
+		{http.MethodPost, "/api/v2/codegraph-engine-activations", map[string]any{"hash": engine.Hash}},
+		{http.MethodPost, "/api/v2/codegraph-engine-retries", map[string]any{"hash": engine.Hash}},
+		{http.MethodPost, "/api/v2/codegraph-engine-retirements", map[string]any{"hash": engine.Hash}},
+		{http.MethodPost, "/api/v2/codegraph-fetch-probes", codegraphProbeInput{Repo: repo, Worker: "fixture-worker", Test: true}},
+		{http.MethodPost, "/api/v2/codegraph-test-holds", arm},
+		{http.MethodPost, "/api/v2/codegraph-test-hold-clears", hold},
+	}
+	off, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Admins: []string{"alice"}, GithubTestOptions: codegraphFixtureGitHub(t)})
+	on, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
+	})
+	apitest.CreateTestProject(t, on, "CGB")
+	adminRefused := func(answer *httptest.ResponseRecorder) bool {
+		return answer.Code == http.StatusForbidden && apitest.AnswersCode(apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code, apicode.AdminRequired)
+	}
+	for _, call := range calls {
+		t.Run(call.method+" "+call.path, func(t *testing.T) {
+			if answer := apitest.DispatchRequest(t, on, call.method, call.path, call.body, "alice"); adminRefused(answer) {
+				t.Fatalf("with an owner project, the administrator's own sign-in was refused: %d %s", answer.Code, answer.Body)
+			}
+			if answer := apitest.DispatchRequest(t, off, call.method, call.path, call.body, "alice"); !adminRefused(answer) {
+				t.Fatalf("with no owner project, the administrator's own sign-in answered %d %s, want 403 ADMIN_REQUIRED", answer.Code, answer.Body)
 			}
 		})
 	}

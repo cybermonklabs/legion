@@ -63,6 +63,8 @@ func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 				core.CallerRuleRefusalCode(rule).Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
 		case facts.Record && rule.Record == "":
 			refused = append(refused, name+": its caller rule is "+kind+" and names no Record, the record its refusal names")
+		case rule.Admins != core.AdminSignedIn && rule.Kind != core.CallerAdminForAPI && rule.Kind != core.CallerAdminApproveForAPI:
+			refused = append(refused, name+": its caller rule is "+kind+" and names Admins, which only a callerAdmin or callerAdminApprove rule names")
 		}
 	}
 	for _, route := range routes {
@@ -105,7 +107,7 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 	}
 	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _, _ := core.AdmittedCallerOf(r)
-		if route.Caller.Kind == core.CallerCodegraphRegistration && actor.Credential == core.CodegraphGateCredential {
+		if core.AdminScopesWaived(route.Caller, actor) {
 			next(w, r)
 			return
 		}
@@ -147,9 +149,6 @@ func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
 
 func (s *server) gateCallerRule(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
-	if route.ProjectOf == core.ProjectPathCodegraphOwner && rule.Kind != core.CallerCodegraphRegistration {
-		return s.carryViewer(s.refusingGate(route, core.RefusesWithoutCodegraphOwnerAdmin, next))
-	}
 	facts := core.CallerKindFactsOf(rule.Kind)
 	if facts.OwnSession {
 		if !core.AddressesOneSession(route) {

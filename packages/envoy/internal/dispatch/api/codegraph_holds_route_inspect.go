@@ -12,11 +12,11 @@ var _ = core.DeclareRow(func(base *core.Server) core.RouteRow {
 	s := &server{Server: base}
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/codegraph-test-hold-status", Versions: core.OnlyV2,
-		Caller: core.CallerRule{Kind: core.CallerAdminForAPI}, Sight: core.SightPathForAPI, Read: core.ReadNoHistory, ProjectOf: core.ProjectPathCodegraphOwner,
+		Caller: core.CallerRule{Kind: core.CallerAdminForAPI, Admins: core.AdminCodegraphOwner}, Sight: core.SightDeploymentForAPI, Read: core.ReadNoHistory,
 		Description: "Read a CodeGraph test hold's expiry and the object writers still draining.",
 		Handler:     s.inspectCodegraphHold, Resource: "codegraph-test-hold-status", Kind: core.KindSingletonForAPI,
 		Query: codegraphHoldQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: codegraphsched.HoldStatus{}},
-		Refusals: core.ListRefusals(adminRequiredRefusal, core.ProjectMissingRefusal, codegraphTestBucketsRefusal,
+		Refusals: core.ListRefusals(adminRequiredRefusal, codegraphTestBucketsRefusal,
 			apicode.Refusal{Condition: apicode.CodegraphRowMissing, Code: apicode.NotFound}),
 	}
 })

@@ -192,6 +192,17 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/session-moves/assign":                                {postCall: noObject},
 	"POST /api/v2/session-moves/consume":                               {postCall: noObject},
 	"POST /api/v2/me/capability-checks":                                {postCall: noObject},
+	"POST /api/v2/codegraph-engine-activations":                        {postCall: noObject},
+	"POST /api/v2/codegraph-engine-retirements":                        {postCall: noObject},
+	"POST /api/v2/codegraph-engine-retries":                            {postCall: noObject},
+	"POST /api/v2/codegraph-engines":                                   {postCall: noObject},
+	"POST /api/v2/codegraph-fetch-probes":                              {postCall: noObject},
+	"POST /api/v2/codegraph-source-faults":                             {postCall: noObject},
+	"POST /api/v2/codegraph-source-removals":                           {postCall: noObject},
+	"POST /api/v2/codegraph-sources":                                   {postCall: noObject},
+	"POST /api/v2/codegraph-test-hold-clears":                          {postCall: noObject},
+	"POST /api/v2/codegraph-test-holds":                                {postCall: noObject},
+	"POST /api/v2/codegraph-withdrawals":                               {postCall: noObject},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",

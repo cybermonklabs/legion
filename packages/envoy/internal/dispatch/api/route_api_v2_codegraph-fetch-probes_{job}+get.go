@@ -12,11 +12,11 @@ var _ = core.DeclareRow(func(base *core.Server) core.RouteRow {
 	s := &server{Server: base}
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/codegraph-fetch-probes/{job}", Versions: core.OnlyV2,
-		Caller: core.CallerRule{Kind: core.CallerAdminForAPI}, Sight: core.SightPathForAPI, Read: core.ReadNoHistory, ProjectOf: core.ProjectPathCodegraphOwner,
+		Caller: core.CallerRule{Kind: core.CallerAdminForAPI, Admins: core.AdminCodegraphOwner}, Sight: core.SightDeploymentForAPI, Read: core.ReadNoHistory,
 		Description: "Read a test fetch probe by the Job name from its queue receipt.",
 		Handler:     s.getCodegraphProbe, Resource: "codegraph-fetch-probes", Kind: core.KindItemForAPI, Key: "{job}",
 		Shape: core.RouteShape{Status: http.StatusOK, Response: codegraphsched.ProbeStatus{}},
-		Refusals: core.ListRefusals(adminRequiredRefusal, core.ProjectMissingRefusal,
+		Refusals: core.ListRefusals(adminRequiredRefusal,
 			apicode.Refusal{Condition: apicode.CodegraphRowMissing, Code: apicode.NotFound}),
 	}
 })

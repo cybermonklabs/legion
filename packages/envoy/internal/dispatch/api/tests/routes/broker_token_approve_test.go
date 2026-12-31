@@ -145,14 +145,14 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		}
 		t.Run("refused "+name, func(t *testing.T) {
 			target := strings.ReplaceAll(apitest.RouteProbePath(route.Pattern), "{email}", member)
-			body := map[string]string{"member_kind": "full"}
+			body := testserver.ApproveProbeBody(t, route)
 			response := rig.Serve(caller.Presenting(t, route.Method, target, token, body))
 			if response.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != apicode.AdminRequired.Name() {
 				t.Fatalf("%s under the confirmed box token answered %d %s, want 403 ADMIN_REQUIRED", name, response.Code, response.Body.String())
 			}
 			browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, route.Method, target, body, "", ""), apitest.BrokerTestPerson))
-			if browser.Code != http.StatusOK {
-				t.Fatalf("%s from %s's browser answered %d %s, want 200", name, apitest.BrokerTestPerson, browser.Code, browser.Body.String())
+			if refused, why := testserver.AuthRefusal(browser, route.Caller); refused {
+				t.Fatalf("%s from %s's browser was refused by its caller rule with %s: %s", name, apitest.BrokerTestPerson, why, browser.Body.String())
 			}
 		})
 	}

@@ -360,10 +360,9 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		return callerExpect(call.human && call.actor.Kind == "user" || call.provesProjectDaemon(project), true)
 	},
-	core.CallerAdminForTest:          callerAdminRule,
-	core.CallerAdminApproveForTest:   callerAdminRule,
-	core.CallerCodegraphRegistration: callerAdminRule,
-	core.CallerSettingsForTest:       func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	core.CallerAdminForTest:        callerAdminRule,
+	core.CallerAdminApproveForTest: callerAdminRule,
+	core.CallerSettingsForTest:     func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
 	core.CallerSettingsOrControllerForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.Holds(model.ScopeSettings), true)
 	},
@@ -381,10 +380,9 @@ func (call callerCall) provesProjectDaemon(project string) bool {
 
 func callerAdminRule(w *callerWorld, mount callerMount, call callerCall) callerAdmission {
 	admin := !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person)
-	registration := mount.rule().Kind == core.CallerCodegraphRegistration
-	if registration || mount.route.ProjectOf == core.ProjectPathCodegraphOwner {
+	if mount.rule().Admins == core.AdminCodegraphOwner {
 		owner := w.deps.CodegraphOwnerProject
-		return callerExpect(admin && owner != "" && (call.human || slices.Contains(call.Credential().Projects, owner)), registration)
+		return callerExpect(admin && owner != "" && (call.human || slices.Contains(call.Credential().Projects, owner)), true)
 	}
 	return callerExpect(admin && call.human, true)
 }

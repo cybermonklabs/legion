@@ -445,7 +445,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 		}
 		made := w.privatize(t)
 		project := callerPathProject(send.target)
-		if mount.route.ProjectOf == core.ProjectPathCodegraphOwner {
+		if mount.route.Caller.Admins == core.AdminCodegraphOwner {
 			project = w.deps.CodegraphOwnerProject
 		}
 		if project == "" && len(made) > 0 {

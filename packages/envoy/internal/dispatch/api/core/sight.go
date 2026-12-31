@@ -369,7 +369,6 @@ var SightRows = map[ProjectPathForAPI]sightRow{
 	ProjectPathMessageForAPI:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message"},
 	ProjectPathSessionForAPI:  {value: "session_id", code: apicode.NotFound, noun: "session"},
 	ProjectPathResultForAPI:   {value: "id", code: apicode.ResultNotFound, noun: "result"},
-	ProjectPathCodegraphOwner: {code: apicode.ProjectNotFound, noun: "project"},
 }
 
 var (
@@ -423,7 +422,7 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 	switch of {
 	case ProjectPathIssueForAPI:
 		row = q.QueryRow(ctx, sightIssueStatement, value, visibility)
-	case ProjectPathProjectForAPI, ProjectPathCodegraphOwner:
+	case ProjectPathProjectForAPI:
 		row = q.QueryRow(ctx, sightProjectStatement, value, visibility)
 	case ProjectPathArtifactForAPI:
 		row = q.QueryRow(ctx, sightArtifactStatement, value, visibility)

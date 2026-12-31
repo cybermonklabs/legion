@@ -30,8 +30,6 @@ func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bo
 		return s.projectOfCheckResult, true
 	case core.ProjectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
-	case core.ProjectPathCodegraphOwner:
-		return s.projectOfCodegraphOwner, true
 	}
 	return nil, false
 }
@@ -56,10 +54,6 @@ func (s *server) projectOfIssue(ctx context.Context, q core.Queryer, path core.P
 
 func (s *server) projectOfProject(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	return core.ScanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, path.PathValue("key")))
-}
-
-func (s *server) projectOfCodegraphOwner(ctx context.Context, q core.Queryer, _ core.PathValues) (string, bool, error) {
-	return core.ScanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, s.Deps.CodegraphOwnerProject))
 }
 
 func (s *server) projectOfArtifact(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {

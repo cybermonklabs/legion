@@ -63,8 +63,12 @@ func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.Raw
 	return encoded
 }
 
+// NewCredentialRelayRig serves with an administrator, alice, and a CodeGraph owner project, so the
+// approve walks meet the CodeGraph operator routes with their API on.
 func NewCredentialRelayRig(t *testing.T) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
 	t.Helper()
 	credentials := apitest.NewFakeBrokerRig(t)
-	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}})
+	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{
+		AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}, CodegraphOwnerProject: apitest.CodegraphTourProject,
+	})
 }

@@ -344,14 +344,14 @@ func (s *server) writeCodegraphError(w http.ResponseWriter, r *http.Request, err
 func codegraphAdminWrite(resource, description string, input any, handler http.HandlerFunc) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/" + resource, Versions: core.OnlyV2,
-		Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI}, Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI,
-		ProjectOf: core.ProjectPathCodegraphOwner, OwnProjectOnly: true,
+		Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI, Admins: core.AdminCodegraphOwner},
+		Sight:  core.SightDeploymentForAPI, Scope: core.ScopeDeploymentForAPI,
 		Description: description, Handler: handler, Resource: resource, Kind: core.KindCollectionForAPI,
 		GoingExempt: "a CodeGraph operator changes base settings directly",
 		Body:        core.RequestBody{Kind: core.BodyJSON, Type: input},
 		Shape:       core.RouteShape{Status: http.StatusNoContent},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, adminRequiredRefusal, core.ProjectMissingRefusal,
+			core.UndeclaredKeyRefusal, adminRequiredRefusal,
 			{Condition: apicode.CodegraphInputInvalid, Code: apicode.InvalidBody},
 			{Condition: apicode.CodegraphRowMissing, Code: apicode.NotFound},
 			{Condition: apicode.CodegraphWriteConflict, Code: apicode.AlreadyActioned},

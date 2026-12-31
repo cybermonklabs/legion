@@ -124,7 +124,6 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PROJECT_NOT_FOUND": 404,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "RESULTS_ONLY_TOKEN": 403,
@@ -306,8 +305,7 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PROJECT_NOT_FOUND": 404,
-      "PROJECT_SCOPE": 403,
+      "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
@@ -322,6 +320,6 @@
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },
-    "x-write-scope": "project"
+    "x-write-scope": "deployment"
   }
 }
