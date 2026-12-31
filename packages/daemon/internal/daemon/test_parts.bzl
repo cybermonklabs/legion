@@ -6,6 +6,13 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 load(":merged_directories.bzl", _merged_directories = "merged_directories_rule")
 
+TASK_LIFECYCLE_TESTS = [
+    "TestABacklogMoveCutsTheTurnOfEachWorkerItStops",
+    "TestAParentStartsNoWorkerForATaskBoundToItsChild",
+    "TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking",
+    "TestTheRequiredPassClosesTheBoundChildOnce",
+]
+
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
@@ -39,6 +46,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
+_REAL_TASK_PROCESS = [
+    "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
+]
+
 _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
@@ -47,7 +58,71 @@ _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
+_TASK_LAUNCH_ROLES = [
+    "TestAPodPlacementTheRuntimeCannotGiveIsRefusedToTheArchitect",
+    "TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart",
+]
+
+_HELD_CHILD_START = [
+    "TestAHeldChildStartsOnceAcrossARepeatedTodoAndARestart",
+]
+
+_STOPPED_HELPER_BOUND = [
+    "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound",
+]
+
+_NEXT_CHANGE_DOORS = [
+    "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
+]
+
+_HELD_SHUTDOWN = [
+    "TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce",
+    "TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherCall",
+    "TestAStopTaskRetriedWhileItsWorkersShutdownIsHeldShutsTheWorkerDownOnce",
+]
+
+_TREE_STOP = [
+    "TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume",
+]
+
+_ACCEPTANCE_BRIEF = [
+    "TestTheAcceptanceBriefNamesBothCurrentPassReports",
+]
+
+_RETRO_WAIT = [
+    "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
+]
+
+_TASK_AGENTS = [
+    "TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce",
+    "TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision",
+    "TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision",
+]
+
+_ADMISSION_GRANT = [
+    "TestAGrantWhoseAnswerWasLostHoldsTheLastSlotAcrossARestart",
+    "TestProductionOutsideTaskUsesExecutingAdmission",
+]
+
+PART_TESTS = (
+    _PLUGIN_PACK
+    + _KEPT_PROPERTY
+    + _NATS_GRANT_SERVERS
+    + _PROJECT_MOVE
+    + _WORKER_STREAM_TLS
+    + _STATE_EVENT_WIRE
+    + _TASK_LAUNCH_ROLES
+    + _HELD_CHILD_START
+    + _STOPPED_HELPER_BOUND
+    + _NEXT_CHANGE_DOORS
+    + _HELD_SHUTDOWN
+    + _TREE_STOP
+    + _REAL_TASK_PROCESS
+    + _ACCEPTANCE_BRIEF
+    + _RETRO_WAIT
+    + _TASK_AGENTS
+    + _ADMISSION_GRANT
+)
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for case in [
@@ -55,30 +130,48 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "unplanned-takeover",
         "subset",
         "outside-verified-close",
+        "review-pass-first",
+        "review-pass-merge-only",
+        "review-pass-ci-ok",
+        "review-pass-ci-ok-after-merge",
     ]:
-        go_test_part(
-            name = "composed_" + case.replace("-", "_") + "_test",
-            size = "small",
-            timeout = "short",
-            of = "step_records_writer_live_test",
-            args = [
-                "-test.run",
-                anchored(["TestComposedWorkflowsLive"]),
-                "-test.v",
-            ],
-            data = daemon_test_data,
-            deadline = 60,
-            env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
-            images = [],
-            race = "off",
-            services = ["postgres_dispatch"],
-            tools = [
-                "bun",
-                "git",
-                "jj",
-                "tmux",
-            ],
+        _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
+    for name, rows in [
+        ("original_team", "management-fence|original-team"),
+        ("separate_team", "separate-team"),
+    ]:
+        _composed_workflow_test_part(
+            "handover_" + name,
+            "handover",
+            anchored(["TestComposedWorkflowsLive"]) + "/^handover$$/^(" + rows + ")$$",
+            daemon_test_env,
+            daemon_test_data,
         )
+
+def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
+    go_test_part(
+        name = "composed_" + name + "_test",
+        size = "small",
+        timeout = "short",
+        of = "step_records_writer_live_test",
+        args = [
+            "-test.run",
+            run,
+            "-test.v",
+        ],
+        data = daemon_test_data,
+        deadline = 60,
+        env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
+        images = [],
+        services = ["postgres_dispatch"],
+        shared = True,
+        tools = [
+            "bun",
+            "git",
+            "jj",
+            "tmux",
+        ],
+    )
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -141,6 +234,45 @@ def daemon_test_parts(daemon_test_env):
     )
 
     go_test_part(
+        name = "daemon_held_shutdown_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_HELD_SHUTDOWN),
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_real_task_process_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_REAL_TASK_PROCESS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
         name = "daemon_state_event_wire_test",
         size = "small",
         timeout = "short",
@@ -155,6 +287,164 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_task_launch_roles_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_TASK_LAUNCH_ROLES),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_held_child_start_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_HELD_CHILD_START),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_stopped_helper_bound_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_STOPPED_HELPER_BOUND),
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_next_change_doors_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_NEXT_CHANGE_DOORS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_tree_stop_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_TREE_STOP),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_acceptance_brief_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_ACCEPTANCE_BRIEF),
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_retro_wait_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RETRO_WAIT),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_task_agents_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_TASK_AGENTS),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_admission_grant_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_ADMISSION_GRANT),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
     )
 
     go_test_part(
@@ -291,4 +581,21 @@ def daemon_test_parts(daemon_test_env):
             "omp",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_task_lifecycle_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(TASK_LIFECYCLE_TESTS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )

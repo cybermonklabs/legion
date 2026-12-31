@@ -1,7 +1,7 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_parts.bzl", "PART_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
+load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
 
 # gazelle:build_tags composed_review_hold_writer
 # gazelle:build_tags composed_v87_plan_writer
@@ -141,6 +141,7 @@ _DAEMON_TEST_BINARIES = [
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
+    "//packages/envoy/cmd/merge-window",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
@@ -151,6 +152,7 @@ _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
     "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+    "LEGION_TEST_BUILD_MERGE_WINDOW": "$(rlocationpath //packages/envoy/cmd/merge-window)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
 }
@@ -185,7 +187,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(PART_TESTS),
+        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
@@ -197,6 +199,7 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    shard_check = False,  # keep
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [

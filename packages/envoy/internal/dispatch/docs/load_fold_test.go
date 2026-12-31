@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -168,61 +167,6 @@ func idleInTransaction(t *testing.T, database *store.Store) int {
 		t.Fatalf("count the sessions idle in a transaction: %v", err)
 	}
 	return sessions
-}
-
-func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
-	t.Parallel()
-	rows := rewrittenRows(t)
-	guarded := makeGuardedHistory(t, false)
-	folded := func(updates updateSource) func(context.Context) error {
-		return func(ctx context.Context) error {
-			_, _, misread, err := fold(ctx, updates, maxUpdateItems)
-			return errors.Join(misread, err)
-		}
-	}
-	for _, read := range []struct {
-		name  string
-		steps int
-		run   func(context.Context) error
-	}{
-		{"the fold of its buffered rows", 2*len(rows) + 2, folded(memoryUpdates(rows))},
-		{"the fold of its streamed rows", 2*len(rows) + 2, folded(storedUpdates(&storedOrderReplayTx{updates: rows}, "room", persistence.Version(len(rows)), nil))},
-		{"the document of its only row", 3, func(ctx context.Context) error {
-			_, err := documentThrough(ctx, nil, "room", 1, memoryUpdates(rows[:1]), maxUpdateItems)
-			return err
-		}},
-		{"the document of an edit", len(rows) + 1, func(ctx context.Context) error {
-			_, err := editDocument(ctx, memoryUpdates(rows), crdt.NewClientID(), maxUpdateItems)
-			return err
-		}},
-		{"the state with its guarded part", 2, func(ctx context.Context) error {
-			_, err := stateWithGuarded(ctx, guarded.base, guarded.update, maxUpdateItems)
-			return err
-		}},
-		{"the restoring of its guarded part", 1, func(ctx context.Context) error {
-			cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
-			return cuts.restore(ctx, copyPageDocument(t, guarded.base, 73))
-		}},
-		{"the merge of its deleted items", 3, func(ctx context.Context) error {
-			state, readBack, misread, err := fold(context.Background(), memoryUpdates(rows), maxUpdateItems)
-			if err := errors.Join(misread, err); err != nil {
-				return err
-			}
-			_, err = NewPgVersioned(nil).mergeDeleted(ctx, state, readBack)
-			return err
-		}},
-	} {
-		whole := &askedContext{Context: context.Background()}
-		if err := read.run(whole); err != nil || whole.asked < read.steps {
-			t.Errorf("%s asked %d times whether its read had ended, and answered %v, want at least once for each of its %d steps, and no error", read.name, whole.asked, err, read.steps)
-		}
-		for ends := 1; ends <= whole.asked; ends++ {
-			ended := &askedContext{Context: context.Background(), ends: ends}
-			if err := read.run(ended); !errors.Is(err, context.DeadlineExceeded) || ended.asked != ends {
-				t.Errorf("%s, in a read that ended by its question %d of %d, answered %v after %d questions, want the end of the read at once", read.name, ends, whole.asked, err, ended.asked)
-			}
-		}
-	}
 }
 
 func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {

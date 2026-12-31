@@ -3,6 +3,7 @@ package supervise
 import (
 	"maps"
 	"testing"
+	"time"
 )
 
 // A person's move of a task claim's issue, or of its tree's root, back to todo is a re-admission. The task
@@ -63,4 +64,41 @@ func TestATaskReadmissionQueuesAFailedTaskClaimAgainOnce(t *testing.T) {
 			h.wantStarts(h.token, 0)
 		})
 	}
+}
+
+// The first launch of a new attempt of a task takes a claim that an earlier attempt failed, as a re-admission
+// does: the hour of its failed launches starts over and it is queued again with its budgets whole. A claim
+// that has not failed keeps what it counted.
+func TestANewTaskAttemptQueuesAFailedTaskClaimAgain(t *testing.T) {
+	t.Parallel()
+	t.Run("a failed claim is queued with its budgets whole", func(t *testing.T) {
+		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), false)
+		if err := h.m.TakeNewTaskAttempt(h.ctx); err != nil {
+			t.Fatalf("take the new attempt: %v", err)
+		}
+		h.wantState(StateQueued)
+		h.wantBudgets(Budgets{})
+		h.wantNoFailure()
+		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+			if c.State != StateQueued || len(c.LaunchFailureTimes) != 0 {
+				t.Fatalf("%s is %s counting the failed launches %v, want queued with none counted", whose, c.State, c.LaunchFailureTimes)
+			}
+		}
+		h.wantStarts(h.token, 0)
+	})
+	t.Run("control: a claim that has not failed keeps its count", func(t *testing.T) {
+		held := failedWithinTheHour(failureLimit - 1)
+		held.State, held.Failure, held.FailureCause, held.FailedAt = StateQueued, "", "", time.Time{}
+		held.Budgets.LaunchFailures = failureLimit - 1
+		h := windowHarnessOf(t, held, false)
+		if err := h.m.TakeNewTaskAttempt(h.ctx); err != nil {
+			t.Fatalf("take the new attempt: %v", err)
+		}
+		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+			if c.State != StateQueued || len(c.LaunchFailureTimes) != failureLimit-1 || c.Budgets.LaunchFailures != failureLimit-1 {
+				t.Fatalf("%s is %s counting the failed launches %v with budgets %+v, want queued with its %d failures counted",
+					whose, c.State, c.LaunchFailureTimes, c.Budgets, failureLimit-1)
+			}
+		}
+	})
 }

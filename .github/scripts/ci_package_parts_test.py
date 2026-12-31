@@ -95,6 +95,21 @@ class RoutingTest(unittest.TestCase):
             other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test'],
         )
 
+    def test_web_and_scripts_share_root_ci_and_release_checks_with_layout(self):
+        parts = ['layout', 'web', 'scripts', 'tools', 'other']
+        checks = ['//:ci_build_and_test_test', '//:release_paths_test']
+        carry = '//tools/moves/cmd/legion-carry:native_clock_test'
+        model = '//tests/models:order_test'
+        keep = ['//:guard', '//bazel:ci_build_and_test_test', '//tools-old:release_paths_test']
+        groups = ROUTER['divide']([*checks, carry, model, *keep], parts)
+        self.assertEqual(checks, groups['layout'])
+        self.assertEqual([carry, *keep], groups['tools'])
+        for missing in (carry, model, 'scripts'):
+            with self.subTest(without=missing):
+                labels = [label for label in [*checks, carry, model] if label != missing]
+                groups = ROUTER['divide'](labels, [part for part in parts if part != missing])
+                self.assertEqual(checks, groups['tools'][:2])
+
     def test_web_and_scripts_share_the_tools_worker_load(self):
         design = '//packages/design:consumer_browser_shard_5'
         editor = '//packages/proof-editor:editor_test'
