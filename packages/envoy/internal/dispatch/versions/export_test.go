@@ -1,15 +1,6 @@
 package versions
 
-import "testing"
-
-// SetBeforeWriteForTest sets the hook Pass runs after a document's deltas are computed and before
-// its transaction opens, and puts back the hook before it when t ends. A test that sets it does not
-// call t.Parallel.
-func SetBeforeWriteForTest(t testing.TB, hook func(artifactID string)) {
-	before := beforeWrite
-	beforeWrite = hook
-	t.Cleanup(func() { beforeWrite = before })
-}
+import "context"
 
 // PlanRow is plan's planRow for the package's external tests. Form is "whole", "delta" or "file".
 type PlanRow struct {
@@ -44,4 +35,12 @@ func Plan(rows []PlanRow) []Change {
 		out = append(out, Change{Repoint: c.kind == repoint, Number: c.number, Base: c.base})
 	}
 	return out
+}
+
+func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
+	err = q.QueryRow(ctx, MatchStatement, artifactID, text).Scan(&matched, &newest)
+	if err != nil {
+		return nil, nil, wrapReadError(err)
+	}
+	return matched, newest, nil
 }

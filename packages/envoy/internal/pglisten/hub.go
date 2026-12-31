@@ -117,11 +117,19 @@ func (h *Hub) onConnected() {
 	}
 }
 
+// Signal runs every handler and signals every wake registered on channel, as a notification on it
+// with an empty payload does, whether or not the hub has a connection. It may be called at any time
+// and from any goroutine, so a handler of a channel it is called for runs beside the hub's own.
+func (h *Hub) Signal(channel string) { h.onNotify(channel, "") }
+
 func (h *Hub) onNotify(channel, payload string) {
-	for _, handler := range h.handlers[channel] {
+	h.mu.Lock()
+	handlers, wakes := h.handlers[channel], h.wakes[channel]
+	h.mu.Unlock()
+	for _, handler := range handlers {
 		handler(payload)
 	}
-	for _, wake := range h.wakes[channel] {
+	for _, wake := range wakes {
 		signal(wake)
 	}
 }
