@@ -4,22 +4,28 @@
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
  *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is drawn
- *  whole and takes a real pointer, a second press while the first write is out sends nothing, and
- *  Retry of a tree that never loaded keeps the focus */
+ *  whole and takes a real pointer, a second press while the first write is out sends nothing,
+ *  Retry of a tree that never loaded keeps the focus, and a post whose mention failed says so with
+ *  Retry, as does a reply in an open thread of the Threads tab, on today's issue page and on the
+ *  new one */
 
-import { setLiveSessions } from "./agents";
+import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
   baseUrl,
+  createComment,
   createIssue,
   createProject,
   e2eAgentToken,
   requestApproval,
+  retryCommentDelivery,
   userHeaders,
 } from "./api";
 import { afterPress, holdRequests } from "./held-press";
+import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
+import { asUser } from "./users";
 
 const PROJECT = "ACTS";
 
@@ -44,6 +50,7 @@ interface ReadNode {
     readonly origin?: { readonly session_title?: string };
   }[];
   readonly answer?: { readonly selected?: readonly string[]; readonly text?: string } | null;
+  readonly failed_deliveries?: readonly { readonly target: string; readonly state: string }[];
 }
 
 let made = false;
@@ -1269,4 +1276,104 @@ test("tree-first-read: Retry of a tree that never loaded keeps the focus, says R
   await expect(rowOf(page, `comment/${post}`)).toBeVisible();
   await expect(failed).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+});
+
+// SLOW(>=2s): two page loads, at 1440 and 800 px, of a post whose mention the session refused, then its Retry.
+test("tree-failed-mention: a post whose mention failed says so on its row with Retry, at 1440 and 800 px, and Retry sends it again", async ({
+  page,
+}) => {
+  const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
+  await setLiveSessions([marlin]);
+  await setSessionSendStatus(marlin.session_id, 404);
+  const key = await newIssue("A mention the session refused");
+  const post = await comment(
+    key,
+    `dispatch://${key}`,
+    `Is the rollout green? [@${marlin.title}](dispatch://agent/${marlin.session_id})`
+  );
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => node.id === post)?.failed_deliveries, {
+      message: "the tree read carries the failed mention",
+    })
+    .toEqual([
+      expect.objectContaining({ state: "failed", target: `session:${marlin.session_id}` }),
+    ]);
+  const row = rowOf(page, `comment/${post}`);
+  const line = row.getByRole("list", { name: "Mention deliveries" });
+  for (const width of [1440, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect(line, `${width} px: the row names the failure`).toContainText(
+      `${marlin.title} · failed · `
+    );
+    await expect(line.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(await cutWords(row), `${width} px: nothing in the row's lines is cut`).toEqual([]);
+    const hidden = await line.evaluate((element) =>
+      [element, ...element.querySelectorAll("*")].flatMap((each) => {
+        const style = getComputedStyle(each);
+        return style.textOverflow === "ellipsis" || each.scrollWidth > each.clientWidth + 1
+          ? [each.textContent ?? ""]
+          : [];
+      })
+    );
+    expect(hidden, `${width} px: no part of the failure is cut or hidden`).toEqual([]);
+    const ends = await line.evaluate((element) => {
+      const item = element.querySelector("li");
+      const retry = item?.querySelector("button");
+      if (item === null || item === undefined || retry === null || retry === undefined) return 999;
+      return Math.abs(item.getBoundingClientRect().bottom - retry.getBoundingClientRect().bottom);
+    });
+    expect(ends, `${width} px: Retry stands on the last line of the words`).toBeLessThanOrEqual(2);
+  }
+  await setSessionSendStatus(marlin.session_id, 200);
+  const retried = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === `/api/v1/comments/${post}/deliveries`
+  );
+  await line.getByRole("button", { name: "Retry" }).click();
+  await retried;
+  await expect(line, "the line goes once the session takes the mention").toHaveCount(0);
+});
+
+// SLOW(>=2s): two threads opened in the Threads tab of both issue pages, each with a reply whose mention the session refused.
+test("threads-failed-mention: a reply in an open thread says that its mention failed, on both issue pages, and the line goes when somebody else sends it again", async ({
+  browser,
+  page,
+}) => {
+  const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
+  await setLiveSessions([marlin]);
+  const key = await newIssue("A reply whose mention the session refused");
+  const root = await comment(key, `dispatch://${key}`, "The canary is out.");
+  const question = await ask(key, `dispatch://${key}`, "Is the rollout green?", OPTIONS);
+  const body = `Can you look? [@${marlin.title}](dispatch://agent/${marlin.session_id})`;
+  const outline = await asUser(browser, "alice");
+  await withIssuePage(outline, "alice");
+  const newPage = await outline.newPage();
+  for (const shown of [page, newPage]) await shown.setViewportSize({ height: 900, width: 800 });
+  for (const [shown, thread, parent, turn] of [
+    [page, root, { reply_to: root }, "[data-inbox-thread-turn]"],
+    [page, question, { ask_id: question }, "[data-reply]"],
+    [newPage, root, { reply_to: root }, "[data-thread-entry]"],
+    [newPage, question, { ask_id: question }, "[data-thread-entry]"],
+  ] as const) {
+    await setSessionSendStatus(marlin.session_id, 404);
+    const reply = await createComment(key, { body, ...parent });
+    await shown.goto(`/issues/${key}/threads/${thread}?threads=1`);
+    const line = shown
+      .locator(turn, { hasText: "Can you look?" })
+      .getByRole("list", { name: "Mention deliveries" });
+    await expect(line, `the reply in the thread of ${thread}`).toContainText(
+      `${marlin.title} · failed · `
+    );
+    await expect(line.getByRole("button", { name: "Retry" })).toBeVisible();
+    await setSessionSendStatus(marlin.session_id, 200);
+    await retryCommentDelivery(
+      reply.id,
+      { delivery: "steer", target: `session:${marlin.session_id}` },
+      { login: "bob" }
+    );
+    await expect(line, `the thread of ${thread} after another person's Retry`).toHaveCount(0);
+  }
+  await outline.close();
 });

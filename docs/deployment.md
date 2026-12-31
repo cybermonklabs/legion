@@ -2001,10 +2001,11 @@ A name in no row of this table is the pane's as the daemon holds it.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
-  The owner of a `default` or `owner-alone` issue can change only the text of its work task:
-  `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
-  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
-  refuses it, the answer gives Dispatch's reason.
+  Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
+  change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch
+  from an earlier daemon's record.
+  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
+  Dispatch refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,

@@ -75,7 +75,6 @@ import {
   type Conversation,
   type ConversationFilter,
   focusConversation,
-  isUnread,
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
@@ -88,7 +87,7 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
+import { isUnread, TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { NEWEST_TURN_SELECTOR, useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 

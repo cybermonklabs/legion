@@ -91,11 +91,13 @@ import {
   useReplyDraftSelected,
 } from "./reply-drafts";
 import { useAskSubmitGuard } from "./second-press";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
+  askId,
   comment,
   current = false,
   framed = false,
@@ -104,6 +106,7 @@ const AskReply = memo(function AskReply({
   threadOn,
   unread = false,
 }: {
+  askId: string;
   comment: CommentWithTrees;
   current?: boolean;
   framed?: boolean;
@@ -125,6 +128,7 @@ const AskReply = memo(function AskReply({
       wholeText
     />
   );
+  const failures = threadMentionFailures(comment, { reads: [askThreadQuery(askId).queryKey] });
   if (framed) {
     return (
       <li
@@ -148,6 +152,7 @@ const AskReply = memo(function AskReply({
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
           {words}
+          {failures}
         </div>
       </li>
     );
@@ -160,6 +165,7 @@ const AskReply = memo(function AskReply({
       ref={markRef}
     >
       <div className={textPrimaryOnSurfaceMuted}>{words}</div>
+      {failures}
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
@@ -570,6 +576,7 @@ export function AskThread({
       <ul className={framed ? "space-y-4" : "space-y-2"}>
         {shown.map((comment) => (
           <AskReply
+            askId={ask.id}
             comment={comment}
             current={comment.id === currentReplyId}
             framed={framed}
@@ -592,6 +599,7 @@ export function AskThread({
         <ul className={framed ? "space-y-4" : "space-y-2"} id={id}>
           {folded.map((comment) => (
             <AskReply
+              askId={ask.id}
               comment={comment}
               current={comment.id === currentReplyId}
               framed={framed}

@@ -91,9 +91,9 @@ export interface NodeActs {
   undo(): void;
 }
 
-type NodePatch = (node: ConversationNode) => ConversationNode;
+export type NodePatch = (node: ConversationNode) => ConversationNode;
 
-function patchRead(
+export function patchRead(
   client: QueryClient,
   issueKey: string,
   patches: ReadonlyMap<string, NodePatch>

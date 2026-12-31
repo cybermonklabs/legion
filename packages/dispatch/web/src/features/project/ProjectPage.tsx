@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { usePageRead } from "../../api/page-error";
-
+import { ApiError } from "../../api/client";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
-import { focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
+import { focusLost, focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -46,6 +47,7 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
+import { type FinishedIssuePage, ProjectFinishedIssues } from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -57,12 +59,84 @@ const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: 
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
+  { id: "finished", label: "Finished" },
   { id: "access", label: "Access" },
 ];
 
 type IssueView = "list" | "board";
 
 export function ProjectPage(): ReactNode {
+  const address = usePageAddress();
+  const route = parseProjectPath(address.pathname, address.search);
+  if (route?.kind === "finished") {
+    return <FinishedProjectPage key={route.project} project={route.project} />;
+  }
+  return <ProjectPageContent />;
+}
+
+function FinishedProjectPage({ project }: { project: string }): ReactNode {
+  const [asked, setAsked] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
+  const [shown, setShown] = useState(asked);
+  const readOf = ({ id, offset }: typeof asked) => {
+    const plans = projectPlansQuery(project, offset);
+    return { ...plans, gcTime: 0, queryKey: [...plans.queryKey, id] };
+  };
+  const { queryKey } = readOf(asked);
+  const query = useQuery(readOf(asked));
+  const last = useQuery({ ...readOf(shown), enabled: false });
+  const page = query.data ?? last.data;
+  const read = usePageRead(queryKey, {
+    data: page,
+    error: query.error,
+    fetchStatus: query.fetchStatus,
+    refetch: query.refetch,
+  });
+  if (query.data !== undefined && shown !== asked) setShown(asked);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const pageChange = useRef<{ readonly from: Element | null } | null>(null);
+  useEffect(() => {
+    const change = pageChange.current;
+    if (change === null || query.data === undefined || heading.current === null) return;
+    pageChange.current = null;
+    if (focusLost() || document.activeElement === change.from) focusNoScroll(heading.current);
+  });
+  const denied =
+    read.replaced &&
+    read.error instanceof ApiError &&
+    (read.error.status === 403 || read.error.status === 404);
+  useDocumentTitle("Finished · Dispatch", !denied && (read.replaced || page === undefined));
+  if (denied) {
+    return <NotFoundPage reads={[read]} />;
+  }
+  if (read.replaced) {
+    return <PageError message="Could not load this project's finished issues." reads={[read]} />;
+  }
+  if (page === undefined) {
+    return <p className={textMutedOnCanvas}>Loading project…</p>;
+  }
+  return (
+    <ProjectPageContent
+      finishedPages={{
+        opening: query.data === undefined && query.fetchStatus !== "idle",
+        page,
+        read,
+        setOffset: (offset) => {
+          pageChange.current = { from: document.activeElement };
+          setAsked({ id: crypto.randomUUID(), offset });
+        },
+      }}
+      headingRef={heading}
+    />
+  );
+}
+
+function ProjectPageContent({
+  finishedPages,
+  headingRef,
+}: {
+  finishedPages?: FinishedIssuePage & { readonly read: PageRead };
+  headingRef?: RefObject<HTMLHeadingElement | null>;
+}): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -92,7 +166,14 @@ export function ProjectPage(): ReactNode {
     ...projectAsksWaitingCountQuery(projectKey ?? ""),
     enabled: human && projectKey !== undefined,
   }).data;
-  const projects = useQuery(projectsQuery());
+  const projects = useQuery({
+    ...projectsQuery(),
+    refetchOnMount: (query) =>
+      finishedPages !== undefined &&
+      query.state.data?.some(({ key }) => key === projectKey) === false
+        ? "always"
+        : true,
+  });
   const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
   const sourcesQuery = projectArchitectureSourcesQuery(projectKey ?? "");
@@ -155,7 +236,10 @@ export function ProjectPage(): ReactNode {
   if (projectsRead.replaced) {
     return <PageError message="Could not load this project." reads={[projectsRead]} />;
   }
-  if (projects.data === undefined) {
+  if (
+    projects.data === undefined ||
+    (finishedPages !== undefined && project === undefined && projects.isFetching)
+  ) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
   if (project === undefined) {
@@ -199,11 +283,21 @@ export function ProjectPage(): ReactNode {
 
   return (
     <section>
-      <RefreshFailed className="mb-3" reads={[projectsRead, sourcesRead]} what="this project" />
+      <RefreshFailed
+        className="mb-3"
+        reads={[
+          projectsRead,
+          sourcesRead,
+          ...(finishedPages === undefined ? [] : [finishedPages.read]),
+        ]}
+        what="this project"
+      />
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+            ref={headingRef}
+            tabIndex={headingRef === undefined ? undefined : -1}
             title={project.name}
           >
             {project.name}
@@ -342,6 +436,18 @@ export function ProjectPage(): ReactNode {
       >
         {activeTab === "access" ? (
           <ProjectAccessPanel key={route.project} project={route.project} />
+        ) : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "finished"}
+        aria-labelledby="project-finished-tab"
+        className="mt-3"
+        hidden={activeTab !== "finished"}
+        id="project-finished-panel"
+        role="tabpanel"
+      >
+        {activeTab === "finished" && finishedPages !== undefined ? (
+          <ProjectFinishedIssues {...finishedPages} />
         ) : null}
       </div>
     </section>
