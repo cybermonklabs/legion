@@ -110,8 +110,8 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 // ProjectKeptReview is a kept review of a run's plan as a fresh read of the plan shows it to the request's person now:
 // each row's value before and after without an issue that they no longer see, the titles of the issues that they still
 // see, and the refused words for a reason that names one they don't. Only those members change, each in its stored
-// place. A kept review with a row whose target they no longer see stays as it is, since the route's judge refuses its
-// repeat (authorizeStoredGoingPlan).
+// place. A kept review with a row whose target they no longer see is refused with 404 GOING_PLAN_NOT_FOUND, as the
+// route's judge refuses it (authorizeStoredGoingPlan) and as a fresh read of the plan does.
 func (s *Server) ProjectKeptReview(r *http.Request, stored []byte) ([]byte, error) {
 	person, err := s.PersonOf(r)
 	if err != nil {
@@ -134,7 +134,7 @@ func (s *Server) ProjectKeptReview(r *http.Request, stored []byte) ([]byte, erro
 		var hidden goingplan.Refusal
 		switch {
 		case errors.As(err, &hidden):
-			return stored, nil
+			return nil, core.Errorf(apicode.GoingPlanNotFound, "this run has proposed no plan")
 		case err != nil:
 			return nil, err
 		}
