@@ -77,12 +77,11 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 			for range 3 {
 				r.step(t)
 			}
-			staging := r.first(t)
-			if staging.Tester != mergebot.TesterGitHub || staging.Verdict != mergebot.StagingPassed || staging.SHA != "sha" {
-				t.Fatalf("staging = %+v; want a GitHub pass of the staging commit sha", staging)
+			if staging := r.first(t); staging.Tester != mergebot.TesterGitHub || staging.StartedMode != mergebot.ModeLand || staging.EndedMode != mergebot.ModeLand {
+				t.Fatalf("staging = %+v; want a GitHub staging that started and ended in land mode", staging)
 			}
-			if reads := g.checksRead(); len(reads) == 0 || slices.ContainsFunc(reads, func(at string) bool { return at != staging.SHA }) {
-				t.Fatalf("the landing read the required checks at %v; want them read at the staging commit %s alone", reads, staging.SHA)
+			if reads := g.checksRead(); len(reads) == 0 || slices.ContainsFunc(reads, func(at string) bool { return at != "sha" }) {
+				t.Fatalf("the landing read the required checks at %v; want them read at the staging commit sha alone", reads)
 			}
 			if row.failed == "" {
 				want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
@@ -94,7 +93,7 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 			if merges := g.merges(); len(merges) != 0 || g.main != "base" || slices.ContainsFunc(g.posts(), func(post string) bool { return strings.HasSuffix(post, " success") }) {
 				t.Fatalf("merges = %v, posts = %v, main = %s; want no merge and no merge-bot success", merges, g.posts(), g.main)
 			}
-			if failure := landingFailure(t, r); !strings.Contains(failure, row.failed) || !strings.Contains(failure, staging.SHA) {
+			if failure := landingFailure(t, r); !strings.Contains(failure, row.failed) || !strings.Contains(failure, "staging commit sha") {
 				t.Fatalf("landing failure = %q; want it to name the required check %s and the staging commit", failure, row.failed)
 			}
 		})

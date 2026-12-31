@@ -322,8 +322,11 @@ The owner review is present.
 		for range 3 {
 			r.step(t)
 		}
-		if s := r.first(t); s.Tester != mergebot.TesterGitHub || s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
-			t.Fatalf("staging = %+v; want a recorded pass of GitHub run 100; logs=%s", s, r.logs.String())
+		if s := r.first(t); s.Tester != mergebot.TesterGitHub || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+			t.Fatalf("staging = %+v; want the staging GitHub run 100 tested; logs=%s", s, r.logs.String())
+		}
+		if failure := landingFailure(t, r); !strings.Contains(failure, "did not pass at the staging commit") {
+			t.Fatalf("landing failure = %q; want the required check that did not pass at the staging commit; logs=%s", failure, r.logs.String())
 		}
 		if len(g.merges()) != 0 || hasPostRuleSuccess(g) || g.main != "base" {
 			t.Fatalf("a GitHub pass with no required check at its staging commit wrote %v", g.calls)
