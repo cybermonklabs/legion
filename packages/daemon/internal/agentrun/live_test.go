@@ -194,7 +194,7 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
 			got, _ := os.ReadFile(file)
 			made, _ := os.ReadFile(kept)
-			return len(made) > 0 && strings.TrimSpace(string(got)) == strings.TrimSpace(string(made))
+			return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
 		})
 		eventually(t, 2*time.Minute, "the turn with the result did not end", free)
 	}

@@ -278,17 +278,18 @@ type answer struct {
 	exited  bool
 }
 
-// tells says whether this answer told the model of the end of a command. The answer to the command's own call, or to
-// one that collects its output, says so in Codex's words, and can come some milliseconds before the end. What a script
-// answers are the model's own words. It had the end when it began before the command, or collected its output, and
-// answered after the end.
+// tells says whether this answer told the model of the end of a command. The answer to the command's own call says
+// that it runs on, that it ended, or that a person's stop took it from the model, which waited for it. The one to a call
+// that collects its output says that it ended, or that the call failed. Both can come some milliseconds before the end.
+// What a script answers are the model's own words. It had the end when it began before the command, or collected its
+// output, and answered after the end.
 func (a answer) tells(id string, e end) bool {
 	asked := slices.Contains(a.asks, e.process)
 	switch {
 	case slices.Contains(a.running, e.process):
 		return false
 	case a.script.IsZero():
-		return a.exited && (asked || a.id == id)
+		return a.id == id || asked && a.exited
 	default:
 		return !a.at.Before(e.ended) && (asked || !a.script.After(e.began))
 	}
