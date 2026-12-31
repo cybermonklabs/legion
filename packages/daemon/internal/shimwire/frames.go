@@ -308,7 +308,8 @@ const (
 // first (`/legion/scratch/tmp`, `/legion/go/build`, `/legion/scratch/cache` and
 // `/legion/scratch/bun`, from `ReclaimableRoots`), and only then lists `/legion` and measures the
 // rest in the order of their names. The walk has one minute. One of those four that first appears
-// during the walk is measured before the rest. Each path gets an equal share of the time that is
+// during the walk is measured before the rest, once the listing of its parent finds it: one made
+// after its parent was listed can be missed. Each path gets an equal share of the time that is
 // left: that time divided by the number of paths that are not measured whole yet, where all that
 // `/legion` still has to be listed for count as one. The listing of `/legion` rests too when its
 // share is over, and the paths that rest go on before it does. So time that one path does not use
@@ -333,6 +334,13 @@ const (
 // refused, named with the read the kernel refused and its answer (`openat: permission denied`) and
 // never as a size, or, of a cut walk, one that it never began or a directory whose other contents
 // it did not list — is named as such; the trimmer's own line for that walk says the same facts.
+//
+// The launcher bounds what one report carries — how many sizes, how many names it could not measure,
+// how many refused `/proc` reads and how many recovered faults, with each path, reason and stack cut
+// in runes — and the report and the notice say how many entries that bound left out. The daemon holds
+// every report to the same caps on those four lists — 50 sizes, 50 unmeasured names, 25 refused
+// `/proc` reads and 3 faults (VolumeReportSizes and the three beside it) — and refuses a report that
+// holds more entries in any of them, whatever sent it (Validate).
 type LauncherVolumeReport struct {
 	Trimmer             string                  `json:"trimmer"`
 	Episode             int                     `json:"episode"`
