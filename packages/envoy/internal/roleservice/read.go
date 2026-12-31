@@ -111,7 +111,7 @@ func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 		by.Member = visible.LimitedMember
 	}
 	verdict := visible.Judge(by, visible.PrivateList{}, copied)
-	if verdict.Answer == visible.NotNow {
+	if verdict.Answer == visible.NotNow || verdict.Answer != visible.Whole && !r.by.Limited {
 		verdict = visible.Judge(by, r.private(ctx), copied)
 	}
 	return verdict

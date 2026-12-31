@@ -26,6 +26,7 @@ import (
 func TestTheCopyOfTheLeasesLeavesNoneOut(t *testing.T) {
 	r := start(t)
 	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
+	t.Run("in a process that has just opened its stores", func(t *testing.T) { openedIsWhole(t, r) })
 	t.Run("of a bucket whose last lease was deleted", func(t *testing.T) { emptiedIsWhole(t, r) })
 	t.Run("while the leader does not find the newest one", func(t *testing.T) { newestIsNotFound(t, r) })
 	t.Run("while the leader cannot open the block of two", func(t *testing.T) { blockDoesNotOpen(t, r) })
@@ -41,6 +42,15 @@ func awaitCopy(t *testing.T, stores roleservice.Stores, want ...string) {
 		held := slices.Sorted(maps.Keys(all))
 		return held, slices.Equal(held, want)
 	})
+}
+
+func openedIsWhole(t *testing.T, r *rig) {
+	client := r.client(t, r.cluster.URL())
+	for i := range 40 {
+		if all, err := r.open(t, client).Held.All(testwait.Context(t)); err != nil || len(all) != 0 {
+			t.Fatalf("open %d of an empty bucket: the copy has %d leases (%v)", i, len(all), err)
+		}
+	}
 }
 
 func emptiedIsWhole(t *testing.T, r *rig) {
