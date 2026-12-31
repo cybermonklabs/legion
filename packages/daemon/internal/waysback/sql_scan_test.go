@@ -66,15 +66,16 @@ func splitStatements(text string) ([]scanned, error) {
 func TestTheSplitReadsEachStatementWherePostgreSQLsScannerDoes(t *testing.T) {
 	t.Parallel()
 	inputs := map[string]string{
-		"a comment that a carriage return ends": "insert into notes values (2); -- a comment\rCOMMIT;\rselect 2;",
-		"a dollar quote whose tag is not ASCII": "DO $é$ BEGIN RAISE NOTICE 'first; second'; END $é$;",
-		"an identifier with a dollar":           "select é$x$, a$b, c$1 from notes; select $1;",
-		"nested block comments":                 "/* outer /* inner; */ still; */ select 1; /* ; */ select 2",
-		"an escape string":                      "select E'it\\'s; here'; select e'\\\\'; select 'plain''s;';",
-		"a quoted identifier":                   `select "semi;colon"""; select 1`,
-		"a Unicode string":                      "select U&'d\\0061t;a'; select 1;",
-		"a dollar quote inside a dollar quote":  "do $outer$ begin execute $inner$select 1; select 2$inner$; end $outer$; select 3;",
-		"empty statements":                      ";; select 1;;",
+		"a comment that a carriage return ends":   "insert into notes values (2); -- a comment\rCOMMIT;\rselect 2;",
+		"a dollar quote whose tag is not ASCII":   "DO $é$ BEGIN RAISE NOTICE 'first; second'; END $é$;",
+		"an identifier with a dollar":             "select é$x$, a$b, c$1 from notes; select $1;",
+		"an identifier with two dollars in a row": "select a$$b$ from notes; commit; select c$b$ from notes;",
+		"nested block comments":                   "/* outer /* inner; */ still; */ select 1; /* ; */ select 2",
+		"an escape string":                        "select E'it\\'s; here'; select e'\\\\'; select 'plain''s;';",
+		"a quoted identifier":                     `select "semi;colon"""; select 1`,
+		"a Unicode string":                        "select U&'d\\0061t;a'; select 1;",
+		"a dollar quote inside a dollar quote":    "do $outer$ begin execute $inner$select 1; select 2$inner$; end $outer$; select 3;",
+		"empty statements":                        ";; select 1;;",
 	}
 	all, err := migrations.All()
 	if err != nil {

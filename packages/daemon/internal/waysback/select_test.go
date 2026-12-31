@@ -127,9 +127,10 @@ func TestTheRunnerMarksEachStepItCannotRun(t *testing.T) {
 		// No entry of the table, and a sentence that asks for a restore: the refusal quotes it.
 		"0003_restore": {"NoWayBack", "restored from a backup"},
 		// No entry of the table, and no sentence the runner reads as a restore.
-		"0005_unclassified":       {"NoWayBack"},
-		"0006_snapshot":           {"NoWayBack"},
-		"0007_classified_restore": {"restore"},
+		"0005_unclassified": {"NoWayBack"},
+		"0006_snapshot":     {"NoWayBack"},
+		// The table says Restore, and its header does not ask for one: the refusal names the table's word.
+		"0007_classified_restore": {"NoWayBack says Restore", "restore the database from a backup"},
 		// The table keeps it, and its header asks for a restore: the runner trusts neither alone.
 		"0008_kept_but_asks": {"restored from a backup"},
 		// The table keeps it, and the runner still refuses a header it cannot read.

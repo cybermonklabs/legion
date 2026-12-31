@@ -632,6 +632,28 @@ func TestTheRunnersDeletesAreUndoneByALaterRefusal(t *testing.T) {
 	}
 }
 
+func TestTheRunnerDeletesTheRowsOfAKindThatItsProcedureLeaves(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	row := queueOutbox(t, st, "attestation_record", "LEGION-1", `{}`)
+	const file, deletes = "attestation_record_way_back.sql", "delete from outbox where kind = 'attestation_record' and project = '<PROJECT>';\n"
+	files := SQLFiles()
+	if !strings.Contains(files[file], deletes) {
+		t.Fatalf("%s does not delete the rows of its kind; the test's premise, a procedure that leaves them, needs that line", file)
+	}
+	files[file] = strings.Replace(files[file], deletes, "", 1)
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t), file), SQLFiles: files})
+	if result.Code != waysback.ExitDone {
+		t.Fatalf("the runner exited %d, want 0:\n%s", result.Code, out)
+	}
+	if !slices.ContainsFunc(result.Procedures, func(p waysback.ProcedureRun) bool { return p.File == file }) {
+		t.Fatalf("the runner ran the procedures %v, want %s", result.Procedures, file)
+	}
+	if queued(t, st, row) {
+		t.Error("the attestation_record row that its procedure left is still queued after the run")
+	}
+}
+
 func TestTheRunnerHoldsEveryDaemonOfTheDatabaseOff(t *testing.T) {
 	t.Parallel()
 	t.Run("a daemon of another project beside a run for one project", func(t *testing.T) {

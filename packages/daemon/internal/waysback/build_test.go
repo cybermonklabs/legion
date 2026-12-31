@@ -156,6 +156,8 @@ func TestTheManifestBuilderRefusesWhatItCannotRead(t *testing.T) {
 		"packages/daemon/internal/record/outbox_joined.go", "package record\n\nconst OutboxKindJoined OutboxKind = \"joined\" + \"_kind\"\n")
 	converted := target("converted", "a target whose untyped OutboxKind constant converts what the builder cannot read",
 		"packages/daemon/internal/record/outbox_lowered.go", "package record\n\nconst prefix = \"lowered\"\n\nconst OutboxKindLowered = OutboxKind(prefix + \"_kind\")\n")
+	aliased := target("aliased", "a target whose untyped OutboxKind constant names another constant",
+		"packages/daemon/internal/record/outbox_alias.go", "package record\n\nconst OutboxKindAlias = OutboxKindNotice\n")
 	stateJoined := target("state-joined", "a target whose stateevent kind joins two strings",
 		"packages/daemon/internal/stateevent/stateevent.go", "package stateevent\n\nconst (\n\tKindChange    = \"state_change\"\n\tKindAdmission = \"state_admission\"\n\tKindBoot      = \"state_boot\"\n\tKindJoined    = \"state\" + \"_joined\"\n)\n")
 	r.git("checkout", "-q", "-b", "gitlink", base)
@@ -178,8 +180,9 @@ func TestTheManifestBuilderRefusesWhatItCannotRead(t *testing.T) {
 		{"a target whose record holds no outbox kind", r.dir, kindless, features, "kind"},
 		{"an OutboxKind constant whose value the builder cannot read", r.dir, joined, features, "OutboxKindJoined"},
 		{"an untyped OutboxKind constant whose value the builder cannot read", r.dir, converted, features, "OutboxKindLowered"},
+		{"an untyped OutboxKind constant that names another constant", r.dir, aliased, features, "OutboxKindAlias"},
 		{"a stateevent kind whose value the builder cannot read", r.dir, stateJoined, features, "KindJoined"},
-		{"a stateevent.go that is no file", r.dir, gitlink, features, "stateevent.go"},
+		{"a stateevent.go that is no file", r.dir, gitlink, features, "stateevent.go at " + gitlink + " is no file git can show"},
 		{"a shallow clone, whose ancestry is cut", shallow, "HEAD", features, "shallow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

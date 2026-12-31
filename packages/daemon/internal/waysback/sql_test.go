@@ -78,6 +78,11 @@ func TestTheRunnerTakesTheBeginAndCommitOffAWayBackAndKeepsEachStatement(t *test
 			[]string{"select é$x$ from notes;", "select 2;"},
 		},
 		{
+			"an identifier that holds two dollars in a row, and a later one that holds the same tag",
+			"select a$$b$ from notes;\nselect 2;\nselect c$b$ from notes;",
+			[]string{"select a$$b$ from notes;", "select 2;", "select c$b$ from notes;"},
+		},
+		{
 			"a transaction started and ended by their other names",
 			"start transaction;\r\ndelete from notes;\r\nend work;\r\n",
 			[]string{"delete from notes;"},
@@ -139,6 +144,7 @@ func TestTheRunnerRefusesAWayBackItCannotRunInsideOneTransaction(t *testing.T) {
 		{"a commit inside an IF of a DO block", "do $$ begin if true then commit; end if; end $$;", "COMMIT"},
 		{"a rollback inside a DO block whose body is a quoted string", "do 'begin perform 1; rollback; end';", "ROLLBACK"},
 		{"a commit after a comment that a carriage return ends", "insert into notes values (2); -- a comment\rCOMMIT;\rselect 2;", "COMMIT"},
+		{"a commit after an identifier that holds two dollars in a row", "select a$$b$ from notes;\ncommit;\nselect c$b$ from notes;", "COMMIT"},
 		{"a psql command", "\\set ON_ERROR_STOP 1\ndelete from notes;", "psql"},
 		{"a psql command after a carriage return", "delete from notes;\r\\set ON_ERROR_STOP 1", "psql"},
 		{"no statement", "begin;\ncommit;", "no statement"},
