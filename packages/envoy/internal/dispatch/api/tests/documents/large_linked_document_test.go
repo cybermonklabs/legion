@@ -19,7 +19,7 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	upload := func(t *testing.T, name, markdown string) *httptest.ResponseRecorder {
-		return apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}, name, "text/markdown", []byte(markdown), "alice")
+		return apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}, name, "text/markdown", []byte(markdown), "alice")
 	}
 	uploaded := func(t *testing.T, name, markdown string) string {
 		t.Helper()
@@ -101,9 +101,10 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 
 	t.Run("past the bound either way", func(t *testing.T) {
 		heading := "# " + strings.Repeat("a", 62) + "\n"
-		if response := upload(t, "past.md", strings.Repeat(heading, 16_000)+"\n[![](i)](v)\n"); !apitest.RefusedTooLarge(t, response) ||
-			!strings.Contains(response.Body.String(), "this change would make the document's markdown 1056007 bytes") {
-			t.Fatalf("status=%d body=%.400s, want 413 CAP_EXCEEDED naming the base's 1,056,007 bytes", response.Code, response.Body.String())
+		response := upload(t, "past.md", strings.Repeat(heading, 16_000)+"\n[![](i)](v)\n")
+		if code, words := testserver.RefusalOf(t, response); response.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" ||
+			!strings.HasPrefix(words, "document too large to store: ") || !strings.Contains(words, "this change would make the document's markdown 1056007 bytes") {
+			t.Fatalf("status=%d body=%.400s, want 413 REQUEST_TOO_LARGE naming the base's 1,056,007 bytes", response.Code, response.Body.String())
 		}
 	})
 

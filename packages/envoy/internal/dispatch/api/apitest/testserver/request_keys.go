@@ -153,13 +153,22 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 	return string(encoded), member, arm, true
 }
 
+func bodyLimitOf(route string) int64 {
+	if declaration, declared := core.DeclaredRouteForTest(route); declared {
+		return core.RouteDeclBodyLimitForTest(declaration).Bytes
+	}
+	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if row.Method+" "+core.VersionPrefixForTest(core.ApiV2ForTest)+row.Pattern == route {
+			return row.BodyLimitForAPI().Bytes
+		}
+	}
+	return core.JsonBodyLimitForTest.Bytes
+}
+
 func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
 	digest := sha256.New()
-	limit := core.JsonBodyLimitForTest.Bytes
-	if declaration, declared := core.DeclaredRouteForTest(request.Method + " " + pattern); declared {
-		limit = core.RouteDeclBodyLimitForTest(declaration).Bytes
-	}
+	limit := bodyLimitOf(request.Method + " " + pattern)
 	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
 	body, err := api.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer core.KeyedBodyCloseForTest(body)
