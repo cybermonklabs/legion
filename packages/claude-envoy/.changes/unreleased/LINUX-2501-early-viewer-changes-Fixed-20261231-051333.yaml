@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A viewer who opens the live view of a Claude Code session right after the plugin starts now gets
+  each `TaskCreate` and `TaskUpdate` result with what it changed in the to-do list. Before, those
+  results could come without their changes, and stayed so until the plugin started again. The plugin
+  now reads the transcript once before it answers a viewer. It waits one second at most.
+time: 2026-12-31T05:13:33Z
+custom:
+  Issue: LINUX-2501
