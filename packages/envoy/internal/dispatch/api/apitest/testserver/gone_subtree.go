@@ -5,12 +5,12 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func LensOn(read api.NodeLensesForTest) string {
+func LensOn(read graph.NodeLensesForTest) string {
 	if read.Lens == nil || read.Lens.On == nil {
 		return "<nil>"
 	}

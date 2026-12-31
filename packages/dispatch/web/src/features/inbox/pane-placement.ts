@@ -5,6 +5,18 @@ export const PANE_READER_MOVE = "inbox:reader-scroll";
 
 const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown", PANE_READER_MOVE] as const;
 
+const sectionPlaces = new WeakMap<HTMLElement, number>();
+
+export function recordSectionPlacement(column: HTMLElement, before: number): void {
+  if (column.scrollTop !== before) sectionPlaces.set(column, column.scrollTop);
+}
+
+export function takeSectionPlacement(column: HTMLElement): boolean {
+  const placed = sectionPlaces.get(column);
+  sectionPlaces.delete(column);
+  return placed === column.scrollTop;
+}
+
 export interface SectionHold {
   readonly drawing: () => void;
   readonly release: () => void;

@@ -15,6 +15,8 @@ import {
   armHeldControl,
   holdHandOff,
   pressIsArmedOwn,
+  pressOfWrite,
+  pressWriteOut,
   type WritePress,
 } from "./focus-place";
 
@@ -41,6 +43,27 @@ export function heldPress(
       press(event.currentTarget);
     },
   };
+}
+
+export function useReadPress(reading: boolean, read: () => unknown): ReturnType<typeof heldPress> {
+  const press = useRef<WritePress>(null);
+  const left = useRef<ReturnType<typeof Promise.withResolvers<void>>>(undefined);
+  useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
+  useEffect(
+    () => () => {
+      left.current?.resolve();
+      left.current = undefined;
+    },
+    []
+  );
+  return heldPress(reading, () => {
+    press.current = pressOfWrite();
+    const own = read();
+    if (!(own instanceof Promise)) return;
+    left.current ??= Promise.withResolvers<void>();
+    const readOut = pressWriteOut(press.current);
+    void Promise.race([own, left.current.promise]).then(readOut, readOut);
+  });
 }
 
 export function heldOrDisabled(

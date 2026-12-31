@@ -71,7 +71,7 @@ type TB interface {
 
 // On is the writes alone, on the database of a Dispatch that runs elsewhere and sends its own notes.
 func On(pool *pgxpool.Pool) *Dispatch {
-	return &Dispatch{database: &store.Store{Pool: store.NewPool(pool)}, events: events.NewBroker()}
+	return &Dispatch{database: &store.Store{Pool: store.NewPool(pool)}, events: events.NewBroker(), stopSending: func() {}}
 }
 
 // New starts Dispatch without a sender. The importing package's TestMain sets storetest up.

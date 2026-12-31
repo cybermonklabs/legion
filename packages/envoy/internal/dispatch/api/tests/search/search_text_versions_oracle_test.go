@@ -96,7 +96,7 @@ const keywordBusyQuery = `
 	                  and a.pid <> all($1::int[]))`
 
 const keywordItemsQuery = `
-	select 'issue', i.key, i.title, i.search::text, i.key, a.id::text,
+	select 'issue', i.key, i.title, ` + apitest.IssueSearchVector + `::text, i.key, a.id::text,
 	       (select max(v.number) from artifact_versions v where v.artifact_id = a.id)
 	  from issues i left join artifacts a on a.issue_key = i.key and a.is_primary
 	union all
