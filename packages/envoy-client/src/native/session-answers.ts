@@ -333,6 +333,7 @@ function listAnswered(
   if (!isNew) return;
   if (isLost) owesRead(turn);
   fit(turn, "list");
+  countNotices(turn, list, result);
   const wholeTries = isLost && list.whole ? turn.state.wholeTries + 1 : 0;
   update(turn, { wholeTries });
   if (wholeTries > 0) {
@@ -346,14 +347,31 @@ function listAnswered(
   }
   if (isLost && !list.start) update(turn, { lost: { tries: turn.state.lost.tries + 1 } });
   if (result.status !== "stored") return;
-  if (list.changes.length > 0 || follows.changes.size === 0)
-    update(turn, { changedTries: 0, lost: { tries: 0 } });
+  const { topics: put = [] } = result.later ?? {};
+  const isStep = list.changes.some(({ topic }) => !list.whole || !put.includes(topic));
+  if (isStep || follows.changes.size === 0) update(turn, { changedTries: 0, lost: { tries: 0 } });
   const { tries, pace = overtaken({}, tries, turn.now, turn.random) } = turn.state.lost;
   update(turn, { lost: { tries, pace } });
   if (!turn.state.ready) {
     update(turn, { ready: true });
     turn.acts.push({ kind: "ready" });
   }
+}
+
+/** A list that names no newer notice than the last one is another part of it, or its repeat. */
+function countNotices(turn: Turn, { notices }: ListCall, result: SessionListResult): void {
+  const { tries, newest: before } = turn.state.confirming;
+  const newest = Math.max(before, ...notices.values());
+  if (result.status === "stored" && result.list.taken_off.size + result.added.length === 0)
+    update(turn, { confirming: { tries: 0, newest } });
+  else if (newest > before)
+    update(turn, {
+      confirming: {
+        tries: tries + 1,
+        newest,
+        pace: overtaken({}, tries + 2, turn.now, turn.random),
+      },
+    });
 }
 
 function owesRead(turn: Turn): void {

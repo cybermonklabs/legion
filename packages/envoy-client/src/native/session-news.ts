@@ -167,6 +167,10 @@ export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
     takenOff.filter(({ reason }) => reason !== "changed_elsewhere").map(({ topic }) => topic)
   );
 
+/** The topics that a waiting save tells as followed again. A list of any stay that lacks one makes that word wrong. */
+export const toldOn = ({ news }: NewsQueue): ReadonlySet<string> =>
+  new Set(news.flatMap((entry) => entry.news.takenOn.map(({ topic }) => topic)));
+
 type TopicWord = Omit<TopicChange, "topic">;
 
 export const isOfKnownTopic = ({ kind, wasFollowed }: TopicWord): boolean =>

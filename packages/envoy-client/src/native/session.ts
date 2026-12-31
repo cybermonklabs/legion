@@ -101,6 +101,7 @@ export function newSession(inputs: {
     changedTries: 0,
     wholeTries: 0,
     lost: { tries: 0 },
+    confirming: { tries: 0, newest: 0 },
     ready: false,
   };
 }

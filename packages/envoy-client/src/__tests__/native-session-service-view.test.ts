@@ -225,7 +225,7 @@ describe("what is owed", () => {
     { add: [A], more: 0 },
     { add: [A, B], more: 1 },
   ])(
-    "a whole list of $add.length topics leaves $more of the older one's waiting topics owed",
+    "a whole list of $add.length topics leaves $more of the older one's waiting topics owed, and counts it from its own time",
     async ({ add, more }) => {
       const { service, program, pass } = bench();
       service.topic(B, { later: 30_000 });
@@ -239,7 +239,7 @@ describe("what is owed", () => {
       const before = service.gaps(SESSION);
       service.topic(B);
       await program.stored({ start: false, base, add: [B] });
-      expect(service.gaps(SESSION)).toEqual([...before, lost(0)].slice(0, before.length + more));
+      expect(service.gaps(SESSION)).toEqual([...before, lost(1_000)].slice(0, before.length + more));
     }
   );
 

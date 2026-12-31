@@ -11,9 +11,12 @@ import {
   Mute,
   Nagger,
   Newcomer,
+  NewFollower,
   NumberReader,
   OnceTeller,
   Parter,
+  Presumer,
+  Promiser,
   Repeater,
   Rusher,
   Splitter,
@@ -25,7 +28,7 @@ import {
 import { BEAT, CALL, type Event, SAVE } from "./list-order-events";
 import { BACK, MARK_ENDS } from "./list-order-known";
 import type { ListLibrary } from "./list-order-library";
-import { FOLLOWED_AFTER_THE_SAVES, MADE_AND_ENDED } from "./list-order-told";
+import { LOST_IN_ANOTHER_STAY, MADE_AND_ENDED } from "./list-order-told";
 
 export interface BrokenList {
   readonly name: string;
@@ -320,6 +323,30 @@ export const BROKEN: readonly BrokenList[] = [
     ],
   },
   {
+    name: "leaves a topic that waits out of the next whole list",
+    statement: "rule 7: a whole list lacks a topic whose follow still waits",
+    Library: sending((call) => {
+      const waiting = call.changes.map(({ topic }) => topic);
+      const add = call.add.filter((topic) => !waiting.includes(topic));
+      return call.whole ? { ...call, add, changes: [] } : call;
+    }),
+    order: [
+      "t cannot be judged",
+      "the list is lost",
+      ...CALL,
+      ...SAVE,
+      ...CALL,
+      ...SAVE,
+      "the list is lost",
+    ],
+  },
+  {
+    name: "names a new follow in a whole list",
+    statement: "rule 7: a whole list has a topic too many",
+    Library: NewFollower,
+    order: ["the host follows u", "the list is lost"],
+  },
+  {
     name: "joins the save that makes a follow with the one that answers it",
     statement: "rule 7: one save makes a wish and answers it",
     Library: Joiner,
@@ -329,6 +356,24 @@ export const BROKEN: readonly BrokenList[] = [
     name: "drops each follow of a topic that the host has already",
     statement: "rule 7: a topic of the host is gone without a word after a heartbeat",
     Library: Dropper,
-    order: FOLLOWED_AFTER_THE_SAVES,
+    order: [
+      "the session comes back by a new move",
+      "another program signs in",
+      ...CALL,
+      ...SAVE,
+      "the host follows t",
+    ],
+  },
+  {
+    name: "takes a follow that never went out for the cause of a topic that another program added",
+    statement: "rule 10: a topic that another program added is not told",
+    Library: Presumer,
+    order: ["the host follows u", "the host ends u", "another program follows u"],
+  },
+  {
+    name: "keeps silent on a topic that is gone while the save waits that tells it as back",
+    statement: "rule 10: a topic that another program ended is not told",
+    Library: Promiser,
+    order: LOST_IN_ANOTHER_STAY,
   },
 ];

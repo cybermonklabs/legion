@@ -4,6 +4,7 @@ import {
   isListHeldBack,
   isListWanted,
   isMailHeld,
+  noticeAlone,
   passiveListAt,
   retryList,
   signInFirst,
@@ -58,7 +59,10 @@ export function callList(turn: Turn): void {
   if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace ?? {})) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
-  if (next === undefined) {
+  const { newest, pace = {} } = turn.state.confirming;
+  const notice = next === undefined ? undefined : noticeAlone(follows, next.call);
+  const isEarly = notice !== undefined && notice > newest && !can(turn, pace);
+  if (next === undefined || isEarly) {
     for (const word of follows.changes.values()) later(turn, word.until);
     later(turn, passiveListAt(follows, turn.now));
     return;

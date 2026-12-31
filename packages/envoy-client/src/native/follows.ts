@@ -13,6 +13,7 @@ import {
   type ToldRemovals,
 } from "./removals";
 import {
+  followsOfKnownTopics,
   isHeldByRemoval,
   isPartOf,
   joined,
@@ -307,6 +308,15 @@ export const isListHeldBack = (state: Follows): boolean =>
   [...state.changes.values()].some((word) => isHeldByRemoval(state, word)) ||
   [...state.saved.keys()].some((topic) => isRemovalBeingSaved(state, topic));
 
+const changesOfWhole = (
+  state: Follows,
+  { given }: LostList,
+  kept: readonly string[]
+): readonly PendingChange[] =>
+  given === undefined
+    ? followsOfKnownTopics(state).filter(({ topic }) => !kept.includes(topic))
+    : given.filter(({ topic, id }) => isPartOf(state.changes.get(topic), id));
+
 function nextList(state: Follows, now: number): ListCall | undefined {
   if (
     state.endIsOut ||
@@ -318,9 +328,9 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     return undefined;
   const lost = state.lostList;
   const notices = readyNotices(state);
-  let changes: readonly PendingChange[] = (lost?.given ?? []).filter(({ topic, id }) =>
-    isPartOf(state.changes.get(topic), id)
-  );
+  const isRemembered = lost !== undefined && lost.given === undefined;
+  const kept = isRemembered ? (listOnceSaved(state)?.topics ?? []) : [];
+  let changes = lost === undefined ? [] : changesOfWhole(state, lost, kept);
   if (!isSignInOwed(state)) {
     changes = readyChanges(state, now);
     const part = state.split
@@ -347,16 +357,19 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     ...(start && state.pathChangeSaved !== undefined
       ? { path_change_saved: state.pathChangeSaved }
       : {}),
-    add:
-      lost === undefined || lost.given !== undefined
-        ? followed
-        : (listOnceSaved(state)?.topics ?? []),
+    add: [...kept, ...followed],
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...notices.keys()],
     notices,
     changes,
   };
 }
+
+/** The newest notice that a list names, where it goes for nothing else. */
+export const noticeAlone = (state: Follows, { changes, notices }: ListCall): number | undefined =>
+  isSignInOwed(state) || state.otherList !== undefined || changes.length > 0
+    ? undefined
+    : Math.max(...notices.values());
 
 export function countTries(
   tries: Follows["wordsOut"],

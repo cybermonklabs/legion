@@ -36,7 +36,8 @@ export class SavedListJudge {
   readonly #unproved = new Map<string, number>();
   #untold: readonly string[] = [];
   #tries: readonly ListCall[] = [];
-  #isEndedBefore = new Set<string>();
+  /** @internal The wishes that a start found: a try from before it can have carried each of them. */
+  readonly #ofBefore = new Set<string>();
 
   constructor(host: ListHost, wishes: WishJudge, removals: RemovalJudge, fault: Fault) {
     this.#host = host;
@@ -53,9 +54,8 @@ export class SavedListJudge {
     const { savedList } = this.#host.disk;
     this.#restoring.clear();
     this.#tries = [];
-    this.#isEndedBefore = new Set(
-      this.#wishes.open.filter(({ kind }) => kind === "unfollow").map(({ topic }) => topic)
-    );
+    this.#ofBefore.clear();
+    for (const { id } of this.#wishes.open) this.#ofBefore.add(id);
     this.#known =
       savedList === undefined ? undefined : { ...placeOf(savedList.at), topics: savedList.topics };
     this.#gone = undefined;
@@ -99,13 +99,13 @@ export class SavedListJudge {
   }
 
   #explains(topic: string, holds: boolean, isAnswered: boolean): Owed {
-    const isOlder = this.#wishes.open.some(
+    const older = this.#wishes.open.filter(
       (wish) => wish.topic === topic && (wish.kind === "follow") === holds
     );
     const isTried =
       !isAnswered && this.#tries.some(({ add, remove }) => (holds ? add : remove).includes(topic));
-    if (!holds && isOlder && isTried) return "yes";
-    return isTried || (isOlder && (holds || this.#isEndedBefore.has(topic))) ? "may" : "no";
+    if (!holds && older.length > 0 && isTried) return "yes";
+    return isTried || older.some(({ id }) => this.#ofBefore.has(id)) ? "may" : "no";
   }
 
   has(topic: string): boolean {
@@ -133,7 +133,8 @@ export class SavedListJudge {
   ): void {
     const { holds, isExplained, isAnswered, isTold, isNews } = how;
     const due = this.#due;
-    const had = this.#had(topic);
+    const isPromised = !holds && this.has(topic) && this.#wishes.isToldOn(topic);
+    const had = isPromised || this.#had(topic);
     if (isExplained || due.restored.has(topic) || this.#restoring.has(topic)) return;
     const kind = holds ? "follow" : "unfollow";
     if (this.#wishes.newest(topic)?.kind === kind) return;
@@ -149,7 +150,7 @@ export class SavedListJudge {
 
   adopts(list: SessionList): void {
     this.#tries = [];
-    this.#isEndedBefore.clear();
+    this.#ofBefore.clear();
     const had = new Set(this.#known?.topics ?? this.#host.follows);
     this.#untold = this.#isCompared
       ? []

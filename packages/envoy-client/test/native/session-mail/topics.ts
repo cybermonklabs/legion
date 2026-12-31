@@ -119,7 +119,7 @@ export function judgeTopics(
     }
     const rule = state.topicRules.get(topic);
     if (rule !== undefined && "later" in rule) {
-      if (change.whole && !isNew && !waiting.has(topic)) {
+      if (change.whole && !isNew) {
         if (!hasRoomFor(topic)) {
           result.refused.push({ topic, reason: "list_full" });
           continue;

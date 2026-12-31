@@ -109,6 +109,12 @@ export class Dropper extends ListLibrary {
   }
 }
 
+export class NewFollower extends ListLibrary {
+  override change(words: readonly TopicChange[]): void {
+    super.change(words.map((word) => ({ ...word, wasFollowed: true as const })));
+  }
+}
+
 export class Joiner extends ListLibrary {
   override get saves(): readonly NewsEntry[] {
     const [first, second, ...rest] = super.saves;
@@ -137,6 +143,33 @@ export class Parter extends ListLibrary {
   override saved(id: number): void {
     if (id % 2 === 0) super.saved(id / 2);
     else this.#told.add(id);
+  }
+}
+
+export class Presumer extends ListLibrary {
+  readonly #followed = new Set<string>();
+
+  override change(words: readonly TopicChange[]): void {
+    for (const { topic, kind } of words) if (kind === "follow") this.#followed.add(topic);
+    super.change(words);
+  }
+
+  override get saves(): readonly NewsEntry[] {
+    return super.saves.map(({ id, news }) => {
+      const takenOn = news.takenOn.filter(({ topic }) => !this.#followed.has(topic));
+      return { id, news: { ...news, takenOn } };
+    });
+  }
+}
+
+export class Promiser extends ListLibrary {
+  override get saves(): readonly NewsEntry[] {
+    const on = new Set<string>();
+    return super.saves.map(({ id, news }) => {
+      const takenOff = news.takenOff.filter(({ topic }) => !on.has(topic));
+      for (const { topic } of news.takenOn) on.add(topic);
+      return { id, news: { ...news, takenOff } };
+    });
   }
 }
 
