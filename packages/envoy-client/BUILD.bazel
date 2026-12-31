@@ -181,6 +181,8 @@ _NATIVE_ROLES = glob(
     exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES,
 )
 
+_TRANSPORT_PATH = glob(["src/host-*/*.test.ts"])
+
 _DISPATCH_SUBCOMMANDS = [
     "src/__tests__/artifact-delete-command.test.ts",
     "src/__tests__/artifact-held-file-name.test.ts",
@@ -213,7 +215,7 @@ _DISPATCH_SUBCOMMANDS = [
         bun_args = [
             "--timeout",
             "45000",
-        ] + ["./" + file for file in files],
+        ] + ["./" + file for file in files] + (["-t", "\"(a Stop and the mail behind wait for no look of the program at a message that the record has|a Stop leaves the side question of another session, and it gets its answer|a Stop takes back a person.s side question that waits|does not show where its project goes right before|ends before the mail that ends it, also where the save of its end takes long|ends before the next host opens, and the message shows once|ends before the next silence is told, also where the save of its end takes long|is not told again by the next program before its end|is not tried again where it is |is told again where it comes after a silence that the controller told, and both have one end|is told once also after a restart|is told once, and its end once, whichever write ends the program|keeps the open change of a follow where the same save has the topic in its list)\""] if files == _TRANSPORT_PATH else []),
         candidates = _TEST_SUPPORT,
         data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
         env = {
@@ -239,6 +241,7 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_native_role_cases", _NATIVE_ROLE_CASES),
         ("bun_test_native_roles", _NATIVE_ROLES),
         ("bun_test_native_role_hub", _NATIVE_HUB),
+        ("bun_test_transport_path", _TRANSPORT_PATH),
         ("bun_test_settings", _SETTINGS_TESTS),
         ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
