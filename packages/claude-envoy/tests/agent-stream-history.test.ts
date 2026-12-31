@@ -7,6 +7,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   agentStreamControlSubject,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
@@ -473,6 +474,7 @@ test("a fresh Claude session with no transcript answers a watch, probe and repla
       frames: [],
       kind: "history",
       session_id: SESSION,
+      transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
       v: AGENT_STREAM_PROTOCOL,
     })
     await live.control(SESSION, replayRequest, "_INBOX.empty")

@@ -9,6 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -98,9 +100,9 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 	}
 }
 
-func keptClient(t *testing.T) *bus.Client {
+func keptClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -211,7 +213,7 @@ func TestDirectSendOnFrameRequiresOwnDispatchFormAndValidEnrollment(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			item := contracts.AgentSendEnvelope(session, row.name, contracts.Message{Source: "dispatch", Text: "A person's Send."})
 			item.Topic = row.subject
-			ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
+			ack, err := client.PublishEnrolledDirectSend(ctx, row.subject, item, bus.KeyedMsgID(item, row.subject), listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 			if err != nil || ack.Duplicate || ack.Sequence == 0 {
 				t.Fatalf("store the enrolled publication: %+v, %v", ack, err)
 			}
@@ -238,9 +240,14 @@ func TestDirectSendOnFrameRequiresOwnDispatchFormAndValidEnrollment(t *testing.T
 	}
 }
 
+func answeredToTheGiveUp(t *testing.T) []bus.ConnectOption {
+	held := clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	return []bus.ConnectOption{bus.WithClock(held), bus.WithPublishAcknowledgementClock(held)}
+}
+
 func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
+	client := keptClient(t, answeredToTheGiveUp(t)...)
 	ctx := testwait.Context(t)
 	const session = "ses_origin_receipt"
 	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
@@ -249,7 +256,7 @@ func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "A person's Send."})
 	item.Topic = "notifications.dispatch.agent.PRIV." + session
-	ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
+	ack, err := client.PublishEnrolledDirectSend(ctx, item.Topic, item, bus.KeyedMsgID(item, item.Topic), listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 	if err != nil || ack.Duplicate || ack.Sequence == 0 {
 		t.Fatalf("store the publication with enrollment headers: %+v, %v", ack, err)
 	}
@@ -308,12 +315,12 @@ func TestDirectSendProofKeepsItsFirstHandlingWhenTheWriteAnswerIsLost(t *testing
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "A person's Send."})
-	ack, err := writer.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
+	ack, err := writer.PublishEnrolledDirectSend(ctx, item.Topic, item, bus.KeyedMsgID(item, item.Topic), listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 	if err != nil || ack.Duplicate || ack.Sequence == 0 {
 		t.Fatalf("store the original publication: %+v, %v", ack, err)
 	}
 	repeated := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "The same mode retry."})
-	repeat, err := writer.PublishEnrolledDirectSend(ctx, repeated, listenerwire.DirectSend{MessageID: message, Attempt: 2}, epoch)
+	repeat, err := writer.PublishEnrolledDirectSend(ctx, repeated.Topic, repeated, bus.KeyedMsgID(repeated, repeated.Topic), listenerwire.DirectSend{MessageID: message, Attempt: 2}, epoch)
 	if err != nil || !repeat.Duplicate || repeat.Sequence != ack.Sequence {
 		t.Fatalf("same-mode retry = %+v, %v; want the original sequence %d", repeat, err, ack.Sequence)
 	}

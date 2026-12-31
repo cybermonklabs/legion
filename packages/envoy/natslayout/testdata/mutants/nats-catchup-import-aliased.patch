@@ -6,16 +6,16 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -346,7 +346,11 @@
- 	// store it targets, a durable's stream for a durable.
+@@ -357,7 +357,11 @@
+ 
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
--		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+-		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 +		alias := ""
 +		if !strings.ContainsAny(c.Call, "*>") {
 +			alias = "aliased." + c.Call
 +		}
-+		b.serviceAs(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, alias, catchupResponse(c))
++		b.serviceAs(holder(targets[c.Target]), CatchupStoreAccount, c.Call, alias, catchupResponse(c))
  	}
  
  	var disjoint []DisjointPair

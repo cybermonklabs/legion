@@ -1,8 +1,7 @@
 """The measuring half of card-questions.sh: read, load-plan, plan-sql, verify, ask, grade-file and score.
 
 card-questions.sh starts and stops the servers; this module reads production, writes the plan that
-loads the corpus, asks the questions and grades the answers (packages/envoy/scripts/README.md,
-"Measuring the card on a fixed set of questions")."""
+loads the corpus, asks the questions and grades the answers."""
 
 import argparse
 import datetime
@@ -22,6 +21,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts", "e2e", "lib"))
+from dispatch_log_line import line_fields  # noqa: E402
 
 RECORD = "dispatch: model aid run"
 STEPS = "going: the short answer's steps"
@@ -467,7 +470,7 @@ def verify(args):
     what the card reads of it to production's read: an issue's status, assignee, claim holder and
     children's statuses; the stored markdown of a document's version, which the card's body is cut
     from; and a comment's and a message's body. With --blocks, holds each block's stored text
-    (document_block_texts), which the card reads a hit's passage by, to production's, from the
+    (document_block_history), which the card reads a hit's passage by, to production's, from the
     database's own rows as the server left them: no route serves those rows, and the text route
     renders the document service's tree, which a slice of production does not hold."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
@@ -534,27 +537,15 @@ def verify(args):
                 else "no item was read back")
 
 
-def logfmt(line):
-    """The fields of one line of slog's text handler."""
-    fields = {}
-    for key, value in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*"|\S*)', line):
-        if value.startswith('"'):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                value = value[1:-1]
-        fields[key] = value
-    return fields
-
-
 def number(fields, key):
+    """The whole number fields' key holds, a JSON line's integer or a text line's decimal digits;
+    None for any other value, a JSON true or 1.9 among them."""
     value = fields.get(key) if fields else None
-    if value is None or value == "":
-        return None
-    try:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value)
-    except ValueError:
-        return None
+    return None
 
 
 def read_stream(args, run, started):
@@ -597,7 +588,9 @@ def read_stream(args, run, started):
 
 def log_lines(path, offset, run, wait_seconds=10):
     """The run's record, the steps line logged before it, and the frozen seed the server logged it
-    served the run, read from offset on."""
+    served the run, read from offset on. Since --binary and --server can name any build, ask reads
+    the log in each form, through scripts/e2e/lib/dispatch_log_line.py: slog's text line, slog's
+    JSON object or the JSON object of logging.NewCloudHandler."""
     deadline = time.monotonic() + wait_seconds
     while True:
         record, steps, seed = None, None, None
@@ -605,17 +598,15 @@ def log_lines(path, offset, run, wait_seconds=10):
             with open(path, encoding="utf-8", errors="replace") as log:
                 log.seek(offset)
                 for line in log:
-                    if STEPS in line:
-                        steps = logfmt(line)
-                    elif SEED in line:
-                        fields = logfmt(line)
-                        if fields.get("run") == run:
-                            seed = fields
-                    elif RECORD in line:
-                        fields = logfmt(line)
-                        if fields.get("run") == run:
-                            record = fields
-                            break
+                    fields = line_fields(line.rstrip("\n")) or {}
+                    message = fields.get("message")
+                    if message == STEPS:
+                        steps = fields
+                    elif message == SEED and fields.get("run") == run:
+                        seed = fields
+                    elif message == RECORD and fields.get("run") == run:
+                        record = fields
+                        break
         if record is not None or time.monotonic() > deadline:
             return record, steps, seed
         time.sleep(0.2)

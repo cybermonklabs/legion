@@ -32,12 +32,9 @@ import {
 } from "../src/envoy-native-context-records";
 import {
   COPY_ID_TAG,
-  COVERED_COPY_STATES,
   FANOUT_MARKER_ID_TAG,
   GAP_CHALLENGE_RECORD_KEY_TAG,
-  GAP_DIGEST_TAG,
   GAP_LOSS_RECORD_KEY_TAG,
-  GAP_RANGE_DIGEST_TAG,
   PUBLICATION_DIGEST_HEADER,
   PUBLICATION_DIGEST_TAG,
   PUBLICATION_ID_KINDS,
@@ -57,7 +54,6 @@ import {
   FRAME_REQUEST_HEADER,
   GAP_CONTEXT_HEADER,
   GAP_FIRST_SEQ_HEADER,
-  GAP_FORMS,
   GAP_FROM_HEADER,
   GAP_KIND_HEADER,
   GAP_LOSS_HEADER,
@@ -87,9 +83,7 @@ import {
   ROLE_COPY_HEADER_MAX_BYTES,
   ROLE_COPY_MSG_ID_PREFIX,
   ROLE_COPY_TTL,
-  ROLE_GAP_KINDS,
   ROLE_PREDECESSOR_HEADER,
-  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
   SESSION_CONTEXTS_SEPARATOR,
@@ -112,14 +106,7 @@ import {
   NATS_SUBSCRIPTION_ID_MAX_DIGITS,
   SUBJECT_MAX_BYTES,
 } from "../src/subject";
-import { goRegexp, goWord } from "./gen-go-words";
-
-function constBlock(comment: string, entries: readonly (readonly [string, string | number])[]) {
-  const lines = entries.map(
-    ([name, value]) => `\t${name} = ${typeof value === "string" ? JSON.stringify(value) : value}`
-  );
-  return `${comment}\nconst (\n${lines.join("\n")}\n)\n`;
-}
+import { goConstBlock as constBlock, goRegexp, goWord } from "./gen-go-words";
 
 function words(prefix: string, values: readonly string[]): [string, string][] {
   return values.map((value) => [`${prefix}${goWord(value)}`, value]);
@@ -130,12 +117,7 @@ function wordList(name: string, prefix: string, values: readonly string[]): stri
 }
 
 const GAP_KINDS = [
-  ...new Set([
-    ...SESSION_GAP_KINDS,
-    ...ROLE_GAP_KINDS,
-    ...CATCHUP_GAP_KINDS,
-    ...SESSION_FRAME_GAP_KINDS,
-  ]),
+  ...new Set([...SESSION_GAP_KINDS, ...CATCHUP_GAP_KINDS, ...SESSION_FRAME_GAP_KINDS]),
 ];
 
 export function renderEnvoyNativeFramesGo(): string {
@@ -151,8 +133,6 @@ import "regexp"
 ${constBlock("// The domain tags of the native digests (digest.go, gap.go, header.go).", [
   ["PublicationDigestTag", PUBLICATION_DIGEST_TAG],
   ["CopyIDTag", COPY_ID_TAG],
-  ["GapDigestTag", GAP_DIGEST_TAG],
-  ["GapRangeDigestTag", GAP_RANGE_DIGEST_TAG],
   ["FanoutMarkerIDTag", FANOUT_MARKER_ID_TAG],
   ["RegistrationMarkerIDTag", REGISTRATION_MARKER_ID_TAG],
   ["GapLossRecordKeyTag", GAP_LOSS_RECORD_KEY_TAG],
@@ -180,16 +160,12 @@ const (
 	randomIDHexLength = ${RANDOM_ID_HEX_LENGTH}
 )
 
-${constBlock(
-  "// The states of a covered message's copy that CurrentHistorySeq reads.",
-  words("CoveredCopy", COVERED_COPY_STATES)
-)}
 // MailboxStream is the stream that holds every native mailbox copy and republishes the session
 // mailboxes.
 const MailboxStream = ${JSON.stringify(ENVOY_MAILBOXES_STREAM)}
 
 ${constBlock(
-  "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go).",
+  "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go). No frame has HeaderRolePredecessor, HeaderGapSeq, HeaderGapFrom or HeaderGapThrough:\n// DecodeFrame refuses each by its name, since it passes over an Envoy- header that it does not know.",
   [
     ["HeaderNatsStream", NATS_STREAM_HEADER],
     ["HeaderNatsSubject", NATS_SUBJECT_HEADER],
@@ -234,14 +210,13 @@ ${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
 const SessionContextsSeparator = ${JSON.stringify(SESSION_CONTEXTS_SEPARATOR)}
 
 ${constBlock(
-  "// The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's\n// kind and form, and a refusal's reason.",
+  "// The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's\n// kind, and a refusal's reason.",
   [
     ...words("FrameKind", FRAME_KINDS),
     ...words("MailboxKind", MAILBOX_KINDS),
     ...words("ItemType", FRAME_ITEM_TYPES),
     ...words("Marker", MARKER_KINDS),
     ...words("GapKind", GAP_KINDS),
-    ...words("GapForm", GAP_FORMS),
     ...words("Refusal", FRAME_REFUSAL_REASONS),
   ]
 )}
@@ -249,12 +224,8 @@ var (
 ${wordList("markerKinds", "Marker", MARKER_KINDS)}
 	// sessionGapKinds are the kinds a session mailbox's gap marker names.
 ${wordList("sessionGapKinds", "GapKind", SESSION_GAP_KINDS)}
-	// roleGapKinds are the kinds of a role message's gap.
-${wordList("roleGapKinds", "GapKind", ROLE_GAP_KINDS)}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
-	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
-${wordList("coveredCopyStates", "CoveredCopy", COVERED_COPY_STATES)}
 )
 
 ${constBlock(
@@ -273,7 +244,6 @@ ${constBlock(
     ["SessionContextsMaxIDs", SESSION_CONTEXTS_MAX_IDS],
     ["RepublishHeaderGrowthBytes", REPUBLISH_HEADER_GROWTH_BYTES],
     ["SessionServiceFrameHeaderBaseBytes", SESSION_SERVICE_FRAME_HEADER_BASE_BYTES],
-    ["RoleServiceFrameHeaderMaxBytes", ROLE_SERVICE_FRAME_HEADER_MAX_BYTES],
     ["StoredReadItemFixedMaxBytes", STORED_READ_ITEM_FIXED_MAX_BYTES],
     ["StoredReadPageMetadataMaxBytes", STORED_READ_PAGE_METADATA_MAX_BYTES],
     ["StoredReadPageMaxItems", STORED_READ_PAGE_MAX_ITEMS],

@@ -5,8 +5,9 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
+typed_test_name=TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills'
+controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first precedence-reversed guidance-in-generic-prompt replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -16,20 +17,23 @@ while [ $# -gt 0 ]; do
       control=$2
       shift 2
       ;;
+    --typed-repository-roles)
+      test_name=$typed_test_name
+      shift
+      ;;
     *)
-      echo "unknown argument '$1'; the script takes --control <control> alone, one of: $controls" >&2
+      echo "unknown argument '$1'; use --typed-repository-roles or --control <control>, one of: $controls" >&2
       exit 2
       ;;
   esac
 done
 case $control in
-  '') ;;
+  '' | precedence-reversed) ;;
   hidden-skill) expected_failure=rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool ;;
   unfiltered-community-skills) expected_failure=rebuilt-each-role-lists-its-selected-skills ;;
   wrong-composition) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
   unread-role-file | role-file-first) expected_failure=rebuilt-each-role-holds-its-repository-role-file ;;
   guidance-in-generic-prompt) expected_failure=repository-layer-generic-has-no-fixture-guidance ;;
-  precedence-reversed) expected_failure=rebuilt-each-repository-role-file-follows-the-precedence-line ;;
   replace-keeps-role-text | replace-drops-the-shared-parts | replace-drops-the-architect-operations-part)
     expected_failure=rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text
     ;;
@@ -43,11 +47,18 @@ case $control in
   legion-tester-launch-omitted)
     expected_failure=rebuilt-legion-role-files-covers-every-launch
     ;;
+  typed-part-omitted)
+    test_name=$typed_test_name
+    ;;
   *)
     echo "--control names one of: $controls; not '$control'" >&2
     exit 2
     ;;
 esac
+if [ "$test_name" = "$typed_test_name" ] && [ -n "$control" ] && [ "$control" != typed-part-omitted ]; then
+  echo "--typed-repository-roles only supports the typed-part-omitted control" >&2
+  exit 2
+fi
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
@@ -66,8 +77,10 @@ transcript_to "$evidence/run.log"
 export LEGION_E2E_RUN=$prep
 
 sweep_marked() {
-  local proc
+  local proc last=''
   for proc in /proc/[0-9]*; do
+    [ "$proc" != "$last" ] || continue
+    last=$proc
     [ "${proc#/proc/}" != "$$" ] || continue
     grep -qzxF -- "LEGION_E2E_RUN=$prep" "$proc/environ" 2>/dev/null || continue
     kill -KILL "${proc#/proc/}" 2>/dev/null || true
@@ -158,7 +171,7 @@ if [ -n "$prebuilt" ]; then
   note "took this checkout's listener, fixturebuckets, legion and legiond from $prebuilt"
 else
   go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
 fi
 export LEGION_E2E_LISTENER_BIN=$prep/bin/envoy-listener
@@ -199,6 +212,7 @@ pass
 begin proof
 export LEGION_E2E_ROLE_RUNTIME=tmux
 [ -z "$control" ] || export LEGION_E2E_ROLE_PROFILE_CONTROL=$control
+[ "$control" != typed-part-omitted ] || touch "$prep/typed-control-start"
 set +e
 (
   set -e
@@ -206,9 +220,28 @@ set +e
 )
 status=$?
 set -e
-if [ -z "$control" ]; then
+if [ -z "$control" ] || [ "$control" = precedence-reversed ]; then
   [ "$status" -eq 0 ] || fail "the driver's run failed (status $status); every FAIL line is in $evidence/proof.log"
   note "every check of the driver held; report.json, each request and each leg's daemon log are in $evidence"
+  if [ "$control" = precedence-reversed ]; then
+    note "the reversed instruction kept its place in the prompt. Judge its precedence in the captured requests in $evidence/report.json"
+  fi
+elif [ "$control" = typed-part-omitted ]; then
+  [ "$status" -ne 0 ] || fail "the negative control $control passed; four launches must lack their typed part"
+  [ "$evidence/report.json" -nt "$prep/typed-control-start" ] ||
+    fail "the negative control $control wrote no new launch report"
+  jq -e '
+    (map(.row) | unique | length == 6) and (length == 6) and
+    (any(.[]; .row == "design")) and (any(.[]; .row == "curation")) and
+    (all(.[]; (.firstRequest // "") != "")) and
+    (all(.[]; if .row == "curation" or .row == "design" then
+        (.failures // [] | length) == 0
+      else
+        (.failures | (length == 1) and (.[0] | contains("holds 0 copies of fixture marker \"FIXTURE_BUILTIN_ROLE_")))
+      end))
+  ' "$evidence/report.json" >/dev/null ||
+    fail "the negative control $control did not observe all six first requests with only the four missing parts; see $evidence/report.json"
+  note "the negative control $control found four requests without their typed part; design and the deployment-added type passed"
 else
   failed=$(grep -o '^FAIL [^:]*' "$evidence/proof.log" 2>/dev/null | cut -c6- | tr '\n' ' ' || true)
   [ "$status" -ne 0 ] || fail "the negative control $control passed; it must fail $expected_failure"

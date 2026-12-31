@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -9,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,19 +19,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) {
-	storetest.SetDefaultParallel()
-	os.Exit(storetest.RunEager(func() int { return testnats.Main(m) }))
-}
 
 type fakeDaemon struct {
 	*httptest.Server
@@ -171,23 +164,6 @@ func configured(t *testing.T, daemonURL string) (*store.Store, Settings) {
 	database := storetest.Open(t)
 	seedLegionProject(t, database, "INFRA", daemonURL)
 	return database, Settings{Project: "INFRA", StateURL: daemonURL}
-}
-
-func seedProject(t *testing.T, database *store.Store, project string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project); err != nil {
-		t.Fatalf("seed project %s: %v", project, err)
-	}
-}
-
-func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL string) {
-	t.Helper()
-	seedProject(t, database, project)
-	if _, err := PutSettings(context.Background(), database.Pool, project, daemonURL,
-		model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
-		t.Fatalf("set the Legion setting of %s: %v", project, err)
-	}
 }
 
 func announcements(t *testing.T, database *store.Store, project string) func(what string) {
@@ -740,7 +716,7 @@ func TestAnIntakeThatLostItsHoldRecordsNoOwedRead(t *testing.T) {
 				if !rig.runUntil(func() bool {
 					info := rig.consumerInfo()
 					return info.AckFloor.Stream >= uint64(streamSeq) && info.NumAckPending == 0 && info.NumPending == 0
-				}, 2*ReadRetryAfter, 20*time.Second) {
+				}, 2*ReadRetryAfter) {
 					t.Fatalf("the messages returned to NATS were not handled by the later generation: %+v", rig.consumerInfo())
 				}
 				then = owed{}
@@ -948,38 +924,4 @@ type inOrder struct {
 
 func (q inOrder) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	return q.db.Query(ctx, "select * from ("+sql+") as unordered order by "+q.order, args...)
-}
-
-// An intake whose hold's generation moved while it kept the hold, as an advance that timed out and
-// landed after its retry bound leaves it, stops delivering, binds again under a generation of its
-// own, and applies the messages that called for the refused read.
-func TestAnIntakeWhoseGenerationMovedUnderItsHoldBindsAgain(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	rig.durableOptions = []delivery.IntakeOption{delivery.WithShortTestHolds(true)}
-	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	rig.start()
-	rig.awaitStartingRead("INFRA")
-
-	generation := func() int64 {
-		t.Helper()
-		var at int64
-		if err := rig.database.Pool.QueryRow(t.Context(), `select generation from duty_lease_generations
-			where name = 'delivery-intake-legion-state-events'`).Scan(&at); err != nil {
-			t.Fatal(err)
-		}
-		return at
-	}
-	underTheIntakesHold(t, rig.database.Pool)
-	past := generation()
-	daemon.serves(daemonState("INFRA", 15, planning("INFRA")))
-	rig.publish("INFRA", change(15, "INFRA-1", moved("phase", "testing")))
-	testwait.Eventually(t, "the intake to bind again and make the read the gap calls for", func() bool {
-		last := cursorOf(t, rig.database, "INFRA").lastSeq
-		return last != nil && *last == 15
-	})
-	if at := generation(); at <= past {
-		t.Fatalf("the read was recorded at generation %d, want one the intake took after %d, which its first subscription was behind", at, past)
-	}
 }

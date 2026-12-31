@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -16,6 +17,8 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
+	operator := args.Users[1].Permissions
+	operator.Publish.Deny = append(operator.Publish.Deny, bus.CatchupSessionSubjects)
 	return args
 }
 
@@ -70,6 +73,28 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 			_, err := gcp.ResolveClusteredNatsHub(args)
 			requireInputError(t, err, row.input)
 			require.True(t, strings.Contains(err.Error(), row.message), "%v", err)
+		})
+	}
+}
+
+func TestTheWaitingItemsCollectorCountsTheAccountThatTheLayoutDeclares(t *testing.T) {
+	t.Parallel()
+	for step, account := range map[natslayout.Step]string{
+		natslayout.StepNone:        "$G",
+		natslayout.StepFirstHold:   "JETSTREAM",
+		natslayout.StepContainment: "STORE",
+	} {
+		t.Run("step="+string(step), func(t *testing.T) {
+			t.Parallel()
+			args := accountLayoutArgs()
+			args.AccountLayout = string(step)
+			args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
+			if step == natslayout.StepContainment {
+				args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
+			}
+			values := chartValues(t, runClusteredHub(t, args))
+			require.Equal(t, []any{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", account, "--listen", ":7778"},
+				dig(t, values, "podTemplate", "patch", 0, "value", "args"))
 		})
 	}
 }

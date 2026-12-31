@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A role's task and launch brief, and the reviewer's and the controller's prompts, run the Legion program as
+    `"$(which legion)"`. On Oh My Pi 19 the word `legion` in an agent's shell calls the `legion` tool,
+    which refuses the program's arguments, so an implementer could not prepare its branch with `legion working-copy`.
+time: 2026-12-29T02:06:31Z
+custom:
+    Issue: INFRA-8499

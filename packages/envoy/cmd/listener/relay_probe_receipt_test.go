@@ -9,6 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +48,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const holder, role, key = "ses_probe_terminal", "probe-terminal", "legion-outbox:30"
-			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			rig, fake := newRelayRigUnownedOnFakeClock(t, answeredPublishes(t))
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
 			rig.relays.setOwned(true)
@@ -57,9 +59,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			original := session.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{original}, item)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-			expireReceiptWait(t, fake)
-			backoff := fake.Now().Add(relayPauseFirst)
-			fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+			backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 			var answers probeTerminalAnswers
 			withHeldRelayFrame(t, rig, original, func(frame *relayFrame) {
 				answers.SessionAcker = frame.acker
@@ -151,7 +151,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_probe_forgotten", "probe-forgotten", "legion-outbox:31"
-	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	base := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, answeredPublishes(t))
 	holdRouteBounds(base.deps)
 	rig := outcomeRigOver(base)
 	_, lines := withRelayLog(t, rig)
@@ -163,9 +163,7 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	original := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-	expireReceiptWait(t, rig.fake)
-	backoff := rig.fake.Now().Add(relayPauseFirst)
-	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 	var answers probeTerminalAnswers
 	withHeldRelayFrame(t, rig.relayRig, original, func(frame *relayFrame) {
 		answers.SessionAcker = frame.acker
@@ -207,4 +205,53 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 		t.Fatalf("the relay wrote %d pause forget records, want the takeover's one: %v", len(forgets), forgets)
 	}
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+}
+
+func TestAPausedRelayStartsAgainWhereTheServerCannotReadItsMessage(t *testing.T) {
+	t.Parallel()
+	const sessionID, payload = "ses_probe_damaged", "probe-damaged-message"
+	ctx := testwait.Context(t)
+	server, url := testnats.Start(t)
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	subject := contracts.LegacyAgentSubject(sessionID)
+	client := rig.harness.client
+	ack, err := client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, payload)))
+	if err != nil {
+		t.Fatalf("store the frame's message: %v", err)
+	}
+	stored, err := client.JS().GetMsg(bus.Stream, ack.Sequence)
+	if err != nil {
+		t.Fatalf("read the frame's message: %v", err)
+	}
+	awaitSessionConsumerStored(t, client.Conn, sessionID)
+	consumer, err := rig.consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read %s's consumer: %v", sessionID, err)
+	}
+	run := &relayRun{sessionID: sessionID, consumerName: consumer.Name, consumerCreated: consumer.Created}
+	frame := &relayFrame{streamID: rig.streamID(t), streamSeq: ack.Sequence, subject: subject, storedAt: stored.Time}
+	judged := func() probeIncarnation {
+		_, _, incarnation := rig.relays.probeIncarnationMatches(ctx, run, frame)
+		return incarnation
+	}
+	if got := judged(); got != probeMatches {
+		t.Fatalf("UNKNOWN: before the damage the probe judges the frame's delivery %d, want %d", got, probeMatches)
+	}
+	restart := func() {
+		t.Helper()
+		reconnects := client.Conn.Stats().Reconnects
+		server.FlipStored(t, bus.Stream, []byte(payload))
+		testwait.Eventually(t, "the listener to reconnect", func() bool {
+			return client.Conn.Stats().Reconnects > reconnects && client.Conn.IsConnected()
+		})
+	}
+	restart()
+	if got := judged(); got != probeMismatch {
+		t.Errorf("the probe judges the delivery of a message that the server cannot read %d, want %d: the relay would stay paused on it", got, probeMismatch)
+	}
+	restart()
+	if got := judged(); got != probeMatches {
+		t.Errorf("with the message whole again the probe judges its delivery %d, want %d", got, probeMatches)
+	}
 }

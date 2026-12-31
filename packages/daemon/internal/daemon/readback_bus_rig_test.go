@@ -41,7 +41,10 @@ type busRig struct {
 
 func newBusRig(t *testing.T) *busRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
+	return newBusRigOn(newLiveProofOn(t, workflowNATS(t)))
+}
+
+func newBusRigOn(proof liveProof) *busRig {
 	proof.board.parkedListing = true
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -194,6 +197,13 @@ func (r *busRig) gatedRoot(key, artifact string, version int) {
 	r.t.Helper()
 	r.showDraft(artifact, version)
 	r.seedRoot(r.rootAt(key, phase.Admitted), record.DesignGate{Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: version})
+}
+
+func (r *busRig) serveStoredHistory(keys ...string) {
+	r.t.Helper()
+	for _, key := range keys {
+		r.board.feed(key, r.recorded(key).LastDispatchSeq)
+	}
 }
 
 func (r *busRig) showDraft(artifact string, latest int) {

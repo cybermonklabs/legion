@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 				name: "the revision fence", order: docsFenceStep, hold: holdFenceRow, at: "with head as (select ",
 				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
 			},
-			docsBlockNodesStep(),
+			r.docsBlockNodesStep(),
 			{
 				name: "the person's node", order: docsNodeStep, fenced: true,
 				hold: holdDocsNewNode, at: docsNodeStatement,
@@ -37,24 +38,24 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			},
 			{
 				name: "the block rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites("document_blocks"), at: "delete from document_blocks",
+				hold: holdDocsTableWrites(r, "document_blocks"), at: "delete from document_blocks",
 				takes: []docsTableLock{{"document_blocks", docsRowExclusiveMode}},
 			},
 			{
 				name: "the tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowDropStatement,
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
-			docsEventAppendStep(),
+			r.docsEventAppendStep(),
 			{
 				name: "the block index's tuples and the removal", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			block := r.fresh("lock-removed")
-			r.editAsVersion(t, ctx, r.asked, model.Actor{Kind: "session", ID: r.fresh("lock-steps-asker")}, askBlockMarkdown(block))
+			r.editAsVersion(t, ctx, r.asked, model.Actor{Kind: "session", ID: r.fresh("lock-steps-asker")}, strings.Replace(askBlockMarkdown(block), " take?", " take for dispatch://CORE-1?", 1))
 			r.awaitDurable(t, r.asked)
 			if err := r.settle(ctx, r.asked); err != nil {
 				t.Fatalf("settle the ask block %s: %v", block, err)
@@ -94,7 +95,7 @@ func (r *docsWriterRig) removeAsPerson(ctx context.Context, person model.Actor, 
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := r.service.events.QueueAppend(b, model.Event{
 			IssueKey: &issue, Type: "artifact.version", Actor: person,
-			Payload: map[string]any{"artifact_id": r.asked, "version": map[string]any{"number": written.Version.Number}},
+			Payload: model.ArtifactVersionEventPayload{ArtifactID: r.asked, Version: written.Version},
 		}, func(appended model.Event) { event = appended.ID }); err != nil {
 			return err
 		}

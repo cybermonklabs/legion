@@ -38,7 +38,7 @@ func TestARunsEndIsAnInputTheFactsAreClosedAt(t *testing.T) {
 	}
 	for _, moment := range []time.Time{hour(31), hour(36), hour(60)} {
 		want := factsAt(population.at(moment), nil)[issue.Key]
-		got := closed.FactsAt(moment)
+		got := closed.Grown(closed.Growth, moment.Sub(closed.AsOf))
 		for _, role := range []string{"checker", "implementer", "tester"} {
 			if got.Bars[role].Hours != want.Bars[role].Hours {
 				t.Errorf("at hour %g the %s bar = %g hours closed and grown, want the computation's %g",

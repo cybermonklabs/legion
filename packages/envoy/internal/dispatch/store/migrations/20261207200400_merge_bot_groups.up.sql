@@ -1,32 +1,5 @@
--- 20261207200400_merge_bot_groups.up.sql
---
--- The merge bot's groups (mergebot.Group): the group of ready pull requests the bot chose for a
--- repository at one pass of the merge window that judged it, one row each, written once.
---   repo          the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
---   id            the group's own id, a UUIDv7.
---   pass_at       the time of the pass that chose it.
---   judgement     database-issued identity of the window evaluation, immutable on rechecks.
---   base_sha      the head of the default branch the group is built on.
---   members       the pull requests the group holds, in the order it applies them, as a JSON
---                 array: each one's number, the head the group holds it at, and its delivery rank
---                 as the window read it.
---   size          the configured maximum group size at that pass (N).
---   left_out      the pull requests of the window's admission list the group does not hold, as a
---                 JSON array (mergebot.LeftOut): each one's number; its delivery rank as the
---                 window read it, which tells a read whether its caller may see the pull
---                 request's issue; its reason, a fixed code (mergebot.LeftOutReason), never free
---                 text; the check that has not passed, for check_not_passed; the lower pull
---                 request it is behind, for waits_for_layer; and the fact not read, for
---                 fact_not_read (a mergebot.LeftOutFact name). Each of the last three is empty,
---                 or zero, for every other reason.
---   mode          the bot's mode when it recorded the group: print.
--- The index serves a repository's newest group (mergebot.Store.LastGroup) and its groups of one day
--- (DayGroups).
---
--- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one
--- (packages/envoy/internal/dispatch/store/README.md, "Rolling releases").
 -- replaces: 20261207200400_merge_bot_groups.up.sql sha256:3ea509909908eec6ed6bf2ed6faf536f7395b0fb6eee34c9168de20422f5f4a7
+-- replaces: 20261207200400_merge_bot_groups.up.sql sha256:9de2fecff730b361681351320d8049ce0f63c0972d02061fff1dd888067dc316
 create table merge_bot_groups (
     repo text not null,
     id uuid not null,

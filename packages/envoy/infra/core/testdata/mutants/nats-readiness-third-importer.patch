@@ -2,15 +2,15 @@
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/clickhouse/no-import
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/clickhouse/no-import
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/first-hold/clickhouse/no-import
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/containment/clickhouse/no-import
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -265,6 +265,7 @@
+@@ -335,6 +335,7 @@
  		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
  		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
  	}
 +	b.service(holder(fanoutStream), ClickHouseAccount, readiness, singleResponse)
  
- 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
- 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
+ 	for _, stream := range fanoutReaderStreams() {
+ 		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})

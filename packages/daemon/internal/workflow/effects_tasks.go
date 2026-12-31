@@ -53,26 +53,18 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 	default:
 		return text, nil
 	}
-	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
+	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs, Merges: stored.TaskMerges(taskID)}
 	told, err := planToldOf(issue, stored, taskID)
 	if err != nil {
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
 	told.hasOwnPull = own != nil
-	if !told.implements {
-		merging, _ := stored.MergingTask()
-		w.Merges = taskID == merging
-	}
 	at, err := taskBranchStanding(issue, workPhase, nil, w, place, told)
 	if err != nil {
 		return "", err
 	}
 	if at.offerKind == readInputsOffer {
-		if told.implements {
-			merging, _ := stored.MergingTask()
-			w.Merges = taskID == merging
-		}
 		w.RetroBesideMerge = stored.RetroBesideMerge
 		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
 	}
@@ -351,7 +343,7 @@ const ownerAcceptanceGuidance = "\n\nRead the current issue record and decision 
 	"For a stack, wait until the prerequisite merges and the pull request targets the default branch. " +
 	"Read the `base-merged` notice if Legion tracks the prerequisite. Otherwise confirm the merge on GitHub. Read the diff from that merge. " +
 	"On a repeated notice, check the current phase and approved version. For a parent, confirm that the tested base contains each needed child merge. " +
-	"Check that a role independent of any neutral cleanup judged the carried results. Record passing checks before `sign_off`. " +
+	"Check that a role independent of any neutral cleanup judged the carried results. Record each passing check that you decide before `sign_off`. " +
 	"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
 
 func WithOwnerAcceptanceGuidance(task string) string {
@@ -372,9 +364,9 @@ func phaseTaskGuidance(at phase.Phase) string {
 			"If the plan does not exist, create it first with `dispatch artifact`. Preserve the architect's other edits. " +
 			"After plan review passes, use `dispatch plan-approve` for that exact version before completing the phase."
 	case phase.Implementing:
-		return "\n\nIf this repository skips CI on drafts, open the pull request as a draft with the first push. " +
-			"When work returns to implementation, make its open pull request a draft with `gh pr ready --undo`. " +
-			"Mark it ready at the point your task names, or before completion if it names none.\n\n" +
+		return "\n\nWhen the assignment calls for a pull request and this repository skips CI on drafts, open the pull request as a draft with the first push. " +
+			"When work returns to implementation and its assigned pull request is open, make it a draft with `gh pr ready --undo`. " +
+			"Mark that pull request ready at the point your task names, or before completion if it names none.\n\n" +
 			"Stack only for code you need from another open issue in this repository. " +
 			"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
 			"In the pull request body's `Chain` line, record the base branch and starting commit. " +
@@ -488,7 +480,7 @@ func (e *Engine) resumeTaskNaming(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	return resumeText(s.issue, at), head, nil
 }
 
-const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
+const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result you decide at the head with an `--observed` line naming that base commit, or, for a carried pass, name that commit in its `--reason`; size the round over the whole tested tree's difference."
 
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {
 	if at != phase.Testing {

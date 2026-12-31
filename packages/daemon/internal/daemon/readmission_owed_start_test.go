@@ -2,13 +2,18 @@ package daemon
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain(t *testing.T) {
+// Once the root was closed and re-admitted, the reviewer's undelivered start is gone, so no older start
+// starts the work again. The re-admission asks for one new read of the child's tasks, from which the
+// reviewer starts: it queues no start by the child's phase, and so records nothing that the reviewer took.
+func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredReadsTheChildsTasksAndQueuesNoStart(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRigOn(t, newsModelStepsBefore, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
@@ -16,31 +21,40 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 	if child := readIssue(t, r.pool, pathChild); child.Phase != phase.Reviewing {
 		t.Fatalf("%s stands in %s after its tester's pass, want reviewing", pathChild, child.Phase)
 	}
-	owed := reviewerStartRows(t, r)
-	if len(owed) == 0 {
+	if owed := reviewerStartRows(t, r); len(owed) == 0 {
 		t.Fatalf("the tester's pass queued no start of %s's reviewer", pathChild)
 	}
 	before := readIssue(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, record.DoneStatus)
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
-	r.statusEvent(pathRoot, "todo")
+	closed := readIssue(t, r.pool, pathRoot)
+	var mu sync.Mutex
+	reads := map[string]int{}
+	r.admission.UseTaskReader(func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[key]++
+	})
+	applyFact(t, r.pool, "dispatch", "root-back-to-todo", asTheIssueWorkerReads(t, r.pool, intake.DispatchIssue{Key: pathRoot, ResolvedRepo: closed.Repo,
+		Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Rank: closed.Rank, HandedOver: true}), r.engine, r.admission)
 	if root := readIssue(t, r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
 		t.Fatalf("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
 	}
-	var promoted []reviewerStartRow
-	for _, row := range reviewerStartRows(t, r) {
-		if row.id > owed[len(owed)-1].id && row.readmittedBy == pathRoot {
-			promoted = append(promoted, row)
-		}
+	if child := readIssue(t, r.pool, pathChild); child.Phase != phase.Reviewing {
+		t.Fatalf("%s stands in %s after the re-admission of %s, want it still reviewing", pathChild, child.Phase, pathRoot)
 	}
+	mu.Lock()
+	asked := reads[pathChild]
+	mu.Unlock()
+	starts := reviewerStartRows(t, r)
 	var records int
 	if err := r.pool.QueryRow(r.ctx, `select count(*) from design_news_told where issue = $1 and audience = 'holder' and agent = 'reviewer'`,
 		pathChild).Scan(&records); err != nil {
 		t.Fatalf("read the record of %s's reviewer: %v", pathChild, err)
 	}
-	if len(promoted) != 1 || records != 1 {
-		t.Fatalf("after the re-admission of %s, %s's reviewer has %d starts naming it (want 1) and %d records of what it took (want 1); its starts: %+v",
-			pathRoot, pathChild, len(promoted), records, reviewerStartRows(t, r))
+	if asked != 1 || len(starts) != 0 || records != 0 {
+		t.Fatalf("the re-admission of %s asked for %d reads of %s's tasks (want 1) and left its reviewer %d starts (want 0) and %d records of what it took (want 0); its starts: %+v",
+			pathRoot, asked, pathChild, len(starts), records, starts)
 	}
 }
 

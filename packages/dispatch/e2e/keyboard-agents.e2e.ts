@@ -3,6 +3,7 @@
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
+  boxSession,
   issueListOf,
   issueOption,
   issueSearchIn,
@@ -13,6 +14,7 @@ import {
   reviewerMention,
   reviewerSession,
   seedAgents,
+  setLiveSessions,
   setSessionRecord,
   shownAgentRows,
 } from "./agents";
@@ -23,6 +25,7 @@ import { frontLiveView } from "./live-views";
 import { refPicker } from "./ref-picker";
 import { safariPress } from "./safari-press";
 import { holdPosts, navigateInApp, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
+import { sessionIds } from "./session-ids";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -911,6 +914,11 @@ test.describe("agents page", () => {
     browser,
   }) => {
     await seedAgents();
+    const observerSession = boxSession(sessionIds.observer, "Observer");
+    const workers = Array.from({ length: 12 }, (_, index) =>
+      boxSession(`01a0e812-0c12-7000-8000-${String(index).padStart(12, "0")}`, `Worker ${index}`)
+    );
+    await setLiveSessions([plannerSession, reviewerSession, observerSession, ...workers]);
     const context = await asUser(browser, "alice");
     await pollAgentListEvery(context, ROW_POLL_MS);
     try {
@@ -918,6 +926,7 @@ test.describe("agents page", () => {
       await openAgents(page);
       const planner = agentRow(page, plannerSession.session_id);
       const reviewer = agentRow(page, reviewerSession.session_id);
+      const observer = agentRow(page, observerSession.session_id);
 
       const send = await holdPosts(page, "**/api/v1/agents/*/messages");
 
@@ -938,11 +947,24 @@ test.describe("agents page", () => {
       await expect
         .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
         .toBe(true);
+      const observerToggle = observer.getByRole("button", { exact: true, name: "Observer" });
+      await observerToggle.hover();
+      expect(await onBody(page)).toBe(true);
+      const observerTop = () =>
+        observer.evaluate((row) => row.getBoundingClientRect().top + window.scrollY);
+      const beforeGrowth = await observerTop();
+      expect(beforeGrowth).toBeGreaterThan(
+        await planner.evaluate((row) => row.getBoundingClientRect().bottom + window.scrollY)
+      );
       const offsets = await scrollOffsets(page);
       const before = await offsets();
 
       send.release();
       await expect(composer).toHaveValue("");
+      await expect(planner.getByText("Status please", { exact: true })).toBeVisible();
+      await expect
+        .poll(observerTop, "the conversation grew above Observer")
+        .toBeGreaterThan(beforeGrowth);
       await expectStillOnBody(page, offsets, before, "the send landed");
       await expect(composer).not.toBeFocused();
     } finally {

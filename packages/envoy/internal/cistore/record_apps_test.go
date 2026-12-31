@@ -84,7 +84,9 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 			recordAll(t, s, append([]contracts.CIObservation{build}, row.first...)...)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
-			recordAll(t, s, row.then)
+			if decision, err := s.Record(t.Context(), row.then); err != nil || decision != DecisionTransition {
+				t.Fatalf("run %d of App %s answered %q, %v, want transition", row.then.CheckRunID, row.then.AppID, decision, err)
+			}
 			st, written := recordRunsStored(t, s)
 			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
@@ -363,7 +365,7 @@ func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 				actions := func(d delivery) (contracts.CIObservation, CheckRunRef) {
 					run := recordRunsCheck(tc.name, d.id, d.status, d.conclusion, d.observedAt)
 					run.AppID = appsActions
-					return run, CheckRunRef{Name: tc.name, ID: d.id, Conclusion: d.conclusion, AppID: 15368}
+					return run, CheckRunRef{Name: tc.name, ID: d.id, Conclusion: d.conclusion, Status: openStatus(d.status), AppID: 15368}
 				}
 				first, firstRef := actions(row.first)
 				newer := recordRunsCheck(tc.name, 300, "completed", "success", at+"5:00Z")

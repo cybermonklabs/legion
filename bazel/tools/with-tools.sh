@@ -47,17 +47,27 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
-if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
+if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}${LEGION_GO_RELEASE_CACHE:-}" ]; then
+  tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
+  modcache=$tmp/modcache
   proxy=off
-  if [ -n "${LEGION_GO_PROXY:-}" ]; then
+  if [ "${LEGION_GO_RELEASE_CACHE:-}" = 1 ]; then
+    cache_root=${LEGION_GO_PROXY:?the release cache tool declares its module directory}
+    if ! marker=$(readlink -e "$cache_root/legion-module-cache"); then
+      echo "with-tools.sh: $cache_root holds no legion-module-cache file (bazel/go/module_cache.bzl)" >&2
+      exit 2
+    fi
+    modcache=${marker%/*}
+    unset LEGION_GO_PROXY
+  elif [ -n "${LEGION_GO_PROXY:-}" ]; then
     proxy="file://$LEGION_GO_PROXY"
-  else
+  fi
+  if [ "$proxy" = off ]; then
     export CGO_ENABLED=0
   fi
-  tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
   export GOPROXY="$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
-    GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
+    GOMODCACHE="$modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
   if [ -n "${LEGION_GO_STDLIB:-}" ]; then
     if [ ! -f "${LEGION_GO_SEEDCACHE:-}" ] || [ ! -x "$LEGION_GO_SEEDCACHE" ] || [ ! -d "$LEGION_GO_STDLIB" ]; then
@@ -91,6 +101,7 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
   mkdir -p "$tree"
   cp -RL "$runfiles/_main/." "$tree/"
+  chmod -R u+w "$tree"
   export LEGION_TEST_CHECKOUT=$tree
   if [ "$LEGION_SOURCE_TREE" = git ]; then
     (

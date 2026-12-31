@@ -16,8 +16,10 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
+import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "./no-window-provider";
@@ -153,6 +155,7 @@ async function until<T>(
 interface SurfaceSessionOptions {
   readonly config?: readonly string[];
   readonly env?: Record<string, string>;
+  readonly extension?: string;
   readonly noWindowModel?: boolean;
   readonly prepare?: (paths: {
     readonly home: string;
@@ -165,7 +168,14 @@ async function startSession(
   cleanup: Cleanup,
   options: SurfaceSessionOptions = {}
 ): Promise<SurfaceSession> {
-  const { config = [], env = {}, noWindowModel = false, prepare, teardown = cleanup } = options;
+  const {
+    config = [],
+    env = {},
+    extension = path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+    noWindowModel = false,
+    prepare,
+    teardown = cleanup,
+  } = options;
   const { binary, nats } = setup();
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
@@ -239,7 +249,7 @@ async function startSession(
       binary,
       {
         extensions: [
-          path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+          extension,
           ...(noWindowModel ? [path.join(import.meta.dir, "no-window-provider.ts")] : []),
         ],
         home,
@@ -282,7 +292,7 @@ async function startSession(
   const connection: NatsConnection = await connect({ servers: nats });
   teardown.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const subject = `notifications.agent.${sid}`;
   const control = `agentstream.${sid}.control`;
 
@@ -292,7 +302,7 @@ async function startSession(
   const stream = connection.subscribe(framesSubject);
   void (async () => {
     for await (const message of stream) {
-      const frame = JSON.parse(codec.decode(message.data));
+      const frame = message.json<Record<string, unknown>>();
       if (typeof frame.flushMarker === "string") {
         markers.add(frame.flushMarker);
         continue;
@@ -304,11 +314,11 @@ async function startSession(
   const askReplay = async (timeout: number): Promise<Record<string, unknown> | undefined> => {
     const asked = JSON.stringify({ type: "replay", v: 1 });
     try {
-      const answer = await connection.request(control, codec.encode(asked), { timeout });
-      return JSON.parse(codec.decode(answer.data)) as Record<string, unknown>;
+      const answer = await connection.request(control, asked, { timeout });
+      return answer.json<Record<string, unknown>>();
     } catch (error) {
-      if (error instanceof NatsError && error.code === ErrorCode.NoResponders) return undefined;
-      if (error instanceof NatsError && error.code === ErrorCode.Timeout) return undefined;
+      if (error instanceof errors.RequestError && error.isNoResponders()) return undefined;
+      if (error instanceof errors.TimeoutError) return undefined;
       throw error;
     }
   };
@@ -338,7 +348,7 @@ async function startSession(
           newHeaders: headers,
           sessionID: sid,
           subject,
-          payload: codec.encode(envelope),
+          payload: encoder.encode(envelope),
           seq: streamSeq,
           stopped: closed,
         });
@@ -420,7 +430,7 @@ async function startSession(
         closed
       );
       const ping = setInterval(() => {
-        connection.publish(control, codec.encode(JSON.stringify({ type: "watch", v: 1 })));
+        connection.publish(control, JSON.stringify({ type: "watch", v: 1 }));
       }, 5_000);
       teardown.push(async () => clearInterval(ping));
     },
@@ -436,7 +446,7 @@ async function startSession(
     async flushed() {
       await session.replay();
       const marker = randomUUID();
-      connection.publish(framesSubject, codec.encode(JSON.stringify({ flushMarker: marker })));
+      connection.publish(framesSubject, JSON.stringify({ flushMarker: marker }));
       await until(
         "this test's marker behind the session's frames",
         () => (markers.has(marker) ? true : undefined),
@@ -499,7 +509,7 @@ async function startSession(
       const response = await session.command({ type: "get_state" });
       const file = RpcStateSchema.parse(response.data).sessionFile;
       if (file === undefined) throw new Error("get_state named no session file");
-      return (await readFile(file, "utf8")).split("\n");
+      return completeLines(await readFile(file, "utf8"));
     },
     async shellRecord() {
       if (!(await Bun.file(shellRecordFile).exists())) return [];

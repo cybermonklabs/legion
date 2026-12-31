@@ -125,6 +125,7 @@ type rigConfig struct {
 	maxConns            int
 	minters             map[string]requests.TypeMinter
 	accessLifetime      time.Duration
+	accessClock         clock.Clock
 	personPods          []personPod
 	exchangeAccounts    string
 	exchangeJobAccounts string
@@ -179,6 +180,7 @@ type ProviderOption func(*providerConfig)
 
 type providerConfig struct {
 	accessLifetime time.Duration
+	accessClock    clock.Clock
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
 	identities     *identity.Registry
@@ -187,6 +189,9 @@ type providerConfig struct {
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
 	actorPilot     *exchange.ActorPilot
+	paneAccounts   []string
+	paneEntries    []string
+	jobAccounts    string
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -205,6 +210,23 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 // provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
 func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
 	return func(c *providerConfig) { c.actorPilot = &pilot }
+}
+
+// WithPaneRegistrar lists one more machine identity, the cluster account account, in
+// BROKER_EXCHANGE_ACCOUNTS, with an entry of ExchangeProject that names person and fixes the
+// session session, the machine's own, as a box's daemon's entry does, or no session when session
+// is empty, and in BROKER_PANE_REGISTRARS, so a test reaches a pane registrar that acts for a
+// person other than ExchangePerson, or one whose pods trade under names registered for them. It
+// boots its own registry, so it cannot stand beside the one NewRig builds.
+func WithPaneRegistrar(account, person, session string) ProviderOption {
+	return func(c *providerConfig) {
+		entry := account + "=" + ExchangeProject + "=" + person
+		if session != "" {
+			entry += "=" + session
+		}
+		c.paneAccounts = append(c.paneAccounts, account)
+		c.paneEntries = append(c.paneEntries, entry)
+	}
 }
 
 func WithLease(lease time.Duration) Option {
@@ -250,6 +272,11 @@ func WithHoldRequiresDeadline() Option {
 
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
+}
+
+// WithAccessClock selects access-token and hold time without changing proof or I/O clocks.
+func WithAccessClock(c clock.Clock) Option {
+	return func(config *rigConfig) { config.accessClock = c }
 }
 
 func WithProfiles(file string) Option {
@@ -441,7 +468,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
 	var gate *hold.Gate
 	if config.projectAccess != nil {
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow, RequireDeadline: config.holdRequiresDeadline})
+		config.projectAccess.RequireDeadline = config.holdRequiresDeadline
+		now := config.projectAccessNow
+		if config.accessClock != nil {
+			now = config.accessClock.Now
+			config.projectAccess.UseClock(now)
+		}
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate
@@ -452,6 +485,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
+		c.accessClock = config.accessClock
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{
@@ -547,6 +581,16 @@ func Caller(t *testing.T, name string) api.Account {
 
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
 
+func WithJobAccounts(entries string) ProviderOption {
+	return func(c *providerConfig) { c.jobAccounts = entries }
+}
+
+// exchangeAccounts is the BROKER_EXCHANGE_ACCOUNTS newIdentities boots unless a listing replaces it.
+const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
+	" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
+	" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
+	" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession
+
 func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
@@ -554,11 +598,8 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		"BROKER_EXCHANGE_K8S_AUDIENCE":    ExchangeAudience,
 		"BROKER_EXCHANGE_GITHUB_ISSUER":   issuer.URL(),
 		"BROKER_EXCHANGE_GITHUB_AUDIENCE": githubAudience,
-		"BROKER_EXCHANGE_ACCOUNTS": ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
-			" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
-			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
-			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
-		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
+		"BROKER_EXCHANGE_ACCOUNTS":        exchangeAccounts,
+		"BROKER_EXCHANGE_WORKFLOWS":       ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
 	}
 	for _, listing := range listings {
 		for setting, value := range listing {
@@ -645,8 +686,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	if config.identities != nil && (config.google != nil || config.secondCluster != nil) {
-		t.Fatal("ciphertest.WithGoogleIssuer or WithSecondCluster beside a registry NewRig built: that registry holds neither")
+	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0 || config.jobAccounts != "") {
+		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster, WithPaneRegistrar or WithJobAccounts beside a registry NewRig built: that registry holds none of them")
 	}
 	identities := config.identities
 	if identities == nil {
@@ -656,7 +697,12 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
 				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot).Registry
+		var panes map[string]string
+		if len(config.paneEntries) > 0 {
+			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes,
+			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
@@ -670,7 +716,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	// BROKER_PANE_REGISTRARS: DaemonExchangeAccount, the Legion daemon's own machine identity, so
 	// a daemon of a test registers its panes' sessions as a box's daemon does, and ExchangeAccount,
-	// a second machine, so a test reaches a session name another machine holds.
+	// a second machine of the same person, so a test reaches a session name another machine of
+	// that person registered; and each machine WithPaneRegistrar adds.
 	pods := identities.Pods().Kind()
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry:    identities,
@@ -682,6 +729,14 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
 	}
+	var accessNow func() time.Time
+	if config.accessClock != nil {
+		accessNow = config.accessClock.Now
+		exchangeConfig.Clock = clocktest.WithNow(clock.Real(), accessNow)
+	}
+	for _, account := range config.paneAccounts {
+		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: pods, Address: account})
+	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
 		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
@@ -690,6 +745,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
+		AccessTokenNow: accessNow, IntrospectionNow: accessNow,
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)

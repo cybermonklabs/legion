@@ -693,12 +693,7 @@ function gitRepositories(runDir: string, heads: readonly FoundFile[]): FoundGitR
   return repos;
 }
 
-interface GitCopyLimits {
-  readonly bytes: number;
-  readonly entries: number;
-}
-
-export const GIT_COPY_LIMITS: GitCopyLimits = {
+const GIT_COPY_LIMITS = {
   bytes: 256 * 1024 * 1024,
   entries: 65_536,
 };
@@ -733,15 +728,13 @@ class GitCopyBudget {
   private bytes = 0;
   private entries = 0;
 
-  constructor(private readonly limits: GitCopyLimits) {}
-
   entry() {
-    if (++this.entries >= this.limits.entries)
+    if (++this.entries >= GIT_COPY_LIMITS.entries)
       throw new GitInspectionRefusal("copy entry limit reached");
   }
 
   names(fd: number): string[] {
-    const remaining = this.limits.entries - this.entries;
+    const remaining = GIT_COPY_LIMITS.entries - this.entries;
     try {
       const output = execFileSync(
         "python3",
@@ -767,7 +760,7 @@ class GitCopyBudget {
   }
 
   checkBytes(n: number) {
-    if (n >= this.limits.bytes - this.bytes)
+    if (n >= GIT_COPY_LIMITS.bytes - this.bytes)
       throw new GitInspectionRefusal("copy byte limit reached");
   }
 
@@ -865,7 +858,7 @@ function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, ob
   }
 }
 
-function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: string) {
+function readGitRepository(head: FoundFile) {
   const root = head.root;
   const repoParts = head.parts.slice(0, -1);
   if (path.basename(head.file) === ".git")
@@ -881,8 +874,8 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   for (const name of ["worktrees", "commondir", "gitdir"])
     if (optional(name) !== undefined)
       throw new GitInspectionRefusal("linked worktree metadata is unsupported");
-  const budget = new GitCopyBudget(limits);
-  const scratch = mkdtempSync(path.join(scratchRoot, "visible-world-git-"));
+  const budget = new GitCopyBudget();
+  const scratch = mkdtempSync(path.join(tmpdir(), "visible-world-git-"));
   try {
     const objects = fileBelow(root, [...repoParts, "objects"]);
     const refsDir = fileBelow(root, [...repoParts, "refs"]);
@@ -931,14 +924,9 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   }
 }
 
-export function scanGitRepository(
-  { repo, head }: FoundGitRepository,
-  terms: readonly Term[],
-  limits: GitCopyLimits = GIT_COPY_LIMITS,
-  scratchRoot: string = tmpdir()
-) {
+function scanGitRepository({ repo, head }: FoundGitRepository, terms: readonly Term[]) {
   try {
-    const { log, refs } = readGitRepository(head, limits, scratchRoot);
+    const { log, refs } = readGitRepository(head);
     search("git", `${repo} (log)`, log, terms);
     search("git", `${repo} (refs)`, refs, terms);
     count("git");
@@ -1321,10 +1309,12 @@ const WORK_TERM: Term = {
 
 const WALK = `set -o pipefail
 out=$1 mode=$2 where=$3
+shift 3
+prune=("$@")
 if [ "$mode" = view ]; then
-  walk() { bwrap --args 3 -- find / \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -printf '/%P\\0' 3<"$where"; }
+  walk() { bwrap --args 3 -- find / "\${prune[@]}" -printf '/%P\\0' 3<"$where"; }
 else
-  walk() { find "$where/" \\( -path "$where/proc" -o -path "$where/sys" -o -path "$where/dev" \\) -prune -o -printf '/%P\\0'; }
+  walk() { find "$where/" "\${prune[@]}" -printf '/%P\\0'; }
 fi
 mkfifo "$out/names"
 tr -dc '\\000' <"$out/names" | wc -c >"$out/count" &
@@ -1337,10 +1327,40 @@ wait "$counter"
 const WALK_NOTE =
   /^find: .*: (Permission denied|No such file or directory)$|^find: File system loop detected;/;
 
+// The view walk does not enter the kernel's trees. A run directory or a bind under one, as a
+// rig whose TMPDIR is under /dev/shm has, is still walked whole with the directories on the way
+// down to it, so the walk sees a superset of the names it would see with each tree pruned.
+const UNWALKED = ["/proc", "/sys", "/dev"];
+
+// walkPrune is find's expression, up to -printf, that prunes UNWALKED but for the kept paths,
+// under base ("" for a view, the agent's root for a live walk). find reads -path operands as
+// patterns, so each path's pattern characters are escaped.
+function walkPrune(base: string, kept: readonly string[]): string[] {
+  const pattern = (name: string) => (base + name).replace(/[\\*?[]/g, "\\$&");
+  const prune: string[] = [];
+  for (const root of UNWALKED) {
+    const under = kept.filter((name) => name.startsWith(`${root}/`));
+    if (under.length === 0) {
+      prune.push("-path", pattern(root), "-prune", "-o");
+      continue;
+    }
+    const along = new Set<string>();
+    for (const name of under)
+      for (let dir = path.dirname(name); dir !== root; dir = path.dirname(dir)) along.add(dir);
+    prune.push("(", "-path", `${pattern(root)}/*`);
+    for (const dir of along) prune.push("!", "-path", pattern(dir));
+    for (const name of under)
+      prune.push("!", "-path", pattern(name), "!", "-path", `${pattern(name)}/*`);
+    prune.push(")", "-prune", "-o");
+  }
+  return prune;
+}
+
 async function viewWorld(
   runDir: string,
   terms: Term[],
   own: readonly string[],
+  mounts: readonly Mount[],
   source: { readonly mode: "view" | "root"; readonly where: string }
 ) {
   const out = mkdtempSync(path.join(tmpdir(), "visible-world-"));
@@ -1348,7 +1368,11 @@ async function viewWorld(
     const literals = new Set(WORK_TERM.literals);
     for (const term of terms) for (const literal of term.literals) literals.add(literal);
     writeFileSync(path.join(out, "literals"), `${[...literals].join("\n")}\n`);
-    const walk = Bun.spawn(["bash", "-c", WALK, "-", out, source.mode, source.where], {
+    const kept = [runDir];
+    for (const mount of mounts)
+      if (mount.source !== undefined) kept.push(path.posix.join("/", mount.dest));
+    const prune = walkPrune(source.mode === "view" ? "" : source.where, kept);
+    const walk = Bun.spawn(["bash", "-c", WALK, "-", out, source.mode, source.where, ...prune], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -1428,7 +1452,7 @@ async function viewWorld(
 
 export function processChannel(procRoot: string, marker: string, terms: Term[]): string[] {
   const environs = new Map<string, string>();
-  for (const pid of readdirSync(procRoot)) {
+  for (const pid of new Set(readdirSync(procRoot))) {
     if (!/^\d+$/.test(pid)) continue;
     let environ: string;
     try {
@@ -1535,7 +1559,8 @@ function liveWorld(
   if (agent !== undefined) {
     const root = `/proc/${agent}/root`;
     try {
-      for (const pid of readdirSync(`${root}/proc`).filter((one) => /^\d+$/.test(one))) {
+      const listed = new Set(readdirSync(`${root}/proc`));
+      for (const pid of [...listed].filter((one) => /^\d+$/.test(one))) {
         for (const name of ["cmdline", "environ"]) {
           const where = `its /proc/${pid}/${name}`;
           try {
@@ -1707,14 +1732,17 @@ if (import.meta.main) {
     );
   if (seen !== undefined) {
     if (seen.agent !== undefined)
-      await viewWorld(runDir, terms, own, { mode: "root", where: `/proc/${seen.agent}/root` });
+      await viewWorld(runDir, terms, own, mounts ?? [], {
+        mode: "root",
+        where: `/proc/${seen.agent}/root`,
+      });
     else if (seen.agents > 0)
       unknowns.push(
         `view: none of the run's ${seen.agents} processes runs omp, so no walk of its view`
       );
   } else {
     if (existsSync(viewFile))
-      await viewWorld(runDir, terms, own, { mode: "view", where: viewFile });
+      await viewWorld(runDir, terms, own, mounts ?? [], { mode: "view", where: viewFile });
     else unknowns.push(`view: no view file ${viewFile}, so no walk of the agent's view`);
   }
   for (const result of coverage) console.log(`coverage\t${JSON.stringify(result)}`);

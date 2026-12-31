@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 func (r *hourRig) keepAsking(role string, item contracts.Envelope) laneCopy {
@@ -86,7 +87,7 @@ func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.
 func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 	t.Parallel()
 	const role, holder, idempotencyKey = "receipt-key-field", "ses_receipt_key_holder", "legion-outbox:13"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true}}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 47, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true}}
 	at := stored.Time.Add(time.Minute)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: receiptDaemon, Text: "a kept message"},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
@@ -112,11 +113,11 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		msgID string
 	}{
 		{"a copy the publish route kept", item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)},
-		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
+		{"a takeover's copy of a frame the publish route forwarded", copied, bus.TakenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		held := stored
 		held.MsgID = tc.msgID
-		letter, _ := keptRoleDeadLetter(role, held, tc.item, at, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ := keptRoleDeadLetter(role, held, tc.item, at, rolenotice.Drop{Reason: rolenotice.Expired})
 		if got := field(t, "dead letter", letter); got != idempotencyKey {
 			t.Errorf("%s: the dead letter's source_dedupe_key is %q, want the sender's key %q", tc.name, got, idempotencyKey)
 		}
@@ -127,7 +128,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		}
 		unasked := held
 		unasked.Keep.Receipts = false
-		letter, _ = keptRoleDeadLetter(role, unasked, tc.item, at, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ = keptRoleDeadLetter(role, unasked, tc.item, at, rolenotice.Drop{Reason: rolenotice.Expired})
 		if got := field(t, "dead letter", letter); got != "" {
 			t.Errorf("%s: the dead letter of a copy whose sender asked for no receipts carries source_dedupe_key %q, want none", tc.name, got)
 		}

@@ -1,5 +1,4 @@
 import { spyOn } from "bun:test";
-import type { QueryClient } from "@tanstack/react-query";
 
 import { RECONNECT_SPREAD_MS } from "../api/live-socket";
 import type {

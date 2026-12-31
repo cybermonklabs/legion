@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -52,16 +53,16 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		pool, ctx := deliveryTestPool(t)
 		seedWindowRepository(t, ctx, pool)
 		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1, Snapshot: "h1-1",
-			CheckRuns: []cistore.CheckRunRef{
+		recordWindowSettlement(t, ctx, pool, cirecord.Summary{SHA: "h1", Generation: 1, Snapshot: "h1-1",
+			CheckRuns: []cirecord.CheckRunRef{
 				{Name: "ci-ok", ID: 100, Conclusion: "success"},
 				{Name: "lint", ID: 101, Conclusion: "failure"},
 				{Name: "slow", ID: 102},
 				{Name: "optional", ID: 103, Conclusion: "skipped"},
 				{Name: "neutral", ID: 104, Conclusion: "neutral"},
 			},
-			Failed: cistore.StatusGroup{Count: 1, Checks: []string{"lint"}},
-			Statuses: []cistore.StatusRef{
+			Failed: cirecord.StatusGroup{Count: 1, Checks: []string{"lint"}},
+			Statuses: []cirecord.StatusRef{
 				{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
 				{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
 			}})
@@ -152,7 +153,53 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 	})
 }
 
-func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
+func TestTheSnapshotCarriesTheStatusesAtTheHead(t *testing.T) {
+	t.Parallel()
+	t.Run("statuses at the head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture(
+			cirecord.StatusRef{Context: "deploy/preview", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
+			cirecord.StatusRef{Context: "a-lint", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
+		want := []mergewindow.CommitStatus{{Context: "a-lint", State: "pending"}, {Context: "deploy/preview", State: "success"}}
+		if got := windowSnapshotPull(t, ctx, pool, 7).Statuses; !slices.Equal(got, want) {
+			t.Fatalf("the statuses of #7 at h1 = %v, want %v", got, want)
+		}
+	})
+	t.Run("no status at the head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture())
+		pr := windowSnapshotPull(t, ctx, pool, 7)
+		if pr.ChecksHead != "h1" || pr.Statuses != nil {
+			t.Fatalf("the snapshot's #7 = %+v, want #7 read at h1 with no status", pr)
+		}
+		encoded, err := json.Marshal(pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if value, held := fields["Statuses"]; held {
+			t.Fatalf("the snapshot's #7 with no status encodes Statuses as %s; want no such key, as the build before the field wrote", value)
+		}
+	})
+}
+
+func legacyWindowStatusFixture(statuses ...cirecord.StatusRef) cirecord.Summary {
+	return cirecord.Summary{
+		SHA: "h1", Generation: 1, Snapshot: "1", Statuses: statuses,
+		CheckRuns: []cirecord.CheckRunRef{{Name: "go-checks", ID: 100, Conclusion: "success"}},
+	}
+}
+
+func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cirecord.Summary) {
 	t.Helper()
 	if _, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, s.SHA, s, nil); err != nil {
 		t.Fatalf("record the legacy window view of #7 at %s: %v", s.SHA, err)
@@ -249,40 +296,40 @@ func TestLegacyWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name              string
-		runs              []cistore.CheckRunRef
-		statuses          []cistore.StatusRef
+		runs              []cirecord.CheckRunRef
+		statuses          []cirecord.StatusRef
 		failed, cancelled []string
 		want              lists
 	}{
 		{name: "no producers", want: lists{failed: []string{}}},
 		{
 			name:     "successes are sorted and unique",
-			runs:     []cistore.CheckRunRef{{Name: "z", Conclusion: "success"}, {Name: "a", Conclusion: "success"}},
-			statuses: []cistore.StatusRef{{Context: "a", State: "success"}},
+			runs:     []cirecord.CheckRunRef{{Name: "z", Conclusion: "success"}, {Name: "a", Conclusion: "success"}},
+			statuses: []cirecord.StatusRef{{Context: "a", State: "success"}},
 			want:     lists{failed: []string{}, passed: []string{"a", "z"}, strict: []string{"a", "z"}},
 		},
 		{
 			name:     "neutral is a window pass only",
-			runs:     []cistore.CheckRunRef{{Name: "lint", Conclusion: "neutral"}},
-			statuses: []cistore.StatusRef{{Context: "lint", State: "success"}},
+			runs:     []cirecord.CheckRunRef{{Name: "lint", Conclusion: "neutral"}},
+			statuses: []cirecord.StatusRef{{Context: "lint", State: "success"}},
 			want:     lists{failed: []string{}, passed: []string{"lint"}},
 		},
 		{
 			name:     "skipped is a window pass only",
-			runs:     []cistore.CheckRunRef{{Name: "lint", Conclusion: "skipped"}},
-			statuses: []cistore.StatusRef{{Context: "lint", State: "success"}},
+			runs:     []cirecord.CheckRunRef{{Name: "lint", Conclusion: "skipped"}},
+			statuses: []cirecord.StatusRef{{Context: "lint", State: "success"}},
 			want:     lists{failed: []string{}, passed: []string{"lint"}},
 		},
 		{
 			name:     "a same-name pending producer refuses both passes",
-			runs:     []cistore.CheckRunRef{{Name: "ci-ok", Conclusion: "success"}},
-			statuses: []cistore.StatusRef{{Context: "ci-ok", State: "pending"}},
+			runs:     []cirecord.CheckRunRef{{Name: "ci-ok", Conclusion: "success"}},
+			statuses: []cirecord.StatusRef{{Context: "ci-ok", State: "pending"}},
 			want:     lists{failed: []string{}, running: []string{"ci-ok"}},
 		},
 		{
 			name:     "the failed-list mask does not change strict success",
-			runs:     []cistore.CheckRunRef{{Name: "masked", Conclusion: "success"}},
-			statuses: []cistore.StatusRef{{Context: "masked", State: "success"}},
+			runs:     []cirecord.CheckRunRef{{Name: "masked", Conclusion: "success"}},
+			statuses: []cirecord.StatusRef{{Context: "masked", State: "success"}},
 			failed:   []string{"masked"},
 			want:     lists{failed: []string{"masked"}, strict: []string{"masked"}},
 		},
@@ -293,18 +340,18 @@ func TestLegacyWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 		},
 		{
 			name:     "failed and errored statuses mask window results",
-			runs:     []cistore.CheckRunRef{{Name: "a", Conclusion: "success"}, {Name: "b", Conclusion: "success"}},
-			statuses: []cistore.StatusRef{{Context: "a", State: "failure"}, {Context: "b", State: "error"}},
+			runs:     []cirecord.CheckRunRef{{Name: "a", Conclusion: "success"}, {Name: "b", Conclusion: "success"}},
+			statuses: []cirecord.StatusRef{{Context: "a", State: "failure"}, {Context: "b", State: "error"}},
 			want:     lists{failed: []string{"a", "b"}},
 		},
 		{
 			name: "an unclassified conclusion is neither passed nor running",
-			runs: []cistore.CheckRunRef{{Name: "action", Conclusion: "action_required"}},
+			runs: []cirecord.CheckRunRef{{Name: "action", Conclusion: "action_required"}},
 			want: lists{failed: []string{}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s := cistore.Summary{CheckRuns: row.runs, Statuses: row.statuses}
+			s := cirecord.Summary{CheckRuns: row.runs, Statuses: row.statuses}
 			s.Failed.Checks, s.Cancelled.Checks = row.failed, row.cancelled
 			failed, passed, running, strict := windowCheckResults(s)
 			got := lists{failed, passed, running, strict}

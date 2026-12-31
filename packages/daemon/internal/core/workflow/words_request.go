@@ -32,6 +32,11 @@ func backwardStaleGenerationWords(issue string, asked, current int64) string {
 		asked, issue, issue, current)
 }
 
+func backwardEndedRunWords(role, issue string, served, current int64) string {
+	return fmt.Sprintf("the %s's move back is of generation %d of %s, and %s is on generation %d now, so the run that this step belongs to is over. This move changed nothing. End this turn: Legion gives the step out again once the tree of %s runs.",
+		role, served, issue, issue, current, issue)
+}
+
 func backwardStaleEntryWords(issue string, asked, current StepEntry) string {
 	return fmt.Sprintf("the backward move was asked of %s of %s, and %s stands at %s now. Read the run that stands before you move it back. This move changed nothing.",
 		describeEntry(asked), issue, issue, describeEntry(current))
@@ -142,8 +147,7 @@ func waitingRefusalWords(s State, t Task, requester string) string {
 	}
 	ending := fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", s.Issue)
 	if requester == Architect {
-		ending = fmt.Sprintf("Act on the children: release one that should run, or move one out from under %s to an issue outside its tree or to no parent. %s %s",
-			s.Issue, otherProjectChild, endChildWords)
+		ending = "Act on the children. " + StartChildWords + " " + RedistributeChildWords + " " + otherProjectChild + " " + endChildWords
 	}
 	return fmt.Sprintf("%s waits in awaiting_children on these open Dispatch children of it: %s. ", s.Issue, openChildNames(s.OpenChildren)) +
 		fmt.Sprintf("It stands in no phase that %s acts on, so this %s changed nothing; once no child under it is open, %s %s. %s",

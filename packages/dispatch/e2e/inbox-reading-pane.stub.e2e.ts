@@ -25,9 +25,11 @@ import {
   REMOVED_WORD,
   RETIRED_BLOCK,
   SCOPE_ANCHOR,
+  type Seed,
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
@@ -35,30 +37,28 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request:
-      "GET //stub/api/v1/issues/PANE-2?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/529fae6d-6aab-4e8b-b188-2aaf18061916",
-    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/644ffc77-54b5-460d-b3d7-a818c8349c33",
-    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+    request: "GET //stub/api/v1/artifacts/{uuid}/versions/3",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/644ffc77-54b5-460d-b3d7-a818c8349c33/versions/3",
-    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+    request: "GET //stub/api/v1/artifacts/7b893637-f899-4c33-9a8f-0db125bd6c40",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
   },
   {
     project: "stub-phone",
-    request:
-      "GET //stub/api/v1/issues/PANE-4?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone",
+    request: "GET //stub/api/v1/artifacts/7b893637-f899-4c33-9a8f-0db125bd6c40",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
   }
 );
 
@@ -66,10 +66,7 @@ const test = stubbed(seedInbox);
 
 test.use({ abortsUnanswered });
 
-test("the reading pane shows an anchored question and a question in no document as cards", async ({
-  page,
-  scene,
-}) => {
+async function cardsInThePane(page: Page, scene: Seed): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   const pane = inboxPane(page);
 
@@ -84,9 +81,9 @@ test("the reading pane shows an anchored question and a question in no document 
   const plainCard = pane.getByTestId(`ask-${scene.plainAskId}`);
   await expect(plainCard).toContainText(PLAIN_QUESTION);
   await expect(plainCard.locator("[data-ask-answer]")).toBeVisible();
-});
+}
 
-test("the arrow keys, j, k, Enter and ?item= drive the reading pane", async ({ page, scene }) => {
+async function keysDriveThePane(page: Page, scene: Seed): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   const pane = inboxPane(page);
 
@@ -116,13 +113,10 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane", async ({ p
   await page.goto("/?assignee=everyone&item=00000000-0000-7000-8000-000000000000");
   await expect(page).toHaveURL(inboxAt(scene.decisionAskId));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
-});
+}
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone", async ({
-  page,
-  scene,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1279 });
+async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto(INBOX);
   await expect(inboxList(page)).toBeVisible();
   await expect(inboxPane(page)).toHaveCount(0);
@@ -186,12 +180,12 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
   expect(blocks[at - 1]).toBe(SCOPE_ANCHOR);
   expect(blocks[at + 1]).toBe(WINDOW_ANCHOR);
   await expect(diff.locator('[data-change="removed"] del')).toHaveText([RETIRED_BLOCK]);
-});
+}
 
 async function markSquare(page: Page, askId: string) {
   return page
-    .locator(`[data-inbox-row="${askId}"] input[type="checkbox"]`)
-    .evaluate((box: HTMLInputElement) => {
+    .locator(`[data-inbox-row="${askId}"] [role="checkbox"]`)
+    .evaluate((box: HTMLElement) => {
       box.scrollIntoView({ block: "center" });
       const label = box.closest("label");
       const rect = box.getBoundingClientRect();
@@ -223,10 +217,7 @@ async function markSquare(page: Page, askId: string) {
     });
 }
 
-test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone", async ({
-  page,
-  scene,
-}) => {
+async function markSquares(page: Page, scene: Seed): Promise<void> {
   for (const size of [
     { height: 900, width: 1440 },
     { height: 844, width: 390 },
@@ -234,9 +225,35 @@ test("a short row's checkbox takes a press anywhere in a 44 px square, beside th
     await page.setViewportSize(size);
     await page.goto(INBOX);
     await expect(page.locator(`[data-inbox-row="${scene.plainAskId}"]`)).toBeVisible();
+    if (hasReadingPane(page)) {
+      await expect(
+        inboxPane(page).getByTestId(`ask-${scene.decisionAskId}`).locator("[data-ask-answer]"),
+        "the answer box of the column's decision, which its document's read brings"
+      ).toBeVisible();
+    }
     const square = await markSquare(page, scene.plainAskId);
     expect(square.width, `the square's width at ${size.width} px`).toBeGreaterThanOrEqual(44);
     expect(square.height, `the square's height at ${size.width} px`).toBeGreaterThanOrEqual(44);
     expect(square.covered, `every point of the square at ${size.width} px`).toBe(true);
   }
+}
+
+test("the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr", async ({
+  page,
+  scene,
+}) => {
+  await test.step("the reading pane shows an anchored question and a question in no document as cards", () =>
+    cardsInThePane(page, scene));
+  await test.step("the arrow keys, j, k, Enter and ?item= drive the reading pane", () =>
+    keysDriveThePane(page, scene));
+});
+
+test("below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr", async ({
+  page,
+  scene,
+}) => {
+  await test.step("below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card", () =>
+    belowTheSplitWidth(page, scene));
+  await test.step("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it", () =>
+    markSquares(page, scene));
 });

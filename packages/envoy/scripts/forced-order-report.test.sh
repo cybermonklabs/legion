@@ -6,7 +6,7 @@ work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/forced-order-report
 rm -rf "$work"
 root=$work/src/_main
 mkdir -p "$root/packages/envoy/scripts" "$root/packages/envoy/pkg" "$root/module/pkg" "$root/bin" "$work/tmp"
-cp "$scripts"/{forced-order.sh,forced-order-run.sh,go-test-report.sh} "$root/packages/envoy/scripts/"
+install -m 755 "$scripts"/{forced-order.sh,forced-order-run.sh,go-test-report.sh} "$root/packages/envoy/scripts/"
 failed=0
 
 cat > "$root/bin/pkg.test" <<'EOF'
@@ -37,7 +37,7 @@ echo v0 > "$root/bin/nats-version"
 
 run() {
   local script=$1 name=$2 stub=$3 report=$4 status=0
-  local args=(module example.com bin bin/test2json - ./pkg)
+  local args=(module example.com bin bin/test2json ./pkg)
   [ "$script" != forced-order.sh ] || args=(-binaries bin ./pkg)
   env -u RUNNER_TEMP -u LEGION_DEADLINE_END -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u GO_TEST_TIMEOUT \
     TEST_SRCDIR="$work/src" TEST_TMPDIR="$work/tmp" TEST_TIMEOUT=60 TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs-$script" \
