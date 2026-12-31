@@ -807,13 +807,13 @@ for (const { field, go, name } of PAGE_DIALOGS) {
       try {
         const page = await context.newPage();
         let loads = 0;
-        page.on("load", () => {
-          loads += 1;
+        page.on("request", (request) => {
+          if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1;
         });
-        const asked = Promise.withResolvers<void>();
+        const asked = Promise.withResolvers<string>();
         const ended = Promise.withResolvers<void>();
         await page.route(PANELS, async (route) => {
-          asked.resolve();
+          asked.resolve(route.request().url());
           await ended.promise;
           await (end === "comes" ? route.continue() : route.fulfill({ status: 404 }));
         });
@@ -830,7 +830,6 @@ for (const { field, go, name } of PAGE_DIALOGS) {
         const drawn = await dialog.elementHandle();
         const before = await dialog.boundingBox();
 
-        const answer = page.waitForResponse(PANELS);
         ended.resolve();
         await page.evaluate(
           (url) =>
@@ -838,7 +837,7 @@ for (const { field, go, name } of PAGE_DIALOGS) {
               () => undefined,
               () => undefined
             ),
-          (await answer).url()
+          await asked.promise
         );
         await nextFrames(page);
         expect(await drawn?.evaluate((node) => node.isConnected), "the dialog was drawn anew").toBe(
