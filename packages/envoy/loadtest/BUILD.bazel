@@ -75,6 +75,10 @@ _SEED_CASES = [
     "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
 ]
 
+_EVERY_READ_CASES = [
+    "TestTheServerAnswersEveryReadThatTheReplaySends",
+]
+
 _SEED_PHASE_CASES = [
     "TestThePhasesCopiesWriteTheReplicasOfOneItem",
 ]
@@ -150,6 +154,7 @@ _MIX_AGENTS_CASES = [
     "TestTheMixByAgentsScalesEachGroupByItsOwnMultiple",
     "TestTheReplayOfAMixByAgentsPlansTheRequiredRates",
     "TestTheWebhookSenderFollowsTheMixByAgents",
+    "TestAStepAtTheMeanRateSendsItsHoursMeanForItsWholeWindow",
 ]
 
 # These two read a counted day many times over, so each has a target of its own.
@@ -233,6 +238,7 @@ _PART_CASES = (
     _SEARCH_CASES +
     _SEARCH_POOL_CASES +
     _SEED_CASES +
+    _EVERY_READ_CASES +
     _SEED_PHASE_CASES +
     _SEED_ROUTE_CASES +
     _SEED_WRITE_CASES +
@@ -304,6 +310,7 @@ go_library(
         "campaign_connection_memory.go",
         "campaign_first.go",
         "campaign_job_files.go",
+        "campaign_loads.go",
         "campaign_neighbour_hours.go",
         "campaign_plan.go",
         "campaign_production_flags.go",
@@ -402,6 +409,7 @@ go_library(
         "failover_journal.go",
         "failover_judge.go",
         "failover_match.go",
+        "failover_people.go",
         "failover_probe.go",
         "failover_report.go",
         "failover_rules.go",
@@ -490,6 +498,7 @@ go_library(
         "mix_week.go",
         "mix_write_changes.go",
         "mix_write_comments.go",
+        "mix_write_differs.go",
         "mix_write_uploads.go",
         "mix_write_weights.go",
         "mix_writes_more.go",
@@ -1076,6 +1085,7 @@ go_test(
         "lists_test.go",
         "locksampler_waitstart_test.go",
         "logger_test.go",
+        "login_test.go",
         "merge_state_github_test.go",
         "metrics_window_test.go",
         "mix_agents_test.go",
@@ -1083,6 +1093,7 @@ go_test(
         "mix_conditional_test.go",
         "mix_fetch_test.go",
         "mix_fixture_test.go",
+        "mix_mean_rate_test.go",
         "mix_phase_test.go",
         "mix_redact_test.go",
         "mix_replay_boundaries_test.go",
@@ -2605,6 +2616,7 @@ go_test(
 # gazelle:exclude mix_draws_test.go
 # gazelle:exclude mix_edit_steps_test.go
 # gazelle:exclude mix_edits_test.go
+# gazelle:exclude mix_every_read_test.go
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_one_project_test.go
 # gazelle:exclude mix_phase_replicas_test.go
@@ -2667,6 +2679,7 @@ go_test(
         "isolated_database_test.go",
         "judge_fixture_test.go",
         "locked_buffer_test.go",
+        "login_test.go",
         "merges_tell_test.go",
         "merges_test.go",
         "mix_closes_test.go",
@@ -2675,6 +2688,7 @@ go_test(
         "mix_draws_test.go",
         "mix_edit_steps_test.go",
         "mix_edits_test.go",
+        "mix_every_read_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
         "mix_one_project_test.go",
@@ -2710,6 +2724,7 @@ go_test(
         "sender_dispatch_test.go",
         "sender_transport_test.go",
         "server_routes_test.go",
+        "stubembed_serve_test.go",
         "testmain_test.go",
         "version_delta_test.go",
     ],
@@ -2741,6 +2756,7 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -2764,6 +2780,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
@@ -2774,6 +2791,7 @@ go_test(
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/roleholder",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -2967,6 +2985,17 @@ go_test_part(
         "-test.run",
         anchored(_SEED_CASES),
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_every_read_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_EVERY_READ_CASES),
+    ],
+    deadline = 60,
 )
 
 # keep
@@ -3634,6 +3663,8 @@ filegroup(
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         "replay-2026-10-26.json",
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
         ":common_scripts",
         "//packages/envoy:docker/loadtest.Dockerfile",
         "//scripts/e2e/lib:reads_envoy_loadtest",
@@ -3656,6 +3687,7 @@ _CLUSTER_GO_TOOLS = [
 
 # keep
 _CLUSTER_PARTS_WITH_LOADGEN = [
+    "shape-agents-order",
     "shape-long-prewarm",
     "shape-long-restarts",
     "shape-three-restarts",
@@ -3666,6 +3698,7 @@ _CLUSTER_PARTS_WITH_LOADGEN = [
 
 _CLUSTER_PARTS_OF_ONE_LONG_RUN = [
     "prepare",
+    "shape-agents-order",
     "shape-long-prewarm",
     "shape-long-upkeep",
     "shape-three-restarts",
@@ -3686,6 +3719,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prewindow-failures",
     "requests-shape",
     "shape-after-hour-lost",
+    "shape-agents-order",
     "shape-connection-memory",
     "shape-connection-memory-split",
     "shape-data-cache",
@@ -3826,7 +3860,6 @@ go_test(
     ],
     data = [
         "testdata/mix/copy.json",
-        "testdata/mix/mix-fixture.json",
         ":cluster_harness_data",
     ],
     embed = [":loadtest_lib"],

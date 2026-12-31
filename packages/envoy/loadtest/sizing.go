@@ -564,6 +564,10 @@ func sizingRunOf(in judgeInput) *sizingRun {
 			add(sizingPeakHour, false, fmt.Sprintf("%s: the window is %s of an hour chosen by %s, after the judged hour's", notPartOfThisStep, window, agents.ChosenBy))
 			break
 		}
+		if in.Schedule.atMeanRate() {
+			add(sizingPeakHour, false, fmt.Sprintf("%s: the window is %s %s", notPartOfThisStep, window, in.Schedule.MeanRate))
+			break
+		}
 		atPeak := l.MixHour == mixHourPeak || l.MixHour == fmt.Sprintf("%02d", l.BusiestHour)
 		add(sizingPeakHour, atPeak && l.WindowSeconds >= time.Hour.Seconds(),
 			fmt.Sprintf("the window is %s of -mix-hour %s, the busiest hour of the lines the replay offers %02d:00Z", window, cmp.Or(l.MixHour, "unnamed"), l.BusiestHour))

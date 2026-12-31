@@ -92,6 +92,9 @@ func (run reportRun) loadVerdicts() []string {
 	if run.OneProject != nil {
 		verdicts = append(verdicts, oneProjectVerdict(run.OneProject.Project))
 	}
+	if s := run.Schedule; s.atMeanRate() {
+		verdicts = append(verdicts, "a step after the measured hour, "+s.MeanRate+": it decides nothing about that hour")
+	}
 	return verdicts
 }
 

@@ -2241,6 +2241,7 @@ func renderReportMarkdown(r report) string {
 			fmt.Fprintf(&b, "\nCreates sent to `%s`: %d.\n", project, r.Run.CreatesByProject[project])
 		}
 		fmt.Fprintln(&b)
+		fmt.Fprint(&b, r.Run.Differences.markdown())
 	}
 	renderNamedChangesMarkdown(&b, r.Run.NamedChanges)
 	fmt.Fprintln(&b, "| measure | state | value | limit | basis | reason |")

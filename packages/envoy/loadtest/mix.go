@@ -26,6 +26,7 @@ type mixDocument struct {
 	Sockets         []mixSocket `json:"sockets"`
 	Sessions        mixSessions `json:"sessions"`
 	Agents          *mixAgents  `json:"agents,omitempty"`
+	JudgedFrom      string      `json:"judged_from_sha256,omitempty"`
 }
 
 type mixHours [24]float64

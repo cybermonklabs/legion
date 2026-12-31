@@ -34,29 +34,33 @@ func TestTheFailoverJournalHoldsEachWriteAndCountsACutLine(t *testing.T) {
 		return callResult{status: status, body: []byte(body), err: err, start: answered.Add(-time.Second).UnixNano(), end: answered.UnixNano()}
 	}
 	payload := []byte(`{"body":"` + tag + ` words"}`)
-	journal.record(http.MethodPost, route+"?wait=1", "person-1", "key-1", payload, result(http.StatusCreated, `{"id":"c1","write_recipients":{"event_ids":[7,8]}}`, nil))
+	journal.record(http.MethodPost, route+"?wait=1", plantedLogin, "key-1", payload, result(http.StatusCreated, `{"id":"c1","write_recipients":{"event_ids":[7,8]}}`, nil))
 	journal.record(http.MethodPost, route, "", "", payload, result(http.StatusServiceUnavailable, `{}`, nil))
 	journal.record(http.MethodPost, route, "", "", payload, result(0, "", errors.New("connection reset")))
 	journal.record(http.MethodPost, "/api/v1/no-such-route", "", "", nil, result(http.StatusOK, `{}`, nil))
+	journal.record(http.MethodPost, "/api/v1/artifacts/a-1/plan-reviews", plantedLogin, "", nil,
+		result(http.StatusCreated, `{"id":"r1","created_at":"2026-12-29T07:00:00Z","actor":{"kind":"user","id":"`+plantedLogin+`"}}`, nil))
+	journal.record(http.MethodPost, route, "someone.else", "", payload, result(http.StatusForbidden, `{}`, nil))
 	<-journal.firstAcknowledged
 	if err := journal.finish(); err != nil {
 		t.Fatal(err)
 	}
-	if acknowledged, not := journal.acknowledged.Load(), journal.unacknowledged.Load(); acknowledged != 2 || not != 2 {
-		t.Errorf("the journal counted %d acknowledged writes and %d others, want 2 and 2", acknowledged, not)
+	if acknowledged, not := journal.acknowledged.Load(), journal.unacknowledged.Load(); acknowledged != 3 || not != 3 {
+		t.Errorf("the journal counted %d acknowledged writes and %d others, want 3 and 3", acknowledged, not)
 	}
+	holdNoLogin(t, dir)
 
 	acknowledged := filepath.Join(dir, journalAcknowledgedFile)
 	text, err := os.ReadFile(acknowledged)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(acknowledged, append(text, `{"seq":5,"sent":"20`...), 0o600); err != nil {
+	if err := os.WriteFile(acknowledged, append(text, `{"seq":7,"sent":"20`...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	writes, cut, err := readWriteJournal(dir)
-	if err != nil || cut != 1 || len(writes) != 4 {
-		t.Fatalf("the journal reads as %d writes and %d cut lines (%v), want 4 and 1", len(writes), cut, err)
+	if err != nil || cut != 1 || len(writes) != 6 {
+		t.Fatalf("the journal reads as %d writes and %d cut lines (%v), want 6 and 1", len(writes), cut, err)
 	}
 	if shipped, cut := readShippedJournal(t, dir); cut != 1 || !reflect.DeepEqual(shipped, writes) {
 		t.Errorf("the journal that a Job's log carried reads as %+v and %d cut lines, want %+v and 1", shipped, cut, writes)
@@ -69,8 +73,22 @@ func TestTheFailoverJournalHoldsEachWriteAndCountsACutLine(t *testing.T) {
 	if writes[1].name() != "POST /api/v1/no-such-route" || !writes[1].acknowledged() {
 		t.Errorf("the write of a route with no rule reads as %+v", writes[1])
 	}
-	if writes[2].Status != http.StatusServiceUnavailable || writes[3].Status != 0 || writes[3].Error != "connection reset" {
-		t.Errorf("the writes with no acknowledgement read as %+v and %+v", writes[2], writes[3])
+	if review := writes[2]; review.Person != "person-1" || review.Named["actor"] != "person-1" || review.named(map[string]string{"person-1": plantedLogin})["actor"] != plantedLogin {
+		t.Errorf("the plan review by the same person reads as %+v, want person-1 as its sender and its actor", review)
+	}
+	if writes[3].Status != http.StatusServiceUnavailable || writes[4].Status != 0 || writes[4].Error != "connection reset" || writes[5].Person != "person-2" {
+		t.Errorf("the writes with no acknowledgement read as %+v, %+v and %+v", writes[3], writes[4], writes[5])
+	}
+	if one := first.people["person-1"]; !one.is(plantedLogin) || one.is("someone.else") {
+		t.Errorf("the digest of person-1, %+v, does not find that person's login, or finds another's", one)
+	}
+	for _, name := range []string{journalPeopleFile, journalPeopleFile + ".gz"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := readWriteJournal(dir); err == nil || !strings.Contains(err.Error(), "the journal names person-1, and "+journalPeopleFile) {
+		t.Errorf("a journal without the digests of its people reads with the error %v, want its first person named", err)
 	}
 	if _, err := openWriteJournal(dir); !errors.Is(err, os.ErrExist) {
 		t.Errorf("a second run opened the journal of the first: %v", err)
@@ -104,7 +122,7 @@ func TestTheFailoverJournalHoldsEachWriteAndCountsACutLine(t *testing.T) {
 func readShippedJournal(t *testing.T, dir string) ([]journalWrite, int) {
 	t.Helper()
 	var log bytes.Buffer
-	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile} {
+	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile, journalPeopleFile} {
 		text, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)

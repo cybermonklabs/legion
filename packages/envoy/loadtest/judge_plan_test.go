@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -38,6 +39,73 @@ func plannedMixRoute(route string, perHour float64) mixRoute {
 		InHour: &mixClientCounts{Agents: perHour}, CallerKinds: map[string]float64{accesslog.KindSession: perHour}, UserAgents: []mixAgent{{Product: "pi-envoy", Requests: perHour}}}
 	r.RequestsPerHour[winStart.UTC().Hour()] = perHour
 	return r
+}
+
+// The request lines and the mix name a person by the login, and nothing that leaves the runner does.
+func TestTheJobsLogAndTheReportHoldNoLogin(t *testing.T) {
+	t.Parallel()
+	dir := stepWithPodLines(t, map[string][]string{finalLogPrefix + "pod" + finalLogSuffix: {
+		`time=2026-12-01T12:00:05.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/people/{login}/nodes path=/api/v1/people/` + plantedLogin +
+			`/nodes caller_kind=user caller=` + plantedLogin + ` host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=10 bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`}})
+	drove := agentsMix(10)
+	people := plannedMixRoute("/api/v1/people/{login}/nodes", 360)
+	people.Keys = []mixKeySpread{{Hole: "login", Top: []mixKeyWeight{{Key: plantedLogin, Weight: 1}}, Distinct: 1}}
+	drove.Routes = append(drove.Routes, people)
+	mix := filepath.Join(dir, "mix-2026-11-30.json")
+	writeJudgeStepJSON(t, dir, filepath.Base(mix), drove)
+	if err := runJudgeInput([]string{"-step", dir}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, sha, err := readMixDocument(mix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetched, kept := t.TempDir(), 0
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		text, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stepFileKeptBack("steps/tenfold/"+e.Name()) != "" {
+			if bytes.Contains(text, []byte(plantedLogin)) {
+				kept++
+			}
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(fetched, e.Name()), text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kept != 2 {
+		t.Fatalf("%d of the files that stay in the runner hold the login, want the pod's log and the mix, or this test shows nothing", kept)
+	}
+	plan, err := readMixPlan(fetched, "")
+	if err != nil || plan.Name != judgedMixFile || plan.SHA256 != sha {
+		t.Fatalf("from the Job's log the judge reads the mix %+v (%v), want %s with the SHA-256 of the file that the run drove, %s", plan, err, judgedMixFile, sha)
+	}
+	planned := func(doc mixDocument) string {
+		routes, err := doc.plannedRoutes(nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closes, err := doc.plannedCloses(nil, 1)
+		return fmt.Sprintf("%+v %v %v", routes, closes, err)
+	}
+	if got, want := planned(plan.Doc), planned(drove); got != want {
+		t.Errorf("the judge's copy of the mix plans\n%s\nwant, as the file that the run drove,\n%s", got, want)
+	}
+	if _, _, err := readMixFile(filepath.Join(fetched, judgedMixFile)); err == nil || !strings.Contains(err.Error(), "the judge's copy of a mix") {
+		t.Errorf("a replay takes the judge's copy of a mix, with the error %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fetched, reportMarkdownFile), []byte(reportOfStep(t, dir)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holdNoLogin(t, fetched)
 }
 
 func agentsMix(multiple float64) mixDocument {

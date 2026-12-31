@@ -345,6 +345,11 @@ func (c mixCorrelation) fills(hole string) bool {
 	return false
 }
 
+// mixOwnSessionReads are the reads that the server answers to the session of their path alone.
+var mixOwnSessionReads = map[string]bool{
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests": true,
+}
+
 var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},

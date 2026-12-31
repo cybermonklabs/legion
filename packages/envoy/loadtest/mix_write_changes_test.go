@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -86,6 +87,42 @@ func TestTheReplaySendsEachKindOfTheDaysIssueChanges(t *testing.T) {
 	kinds := d.s.pools.weights.record()[mixIssueChangeRoute]
 	if i := slices.IndexFunc(kinds, func(kind mixWriteKind) bool { return kind.Kind == "labels" }); i < 0 || kinds[i].NotSentBecause != mixNoSuchChange {
 		t.Errorf("the record holds %+v, want the labels' change not sent because %s", kinds, mixNoSuchChange)
+	}
+	if got := d.s.pools.weights.changes; got == nil || got.DayChanges != 8 || got.Labels != 1 || got.BlockedBy != 0 {
+		t.Errorf("the day's changes are counted as %+v, want 8, 1 of them of labels and none of blockers", got)
+	}
+}
+
+// Each difference stands in the record however small its share is, with numbers of the run's own plan.
+func TestTheRecordNamesEachDifferenceFromTheDay(t *testing.T) {
+	t.Parallel()
+	change := targetRoute(mixIssueChangeRoute, accesslog.KindSharedToken, landing)
+	change.RequestsPerDay, change.DBMs = mixDay.Seconds(), &mixDBMs{Lines: 10, TotalMs: 440}
+	change.Keys = []mixKeySpread{{Hole: "key", Top: []mixKeyWeight{{Key: "ED-1", Weight: 0.5}, {Key: "ED-2", Weight: 0.3}}, Distinct: 5, RestWeight: 0.2}}
+	proxied := itemReadRoute("GET /api/github/rest/", mixPersonKind)
+	proxied.RequestsPerDay, proxied.DBMs = mixDay.Seconds()/100, &mixDBMs{Lines: 10, TotalMs: 44}
+	rec := copyRecord{Multiple: 2, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}}}
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7},
+		mixDocument{Schema: mixSchema, Routes: []mixRoute{change, proxied}}, "", rec, "", dryMixPools(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := &mixChangeDifferences{}
+	day.count([]string{"status"}, 996)
+	day.count([]string{"labels"}, 1)
+	day.count([]string{"blocked_by"}, 2)
+	day.count([]string{"status", "title", "repo"}, 1)
+	s.pools.weights = &mixWriteWeights{changes: day, commentTexts: 12}
+	got := s.differences().markdown()
+	for _, want := range []string{
+		"names 2 issues, which take 80% of the changes", "two changes of a named issue meet 612 times an hour", "another write of its issue, nor a burst of changes by one agent",
+		"0.1% of the day's changes held labels and 0.2% `blocked_by`", "are 3600 an hour at a mean of 44 ms of database time, 158 s in an hour", "after its answer is not in it",
+		"0.1% of the day's changes held more than one", "one of 12 comments of the day",
+		"`GET /api/github/rest/`: the server refuses it", "The day had 864, 0.99% of its requests and 0.1% of its database time",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the record does not say %q:\n%s", want, got)
+		}
 	}
 }
 

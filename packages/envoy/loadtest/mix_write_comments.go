@@ -35,12 +35,13 @@ type mixDayComment struct {
 }
 
 func (l *mixWeighedLoad) comments(ctx context.Context) (mixKindDraw, error) {
-	kinds, err := l.dayComments(ctx, evCommentCreated, `case when c.suggestion is not null then '`+mixKindSuggestion+`'
+	kinds, texts, err := l.dayComments(ctx, evCommentCreated, `case when c.suggestion is not null then '`+mixKindSuggestion+`'
 		when c.ask_id is not null then '`+mixKindAskReply+`' when c.reply_to is not null then '`+mixKindReply+`'
 		when c.anchor is not null then '`+mixKindAnchored+`' else '`+mixKindComment+`' end`)
 	if err != nil {
 		return nil, err
 	}
+	l.weights.commentTexts = texts
 	made := `public.events e join public.comments c on c.id = (e.payload->>'id')::uuid`
 	when := `e.type = '` + evCommentCreated + `' and ` + l.day("e.created_at")
 	for _, kind := range kinds {
@@ -72,10 +73,11 @@ func (l *mixWeighedLoad) comments(ctx context.Context) (mixKindDraw, error) {
 }
 
 func (l *mixWeighedLoad) commentEdits(ctx context.Context) (mixKindDraw, error) {
-	return l.dayComments(ctx, evCommentEdited, `'`+mixKindCommentEdit+`'`)
+	kinds, _, err := l.dayComments(ctx, evCommentEdited, `'`+mixKindCommentEdit+`'`)
+	return kinds, err
 }
 
-func (l *mixWeighedLoad) dayComments(ctx context.Context, event, kindOf string) (mixKindDraw, error) {
+func (l *mixWeighedLoad) dayComments(ctx context.Context, event, kindOf string) (kinds mixKindDraw, held int, err error) {
 	rows, err := l.conn.Query(ctx, `with day as materialized (
 			select distinct c.id, `+kindOf+` as kind from public.events e join public.comments c on c.id = (e.payload->>'id')::uuid
 			where e.type = '`+event+`' and `+l.day("e.created_at")+` and c.deleted_at is null and c.issue_key is not null),
@@ -84,19 +86,20 @@ func (l *mixWeighedLoad) dayComments(ctx context.Context, event, kindOf string) 
 			coalesce((select min(m.delivery) from public.comment_mentions m where m.comment_id = c.id), '')
 		from drawn d join public.comments c on c.id = d.id where d.o <= $1 order by d.o, d.kind`, mixKindRowLimit)
 	if err != nil {
-		return nil, fmt.Errorf("the day's comments: %w", err)
+		return nil, 0, fmt.Errorf("the day's comments: %w", err)
 	}
 	texts := map[string][]mixDayComment{}
 	days := map[string]int64{}
-	held := 0
+	size := 0
 	var kind, body, mentions, delivery string
 	var n int64
 	if _, err := pgx.ForEachRow(rows, []any{&kind, &n, &body, &mentions, &delivery}, func() error {
 		days[kind] = n
-		if held+len(body) > mixKindTextBytes {
+		if size+len(body) > mixKindTextBytes {
 			return nil
 		}
-		held += len(body)
+		size += len(body)
+		held++
 		var targets []string
 		if err := json.Unmarshal([]byte(mentions), &targets); err != nil {
 			return fmt.Errorf("the targets %.200q of a comment: %w", mentions, err)
@@ -104,9 +107,8 @@ func (l *mixWeighedLoad) dayComments(ctx context.Context, event, kindOf string) 
 		texts[kind] = append(texts[kind], mixDayComment{body: body, targets: mixTargetsBesideLinks(body, targets), delivery: delivery})
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("the day's comments: %w", err)
+		return nil, 0, fmt.Errorf("the day's comments: %w", err)
 	}
-	var kinds mixKindDraw
 	for _, name := range sortedKeys(days) {
 		drawn := texts[name]
 		k := &mixWeighedKind{name: name, day: days[name], write: func(d *mixDrawer, r *rand.Rand, in mixBodyIn, t mixTarget) any {
@@ -117,7 +119,7 @@ func (l *mixWeighedLoad) dayComments(ctx context.Context, event, kindOf string) 
 		}
 		kinds = append(kinds, k)
 	}
-	return kinds, nil
+	return kinds, held, nil
 }
 
 func mixTargetsBesideLinks(body string, targets []string) int {

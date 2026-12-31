@@ -269,6 +269,9 @@ func (f *mixFlags) scheduleOptions(o mixReplayOptions, path string, duration tim
 		}
 		return o, nil
 	}
+	if o.meanRate {
+		return o, fmt.Errorf("-%s cannot be used with -schedule %s: a step is sent at its hour's mean rate or by the minutes of a schedule", mixMeanRateFlag, path)
+	}
 	in, hour, err := readMixScheduleWindow(path, o.scheduleStart, duration, o.hour, given["mix-hour"], o.phaseCopies)
 	if err != nil {
 		return o, err
@@ -386,7 +389,7 @@ func (s *mixSetup) mixRatePlan(base float64, start, winStart time.Time) []rateSe
 
 type mixScheduleMinute struct {
 	Minute       int       `json:"minute"`
-	At           time.Time `json:"at"`
+	At           time.Time `json:"at,omitzero"`
 	Factor       float64   `json:"factor"`
 	Seconds      float64   `json:"seconds"`
 	Offered      int64     `json:"offered"`
@@ -397,6 +400,9 @@ type mixScheduleMinute struct {
 }
 
 type mixScheduleRecord struct {
+	// MeanRate is in words what a step without a schedule sent, "" for one that a schedule shaped. Its
+	// minutes count from the window's start, each at factor 1.
+	MeanRate       string              `json:"mean_rate,omitempty"`
 	Name           string              `json:"name"`
 	SHA256         string              `json:"sha256"`
 	Hour           time.Time           `json:"hour"`
@@ -409,15 +415,18 @@ type mixScheduleRecord struct {
 	Minutes        []mixScheduleMinute `json:"minutes"`
 }
 
+func (r *mixScheduleRecord) atMeanRate() bool { return r != nil && r.MeanRate != "" }
+
 type mixPlanScheduleMinute struct {
 	Minute  int       `json:"minute"`
-	At      time.Time `json:"at"`
+	At      time.Time `json:"at,omitzero"`
 	Factor  float64   `json:"factor"`
 	Seconds float64   `json:"seconds"`
 	Offered int64     `json:"offered"`
 }
 
 type mixPlanSchedule struct {
+	MeanRate      string                  `json:"mean_rate,omitempty"`
 	Name          string                  `json:"name"`
 	SHA256        string                  `json:"sha256"`
 	Hour          time.Time               `json:"hour"`
@@ -428,7 +437,10 @@ type mixPlanSchedule struct {
 
 func (s *mixSetup) scheduleRecord(duration time.Duration) *mixScheduleRecord {
 	in := s.opt.schedule
-	if in == nil {
+	switch {
+	case s.opt.meanRate:
+		return s.meanRateRecord(duration)
+	case in == nil:
 		return nil
 	}
 	d := &in.doc
@@ -443,12 +455,27 @@ func (s *mixSetup) scheduleRecord(duration time.Duration) *mixScheduleRecord {
 	return out
 }
 
+func (s *mixSetup) meanRateRecord(duration time.Duration) *mixScheduleRecord {
+	hour := s.doc.Source.From.UTC().Truncate(mixDay).Add(time.Duration(s.hour) * time.Hour)
+	share := ""
+	if n := s.doc.recordedShare(s.opt.share); n != 0 {
+		share = fmt.Sprintf(" and a share of %g", n)
+	}
+	out := &mixScheduleRecord{Hour: hour, MeanRate: fmt.Sprintf("sent at the mean rate of the hour from %s, at a rate multiple of %g%s, and without a schedule", hour.Format(time.RFC3339), s.opt.rate, share)}
+	for m := 0; duration > 0; m++ {
+		span := min(duration, time.Minute)
+		out.Minutes = append(out.Minutes, mixScheduleMinute{Minute: m, Factor: 1, Seconds: span.Seconds()})
+		duration -= span
+	}
+	return out
+}
+
 func (s *mixSetup) planSchedule(duration time.Duration) *mixPlanSchedule {
 	r := s.scheduleRecord(duration)
 	if r == nil {
 		return nil
 	}
-	out := &mixPlanSchedule{Name: r.Name, SHA256: r.SHA256, Hour: r.Hour, StartMinute: r.StartMinute, BusiestMinute: r.BusiestMinute,
+	out := &mixPlanSchedule{MeanRate: r.MeanRate, Name: r.Name, SHA256: r.SHA256, Hour: r.Hour, StartMinute: r.StartMinute, BusiestMinute: r.BusiestMinute,
 		Minutes: make([]mixPlanScheduleMinute, len(r.Minutes))}
 	for i, m := range r.Minutes {
 		out.Minutes[i] = mixPlanScheduleMinute{Minute: m.Minute, At: m.At, Factor: m.Factor, Seconds: m.Seconds}
@@ -468,7 +495,7 @@ type mixScheduleLedger struct {
 
 func (mr *mixRun) scheduleWindow(start, end time.Time) {
 	mr.scheduleOnce.Do(func() {
-		if mr.setup.opt.schedule != nil {
+		if mr.setup.opt.schedule != nil || mr.setup.opt.meanRate {
 			mr.scheduleLedger = &mixScheduleLedger{start: start, end: end, rows: make([]mixMinuteCounts, (end.Sub(start)+time.Minute-1)/time.Minute)}
 		}
 	})
@@ -488,6 +515,9 @@ func (mr *mixRun) recordedSchedule() *mixScheduleRecord {
 	}
 	out := mr.setup.scheduleRecord(l.end.Sub(l.start))
 	for i := range out.Minutes {
+		if out.MeanRate != "" {
+			out.Minutes[i].At = l.start.Add(time.Duration(i) * time.Minute)
+		}
 		out.Minutes[i].Offered = l.rows[i].offered.Load()
 		out.Minutes[i].Dropped = l.rows[i].dropped.Load()
 		out.Minutes[i].Sent = l.rows[i].sent.Load()

@@ -396,7 +396,7 @@ func mixPlainIDTable(route, hole string) mixIDTable {
 	case table.Table != "artifacts":
 	case mixProjectDocumentReads[route]:
 		table.Where = "kind = 'doc' and issue_key is null"
-	case hole == "room" || strings.Contains(route, "/documents/") || strings.HasSuffix(route, "/text") || strings.HasSuffix(route, "/spec-form"):
+	case hole == "room" || strings.Contains(route, "/documents/") || strings.HasSuffix(route, "/text") || strings.HasSuffix(route, "/spec-form") || strings.HasSuffix(route, "/blocks"):
 		table.Where = "kind = 'doc' and not exists (select 1 from public.artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)"
 	}
 	return table
