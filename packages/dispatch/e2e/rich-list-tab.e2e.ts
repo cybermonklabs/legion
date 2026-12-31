@@ -122,6 +122,12 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
       expect(await listItems(editor)).toEqual(flat);
       for (const key of ["Tab", "Shift+Tab"]) {
         await place("Plain paragraph");
+        const before = await selectionInEditor(editor);
+        await page.keyboard.press(key);
+        await expect(editor).toBeFocused();
+        expect(await listItems(editor)).toEqual(flat);
+        expect(await selectionInEditor(editor)).toEqual(before);
+        await page.keyboard.press("Control+m");
         await page.keyboard.press(key);
         await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
         if (row !== undefined) {
