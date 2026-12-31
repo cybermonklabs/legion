@@ -553,7 +553,7 @@ If a different row holds focus, it keeps focus.
   same place without a load button.
   If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
   Messages sent through Dispatch and any unsent text stay in the view.
-  If the session runs an older plugin, the view says it cannot send earlier turns.
+  If the session runs an older plugin, or Legion no longer holds the older turns, the view says it cannot send earlier turns.
   You can still send messages and see new replies.
 - A picture in an Oh My Pi session's own conversation shows in its turn.
   A picture in a message shows below the message's text.

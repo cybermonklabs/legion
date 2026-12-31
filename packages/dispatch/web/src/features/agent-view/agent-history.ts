@@ -849,7 +849,8 @@ export function acceptHistoryPage(
   read: HistoryPageRead,
   frames: readonly unknown[],
   earlier: EarlierCursor,
-  replay: number
+  replay: number,
+  supported?: boolean
 ): HistoryTranscript {
   const merged = mergeHistory(conversation, frames);
   const addedTurns = merged.messages !== conversation.messages;
@@ -914,11 +915,12 @@ export function acceptHistoryPage(
   filled = withoutProvenGaps(filled, records.links);
   let { top } = history;
   const direct = directTop(top);
+  const end = { kind: supported === false ? "unsupported" : "start" } as const;
   if (reachesFirst && exhausted) {
-    top = { kind: "start" };
+    top = end;
   } else if (read.kind === "top") {
     top = exhausted
-      ? { kind: "start" }
+      ? end
       : next === undefined
         ? topAt("error", cursor, replay)
         : topAt("page", next, replay);

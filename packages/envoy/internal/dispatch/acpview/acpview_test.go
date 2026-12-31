@@ -1511,6 +1511,7 @@ func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
 		before, after int64
 		want          string
 	}{
+		"nowhere":                                 {0, 0, "Ask 1 Answer 1 Ask 2 Answer 2 Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
 		"before a page opened":                    {4, 4, "Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
 		"while a page is open":                    {0, 4, "Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
 		"all that are earlier than an open page":  {0, 8, "Ask 5 Answer 5 Ask 6 Answer 6"},
@@ -1530,13 +1531,18 @@ func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
 			}
 			l.drop(row.after)
 			shown := newScreen(t).apply(replay.Frames)
+			last := ""
 			for before := *replay.Earlier; before != ""; {
 				frames, earlier := page(t, source, before)
 				if earlier == before {
 					t.Fatalf("the page before %q names itself", before)
 				}
 				shown.apply(frames)
-				before = earlier
+				last, before = before, earlier
+			}
+			answer, err := source.History(t.Context(), dispatchSession, last)
+			if says := strings.Contains(string(answer), `"supported":false`); err != nil || says != (row.after > 0) {
+				t.Errorf("the last page says that earlier turns cannot come: %t, %v", says, err)
 			}
 			if got := strings.Join(regexp.MustCompile("(Ask|Answer) [0-9]").FindAllString(shown.text(), -1), " "); got != row.want {
 				t.Errorf("the whole conversation is %q, want %q", got, row.want)
@@ -1557,6 +1563,20 @@ func TestAViewWhoseStartTheLauncherDroppedHasNoEarlierTurns(t *testing.T) {
 	answer, err := source.History(t.Context(), dispatchSession, contracts.AgentStreamHistoryProbe)
 	if err != nil || !strings.Contains(string(answer), `"supported":false`) {
 		t.Errorf("the page asks for earlier turns and gets %s, %v, want that none can come", answer, err)
+	}
+}
+
+func TestASubagentThatStartedAfterTheDroppedLinesIsWhole(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "Ask 1"), said("m1", "Answer 1"))
+	l.say("counter", person("k1", "Count."), said("k2", "Three."))
+	l.drop(2)
+	source := newSource(t, l, agentstream.NewMemory())
+	watch(t, source).replay()
+	answer, err := source.History(t.Context(), dispatchSession, place{log: "log-1", picture: noPicture, session: "counter"}.cursor())
+	if err != nil || !strings.Contains(string(answer), "Count.") || strings.Contains(string(answer), "supported") {
+		t.Errorf("the subagent's conversation is %s, %v, want its rows and no word of missing ones", answer, err)
 	}
 }
 
