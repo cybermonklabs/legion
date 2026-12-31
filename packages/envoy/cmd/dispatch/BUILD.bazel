@@ -933,6 +933,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",

@@ -1312,7 +1312,7 @@ func (s *server) settleRequestKey(
 	headers = withSuccessorValues(r, headers)
 	var response []byte
 	if !answer.Passed {
-		if headers.Get("Content-Type") == apirefusal.ProblemContentType {
+		if apirefusal.IsProblem(headers) {
 			if canonical, representation, err := apirefusal.SplitProblem(status, answer.Body.Bytes()); err == nil {
 				response = canonical
 				headers.Set("Content-Type", "application/json")

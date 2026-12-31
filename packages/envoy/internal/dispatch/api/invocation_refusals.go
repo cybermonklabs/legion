@@ -143,7 +143,7 @@ func invocationRefusalJSON(header http.Header) bool {
 }
 
 func invocationStepsMember(header http.Header) string {
-	if mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type")); err == nil && mediaType == apirefusal.ProblemContentType {
+	if apirefusal.IsProblem(header) {
 		return apirefusal.InvocationStepsMember(apirefusal.V2Problem)
 	}
 	return apirefusal.InvocationStepsMember(apirefusal.V2)

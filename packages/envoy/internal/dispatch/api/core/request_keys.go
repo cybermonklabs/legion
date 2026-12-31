@@ -361,7 +361,7 @@ func (held HeldRequestKey) Succeeded() bool {
 }
 
 func (held HeldRequestKey) keptForm() apirefusal.Form {
-	if held.Problem != nil || held.Headers.Get("Content-Type") == apirefusal.ProblemContentType {
+	if held.Problem != nil || apirefusal.IsProblem(held.Headers) {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V2

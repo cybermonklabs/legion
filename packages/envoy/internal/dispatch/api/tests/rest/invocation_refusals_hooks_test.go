@@ -64,7 +64,11 @@ func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]st
 		Read    []invocations.Step `json:"steps"`
 		Refused []invocations.Step `json:"invocation_steps"`
 	}](t, response)
-	for _, step := range append(body.Read, body.Refused...) {
+	steps := body.Read
+	if apirefusal.IsProblem(response.Header()) {
+		steps = body.Refused
+	}
+	for _, step := range steps {
 		code := 0
 		if step.Status != nil {
 			code = *step.Status
