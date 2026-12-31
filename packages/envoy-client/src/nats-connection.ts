@@ -157,6 +157,11 @@ export function brokerRedialDelays(
   let dialedSession: string | undefined;
   let rushedInWait = false;
   let admissions = credential.admissions().count;
+  const trace = typeof process !== "undefined" && process.env.LEGION_NATS_CALLOUT_PHASES === "1";
+  const redial = (at: number, decision: string, delay: number): number => {
+    if (trace) console.error("nats-callout redial", at, decision, waits, delay, dueAt);
+    return delay;
+  };
   return () => {
     const at = now();
     if (at - lastCall > BROKER_REDIAL_OUTAGE_GAP_MS) {
@@ -176,16 +181,16 @@ export function brokerRedialDelays(
     const unpresented = trade?.needsReconnect() ? trade.tokenGeneration() : undefined;
     const session = trade?.tokenSession();
     if (at < dueAt - DUE_SLACK_MS) {
-      if (trade === undefined) return dueAt - dialedAt;
+      if (trade === undefined) return redial(at, "wait-file", dueAt - dialedAt);
       const renewal = session === dialedSession;
       if (unpresented === undefined || unpresented === rushed || (rushedInWait && renewal)) {
-        return Math.min(dueAt, at + pollMs) - dialedAt;
+        return redial(at, "wait-trade", Math.min(dueAt, at + pollMs) - dialedAt);
       }
       rushed = unpresented;
       rushedInWait = true;
       dialedSession = session;
       dialedAt = at;
-      return 0;
+      return redial(at, "fresh-token", 0);
     }
     if (unpresented !== undefined) rushed = unpresented;
     dialedSession = session;
@@ -193,7 +198,7 @@ export function brokerRedialDelays(
     waits += 1;
     dialedAt = at;
     dueAt = at + brokerRedialWaitMs(waits, random);
-    return 0;
+    return redial(at, "scheduled", 0);
   };
 }
 

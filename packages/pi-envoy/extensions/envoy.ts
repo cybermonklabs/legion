@@ -2020,6 +2020,9 @@ function installInboundDial(
       );
     }
     vars.connection = dialled;
+    if (process.env.LEGION_NATS_CALLOUT_PHASES === "1") {
+      console.error("nats-callout omp-status", Date.now(), "initial-dial-complete");
+    }
     void watchReconnects(dialled);
     vars.stopInboundKeeper();
     vars.stopInboundKeeper = dialled.keep();
@@ -2033,6 +2036,12 @@ function installInboundDial(
     try {
       for await (const status of watched.status()) {
         if (vars.connection !== watched) return;
+        if (
+          process.env.LEGION_NATS_CALLOUT_PHASES === "1" &&
+          (status.type === "disconnect" || status.type === "reconnect" || status.type === "error")
+        ) {
+          console.error("nats-callout omp-status", Date.now(), status.type);
+        }
         if (status.type === "disconnect") disconnected.add(watched);
         if (status.type !== "reconnect") continue;
         disconnected.delete(watched);

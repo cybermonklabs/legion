@@ -4,6 +4,9 @@
 set -Eeuo pipefail
 set +x
 
+phase_time() { printf 'nats-callout phase %s %s\n' "$EPOCHREALTIME" "$*" >&2; }
+phase_time process begin
+
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
@@ -221,6 +224,7 @@ teardown() {
   local pid fd
   [ "$cleanup_running" = false ] || return 0
   cleanup_running=true
+  phase_time teardown begin
   trap - EXIT
   trap '' INT TERM
   set +e
@@ -237,10 +241,12 @@ teardown() {
     kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
   done
+  phase_time teardown clients stopped
   if [ -n "$stack_pid" ] && kill -0 "$stack_pid" 2>/dev/null; then
     kill -TERM "$stack_pid"
     wait "$stack_pid" 2>/dev/null
   fi
+  phase_time teardown stack stopped
   if [ -z "$outputs" ]; then
     cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
     for out in "$work"/*.out; do
@@ -276,6 +282,7 @@ teardown() {
     /tmp/ncs-stack.*) rm -rf -- "$stack_tmp" ;;
   esac
   echo "nats-callout-sessions: evidence kept in $evidence"
+  phase_time teardown end
 }
 cleanup() {
   teardown
@@ -290,6 +297,7 @@ host_names=(bun python3)
 host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
   refuse "a program the sessions start has no path of its own; host_tool said why above"
 PATH=$host_bin:$PATH
+phase_time setup host tools ready
 
 pack_pi_envoy() {
   local tarball
@@ -348,7 +356,6 @@ if [ "$hosts" = real ]; then
   note "Claude Code $claude_reported from $claude_pin; $omp_reported ($omp_real) as .omp-pin names; $codex_reported ($codex_bin); pi-envoy packed, claude-envoy built, legion built"
 fi
 
-phase_time() { printf 'nats-callout phase %s %s\n' "$EPOCHREALTIME" "$*" >&2; }
 phase_time codex-pack begin
 codex_pack
 phase_time codex-pack end
@@ -471,15 +478,19 @@ jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" \
   '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
+phase_time omp process launch
 (close_held_fifos && cd -- "$root/packages/pi-envoy" &&
   exec env -i PATH="$PATH" HOME="$omp_home" TMPDIR="$scratch" ENVOY_CONFIG_FILE="$omp_home/envoy.json" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ROLE_TAKEOVER_CWD="$omp_home/cwd" \
+    LEGION_NATS_CALLOUT_PHASES=1 \
     ROLE_TAKEOVER_CLIENT_LOG="$work/logs/omp-notices.log" "${omp_plugin_env[@]}" "${broker_env[@]}" "${dial_env[@]}" "${omp_auth[@]}" \
     bun --preload "$root/packages/pi-shared/test/host-stub.ts" "$drivers/omp-client.ts") \
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
+phase_time omp process ready
 send omp "$(jq -cn --arg s "$omp_session" '{op: "start", session: $s}')"
+phase_time omp session started
 
 claude_config=$work/claude-config
 claude_state=$work/claude-state
@@ -502,6 +513,7 @@ if [ "$told_nothing" = true ] || [ "$trusted" = false ]; then
   }
   claude_startup=claude_transport_initialized
 fi
+phase_time claude process launch
 (close_held_fifos && cd -- "$root/packages/claude-envoy" &&
   exec env -i PATH="$PATH" HOME="$work/bun-home" TMPDIR="$scratch" \
     bun "$drivers/claude-client.ts" --server "$channel_server" --session "$claude_session" \
@@ -512,6 +524,7 @@ fi
 scenario_pids+=($!)
 wait_for 120 "$claude_startup" claude ||
   refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
+phase_time claude process ready
 else
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
@@ -583,7 +596,9 @@ else
   note "Claude Code session $claude_session"
 fi
 
+phase_time codex clients launch
 codex_start
+phase_time codex clients launched
 
 ran=0
 passed=0
@@ -824,7 +839,9 @@ renewed_since() {
 }
 
 for label in omp claude "${codex_labels[@]}"; do
+  phase_time initial admission "$label" begin
   wait_for 60 admitted_as "$(session_of "$label")" || true
+  phase_time initial admission "$label" wait-ended
 done
 message_each receives
 
@@ -900,14 +917,18 @@ probe() {
 }
 probe_served() {
   local own=notifications.envoy.deliver.$1 served
+  phase_time probe own begin
   probe "$1" --subscribe "$own" --wait 1s
+  phase_time probe own end
   served=$(printf '%s\n' "$probe_out" | sed -n 's/^served //p' | head -n1)
   { [ "$probe_rc" -eq 0 ] && [ "$served" = "$own" ]; } ||
     printf 'the probe as %s was not served its own channel %s (exit %s): %s' "$1" "$own" "$probe_rc" "$(head -c 300 <<<"$probe_out")"
 }
 probe_refused() {
   local other=notifications.envoy.deliver.$2 refusal
+  phase_time probe other begin
   probe "$1" --subscribe "$other" --wait 2s
+  phase_time probe other end
   refusal=$(printf '%s\n' "$probe_out" | sed -n 's/^refused: //p' | head -n1)
   { [ "$probe_rc" -eq 3 ] && [ "$refusal" = "Permissions Violation for Subscription to \"$other\"" ]; } ||
     printf 'the probe as %s was not refused %s by name (exit %s): %s' "$1" "$other" "$probe_rc" "$probe_out"
@@ -940,4 +961,5 @@ teardown
 codex_transcripts_in_evidence
 
 echo "nats-callout-sessions: $passed of $ran checks passed (hosts: $hosts${control:+, control: $control})"
+phase_time process verdict
 [ "$ran" -gt 0 ] && [ "$passed" -eq "$ran" ]
