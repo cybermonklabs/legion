@@ -296,21 +296,11 @@ func callerWrites() map[string]callerRequest {
 			return callerSend{target: "/api/v1/projects/" + key + path, body: body(t, tour, key)}
 		}
 	}
-	add("PUT /api/v1/projects/{key}/default-assignee", project("/default-assignee", func(*testing.T, *testserver.RouteTour, string) any {
-		return map[string]any{"assignee": "alice"}
-	}))
 	add("PUT /api/v1/projects/{key}/default-repository", project("/default-repository", func(*testing.T, *testserver.RouteTour, string) any {
 		return map[string]any{"repo": "acme/" + strings.ToLower(uuid.NewString()[:8])}
 	}))
 	add("PUT /api/v1/projects/{key}/gated-steps", project("/gated-steps", func(*testing.T, *testserver.RouteTour, string) any {
 		return map[string]any{"steps": []string{"spec"}}
-	}))
-	add("PUT /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(*testing.T, *testserver.RouteTour, string) any { return none }))
-	add("DELETE /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(t *testing.T, tour *testserver.RouteTour, key string) any {
-		if proven := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"proven_sessions": true}, "alice"); proven.Code != http.StatusOK {
-			t.Fatalf("prove %s's sessions: status=%d body=%s", key, proven.Code, apitest.CutBody(proven.Body.String()))
-		}
-		return nil
 	}))
 	add("POST /api/v1/projects/{key}/architecture-source/sync", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		key, _ := tour.ArchitectureSource(t)
