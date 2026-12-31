@@ -19,6 +19,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:run-report",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportNoSessionRefusal, runReportMissingRefusal,
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
+			core.ProjectNotCoveredRefusal},
 	}
 })

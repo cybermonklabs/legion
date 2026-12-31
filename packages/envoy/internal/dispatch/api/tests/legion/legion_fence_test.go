@@ -2839,42 +2839,30 @@ func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
 	requirePublished("after the refused publication", 1)
 }
 
-func TestAFenceRefusalPastTheKeptSizeFreesItsKey(t *testing.T) {
+// A refused epoch holds for the write that named it, so no key keeps the refusal, in the plain form
+// or as an RFC 9457 problem. The keyed write reads a problem's code before it splits the problem to
+// store it, and reads an answer whole only once it passed the kept size.
+func TestAFenceRefusalFreesItsKey(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusConflict, apirefusal.ErrorBody{Code: contracts.StaleEpochCode, Error: strings.Repeat("x", core.KeyedAnswerKeptForTest)})
-	})
-	for run := int32(1); run <= 2; run++ {
-		answer := rig.Send(t, "a", nil, "alice", "large-refusal")
-		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode || apitest.Replayed(answer) || rig.Runs.Load() != run {
-			t.Fatalf("send %d: status=%d code=%s replayed=%v after %d runs, want 409 %s from a run of its own", run, answer.Code, code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode)
-		}
-		if rows := rig.Rows(t); rows != 0 {
-			t.Fatalf("send %d left %d rows of its key, want none", run, rows)
-		}
-	}
-}
-
-// A route in the RFC 9457 problem form refuses STALE_EPOCH with a problem body, which the keyed
-// write reads for its code before it splits the problem to store it, and reads whole only once the
-// answer passed the kept size: neither may keep the refusal under the key.
-func TestAFenceRefusalInTheProblemFormFreesItsKey(t *testing.T) {
-	t.Parallel()
-	for _, size := range []struct{ name, message string }{
-		{"within the kept size", "the write names epoch 1 and the fence stands at 2"},
-		{"past the kept size", strings.Repeat("x", core.KeyedAnswerKeptForTest)},
+	for _, row := range []struct {
+		name, contentType, message string
+		form                       apirefusal.Form
+	}{
+		{"plain, past the kept size", "application/json", strings.Repeat("x", core.KeyedAnswerKeptForTest), apirefusal.V2},
+		{"a problem within the kept size", apirefusal.ProblemContentType, "the write names epoch 1 and the fence stands at 2", apirefusal.V2Problem},
+		{"a problem past the kept size", apirefusal.ProblemContentType, strings.Repeat("x", core.KeyedAnswerKeptForTest), apirefusal.V2Problem},
 	} {
-		t.Run(size.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
-				apirefusal.Write(w, r, apirefusal.V2Problem, apicode.StaleEpoch, size.message)
+				apirefusal.Write(w, r, row.form, apicode.StaleEpoch, row.message)
 			})
 			for run := int32(1); run <= 2; run++ {
-				answer := rig.Send(t, "a", nil, "alice", "problem-refusal")
+				answer := rig.Send(t, "a", nil, "alice", "fence-refusal")
 				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode ||
-					answer.Header().Get("Content-Type") != apirefusal.ProblemContentType || apitest.Replayed(answer) || rig.Runs.Load() != run {
-					t.Fatalf("send %d: status=%d %s code=%s replayed=%v after %d runs, want a 409 %s problem from a run of its own",
-						run, answer.Code, answer.Header().Get("Content-Type"), code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode)
+					answer.Header().Get("Content-Type") != row.contentType || apitest.Replayed(answer) || rig.Runs.Load() != run {
+					t.Fatalf("send %d: status=%d %s code=%s replayed=%v after %d runs, want a 409 %s under %s from a run of its own",
+						run, answer.Code, answer.Header().Get("Content-Type"), code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode, row.contentType)
 				}
 				if rows := rig.Rows(t); rows != 0 {
 					t.Fatalf("send %d left %d rows of its key, want none", run, rows)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -449,15 +450,15 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 				return
 			}
 			if r.PathValue("thing") == "commit-500" {
-				core.WriteJSON(w, http.StatusInternalServerError, apirefusal.ErrorBody{Code: "INTERNAL", Error: "failed after commit"})
+				core.WriteErrorForTest(w, r, apicode.InternalError, "failed after commit")
 				return
 			}
 			testserver.AnswerRun(run, w, r)
 		case "fail-500":
-			core.WriteJSON(w, http.StatusInternalServerError, apirefusal.ErrorBody{Code: "INTERNAL", Error: "later 500"})
+			core.WriteErrorForTest(w, r, apicode.InternalError, "later 500")
 		case "nested-write":
 			core.AdmitCallerForTest(r, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "bob", Credential: core.PersonCredentialForTest, Proven: true}, Human: true}))
-			core.WriteJSON(w, http.StatusInternalServerError, apirefusal.ErrorBody{Code: "INTERNAL", Error: "failed after a write of its own"})
+			core.WriteErrorForTest(w, r, apicode.InternalError, "failed after a write of its own")
 		case "refused":
 			core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
 		}
@@ -473,7 +474,7 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 	if afterCommit.Code != http.StatusInternalServerError {
 		t.Fatalf("commit then 500: %d %s", afterCommit.Code, afterCommit.Body)
 	}
-	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, afterCommit)["steps"]); got != `[{"key":"step-1","state":"answered","status":201}]` {
+	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, afterCommit)["invocation_steps"]); got != `[{"key":"step-1","state":"answered","status":201}]` {
 		t.Fatalf("commit then 500 steps = %s, want only earlier step-1", got)
 	}
 	if length := afterCommit.Header().Get("Content-Length"); length != fmt.Sprint(afterCommit.Body.Len()) {
@@ -484,11 +485,11 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 		t.Fatalf("later 500: %d %s", later500.Code, later500.Body)
 	}
 	wantLater := `[{"key":"step-1","state":"answered","status":201},{"key":"step-2","state":"committed","status":null}]`
-	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, later500)["steps"]); got != wantLater {
+	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, later500)["invocation_steps"]); got != wantLater {
 		t.Fatalf("later 500 steps = %s, want %s", got, wantLater)
 	}
 	nested := send("nested-write", "refusal-5xx", digest, "step-4")
-	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, nested)["steps"]); nested.Code != http.StatusInternalServerError || got != wantLater {
+	if got := string(apitest.DecodeBody[map[string]json.RawMessage](t, nested)["invocation_steps"]); nested.Code != http.StatusInternalServerError || got != wantLater {
 		t.Fatalf("a refusal after a write that another caller's gate admitted: %d steps = %s, want the request's own caller's %s", nested.Code, got, wantLater)
 	}
 
@@ -522,7 +523,7 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 			Key    string `json:"key"`
 			State  string `json:"state"`
 			Status *int   `json:"status"`
-		} `json:"steps"`
+		} `json:"invocation_steps"`
 	}
 	if err := json.Unmarshal(large.Body.Bytes(), &decoded); err != nil || len(decoded.Steps) != 7000 {
 		t.Fatalf("large refusal steps = %d (%v), want all 7000 durable steps", len(decoded.Steps), err)

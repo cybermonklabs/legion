@@ -100,7 +100,7 @@ func walkUnderADocumentFault(t *testing.T, shared *testserver.RouteTour, fault d
 			if code == fault.answers.Name() {
 				answered++
 			}
-			if code != "INTERNAL" && !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
+			if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
 				t.Errorf("answered %d %s (%s), and its row does not declare that code", response.Code, code, message)
 			}
 		})

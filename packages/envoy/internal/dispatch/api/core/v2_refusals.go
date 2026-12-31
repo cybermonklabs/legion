@@ -94,7 +94,7 @@ func PlanDocumentPersonWriteRefusals(more ...apicode.Refusal) []apicode.Refusal 
 	return append(more,
 		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
 		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
-		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
+		ProjectNotCoveredRefusal,
 	)
 }
 

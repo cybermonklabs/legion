@@ -175,6 +175,10 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 		}
 		const encoded = "/api/v1/issues/..%2F..%2Fv2/comments"
 		requireCodedRefusal(t, encoded+" at "+at.String(), serveAt(handler, http.MethodGet, encoded), http.StatusGone, "API_V1_ENDED")
+		const outside = "/api%2Fv1/issues"
+		unserved := serveAt(handler, http.MethodGet, outside)
+		requireCodedRefusal(t, outside+" at "+at.String(), unserved, http.StatusNotFound, "NOT_FOUND")
+		requireNoAPIV1Headers(t, outside, unserved.Header())
 		v2 := serveAt(handler, http.MethodGet, "/api/v2/block-schema")
 		if v2.Code != http.StatusOK {
 			t.Errorf("at %v: GET /api/v2/block-schema answered %d, want 200", at, v2.Code)

@@ -125,7 +125,7 @@ func TestALateStepsRefusalListsNoStepOfALaterInvocation(t *testing.T) {
 	}
 	requireSteps := func(what string, response *httptest.ResponseRecorder, want string) {
 		t.Helper()
-		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["steps"]); response.Code != http.StatusBadRequest || steps != want {
+		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["invocation_steps"]); response.Code != http.StatusBadRequest || steps != want {
 			t.Errorf("%s: %d %s, want 400 with the steps %s", what, response.Code, response.Body, want)
 		}
 	}

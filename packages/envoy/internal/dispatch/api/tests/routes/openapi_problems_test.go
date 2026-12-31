@@ -89,10 +89,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 		}
 		if core.ApiRouteRefusalFormForTest(route) != apirefusal.V2Problem {
 			other++
-			plain := "ErrorBody"
-			if core.KeyedMethodForTest(route) {
-				plain = "ErrorBodyWithInvocationSteps"
-			}
+			const plain = "ErrorBody"
 			if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, "application/json") != plain || len(def) != 1 {
 				t.Errorf("%s is not in the problem form, and its default answer lists %v, want %s under application/json alone", name, def, plain)
 			}

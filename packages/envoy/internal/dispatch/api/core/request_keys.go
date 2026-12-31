@@ -385,17 +385,14 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {
-			if !held.OwnRefusal {
-				replayed = ReplayedBody(form.Names(), *held.Status, replayed)
-			}
-			replayed, err = held.Problem.Restore(*held.Status, replayed)
+			replayed, err = held.Problem.Restore(*held.Status, body)
 			if err != nil {
 				s.WriteHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
 				return
 			}
 			form = apirefusal.V2Problem
 		} else if !held.OwnRefusal {
-			replayed = ReplayedBody(form, *held.Status, replayed)
+			replayed = ReplayedBody(form, *held.Status, body)
 		}
 		rewritten := !bytes.Equal(replayed, body)
 		if projected || rewritten {

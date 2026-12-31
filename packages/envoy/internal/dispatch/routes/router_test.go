@@ -2704,6 +2704,7 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	cases := []noRoute{
 		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND", v1Hint},
 		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE", v2Hint},
+		{http.MethodGet, "/api/v2/..%2F..%2Fsource-maps%2Fno.map", "NO_ROUTE", v2Hint},
 		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
@@ -2714,8 +2715,12 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	}
 	for _, test := range cases {
 		response, body, _ := send(test.method, test.path)
+		decoded, err := url.PathUnescape(test.path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var answer map[string]any
-		want := map[string]any{"code": test.code, "error": "no route for " + test.method + " " + test.path, "hint": test.hint}
+		want := map[string]any{"code": test.code, "error": "no route for " + test.method + " " + decoded, "hint": test.hint}
 		if test.code == "NO_ROUTE" {
 			want["type"], want["title"], want["status"], want["detail"] = dispatchwire.ProblemType(test.code), "Not Found", float64(http.StatusNotFound), want["error"]
 		}
