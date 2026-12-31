@@ -1,3 +1,4 @@
+import { piAcceptedUpgrade } from "./host-records-pi-accepted-upgrade";
 import { piLineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule } from "./host-records-options";
 import {
@@ -18,7 +19,6 @@ import {
   roleWithoutHolder,
   sessionSwitch,
 } from "./host-records-pi-follows";
-import { toldOnReturn } from "./host-records-pi-gap";
 import {
   burstNextStep,
   databaseAnswersAgain,
@@ -32,7 +32,37 @@ import {
   twoRoutes,
 } from "./host-records-pi-handled";
 import { killInTheSave } from "./host-records-pi-kill-in-save";
+import { toldOnReturn } from "./host-records-pi-gap";
+import { piBehindAPicture } from "./host-records-pi-behind-a-picture";
+import { piCorrectedThenStopped } from "./host-records-pi-corrected-stop";
+import {
+  piCorrectedWords,
+  piKilledAtTheTake,
+  piLateWhileDispatchIsAway,
+  piOtherModeAfterTheUpgrade,
+  piRetriedThenStopped,
+  piRetryWithItsOwnKey,
+  piSideQuestionWhileAway,
+  piStoppedWhileAsking,
+} from "./host-records-pi-later-copies";
+import { piDelayedCommand } from "./host-records-command-delay-pi";
+import { piTwoSessions } from "./host-records-pi-two-sessions";
+import { piOldHostFence } from "./host-records-pi-old-host-fence";
+import { piEarlyReturn, piEarlyReturnResumeOnly } from "./host-records-early-return";
+import { piFork, piForkFresh, piForkUpgraded } from "./host-records-pi-fork";
+import { piForkWrittenByMain } from "./host-records-pi-fork-written";
+import { piChildRepeat, piChildSave, piEndedChild } from "./host-records-pi-child-save";
+import { piDeadlineEdge } from "./host-records-pi-deadline-edge";
+import { piAgentKeyAtSecondTakeover, piExternalSourceTakeover } from "./host-records-pi-takeover-regressions";
+import { piOwnPictureReturnedCard, piOwnPictureStop } from "./host-records-pi-own-picture-stop";
+import { piLateCommandKilledAfterRefusal, piLateCommandKilledAfterHandOver } from "./host-records-pi-late-card-cut";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
+import {
+  piRefusedStopAnswer,
+  piRetryAfterAnUnsavedCard,
+  piStoppedRetryKilled,
+  piStoppedWhileRead,
+} from "./host-records-pi-repair-batch";
 import {
   killedAfterTheNote,
   killedBeforeTheNote,
@@ -41,6 +71,7 @@ import {
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
+import { piUnsubscribedThenForked, piUnsubscribedThenOlder } from "./host-records-pi-unsubscribe";
 import { commandCut, legacyTakeover, newOldNew, returned } from "./host-records-pi-upgrade";
 import {
   piRetriedInTheOtherMode,
@@ -52,6 +83,35 @@ export type PiSchedule = Schedule & { readonly host: "pi" };
 type Run = (scenarios: PiScenarios, dir: string) => Promise<void>;
 
 const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
+  { case: "handled", name: "late-command-killed-after-refusal", placement: ["local"], run: piLateCommandKilledAfterRefusal },
+  { case: "handled", name: "late-command-killed-after-handover", placement: ["local"], run: piLateCommandKilledAfterHandOver },
+  { case: "upgrade", name: "accepted-before-note", placement: ["local"], base: true, run: (scenarios, dir) => piAcceptedUpgrade(scenarios, dir, "file", "plain") },
+  { case: "upgrade", name: "accepted-before-note-on-the-database", placement: ["local"], base: true, run: (scenarios, dir) => piAcceptedUpgrade(scenarios, dir, "sql", "plain") },
+  { case: "upgrade", name: "accepted-command-before-note", placement: ["local"], base: true, run: (scenarios, dir) => piAcceptedUpgrade(scenarios, dir, "file", "command") },
+  { case: "upgrade", name: "accepted-command-before-note-on-the-database", placement: ["local"], base: true, run: (scenarios, dir) => piAcceptedUpgrade(scenarios, dir, "sql", "command") },
+  { case: "stop", name: "own-picture-returned-card", placement: ["local"], run: piOwnPictureReturnedCard },
+  { case: "stop", name: "own-picture-stop", placement: ["local"], run: piOwnPictureStop },
+  { case: "upgrade", name: "github-source-takeover-file", placement: ["local"], base: true, run: (scenarios, dir) => piExternalSourceTakeover(scenarios, dir, "github", "file") },
+  { case: "upgrade", name: "github-source-takeover-sql", placement: ["local"], base: true, run: (scenarios, dir) => piExternalSourceTakeover(scenarios, dir, "github", "sql") },
+  { case: "upgrade", name: "slack-source-takeover-file", placement: ["local"], base: true, run: (scenarios, dir) => piExternalSourceTakeover(scenarios, dir, "slack", "file") },
+  { case: "upgrade", name: "slack-source-takeover-sql", placement: ["local"], base: true, run: (scenarios, dir) => piExternalSourceTakeover(scenarios, dir, "slack", "sql") },
+  { case: "upgrade", name: "agent-person-key-second-takeover-file", placement: ["local"], base: true, run: (scenarios, dir) => piAgentKeyAtSecondTakeover(scenarios, dir, "file") },
+  { case: "upgrade", name: "agent-person-key-second-takeover-sql", placement: ["local"], base: true, run: (scenarios, dir) => piAgentKeyAtSecondTakeover(scenarios, dir, "sql") },
+  { case: "handled", name: "command-deadline-hung", placement: ["local"], run: (scenarios, dir) => piDeadlineEdge(scenarios, dir, "hung") },
+  { case: "handled", name: "command-deadline-slow-refusal", placement: ["local"], run: (scenarios, dir) => piDeadlineEdge(scenarios, dir, "slow-refusal") },
+  { case: "lost-record", name: "pi-child-save", placement: ["local"], run: piChildSave },
+  { case: "lost-record", name: "pi-ended-child", placement: ["local"], run: piEndedChild },
+  { case: "lost-record", name: "pi-child-repeat", placement: ["local"], run: piChildRepeat },
+  { case: "lost-record", name: "pi-fork", placement: ["local"], base: true, run: piFork },
+  { case: "lost-record", name: "pi-fork-upgraded", placement: ["local"], base: true, run: piForkUpgraded },
+  { case: "lost-record", name: "pi-fork-fresh", placement: ["local"], base: true, run: piForkFresh },
+  {
+    case: "lost-record",
+    name: "pi-fork-written-by-main",
+    placement: ["local"],
+    base: true,
+    run: piForkWrittenByMain,
+  },
   { case: "startup", name: "waiting-mail", placement: ["local"], run: waitingMail },
   { case: "conformance", name: "store-unavailable", placement: ["local", "pod"] },
   { case: "conformance", name: "read-failure", placement: ["local", "pod"] },
@@ -84,6 +144,33 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     placement: ["local"],
     run: piRetryKilledAtTheRow,
   },
+  {
+    case: "handled",
+    name: "corrected-words",
+    placement: ["local"],
+    run: piCorrectedWords,
+  },
+  {
+    case: "handled",
+    name: "late-while-dispatch-is-away",
+    placement: ["local"],
+    run: piLateWhileDispatchIsAway,
+  },
+  {
+    case: "handled",
+    name: "retry-with-its-own-key",
+    placement: ["local"],
+    run: piRetryWithItsOwnKey,
+  },
+  {
+    case: "handled",
+    name: "side-question-while-away",
+    placement: ["local"],
+    run: piSideQuestionWhileAway,
+  },
+  { case: "handled", name: "command-delay-restart", placement: ["local"], run: (scenarios, dir) => piDelayedCommand(scenarios, dir, "restart") },
+  { case: "handled", name: "command-delay-store", placement: ["local"], run: (scenarios, dir) => piDelayedCommand(scenarios, dir, "store") },
+  { case: "follows", name: "two-sessions", placement: ["local", "pod"], run: piTwoSessions },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
   { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "handled", name: "cannot-tell-saves", placement: ["local"], run: cannotTellSaves },
@@ -103,6 +190,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "records-silent", placement: ["local"], run: storeGivesNoAnswer },
+  { case: "outage", name: "old-host-fence", placement: ["local"], run: piOldHostFence },
   { case: "outage", name: "killed-in-the-save", placement: ["local"], run: killInTheSave },
   {
     case: "outage",
@@ -133,6 +221,22 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     base: true,
     run: overAnOlderBuildOnTheDatabase,
   },
+  {
+    case: "upgrade",
+    name: "killed-at-the-take",
+    placement: ["local"],
+    base: true,
+    run: piKilledAtTheTake,
+  },
+  {
+    case: "upgrade",
+    name: "other-mode-after-the-upgrade",
+    placement: ["local"],
+    base: true,
+    run: piOtherModeAfterTheUpgrade,
+  },
+  { case: "upgrade", name: "early-return", placement: ["local"], base: true, run: piEarlyReturn },
+  { case: "upgrade", name: "early-return-synthetic-resume-only", placement: ["local"], base: true, run: piEarlyReturnResumeOnly },
   { case: "upgrade", name: "cut-command", placement: ["local"], base: true, run: commandCut },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   {
@@ -146,6 +250,23 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     },
   },
   { case: "follows", name: "session-switch", placement: ["local", "pod"], run: sessionSwitch },
+  { case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
+  { case: "follows", name: "unsubscribed-in-the-other-spelling", placement: ["local"] },
+  { case: "follows", name: "unsubscribed-while-it-follows", placement: ["local"] },
+  { case: "follows", name: "unsubscribe-refused-at-the-kill", placement: ["local"] },
+  {
+    case: "follows",
+    name: "unsubscribed-then-forked",
+    placement: ["local"],
+    run: piUnsubscribedThenForked,
+  },
+  {
+    case: "upgrade",
+    name: "unsubscribed-then-older",
+    placement: ["local"],
+    base: true,
+    run: piUnsubscribedThenOlder,
+  },
   {
     case: "follows",
     name: "listener-only-topic",
@@ -181,7 +302,40 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: accessChangedRoleMoved,
   },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
+  {
+    case: "stop",
+    name: "corrected-then-stopped",
+    placement: ["local"],
+    run: piCorrectedThenStopped,
+  },
+  {
+    case: "stop",
+    name: "retried-then-stopped",
+    placement: ["local"],
+    run: piRetriedThenStopped,
+  },
+  {
+    case: "stop",
+    name: "behind-a-picture",
+    placement: ["local"],
+    run: piBehindAPicture,
+  },
+  {
+    case: "stop",
+    name: "stopped-while-asking",
+    placement: ["local"],
+    run: piStoppedWhileAsking,
+  },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
+  { case: "stop", name: "stopped-while-read", placement: ["local"], run: piStoppedWhileRead },
+  { case: "stop", name: "refused-stop-answer", placement: ["local"], run: piRefusedStopAnswer },
+  { case: "stop", name: "stopped-retry-killed", placement: ["local"], run: piStoppedRetryKilled },
+  {
+    case: "repeat",
+    name: "retry-after-an-unsaved-card",
+    placement: ["local"],
+    run: piRetryAfterAnUnsavedCard,
+  },
   { case: "stop", name: "still-in-envoy", placement: ["local", "pod"], run: piEnvoyOnlyStop },
   { case: "gap", name: "told-on-return", placement: ["local"], base: true, run: toldOnReturn },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
