@@ -30,7 +30,7 @@ var errNoStoredText = errors.New("the stored updates hold no document text")
 // that still waits for an earlier one: the rebuild leaves that edit out, and its log counts it.
 func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source := RebuildSource{Refused: errNoStoredText}
-	_, _, err := p.loadStored(ctx, room, passUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	_, err := p.loadStored(ctx, room, passUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		source, err = p.rebuildSourceFrom(ctx, room, updates, cuts)
 		return err
 	})

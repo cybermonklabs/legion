@@ -12,7 +12,7 @@ import (
 func TestBacklogStopTheGiveUpsReadStopsTheRootsChildAsTheDeliveredBacklogDoes(t *testing.T) {
 	t.Parallel()
 	want, wantActor := backlogStopPath(t, "the control, the backlog delivered", backlogStopChild, true, func(t *testing.T, rig *backlogStopRig) {
-		withBacklogStopChild(t, rig)
+		withBacklogStopChild(t, rig, 1)
 		rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
 		rig.pass(t)
 	})
@@ -21,7 +21,7 @@ func TestBacklogStopTheGiveUpsReadStopsTheRootsChildAsTheDeliveredBacklogDoes(t 
 			backlogStopRoot, backlogStopChild, want, backlogStopRoot)
 	}
 	got, actor := backlogStopPath(t, "the give-up's read", backlogStopChild, true, func(t *testing.T, rig *backlogStopRig) {
-		withBacklogStopChild(t, rig)
+		withBacklogStopChild(t, rig, 1)
 		rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
 		rig.giveUp(t, backlogStopRoot)
 		rig.client.noWrites(t)
