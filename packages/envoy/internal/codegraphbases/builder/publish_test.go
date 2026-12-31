@@ -219,7 +219,7 @@ func TestPublicationUnchangedHeadRequiresUsableNamedGenerations(t *testing.T) {
 			case "usable":
 				want = "skipped"
 			case "withdrawn":
-				if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, head.Generation); err != nil {
+				if err := store.WithdrawFromExistingIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, head.Generation); err != nil {
 					t.Fatal(err)
 				}
 			case "lost named database":
@@ -252,7 +252,7 @@ func TestPublicationRereadsWithdrawalOnFirstIndexWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.beforeWrite(publicationWest, publicationIndex(engine), func() {
-		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
+		if err := store.WithdrawFromExistingIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
 			t.Errorf("withdraw before first publication: %v", err)
 		}
 	})
@@ -274,8 +274,13 @@ func TestPublicationStampsTheWinningIndexAfterPreconditionFailure(t *testing.T) 
 	first := time.Date(2027, 1, 1, 5, 0, 0, 0, time.FixedZone("fixture west", -7*60*60))
 	fake.advance(first)
 	entry := publicationEntry(2, 2, first.Add(-time.Hour).UTC())
+	// A withdrawal creates no index (spec v32 line 516), so the chain is initialized first and the
+	// withdrawal wins the race against the publication's index append.
+	if err := store.InitializeIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine); err != nil {
+		t.Fatal(err)
+	}
 	fake.beforeWrite(publicationWest, indexName, func() {
-		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, publicationGeneration(1)); err != nil {
+		if err := store.WithdrawFromExistingIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, publicationGeneration(1)); err != nil {
 			t.Errorf("concurrent index write: %v", err)
 		}
 		fake.advance(first.Add(time.Second))

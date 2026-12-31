@@ -343,7 +343,7 @@ func TestPublishGenerationStampsSuccessfulIndexWrite(t *testing.T) {
 	if !published.Created.Equal(entry.Created) {
 		t.Fatalf("stored created = %s, want original build time %s", published.Created, entry.Created)
 	}
-	if err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, entry.Generation); err != nil {
+	if err := store.WithdrawFromExistingIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, entry.Generation); err != nil {
 		t.Fatal(err)
 	}
 	rewritten := readPublished()

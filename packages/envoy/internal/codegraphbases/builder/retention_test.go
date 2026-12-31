@@ -84,7 +84,7 @@ func TestRetireRereadsAfterConcurrentWithdrawal(t *testing.T) {
 	input.Run, input.Commit = run, target
 	entry := publishFixture(t, store, publicationWest, input, "old database")
 	fake.beforeWrite(publicationWest, publicationIndex(engine), func() {
-		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
+		if err := store.WithdrawFromExistingIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
 			t.Errorf("concurrent withdrawal: %v", err)
 		}
 	})
@@ -423,7 +423,7 @@ func TestRetentionRefusesCorruptIndexEntries(t *testing.T) {
 			case "retire":
 				err = Retire(ctx, store, publicationWest, publicationRepo, publicationRepositoryID, engine, now)
 			case "withdraw":
-				err = store.Withdraw(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine, first.Generation)
+				err = store.WithdrawFromExistingIndex(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine, first.Generation)
 			}
 			_, orphanExists := fake.object(publicationWest, orphan)
 			if tc.badGeneration == "" {

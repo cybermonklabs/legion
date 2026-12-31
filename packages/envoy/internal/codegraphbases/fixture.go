@@ -256,7 +256,8 @@ func (s Store) ReadSeedReceipts(ctx context.Context, bucket, repo string, reposi
 	}
 }
 
-// WithdrawFixture marks a named test generation in each authorized test bucket.
+// WithdrawFixture marks a named test generation in each authorized test bucket. A bucket without an
+// index gets none and fails with storage.ErrObjectNotExist; the other buckets still record the withdrawal.
 func (c Consumer) WithdrawFixture(ctx context.Context, repo, engine, generation string) error {
 	chain, err := c.findFixture(ctx, repo, engine, generation)
 	if err != nil {
@@ -265,7 +266,7 @@ func (c Consumer) WithdrawFixture(ctx context.Context, repo, engine, generation 
 	var failures []error
 	for _, region := range c.Buckets.Regions() {
 		bucket := c.Buckets[region]
-		if err := c.Objects.Withdraw(ctx, bucket, chain.repo, chain.repositoryID, chain.engine, generation); err != nil {
+		if err := c.Objects.WithdrawFromExistingIndex(ctx, bucket, chain.repo, chain.repositoryID, chain.engine, generation); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
 		}
 	}
