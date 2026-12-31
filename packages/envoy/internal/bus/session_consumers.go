@@ -1397,7 +1397,7 @@ func (s *SessionConsumers) startAtOwed(ctx context.Context, sessionID string, st
 	if oldest == 0 {
 		return startSeq, nil
 	}
-	return min(startSeq, oldest), nil
+	return startSeq, nil
 }
 
 func (s *SessionConsumers) reportNarrowed(sessionID string, dropped []string) {
