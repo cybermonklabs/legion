@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -25,7 +24,7 @@ import (
 )
 
 // rosterAsks stands in for the task issue queue that the daemon's Deps.TaskStartDue (workflowRuntime.taskStartDue)
-// offers a read of the claim's issue to, whose reconcile runs the task roster pass (readyWorkerRig.rosterPass). It
+// offers a read of the claim's issue to, whose reconcile runs the task roster pass (applyTaskSnapshot, passRoster). It
 // passes each ask to the daemon's taskStartDue, which has no queue here, and records it; answer runs one roster pass
 // for each, after the machine's decision has returned, as the queue's read runs on its own goroutine.
 type rosterAsks struct {
@@ -108,47 +107,30 @@ func (a *rosterAsks) answer(rig *readyWorkerRig, stage string) int {
 	}
 }
 
-// rosterPass runs the task roster's pass over the tester's issue as applyTaskSnapshot runs it: it takes the starts
-// the tester's machine asked for, settles the task deliveries, launches each slot the task graph's decision over the
-// issue's facts launches (taskGraphInputs, taskgraph.Decide, launchSelectedTask), then answers each start it took by
-// those slots (answerTaskStarts). The releases that decision makes are Dispatch's to apply, and start nothing.
+// rosterPass runs the task roster's pass over the tester's issue (passRoster) and fails the test if the pass fails.
 func (r *readyWorkerRig) rosterPass(stage string) {
 	r.t.Helper()
-	ctx := context.Background()
+	if err := r.passRoster(); err != nil {
+		r.t.Fatalf("%s: the roster pass over the tester's issue: %v", stage, err)
+	}
+}
+
+// passRoster runs the task roster's pass over the tester's issue, the daemon's own (applyTaskSnapshot), on a
+// snapshot whose task slots hold the tester's unless the test set others. The pass takes the starts the tester's
+// machine asked for and answers them after its task graph decision has run (answerTaskStarts). It returns the pass's
+// error once the tester's machine has made the decisions the pass started.
+func (r *readyWorkerRig) passRoster() error {
+	r.t.Helper()
 	snapshot := r.snapshot
 	if len(snapshot.Tasks) == 0 {
 		snapshot.Tasks = []dispatch.WorkflowTaskSlot{r.slot}
 	}
-	starts := r.tasks.takeTaskStartAsks(snapshot.Issue)
-	defer r.tasks.keepUnanswered(starts)
-	if err := r.tasks.settleTaskDeliveries(ctx, snapshot); err != nil {
-		r.t.Fatalf("%s: settle the task deliveries: %v", stage, err)
-	}
-	team, err := r.st.TaskTeamRun(ctx, snapshot.Issue)
-	if err != nil {
-		r.t.Fatalf("%s: read the issue's task team: %v", stage, err)
-	}
-	local, err := r.tasks.readLocalTaskIssueFacts(ctx, snapshot.Issue)
-	if err != nil {
-		r.t.Fatalf("%s: read the issue's local facts: %v", stage, err)
-	}
-	facts, slots, _ := taskGraphInputs(snapshot, local, team, time.Now())
-	for _, action := range taskgraph.Decide(facts) {
-		if action.Kind != taskgraph.Launch {
-			continue
-		}
-		starts.launched = append(starts.launched, slots[action.Task])
-		if err := r.tasks.launchSelectedTask(ctx, snapshot, slots[action.Task]); err != nil {
-			r.t.Fatalf("%s: launch %s: %v", stage, action.Task, err)
-		}
-	}
-	if err := r.tasks.answerTaskStarts(ctx, snapshot, starts); err != nil {
-		r.t.Fatalf("%s: answer the starts the tester's machine asked for: %v", stage, err)
-	}
+	err := r.tasks.applyTaskSnapshot(context.Background(), snapshot, nil, nil)
 	r.follow()
 	if r.machine != nil {
 		testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 	}
+	return err
 }
 
 // A native task worker that holds an operator's task, and whose prompts of it start no turn until the daemon retires
@@ -407,7 +389,11 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 			asks.answer(rig, "after the end")
 			rig.snapshot.Tasks = []dispatch.WorkflowTaskSlot{rig.slot, {Key: "test-2", Role: string(tc.role), Ready: true, ReadinessRevision: 7}}
 			if tc.done {
+				// Dispatch closed the tester's own slot when its issue was done, so each roster pass only ends the
+				// slot's grant in the daemon (releaseTaskGrant).
+				closed := time.Now().UTC()
 				rig.snapshot.Status, rig.snapshot.Open = "done", false
+				rig.snapshot.Tasks[0].ClosedAt = &closed
 			}
 			before, asked := rig.starts(), asks.count()
 			const row = 9200
