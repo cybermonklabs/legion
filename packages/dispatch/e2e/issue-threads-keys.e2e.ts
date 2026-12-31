@@ -999,6 +999,33 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
     "the half-written reply of the clock was lost after o to another thread and back"
   ).toHaveValue(draft);
 
+  await page.keyboard.press("f");
+  await expect(search, "f put no caret in the search box").toBeFocused();
+  await tabInto("question")(page, THREADS, seeded);
+  await page.keyboard.press("Escape");
+  await expect(threadsRow(page, seeded.rows.question)).toBeFocused();
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
+  await page.keyboard.press("o");
+  await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
+  await expect(threadsPane(page).locator("[data-ask-answer]").first()).toBeVisible();
+  await nextFrames(page);
+  await expect(
+    threadsRow(page, seeded.rows.question),
+    "o on a question beside another open thread moved the focus off its row"
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(
+      async () => (await readingOf(page, THREADS, seeded)).focus,
+      "Enter on the question that o opened put no caret in its answer box"
+    )
+    .toBe("answer box");
+  expect(loads, "o or Enter on the question loaded a page").toEqual([]);
+  expect(
+    await page.evaluate(() => performance.timeOrigin),
+    "o or Enter on the question reloaded the page"
+  ).toBe(origin);
+
   const far = (
     await sql(
       `select id from comments where issue_key = ${sqlLiteral(seeded.key)} and body = 'Mirror root 48'`
@@ -1027,6 +1054,7 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
     "single"
   );
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
+  const origin = await page.evaluate(() => performance.timeOrigin);
 
   for (const name of ["question", "message"] as const) {
     await page.keyboard.press("j");
@@ -1049,7 +1077,26 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
       threadsRow(page, seeded.rows[name]),
       `Escape did not close the ${name} onto its row at ${width} px`
     ).toBeFocused();
+    if (name !== "question") continue;
+    await page.keyboard.press("Enter");
+    await expectAt(page, threadsAt(seeded.key, seeded.ids.question));
+    await expect
+      .poll(
+        async () => (await readingOf(page, THREADS, seeded)).focus,
+        `Enter on the question's row put no caret in its answer box at ${width} px`
+      )
+      .toBe("answer box");
+    await clickBack(page, THREADS, seeded);
+    await expectAt(page, threadsAt(seeded.key));
+    await expect(
+      threadsRow(page, seeded.rows.question),
+      `Back to the list did not land on the question's row at ${width} px`
+    ).toBeFocused();
   }
+  expect(
+    await page.evaluate(() => performance.timeOrigin),
+    "o, Enter or Escape reloaded the page"
+  ).toBe(origin);
 
   await page.keyboard.press("Enter");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
