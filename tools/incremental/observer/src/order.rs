@@ -74,6 +74,8 @@ pub struct Heard {
     changes: AtomicBool,
     /// Whose it is, once something was asked for it.
     span: OnceLock<usize>,
+    /// The path that it names, once no earlier call can turn it any more, where it goes by that one alone ([`goes_by_one_path`]).
+    path: OnceLock<Vec<u8>>,
     /// The places to which it comes, once it is read. The recorder looked for them then. To look now could take until this call is over,
     /// where the work itself serves the file system.
     places: OnceLock<Vec<Arc<Place>>>,
@@ -137,6 +139,7 @@ impl Order {
             call: *call,
             changes: AtomicBool::new(changes),
             span: OnceLock::new(),
+            path: OnceLock::new(),
             places: OnceLock::new(),
             done: OnceLock::new(),
             way: OnceLock::new(),
@@ -181,6 +184,16 @@ pub fn is_of(tid: i32, span: usize) {
     READS.with_borrow(|reads| {
         if let Some(reads) = reads.as_ref().filter(|reads| reads.heard.call.tid == tid) {
             let _ = reads.heard.span.set(span);
+        }
+    });
+}
+
+/// The call that this thread of the recorder reads goes by this path. To read it to the end can take until the clock goes on, or until
+/// others gave back the recorder's lock, and a later call can hear from this at once that the two do not meet.
+pub fn goes_by(path: &[u8]) {
+    READS.with_borrow(|reads| {
+        if let Some(reads) = reads.as_ref().filter(|reads| goes_by_one_path(&reads.heard.call)) {
+            let _ = reads.heard.path.set(path.to_vec());
         }
     });
 }
@@ -250,6 +263,14 @@ impl Heard {
         self.until(is_known).then(|| self.span.get().copied())
     }
 
+    /// The one path that it goes by, where it is not read yet. Nothing in it where it is read, so that its places say more. `None` where that
+    /// takes too long.
+    pub fn path(&self) -> Option<Option<&[u8]>> {
+        let is_read = || self.places.get().is_some();
+        self.until(|| is_read() || self.path.get().is_some())
+            .then(|| self.path.get().filter(|_| !is_read()).map(|path| &path[..]))
+    }
+
     /// The places to which it comes, once it is read. `None` where that takes too long.
     pub fn places(&self) -> Option<&[Arc<Place>]> {
         self.until(|| self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
@@ -313,6 +334,32 @@ pub fn only_asks(call: &Call) -> bool {
             | SYS_readlink | SYS_readlinkat | SYS_getdents | SYS_getdents64 | SYS_rt_sigaction => true,
             _ => false,
         }
+}
+
+/// Whether a call names one path, and comes nowhere but to what is there, to what a link there leads to and to the directory of each. One
+/// that starts a program comes to more, and so does one with two paths.
+fn goes_by_one_path(call: &Call) -> bool {
+    call.arch == ARCH_X86_64
+        && matches!(
+            call.nr.into(),
+            SYS_open
+                | SYS_openat
+                | SYS_creat
+                | SYS_stat
+                | SYS_lstat
+                | SYS_newfstatat
+                | SYS_statx
+                | SYS_access
+                | SYS_faccessat
+                | SYS_faccessat2
+                | SYS_readlink
+                | SYS_readlinkat
+                | SYS_mkdir
+                | SYS_mkdirat
+                | SYS_unlink
+                | SYS_unlinkat
+                | SYS_rmdir
+        )
 }
 
 /// Whether a call can make something at a name, take it away, turn it, or give what is there other rights.

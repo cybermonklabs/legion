@@ -949,6 +949,16 @@ impl World {
         (state, to)
     }
 
+    /// Whether a call that comes to these places can meet one that goes by this path. Whatever is made or taken away is also a change of its
+    /// directory, for one that comes to just that.
+    fn can_meet(&self, own: &[Arc<Place>], path: &[u8], changes: [bool; 2]) -> bool {
+        let mut state = self.state();
+        let places = [false, true].map(|follow| Arc::new(state.owned.place(path, follow)));
+        drop(state);
+        let is_its_directory = |to: &Arc<Place>| places.iter().any(|at| split(&at.name).0 == &to.name[..]);
+        order::meet(own, &places, changes).is_some() || changes[1] && own.iter().any(is_its_directory)
+    }
+
     /// Waits for an earlier call of the unit that meets this one at this path ([`order`]). Says whether it did. Then the path can lead
     /// elsewhere, and another call can be the next to wait for.
     fn waits_for_earlier(&self, tid: i32, path: &[u8]) -> bool {
@@ -983,16 +993,25 @@ impl World {
             if !one.is_on_its_way() {
                 continue;
             }
+            let own = own.get_or_insert_with(|| {
+                let mut state = self.state();
+                [false, true].map(|follow| Arc::new(state.owned.place(path, follow)))
+            });
+            let Some(goes_by) = one.path() else {
+                is_late(
+                    "an earlier call of the unit was read for too long, and it can have changed what this one finds here",
+                );
+                return false;
+            };
+            if goes_by.is_some_and(|path| !self.can_meet(own, path, [changes, one.changes()])) {
+                continue;
+            }
             let Some(places) = one.places() else {
                 is_late(
                     "an earlier call of the unit was read for too long, and it can have changed what this one finds here",
                 );
                 return false;
             };
-            let own = own.get_or_insert_with(|| {
-                let mut state = self.state();
-                [false, true].map(|follow| Arc::new(state.owned.place(path, follow)))
-            });
             // To open anything but a file or a directory can take until another call comes there, and that can be this one.
             let is_file = |at: &[u8]| {
                 let kind = answer::stat(at, false).map(|there| there.st_mode & S_IFMT);
@@ -2564,6 +2583,7 @@ impl World {
             if let Some(path) = at(dir, path)
                 && !path.is_empty()
             {
+                order::goes_by(&path);
                 then(&path);
             }
         };
@@ -4576,6 +4596,77 @@ mod tests {
         std::fs::remove_dir_all(&at).unwrap();
         assert_eq!(of_what_is_there, [false, false, true], "two that look, and one that takes it away");
         assert!(of_a_new_one, "that one makes the file");
+    }
+
+    /// One call of a unit is on its way, and the recorder has read no more of it than its path. A later one goes on at once where the two do not
+    /// meet, and waits where they do.
+    #[test]
+    fn a_call_passes_by_an_earlier_one_that_is_not_read_yet_where_the_two_do_not_meet() {
+        let at = std::env::temp_dir().join(format!("observer-passes-{}", std::process::id()));
+        std::fs::create_dir_all(at.join("dir")).unwrap();
+        std::os::unix::fs::symlink("dir", at.join("link")).unwrap();
+        let bytes = |name: &str| at.join(name).into_os_string().into_encoded_bytes();
+        let pipe = std::ffi::CString::new(bytes("pipe")).unwrap();
+        assert_eq!(unsafe { mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let goes_on = |earlier: &str, earlier_makes: bool, later: &str, later_makes: bool| {
+            let world = World::new(Settings::default(), &[], String::new());
+            let flags = |makes: bool| if makes { O_WRONLY | O_CREAT } else { O_WRONLY } as u64;
+            let (say, said) = std::sync::mpsc::channel();
+            let went_on = AtomicBool::new(false);
+            std::thread::scope(|threads| {
+                // The kernel leaves it in this call until somebody opens the other end. What it is about is said below.
+                let args = [AT_FDCWD as u64, pipe.as_ptr() as u64, flags(earlier_makes), 0o600, 0, 0];
+                threads.spawn(move || {
+                    say.send(unsafe { gettid() }).unwrap();
+                    let fd = unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
+                    unsafe { close(fd as c_int) };
+                });
+                let one = Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: ARCH_X86_64, args };
+                while !std::fs::read_to_string(format!("/proc/{}/syscall", one.tid)).unwrap().starts_with("257 ") {
+                    std::thread::yield_now();
+                }
+                world.order.comes(&one);
+                let target = world.state().spans.target(one.tid);
+                order::is_of(one.tid, target);
+                order::goes_by(&bytes(earlier));
+                let later = threads.spawn(|| {
+                    let tid = unsafe { gettid() };
+                    let args = [0, 0, flags(later_makes), 0, 0, 0];
+                    world.order.comes(&Call { tid, nr: SYS_openat as i32, arch: ARCH_X86_64, args });
+                    world.waits_for_earlier(tid, &bytes(later));
+                    went_on.store(true, SeqCst);
+                    order::is_read();
+                });
+                let began = std::time::Instant::now();
+                while !went_on.load(SeqCst) && began.elapsed() < std::time::Duration::from_millis(400) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let passed = went_on.load(SeqCst);
+                order::is_read();
+                drop(std::fs::File::open(at.join("pipe")).unwrap());
+                later.join().unwrap();
+                passed
+            })
+        };
+        let mut wrong = Vec::new();
+        for (earlier, makes, later, later_makes, passes) in [
+            ("dir/x", true, "dir/y", false, true),
+            ("dir/x", true, "dir/y", true, true),
+            ("dir/x", false, "dir/y", true, true),
+            ("dir/x", true, "dir/x", false, false),
+            ("dir/x", false, "dir/x", true, false),
+            ("dir/x", true, "link/x", false, false),
+            ("link/x", true, "dir/x/below", false, false),
+            ("dir/x", true, "dir", false, false),
+        ] {
+            if goes_on(earlier, makes, later, later_makes) != passes {
+                wrong.push(format!(
+                    "{later} (makes: {later_makes}) after {earlier} (makes: {makes}): passes is not {passes}"
+                ));
+            }
+        }
+        std::fs::remove_dir_all(&at).unwrap();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// What a stranger does right after the recorder has read a call and before the kernel makes it: by the parent of the process that
