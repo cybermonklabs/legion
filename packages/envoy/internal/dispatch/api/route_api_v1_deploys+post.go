@@ -71,8 +71,10 @@ var routePostV1Deploys = core.DeclareRoute(core.RouteDecl{
 		"success.\n\n" +
 		"Each new deploy this route records, and each deploy row the delivery timeline writes or a rerun moves, " +
 		"appends one deploy.written in the same transaction on each project that names the deploy's repository " +
-		"as its default or as one of its issues' own, under those projects' owner locks. Its payload is the row as " +
-		"written, the deploy this route answers, and it notifies nobody. A repeat appends none.\n\n" +
+		"as its default or as one of its issues' own, under those projects' owner locks. Its payload is the " +
+		"row's stored members as the write left them, without the receipt or order_outcome this route answers, " +
+		"and current, true where the program's current build is that row after the write. It notifies nobody. " +
+		"A repeat appends none.\n\n" +
 		"Every new deploy this route records that becomes its program's current deploy owes one deploy.recorded " +
 		"event per affected open issue, a config-only roll at a new generation included; a stored row that does " +
 		"not become current owes none. A deploy the delivery timeline records owes them when its commit is " +

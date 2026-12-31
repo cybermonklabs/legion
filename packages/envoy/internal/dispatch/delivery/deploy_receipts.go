@@ -324,17 +324,6 @@ func insertReceipt(ctx context.Context, tx pgx.Tx, id int64, repo, program strin
 	return err
 }
 
-// ReceiptOfDeploy reads the receipt a deploy row holds, for the keyed readback.
-func ReceiptOfDeploy(ctx context.Context, q store.Queryer, id int64) (ApplyReceipt, bool, error) {
-	var receipt ApplyReceipt
-	err := q.QueryRow(ctx, `select `+receiptColumns+` from deploy_receipts where deploy_id = $1`, id).
-		Scan(&receipt.OriginRepositoryID, &receipt.RunID, &receipt.RunAttempt, &receipt.RecordKey, &receipt.ArchiveDigest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ApplyReceipt{}, false, nil
-	}
-	return receipt, err == nil, err
-}
-
 // Described is the answer of a receipt write: the stored row, the key as the server holds it, and
 // what the write observed about the program's current build.
 func (s StoredReceipt) Described() model.Deploy {
