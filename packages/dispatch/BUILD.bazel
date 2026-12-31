@@ -287,6 +287,26 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_replay_test",
+    size = "small",
+    srcs = ["e2e/stub/replay.test.ts"],
+    bun_args = ["e2e/stub/replay.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "api_path_test",
+    size = "small",
+    srcs = ["e2e/api-path.test.ts"],
+    bun_args = ["e2e/api-path.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "stub_known_misses_test",
     size = "small",
     srcs = ["e2e/stub/known-misses.test.ts"],

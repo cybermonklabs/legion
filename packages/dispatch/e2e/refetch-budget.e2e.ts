@@ -18,6 +18,7 @@ import {
   putProjectDefaultAssignee,
   syncArchitectureSource,
 } from "./api";
+import { apiPath } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
@@ -415,7 +416,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => /^\/api\/v[12]\/issues\//.test(get));
+      gets.filter((get) => apiPath(get)?.startsWith("issues/"));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);

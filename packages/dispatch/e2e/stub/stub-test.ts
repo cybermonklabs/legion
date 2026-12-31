@@ -1,41 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Route } from "@playwright/test";
+import { test as base } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
 import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
-import {
-  type KnownMisses,
-  knownMisses,
-  requestKey,
-  type SentRequest,
-  unknownMisses,
-} from "./known-misses";
-import {
-  captureReads,
-  normalise,
-  READS_ROUTE,
-  REPLAYED_ROUTES,
-  type ReplayedAnswer,
-  readAloneFromItsBatch,
-  readsBatchedAnotherWay,
-  recordable,
-  recordedWrite,
-  retargeted,
-  written,
-} from "./recording";
+import { type KnownMisses, knownMisses, requestKey, unknownMisses } from "./known-misses";
+import { captureReads, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
+import { answerFromRecording } from "./replay";
 import { stubRecording } from "./selection";
 
 export { answerTheBuildPoll };
-
-function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promise<void> {
-  return route.fulfill({
-    body,
-    headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
-    status,
-  });
-}
 
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
@@ -86,53 +61,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         writeFileSync(retargetedHar, JSON.stringify(replayed));
         await keepTodaysConversation(context, "alice");
         await answerTheLiveSocket(page);
-        const unanswered: SentRequest[] = [];
-        const refuse = (route: Route) => {
-          const request = route.request();
-          unanswered.push({
-            body: request.postDataBuffer(),
-            method: request.method(),
-            url: request.url(),
-          });
-          return route.abort();
-        };
-        await page.route(REPLAYED_ROUTES, (route) => {
-          const request = route.request();
-          if (!recordable(request.method(), request.url())) return route.continue();
-          const alone = readAloneFromItsBatch(replayed, request.method(), request.url());
-          if (alone !== undefined) return fulfil(route, alone);
-          return refuse(route);
-        });
-        await page.routeFromHAR(retargetedHar, {
-          notFound: "fallback",
-          update: false,
-          url: REPLAYED_ROUTES,
-        });
+        const unanswered = await answerFromRecording(page, retargetedHar, replayed);
         await answerTheBuildPoll(page, origin);
-        await page.route(
-          (url) => url.pathname === READS_ROUTE,
-          (route) => {
-            const answer = readsBatchedAnotherWay(
-              replayed,
-              route.request().method(),
-              route.request().url()
-            );
-            return answer === undefined ? route.fallback() : fulfil(route, answer);
-          }
-        );
-        await page.route(REPLAYED_ROUTES, (route) => {
-          const request = route.request();
-          const method = request.method();
-          if (!recordable(method, request.url())) return route.continue();
-          if (method === "GET" || method === "POST") return route.fallback();
-          const answer = recordedWrite(replayed, method, request.url(), request.postDataBuffer());
-          if (answer === undefined) return refuse(route);
-          return route.fulfill({
-            body: answer.body,
-            headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
-            status: answer.status,
-          });
-        });
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
@@ -143,7 +73,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               "A request whose URL changes from run to run, or that the page sends only at some " +
               "speeds, has no recording that answers it: make that request the same in every run, " +
               "or name it in this file's `test.use({ abortsUnanswered })` (e2e/stub/known-misses.ts) " +
-              `under the row ${JSON.stringify(row)}.\n  ` +
+              `under the row ${JSON.stringify(row)}. No recording holds a write that carries a ` +
+              "secret (`capturable` in e2e/stub/recording.ts): keep a row that sends one on the " +
+              "real stack.\n  " +
               missed.map(({ method, url, body }) => requestKey(method, url, body)).join("\n  ")
           );
         }

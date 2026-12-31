@@ -1,6 +1,7 @@
 /** @stack real The server holds the board order that a move under Roots only writes, read back
  *  from another session. */
 import { createIssue, createProject, listIssues, patchIssue } from "./api";
+import { apiPath } from "./api-path";
 import { answerTo } from "./keyed-writes";
 import { openIssuesTab, pickIssueFlag } from "./table-controls";
 import { type BrowserContext, expect, type Page, test } from "./test";
@@ -213,7 +214,7 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
       .slice(pressedAt)
       .filter(
         ({ from, method, path }) =>
-          from.startsWith("page") && method !== "GET" && /^\/api\/v[12]\/issues\//.test(path)
+          from.startsWith("page") && method !== "GET" && apiPath(path)?.startsWith("issues/")
       );
     expect
       .soft(
