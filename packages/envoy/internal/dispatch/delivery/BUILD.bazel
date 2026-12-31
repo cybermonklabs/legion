@@ -484,6 +484,7 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
