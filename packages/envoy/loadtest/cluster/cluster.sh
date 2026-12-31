@@ -129,8 +129,10 @@
 #       counter increase. Missing, invalid, changed or zero counters fail. Refused with less than
 #       5 minutes of --duration beside it. --count-notifications: for half of --duration, 10 minutes
 #       at most, one psql session counts the notifications of Dispatch's room channels
-#       (notifications.json, pg-stat-statements.json). Either one fails the run where it did not
-#       begin and end inside the drive's measured window.
+#       (notifications.json, pg-stat-statements.json). It also sends itself one as it begins and
+#       one as it ends, on a channel of its own, and fails the run where it does not hear both, so a
+#       count of zero is no deaf session's. Either option fails the run where it did not begin and
+#       end inside the drive's measured window.
 #   cluster.sh collect --namespace NS [--upload-issue KEY]
 #       Every step in the order the steps ran (meta.json start): the cross-step STORED-ORDER.md
 #       (with each step's browser typing) and TABLES.md, loadgen curves into <run>/curves over
@@ -548,6 +550,7 @@ ROLL_HOLDS=""
 NATS_DOWN_SLACK_SECONDS=300
 NOTIFICATION_CHANNELS=(dispatch_doc_head dispatch_doc_changed dispatch_doc_awareness dispatch_issue_open_changed
   dispatch_doc_removed dispatch_doc_query dispatch_doc_answer)
+NOTIFICATION_COUNT_MARKER=loadtest_notification_count
 NOTIFICATION_COUNT_MAX_SECONDS=600
 DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT="" DRIVE_SAMPLER="" DRIVE_RC="" DRIVE_TERMED="" DRIVE_ROWS=""
 OPEN_DOCS="" OPEN_DOCS_GCP="" OPEN_DOCS_PROJECT="" OPEN_DOCS_SECONDS=""
@@ -3196,13 +3199,15 @@ outage_report() {
 }
 
 # shellcheck disable=SC2016 # expanded by the Postgres pod's sh
-NOTIFICATION_COUNT_SCRIPT='seconds=$1; shift
+NOTIFICATION_COUNT_SCRIPT='seconds=$1; marker=$2; shift
 {
   for channel in "$@"; do printf "listen \"%s\";\n" "$channel"; done
+  printf "notify \"%s\";\n" "$marker"
   at="to_char(now() at time zone \$\$UTC\$\$, \$\$YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"\$\$)"
   echo "select \$\$began \$\$ || $at;"
   end=$(($(date +%s) + seconds))
   while [ "$(date +%s)" -lt "$end" ]; do echo "select 1;"; sleep 1; done
+  printf "notify \"%s\";\n" "$marker"
   echo "select \$\$ended \$\$ || $at;"
 } | psql -X -q -U dispatch -d dispatch -At -v ON_ERROR_STOP=1 | awk -F \" "
   /^(began|ended) / { print }
@@ -3210,14 +3215,14 @@ NOTIFICATION_COUNT_SCRIPT='seconds=$1; shift
   END { for (name in count) print \"count\", name, count[name] }"'
 
 notification_count() {
-  local name=$1 dir=$2 seconds=$3 got=$2/notification-count.txt dealloc statements=$2/pg-stat-statements.json
+  local name=$1 dir=$2 seconds=$3 got=$2/notification-count.txt heard dealloc statements=$2/pg-stat-statements.json
   if ! psql_write postgres 'create extension if not exists pg_stat_statements' >/dev/null ||
     ! psql_write postgres 'select pg_stat_statements_reset()' >/dev/null; then
     note "open-docs $name: pg_stat_statements could not be reset"
     return 1
   fi
   note "open-docs $name: counting the notifications of ${#NOTIFICATION_CHANNELS[@]} channels for $seconds s"
-  postgres_exec -t $((seconds + 120)) sh -c "$NOTIFICATION_COUNT_SCRIPT" sh "$seconds" "${NOTIFICATION_CHANNELS[@]}" >"$got" &
+  postgres_exec -t $((seconds + 120)) sh -c "$NOTIFICATION_COUNT_SCRIPT" sh "$seconds" "$NOTIFICATION_COUNT_MARKER" "${NOTIFICATION_CHANNELS[@]}" >"$got" &
   NOTIFICATION_COUNTER=$!
   while kill -0 "$NOTIFICATION_COUNTER" 2>/dev/null; do
     drive_owner_snapshot
@@ -3227,6 +3232,11 @@ notification_count() {
   NOTIFICATION_COUNTER=""
   grep -q '^ended ' "$got" || {
     note "open-docs $name: the listening session ended before its $seconds s"
+    return 1
+  }
+  heard=$(sed -n "s/^count $NOTIFICATION_COUNT_MARKER //p" "$got")
+  [ "$heard" = 2 ] || {
+    note "open-docs $name: the listening session heard ${heard:-0} of the 2 notifications it sent itself, so its count proves nothing"
     return 1
   }
   psql_at postgres "select coalesce(json_agg(s order by s.total_exec_ms desc), '[]') from (select d.datname as database, t.calls, t.rows, t.total_exec_time as total_exec_ms, t.query from pg_stat_statements t join pg_database d on d.oid = t.dbid) s" >"$statements" &&
