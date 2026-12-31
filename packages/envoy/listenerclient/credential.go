@@ -19,7 +19,7 @@ func credentialTransport(ctx context.Context, o Options, record *credentialRecor
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	recorded := &recordingTransport{base: base, record: record}
+	recorded := &recordingTransport{base: listenerConnection{base: base}, record: record}
 	if o.Bearer != "" {
 		record.add(o.Bearer)
 		return recorded, "", false, nil

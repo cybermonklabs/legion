@@ -108,9 +108,10 @@ type Result[T any] struct {
 // The retry schedule is the TypeScript transport's (packages/envoy-client/src/transport.ts, with
 // LISTENER_CALL_ATTEMPTS, LISTENER_CALL_TIMEOUT_MS and LISTENER_CALL_RETRY_DELAY_MS of
 // packages/contracts/src/envoy-session.ts): at most two attempts of at most 5 s each, and a pause
-// drawn at random from 125 to 250 ms between them. A call that failed before it had a connection,
-// so before any byte of the request was sent, takes the second attempt, a write with no key too.
-// Once the request was sent, a read takes it after no answer, a 5xx or a 408, and so does a keyed
+// drawn at random from 125 to 250 ms between them. A call that failed before it had a connection to
+// the listener, so before any byte of the request reached it, takes the second attempt, a write with
+// no key too; a broker trade the call makes first is no such connection. Once the call had that
+// connection, a read takes the second attempt after no answer, a 5xx or a 408, and so does a keyed
 // write, with the same key; a write with no key is never sent again, since a second copy could act
 // twice. The listener's subscribe route merges the topics it names into the session's topics, so a
 // subscribe that names one topic adds it and keeps the rest.
@@ -315,10 +316,20 @@ func pause(ctx context.Context) bool {
 	}
 }
 
+type connectedKey struct{}
+
+type listenerConnection struct{ base http.RoundTripper }
+
+func (t listenerConnection) RoundTrip(r *http.Request) (*http.Response, error) {
+	if connected, ok := r.Context().Value(connectedKey{}).(*atomic.Bool); ok {
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
+	}
+	return t.base.RoundTrip(r)
+}
+
 func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, key string) (Result[struct{}], *Error, bool) {
 	var connected atomic.Bool
-	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
-	request, err := c.listener.newRequest(traced, method, path, body)
+	request, err := c.listener.newRequest(context.WithValue(ctx, connectedKey{}, &connected), method, path, body)
 	if err != nil {
 		return Result[struct{}]{}, localError("INVALID_REQUEST", "the listener request could not be built"), false
 	}
