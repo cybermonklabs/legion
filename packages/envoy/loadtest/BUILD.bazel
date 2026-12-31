@@ -701,6 +701,7 @@ go_library(
         "proposals-64796913-byid.tsv",
         "refs-sample-2026-10-27.json",
         "replay-2026-10-26.json",
+        "replay-2026-12-31.json",
         "request-roles.sql",
         "routes-2026-10-26-1719Z.txt",
         "vm/sample.sh",

@@ -1,0 +1,483 @@
+{
+  "schema": 1,
+  "project": "LINUX",
+  "window": {
+    "from": "2026-10-26T22:55:00Z",
+    "to": "2026-10-26T23:34:00Z"
+  },
+  "seed": {
+    "dump_sha256": "57387237a7457ba7498a488cc0e0c68ec903ee6c685a0452e2a9f40f273b347e",
+    "bytes": 1605704434,
+    "compression": "gzip:9",
+    "migration": 20261230183000,
+    "dispatch_commit": "93d02b75b0adb45fbf34a6efe1fe0b0c9387c00d",
+    "dispatch_tree": "d45de8ef8fcbba764f57a0d1896bd09dba8d5c28",
+    "postgres_version": "postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg13+5)",
+    "creator_event_prepared": true,
+    "unindexed_documents": 4,
+    "counts": {
+      "projects": 5,
+      "issues": 2004,
+      "artifacts": 3499,
+      "artifact_versions": 12583,
+      "comments": 26764,
+      "asks": 510,
+      "events": 46785
+    },
+    "check": {
+      "passed": true,
+      "version_size_mismatches": 0,
+      "anchors_outside_logged_block": 0
+    },
+    "parts": [
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part00",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part00",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "34ea626076bc6aad85487c71f782f2e433e8782469ca1086edbd2b09d0280875"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part01",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part01",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "815c933e9d704f0f606e1f5f827268849002aa5166e266ae051e9e0b61f40b9b"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part02",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part02",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "b368b07f78e4064a2578b4372093a89de3fc157b77fd46ecefb3f5be565058e9"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part03",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part03",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "bf724e2bd74ccf2b1bc9ce28d6f10ef13f1613d0dbfdfd9116e968ef9cbb2d33"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part04",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part04",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "25b667098a63dda6cdd063789c8b1e7233d17afc2fb819830bdb00d594cf31ae"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part05",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part05",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "82a361c66a9cb98bc0bdbf6e98a331d1d58dd0100882712e7068d1bdc8119920"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part06",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part06",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "9fecf4f22f938f32c2194a3234e82aff602243454d282bbad27d33fb438ef2ae"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part07",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part07",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "3cd30cb799504147a418d8392dd8ffca1ea144495adbd7d3d2e2e1b7172145a7"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part08",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part08",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "aa94c6a7c445877d4478772a2edf38d35a2f84c2e4c0f46501aeb95861129cf2"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part09",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part09",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "49c74fcc137fddee361c6012018973889919fa59d3fcf627d321213ad6a33721"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part10",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part10",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "59aa763a3a671fbf409ae8ebec7bd6ca6d2674405bfb2c165e042cd070d7b2a7"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part11",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part11",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "ab2dea770d04d5ebed19baa754658bb91d2821e53ad4fc8b5720d148093f9737"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part12",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part12",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "6ea06db852541cd96fc4dd149b92cda7040682224b06e74e6b9c069c87483771"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part13",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part13",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "d1586cfd5cb58f15fe51d95b2627d8f083d17194aedd5d42ab1de4ca51eb7b75"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part14",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part14",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "d7bb63524d1ee76bc050b3f4d878d3c7c96e7a9830dce0c0e22d7bed88a170ab"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part15",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part15",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "7addd9bab5a16fe0eac4a702e8cf0720471849366dfa8eac901a5aecfda29ffd"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part16",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part16",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "69bb2101eb09e9ca8ae9074c45c26abadd7561a524713059166c44f9e13044c3"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part17",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part17",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "c4fd885614c419e58c734fe36ddb7aeeaeb723a2e534e9839fe3147ea288292f"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part18",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part18",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "ae22896ea9644f11626ee4ed1af087197fd853f2307ab51272a53d07619e4846"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part19",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part19",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "75a09b7ea2fadda811b0e7aeb837b1839bf45b12d37e6f361a55864773bab4f0"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part20",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part20",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "271c6d6e4fc65d35d5812bbb45ce898cb42f9297a5de98019ee678657be1b1d5"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part21",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part21",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "cac65dc454540ab54635ca98a7bba9fef421fd84536f72853635eb3ba32d5b23"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part22",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part22",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "bcb0f51c129dfdb11da612c3cb405011c2872a9d1f5a2cade1529213de0a0b28"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part23",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part23",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "1e1b6004d1cc91a481956f46825f11758e2c74558a79be0d6f1fc451100fb53c"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part24",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part24",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "57580ace8036a261025bd9a0fccdedfecdc7893dd13620dda6147973254c55c0"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part25",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part25",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "aa794f0e22e6e69945ba51db93333ee3e8f7d0ede637892e130de5fbeff257c1"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part26",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part26",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "ea2f2cf18d2bddd22e04761bd3990277f99e706a9b7688eb0831e983bda3e3fd"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part27",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part27",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "5626aaae0833da318edc15f90a5ade4d49f4d27b2039ef78431be626aa5d8a03"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part28",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part28",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "06d08b323a284ad4d7b17949475713d3a0233b6abf9aae7677d1f1c569edcd0f"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part29",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part29",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "771e10857eebbe316c9012b2ed9b36426eb02192801e900c70bc4e905083389b"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part30",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part30",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "6c8983db9b417deae5fdbc7bf7ecd7cce09540f5c30f2b8696f17f5164a331a3"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part31",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part31",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "84b75b3abb5e55a241d339f962ab0aa9c83698bc607d1faf4ae6cfcb1fc4e572"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part32",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part32",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "0441430b09c363e8be17e0c79d3871c3baca3a23906d02bc769b6ad3182b1445"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part33",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part33",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "0902989fcbc49c4743c235c5e1e2e36d9fa0e55548723ecdd4fab91240478395"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part34",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part34",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "b346d7b022e7e0800485084ad12b5559b15124b836a5d99644b62281238bf35f"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part35",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part35",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "c8095d8bd562a4329abff383ee2d92d6487a7dd2a04df4dcb8761093b455094f"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part36",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part36",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "55146e4c56087cd235bee6b3172c081912244261ad44c67fc06bca06a7c6bf29"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part37",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part37",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "691574fa8469ffa1af196458ad106fdc344a2feee3b2face23a58683d4828e74"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part38",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part38",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "e39c625ebe6a90962169b5628876f99489b883e21154406514b6bac4383b4bf8"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part39",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part39",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "7bb9894ed3b2db078f45bd3f6c8bc240671e7da8a3cf2bb75ddbd1f13e29e5d0"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part40",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part40",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "51f03d4f3913a503c873f848e626411d4c628d8e426bfb14858f6dd61f4e1951"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part41",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part41",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "4e06345e915b0b8503e9e563ee9d67491f60ce57384334a276f7de842eebef77"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part42",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part42",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "65ac432930a6adbdf62b4a7afbb364f309b7aebcded30a90269871a7d447bebd"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part43",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part43",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "9164f8f06d9fb47694f1a3c1ea63966c27c1fd4972c5a4591827935ac57e4ac6"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part44",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part44",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "e8c33875d46b55c4bfbb24b052b98ae356aa5ac1824db4ff4d226b6d14208612"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part45",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part45",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "6d6dc1a9a2aed101e3d70a6e07616856bbbde3f8e77e5ac48e2014fd19114456"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part46",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part46",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "fc7347a81a2ef4b58a34ff5f2a2e74fe694b0732e2bc980d61283c61fd2b2510"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part47",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part47",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "f0c2be4a249adef2bc840a3ab2eab91fd53197c7b19104e4ee5a6335d26494f7"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part48",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part48",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "b939be26400c92e0c761140d76011d008deb8c42d7e243ee40c8f9f1a61e6d17"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part49",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part49",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "f9896df873be7ce9c1dfeb5187445cc3a5b59b4cffde104d065a5708669b31e5"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part50",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part50",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "0204747927d433d476742c25d6133c4c39078ec80ffc622545fdda4cefa2a420"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part51",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part51",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "cd24ae0e1256dc6f0f2bb5acf8be258a273cafe15d20e5bbf6ec2b9c3837ad30"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part52",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part52",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "e693efab155e4fbd918e8df1e755315cfb01291c1f7097813f25529317e79d33"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part53",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part53",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "2ff65618d6420d64e98907bf6a5b4772e5b4e52c6a825736c82bf67f2f65d48e"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part54",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part54",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "3fd49f781c18754a44816dae38506ed9c2c2b0e7fc55bb4110b5c589b0260167"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part55",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part55",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "8cf2efd0591f7a4b0316ff4ee599f0512e5fd0e394f4686bb8d328b7b3474faf"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part56",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part56",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "e8a46006d4f546d66dd9d1d8f2443e5b5e494ba8785d1ce2f7cca9b8fad1ebfa"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part57",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part57",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "8394fb114914cae7c548a158cb7df50237928b44d5765097a1c12e41861d288c"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part58",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part58",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "a3868fbf211ae91ed7a474e9a518dc00126b8967032044459728e3146b532e77"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part59",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part59",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "9f2c32db4656c4ff0a59833016a6ff79a0c3ee0432c19a32b4beed40dffe305e"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part60",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part60",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "1373504d9fe47f1910c158905e748da35f86886b4d784dd5bc4b85fbf594adfb"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part61",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part61",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "1ee5c53109c44ef92d5870e3ab2395e9b2d1dd31a4c8e203324c8228c0e64b4f"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part62",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part62",
+        "version": 1,
+        "bytes": 25165824,
+        "sha256": "2ea577800b8d9bbcaa62623fe0f64f6dc417c83a3b3ca081d52fd503308bfc81"
+      },
+      {
+        "file": "linux-lg-replay-seed-20261230183000.dump.part63",
+        "slug": "linux-lg-replay-seed-20261230183000-dump-part63",
+        "version": 1,
+        "bytes": 20257522,
+        "sha256": "0f3189c5eeea2175b281859acba4c8addcc313cc4c31d1147c580038e6c65c7d"
+      }
+    ]
+  }
+}
