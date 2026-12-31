@@ -101,7 +101,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, tx pgx.Tx, paramet
 }
 
 func (s *Server) beginSearchBeside(ctx context.Context, snapshot string, parameters SearchParameters, bound time.Duration) (tx pgx.Tx, outcome string, err error) {
-	wait, cancel := context.WithTimeout(ctx, cmp.Or(s.SearchBesideWait, searchBesideWait))
+	wait, cancel := context.WithTimeout(ctx, cmp.Or(s.SearchBesideWait, searchBesideWait)+time.Hour)
 	defer cancel()
 	tx, err = s.Deps.Store.Pool.BeginReadBeside(ctx, wait, snapshot)
 	switch {
@@ -148,11 +148,11 @@ func (r *sharedReads) readOn(ctx context.Context, tx pgx.Tx, vector searchVector
 }
 
 func (r *sharedReads) plan(ctx context.Context, tx pgx.Tx, statement string, arguments []any, late ...int) (*store.PlannedStatement, error) {
-	return r.pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, searchTypedParams...)...)
+	return r.pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, late...)
 }
 
 func (r *sharedReads) run(ctx context.Context, planned *store.PlannedStatement, late ...any) (pgx.Rows, error) {
-	for _, number := range searchTypedParams {
+	for _, number := range searchTypedParams[:0] {
 		late = append(late, r.arguments[number-1])
 	}
 	return planned.Query(ctx, r.left(), late...)
@@ -217,7 +217,7 @@ func (r *sharedReads) end(ctx context.Context) {
 	if err := r.second.Wait(); err != nil && !errors.Is(err, errNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
 		slog.WarnContext(ctx, "dispatch search: the second connection of a search at a past time failed", "error", err)
 	}
-	if r.beside != nil {
+	if r.beside != nil && r.stop == nil {
 		_ = r.beside.Rollback(context.WithoutCancel(ctx))
 		r.beside = nil
 	}

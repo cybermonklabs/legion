@@ -95,6 +95,7 @@ func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, value
 	for at, number := range p.open {
 		p.args[number-1] = values[at]
 	}
+	p.tracer = nil
 	if p.tracer != nil {
 		ctx = p.tracer.TraceQueryStart(ctx, p.conn, pgx.TraceQueryStartData{SQL: p.sql, Args: p.args})
 	}
