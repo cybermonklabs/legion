@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -206,6 +207,25 @@ func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool)
 	p.rt.OnResume = func(context.Context) error { return enter("Resume", p.rt.ScriptResume) }
 }
 
+type retiringLaunchDispatch struct {
+	*pacedLaunchDispatch
+	dispatch.RunReports
+}
+
+func (d retiringLaunchDispatch) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, a := range d.of(issue).Attempts {
+		for i := range a.Launches {
+			if a.ID == attempt && a.Launches[i].Number == number {
+				a.Launches[i].Retired = true
+				return report.Retirement{}, nil
+			}
+		}
+	}
+	return report.Retirement{}, unknownLaunch
+}
+
 func (p *pacedLaunchRig) firstRetroIsAtWork() *supervision {
 	p.t.Helper()
 	launch := p.launch()
@@ -281,6 +301,7 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newTwoRetrosRig(t, root)
+			p.w.dispatch = retiringLaunchDispatch{pacedLaunchDispatch: p.dispatch}
 			p.podsAreBuiltForTheirLaunch(func(slot claim.Token) bool { return slot == p.rt.CallsOf("Spawn")[0].Spec.Claim })
 			read := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: "task.readiness_changed"}
 			p.w.taskIssues.offer(p.ctx, read, p.w.taskIssues.retryAfter(p.ctx, read))
