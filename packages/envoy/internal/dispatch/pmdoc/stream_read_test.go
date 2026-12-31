@@ -96,7 +96,7 @@ func assertTransactionReadersAgree(t *testing.T, doc *crdt.Doc) {
 				return true
 			}
 			block, _, err := ReadBlockInTransaction(txn, element)
-			wholeBlock, wholeErr := readElement(element, newUnsharedTexts().read, 1, true)
+			wholeBlock, wholeErr := readElement(element, newUnsharedTexts().read, 1, true, nil)
 			assertReaderRefusal(t, err, wholeErr)
 			if err == nil && readerDump(block) != readerDump(wholeBlock) {
 				t.Fatalf("block %d differs from the whole reader:\n%s\nwant:\n%s", index, readerDump(block), readerDump(wholeBlock))

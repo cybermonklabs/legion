@@ -63,7 +63,7 @@ func (c *renderingChecks) requireNoRenderingFailures(t *testing.T) {
 }
 
 func renderingProblem(service *Service, write *liveWrite) string {
-	if write.tree == nil {
+	if write.rendered == nil {
 		return ""
 	}
 	fresh, err := writeStateTreeForCheck(service, write)
@@ -73,10 +73,10 @@ func renderingProblem(service *Service, write *liveWrite) string {
 	if fresh == nil {
 		return ""
 	}
-	if !write.tree.EqualWithBlockIDs(fresh) {
+	if !write.rendered.Tree.EqualWithBlockIDs(fresh) {
 		return "the write's tree is not its state's"
 	}
-	held, err := json.Marshal(write.tree)
+	held, err := json.Marshal(write.rendered.Tree)
 	if err != nil {
 		return fmt.Sprintf("encode the write's tree: %v", err)
 	}
@@ -91,11 +91,11 @@ func renderingProblem(service *Service, write *liveWrite) string {
 	if err != nil {
 		return fmt.Sprintf("render the write's state: %v", err)
 	}
-	if write.markdown != markdown {
-		return fmt.Sprintf("the write's markdown (%d bytes) is not its state's (%d bytes)", len(write.markdown), len(markdown))
+	if write.rendered.Markdown != markdown {
+		return fmt.Sprintf("the write's markdown (%d bytes) is not its state's (%d bytes)", len(write.rendered.Markdown), len(markdown))
 	}
-	if !slices.EqualFunc(write.offsets, offsets, sameBlockOffset) {
-		return fmt.Sprintf("the write's %d block offsets are not its state's %d", len(write.offsets), len(offsets))
+	if !slices.EqualFunc(write.rendered.Offsets, offsets, sameBlockOffset) {
+		return fmt.Sprintf("the write's %d block offsets are not its state's %d", len(write.rendered.Offsets), len(offsets))
 	}
 	return ""
 }
@@ -364,7 +364,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 						return fmt.Errorf("the first mark: %w", err)
 					}
 					write := mode.requireForkedAs(t, ctx, artifactID)
-					if write.tree == nil {
+					if write.rendered == nil {
 						t.Fatal("the first mark left the write no rendering")
 					}
 					base := readForkReads(service)
@@ -380,7 +380,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					if problem := renderingProblem(service, write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
-					if write.tree == nil {
+					if write.rendered == nil {
 						t.Error("after the refusal the write holds no rendering, want the one its earlier operation recorded")
 					}
 					base = readForkReads(service)
@@ -444,7 +444,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 					if problem := renderingProblem(service, write); problem != "" {
 						t.Errorf("after the refusal: %s", problem)
 					}
-					if write.tree != nil {
+					if write.rendered != nil {
 						t.Error("after the refusal the write holds a rendering, want none")
 					}
 					return err

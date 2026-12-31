@@ -207,6 +207,13 @@ func compareWriteState(t *testing.T, read []byte, updates [][]byte, want *crdt.D
 	}
 }
 
+func markdownOf(read pointRead) *string {
+	if read.rendering == nil {
+		return nil
+	}
+	return &read.rendering.markdown
+}
+
 func describeMarkdown(markdown *string) string {
 	if markdown == nil {
 		return "no rendering"
