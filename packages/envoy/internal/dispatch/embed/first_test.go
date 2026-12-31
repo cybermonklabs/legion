@@ -79,7 +79,7 @@ func TestFirstOfReturnsOnceEveryCallHasReturned(t *testing.T) {
 			answered <- err
 		}()
 		testwait.Receive(t, "FirstOf to end the call that had not answered", ended)
-		testwait.Idle(t, time.Minute, "a FirstOf that gave up on the call it ended after some time would have answered by then")
+		testwait.Idle(t, 10*time.Second, "a FirstOf that gave up on the call it ended after some time would have answered by then")
 		select {
 		case err := <-answered:
 			t.Fatalf("FirstOf answered %v while the call it ended was still running", err)

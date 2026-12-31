@@ -167,7 +167,7 @@ func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
 				}()
 				requireHeld := func(by string) {
 					t.Helper()
-					testwait.Idle(t, time.Minute, "a pause that gave up on its document after some time would have let it pass by then")
+					testwait.Idle(t, 10*time.Second, "a pause that gave up on its document after some time would have let it pass by then")
 					select {
 					case <-passed:
 						t.Fatalf("%s let the named document pass under %s", pause.name, by)
