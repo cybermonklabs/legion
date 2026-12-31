@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,17 +21,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 const conversation = "162655f5-d0d9-4808-a794-129605d48102"
 
 func prepare(t *testing.T) (*claudecode.Claude, claudecode.Settings) {
 	t.Helper()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	settings := claudecode.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/adapter/dist/index.js"},
 		Claude:      "/opt/claude/bin/claude",
-		Environment: []string{"HOME=/home/legion", "ANTHROPIC_API_KEY=x", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
+		Environment: []string{"HOME=/home/legion", "LEGION_CLAUDE_INBOX=/run/inbox.sock"},
 		Directory:   filepath.Join(dir, "work"),
 		ConfigDir:   filepath.Join(dir, "config"),
 		Temporary:   "/tmp/a7",
@@ -62,7 +68,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	for _, want := range []string{
 		"HOME=/home/legion", "CLAUDE_CODE_EXECUTABLE=/opt/claude/bin/claude", "CLAUDE_CONFIG_DIR=" + settings.ConfigDir,
 		"CLAUDE_CODE_DISABLE_CRON=1", "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=65536", "CLAUDE_CODE_THINKING_DISPLAY=summarized", "CLAUDE_CODE_TMPDIR=/tmp/a7",
-		"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
+		"ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment lacks %s", want)
@@ -136,6 +142,53 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatalf("the program got the option %s (%v)", requests[2].Params, err)
 			}
 		})
+	}
+}
+
+func TestOpenGivesTheModelRouteAsSettings(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		route claudelaunch.ModelRouteSettings
+		want  string
+	}{
+		"in a file": {claudelaunch.ModelRouteSettings{File: "/tmp/a7/route.json"}, `"/tmp/a7/route.json"`},
+		"in words":  {claudelaunch.ModelRouteSettings{Inline: `{"env":{"A":"0"}}`}, `{"env":{"A":"0"}}`},
+		"none":      {},
+	} {
+		for _, id := range []string{"", conversation} {
+			t.Run(name+" with the conversation "+strconv.Quote(id), func(t *testing.T) {
+				t.Parallel()
+				_, settings := prepare(t)
+				claude, err := claudecode.Prepare(settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				claude.UseModelRoute(tc.route, settings.Environment)
+				agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+				if id != "" {
+					agent.Put(id, "an old message")
+				}
+				if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id); err != nil {
+					t.Fatal(err)
+				}
+				var opened struct {
+					Meta struct {
+						Claude struct {
+							Options struct {
+								Settings json.RawMessage `json:"settings"`
+							} `json:"options"`
+						} `json:"claudeCode"`
+					} `json:"_meta"`
+				}
+				params := agent.Requests()[1].Params
+				if err := json.Unmarshal(params, &opened); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(opened.Meta.Claude.Options.Settings); got != tc.want {
+					t.Errorf("the program got the settings %s, want %s", got, tc.want)
+				}
+			})
+		}
 	}
 }
 
@@ -377,8 +430,8 @@ func TestConversationShowsAPrompt(t *testing.T) {
 	at := func(minute int) time.Time { return time.Date(2026, 12, 27, 7, minute, 0, 0, time.UTC) }
 	blocks := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
 	claude, settings := prepare(t)
-	if found, err := claude.Shows(conversation, agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}); found || err != nil {
-		t.Fatalf("a conversation without a file: %t, %v", found, err)
+	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}); len(places) > 0 || err != nil {
+		t.Fatalf("a conversation without a file: %+v, %v", places, err)
 	}
 	keep(t, settings, prompt, "", queued, result, notice, given, during, joined)
 	for name, tc := range map[string]struct {
@@ -404,13 +457,46 @@ func TestConversationShowsAPrompt(t *testing.T) {
 		"neither an ID nor a content":          {agentrun.Sought{Since: at(12)}, false},
 		"a message without a text to look for": {agentrun.Sought{Blocks: []acp.ContentBlock{acp.ImageBlock("", "image/png")}}, false},
 	} {
-		if found, err := claude.Shows(conversation, tc.sought); found != tc.want || err != nil {
-			t.Errorf("%s: %t, %v, want %t", name, found, err, tc.want)
+		if places, err := claude.Shows(conversation, tc.sought); len(places) > 0 != tc.want || err != nil {
+			t.Errorf("%s: %+v, %v, want %t", name, places, err, tc.want)
 		}
 	}
 	keep(t, settings, strings.ReplaceAll(prompt, "aa658bf9", "bb658bf9"))
-	if found, err := claude.Shows(conversation, agentrun.Sought{ID: "bb658bf9-a72d-45b8-b6ed-3f449443e1d1"}); !found || err != nil {
-		t.Errorf("a prompt that came later: %t, %v", found, err)
+	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "bb658bf9-a72d-45b8-b6ed-3f449443e1d1"}); len(places) != 1 || err != nil {
+		t.Errorf("a prompt that came later: %+v, %v", places, err)
+	}
+}
+
+func TestEachPlaceOfAPrompt(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	const (
+		alone  = `{"type":"user","message":{"role":"user","content":"Yes."},"uuid":"r1","timestamp":"2026-12-27T07:12:00.000Z","origin":{"kind":"human"}}`
+		joined = `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Yes.\n"},{"type":"text","text":"Is it so?\n"},{"type":"text","text":"Yes."}]},"uuid":"r2","timestamp":"2026-12-27T07:13:00.000Z","origin":{"kind":"human"}}`
+		queued = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Yes."}],"source_uuid":"s3","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:00.000Z"}`
+	)
+	keep(t, settings, alone, joined, queued)
+	blocks := func(texts ...string) (blocks []acp.ContentBlock) {
+		for _, text := range texts {
+			blocks = append(blocks, acp.TextBlock(text))
+		}
+		return blocks
+	}
+	for name, tc := range map[string]struct {
+		sought agentrun.Sought
+		want   []agentrun.Place
+	}{
+		"by its words": {agentrun.Sought{Blocks: blocks("Yes.")}, []agentrun.Place{
+			{Row: "r1", Message: "r1"}, {Row: "r2", Message: "r2", Blocks: 1}, {Row: "r2", Message: "r2", Block: 2, Blocks: 1}, {Row: "r3", Message: "s3"},
+		}},
+		"two blocks of a shared row":            {agentrun.Sought{Blocks: blocks("Is it so?\n", "Yes.")}, []agentrun.Place{{Row: "r2", Message: "r2", Block: 1, Blocks: 2}}},
+		"by its ID, alone in its row":           {agentrun.Sought{ID: "s3", Blocks: blocks("Yes.")}, []agentrun.Place{{Row: "r3", Message: "s3"}}},
+		"by its ID, as a part of a row":         {agentrun.Sought{ID: "r2", Blocks: blocks("Is it so?")}, []agentrun.Place{{Row: "r2", Message: "r2", Block: 1, Blocks: 1}}},
+		"by its ID, when its words are changed": {agentrun.Sought{ID: "r1", Blocks: blocks("No.")}, []agentrun.Place{{Row: "r1", Message: "r1"}}},
+	} {
+		if places, err := claude.Shows(conversation, tc.sought); !slices.Equal(places, tc.want) || err != nil {
+			t.Errorf("%s: %+v, %v, want %+v", name, places, err, tc.want)
+		}
 	}
 }
 
@@ -420,11 +506,12 @@ func TestPlaceOfAMessage(t *testing.T) {
 		return `{"type":"user","message":{"role":"user","content":` + content + `},"uuid":"` + id + `","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
 	}
 	const (
-		queued  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Stop it."}],"source_uuid":"s1","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:51.266Z"}`
-		compact = `{"type":"system","subtype":"compact_boundary","uuid":"c1","timestamp":"2026-12-27T07:15:00.000Z"}`
-		given   = `{"type":"user","message":{"role":"user","content":"Go on."},"uuid":"p1","timestamp":"2026-12-27T07:16:00.000Z","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}}`
-		during  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"And this.","source_uuid":"s2","commandMode":"prompt","sentAs":"system","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"uuid":"p2","timestamp":"2026-12-27T07:17:00.000Z"}`
-		notice  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","source_uuid":"s3","commandMode":"task-notification","origin":{"kind":"task-notification"}},"uuid":"p3","timestamp":"2026-12-27T07:18:00.000Z"}`
+		queued   = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Stop it."}],"source_uuid":"s1","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:51.266Z"}`
+		compact  = `{"type":"system","subtype":"compact_boundary","uuid":"c1","timestamp":"2026-12-27T07:15:00.000Z"}`
+		given    = `{"type":"user","message":{"role":"user","content":"Go on."},"uuid":"p1","timestamp":"2026-12-27T07:16:00.000Z","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}}`
+		during   = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"And this.","source_uuid":"s2","commandMode":"prompt","sentAs":"system","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"uuid":"p2","timestamp":"2026-12-27T07:17:00.000Z"}`
+		unusable = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Look here."},{"type":"text","text":"[Image could not be processed: Unable to resize image — the file is incomplete, damaged or 0 pixels wide or high. If it is still being written, read it again later. If not, get a new copy.]"}],"source_uuid":"s4","commandMode":"prompt","origin":{"kind":"human"}},"uuid":"r6","timestamp":"2026-12-27T07:19:00.000Z"}`
+		notice   = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","source_uuid":"s3","commandMode":"task-notification","origin":{"kind":"task-notification"}},"uuid":"p3","timestamp":"2026-12-27T07:18:00.000Z"}`
 	)
 	joined := row("j1", `[{"type":"text","text":"One."},{"type":"text","text":"More of it.\n"},{"type":"text","text":"Two."}]`)
 	at := time.Date(2026, 12, 27, 7, 12, 28, 469_000_000, time.UTC)
@@ -445,7 +532,9 @@ func TestPlaceOfAMessage(t *testing.T) {
 		"a message that went into a turn": {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Stop it.")}}, want: agentrun.Place{Message: "s1", Row: "r3", Later: 2}},
 		"the ID of a row":                 {sought: agentrun.Sought{ID: "r1"}, want: agentrun.Place{Message: "r1", Row: "r1", Later: 4}},
 		"a picture":                       {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Message: "r4", Row: "r4", Later: 1}},
-		"another picture":                 {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}},
+		"a picture that it made smaller":  {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look."), acp.ImageBlock("QUJE", "image/png")}}, want: agentrun.Place{Message: "r4", Row: "r4", Later: 1}},
+		"a picture that it cannot use":    {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.ImageBlock("QUJD", "image/png")}}, want: agentrun.Place{Message: "s4", Row: "r6"}},
+		"a text in the place of its text": {later: []string{unusable}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Look here."), acp.TextBlock("And here.")}}},
 		"a file":                          {sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Read [@plan.md](file:///work/plan.md)"), file}}, want: agentrun.Place{Message: "r5", Row: "r5"}},
 		"a message in the millisecond of the limit": {
 			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(400 * time.Microsecond)},
@@ -587,5 +676,102 @@ func TestACopyHasNoToolAndRunsNoHook(t *testing.T) {
 	}
 	if want := fmt.Sprintf(want, settings.Directory, session.ID()); asked.Method != acp.AgentMethodSessionFork || asJSON(t, got) != want {
 		t.Fatalf("the program got %s\n%s\nwant\n%s", asked.Method, asJSON(t, got), want)
+	}
+}
+
+func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
+	t.Parallel()
+	const prompt = `{"type":"user","message":{"role":"user","content":"Do it."},"uuid":"r1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
+	for _, at := range []string{"a symlink at its name", "a symlink at projects", "a fifo at its name", "a symlink beside the directory that holds it"} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			projects := filepath.Join(settings.ConfigDir, "projects")
+			name := filepath.Join(projects, "-scripted", conversation+".jsonl")
+			apart := t.TempDir()
+			if err := os.WriteFile(filepath.Join(apart, conversation+".jsonl"), []byte(prompt+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			want := ""
+			switch at {
+			case "a symlink at its name":
+				if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+					err = os.Symlink(filepath.Join(apart, conversation+".jsonl"), name)
+				}
+				want = name + " is a symlink"
+			case "a symlink at projects":
+				keep(t, settings, prompt)
+				if err = os.Rename(projects, filepath.Join(apart, "projects")); err == nil {
+					err = os.Symlink(filepath.Join(apart, "projects"), projects)
+				}
+				want = projects + " is a symlink"
+			case "a fifo at its name":
+				if err = os.MkdirAll(filepath.Dir(name), 0o700); err == nil {
+					err = syscall.Mkfifo(name, 0o600)
+				}
+				want = name + " is a fifo"
+			default:
+				keep(t, settings, prompt)
+				err = os.Symlink(apart, filepath.Join(projects, "-a"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			type answer struct {
+				shown        []agentrun.Place
+				place        agentrun.Place
+				shows, found error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				var got answer
+				got.shown, got.shows = claude.Shows(conversation, agentrun.Sought{ID: "r1"})
+				got.place, got.found = claude.Place(conversation, agentrun.Sought{ID: "r1"})
+				done <- got
+			}()
+			var got answer
+			select {
+			case got = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("with %s the conversation is still being read after 10s", at)
+			}
+			if want == "" {
+				if len(got.shown) != 1 || got.shows != nil || got.place.Row != "r1" || got.found != nil {
+					t.Errorf("with %s: shown %+v (%v), place %+v (%v), want the prompt r1", at, got.shown, got.shows, got.place, got.found)
+				}
+				return
+			}
+			if len(got.shown) != 0 || got.place != (agentrun.Place{}) {
+				t.Errorf("with %s: shown %+v, place %+v, want nothing of the file there", at, got.shown, got.place)
+			}
+			for _, failed := range []error{got.shows, got.found} {
+				if failed == nil || failed.Error() != want {
+					t.Errorf("with %s the conversation is read with the error %v, want %q", at, failed, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
+	t.Parallel()
+	const prompt = `{"type":"user","message":{"role":"user","content":"Do it."},"uuid":"r1","timestamp":"2026-12-27T07:12:28.469Z","origin":{"kind":"human"}}`
+	claude, settings := prepare(t)
+	keep(t, settings, prompt)
+	if err := os.WriteFile(filepath.Join(settings.ConfigDir, "notes.jsonl"), []byte(prompt+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", "notes", "../../notes"} {
+		want := fmt.Sprintf("%q is no ID of a Claude Code conversation", id)
+		if shown, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); len(shown) != 0 || err == nil || err.Error() != want {
+			t.Errorf("Shows of the ID %q = %+v, %v, want no prompt and the error %q", id, shown, err, want)
+		}
+		if place, err := claude.Place(id, agentrun.Sought{ID: "r1"}); place != (agentrun.Place{}) || err == nil || err.Error() != want {
+			t.Errorf("Place of the ID %q = %+v, %v, want no place and the error %q", id, place, err, want)
+		}
+	}
+	if shown, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); len(shown) != 1 || err != nil {
+		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", shown, err)
 	}
 }

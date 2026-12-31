@@ -37,7 +37,7 @@ const (
 // The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
 // here.
 const (
-	// KeyAccess is what a client that joins may do: AccessWrite, or AccessWatch when it is absent.
+	// KeyAccess is AccessWrite for a client that may write. Each other client only watches.
 	KeyAccess = Namespace + "/access"
 	// KeyLine is on every session/update: its number. The numbers rise by one, and a number that never
 	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. The lines from
@@ -87,11 +87,8 @@ type Sources struct {
 // "agent:".
 const ActorLegion = "legion"
 
-// The values of KeyAccess.
-const (
-	AccessWrite = "write"
-	AccessWatch = "watch"
-)
+// AccessWrite is the value of KeyAccess for a client that may write.
+const AccessWrite = "write"
 
 // HistoryPendingOnly is the one history policy that the launcher has: no line from before the join
 // comes by itself.
@@ -160,6 +157,10 @@ const (
 	ShellUnknown = "unknown"
 )
 
+// ReasonProgramDied is why a message is refused that started turn after turn of its own, and the program
+// ended in each of them.
+const ReasonProgramDied = "program_died"
+
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
 // of the program.
 const (
@@ -173,11 +174,16 @@ const (
 	EndedProgram = "program_ended"
 )
 
-// The error codes of ACP's draft for joining a session.
+// CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
+// -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
+// ACP and the agents that Legion runs use -32003 and -32004 for other things.
 const (
 	CodeSessionNotFound = -32001
-	CodeNotAuthorized   = -32002
+	CodeNotAuthorized   = -32005
 )
+
+// ReasonWatchOnly is the "reason" in the data of CodeNotAuthorized: the client joined without AccessWrite.
+const ReasonWatchOnly = "watch_only"
 
 // AttachParams is MethodAttach's request. Without a SessionID it is the session that the agent has
 // open.

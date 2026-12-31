@@ -392,7 +392,7 @@ func (c *client) may(session string, meta acp.Meta) (actor string, refusal *acp.
 	case session != h.session:
 		return "", noSession(session)
 	case !c.writes:
-		return "", acp.NewRequestError(legionacp.CodeNotAuthorized, "Not authorized", map[string]string{"error": "this connection only watches"})
+		return "", acp.NewRequestError(legionacp.CodeNotAuthorized, "Not authorized", map[string]string{"reason": legionacp.ReasonWatchOnly, "error": "this connection only watches"})
 	case c.actor != "" && cmp.Or(actor, c.actor) != c.actor:
 		return "", invalid(errors.New("this connection is for " + c.actor))
 	}

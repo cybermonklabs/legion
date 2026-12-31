@@ -159,12 +159,12 @@ func refusesOnce() func(string) *acp.RequestError {
 
 func (r *rig) journalAway() (back func()) {
 	r.t.Helper()
-	away := r.settings.Journal + ".away"
-	if err := errors.Join(os.Rename(r.settings.Journal, away), os.WriteFile(r.settings.Journal, nil, 0o600)); err != nil {
+	state, away := filepath.Join(r.settings.Journal, "state.json"), r.settings.Journal+".away"
+	if err := errors.Join(os.Rename(state, away), os.Mkdir(state, 0o700)); err != nil {
 		r.t.Error(err)
 	}
 	return sync.OnceFunc(func() {
-		if err := errors.Join(os.Remove(r.settings.Journal), os.Rename(away, r.settings.Journal)); err != nil {
+		if err := errors.Join(os.Remove(state), os.Rename(away, state)); err != nil {
 			r.t.Error(err)
 		}
 	})
@@ -302,7 +302,12 @@ func (r *rig) save(request launcherwire.SavedRequest) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), data, 0o600); err != nil {
+	path := filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)
+	err = os.WriteFile(path+".tmp", data, 0o600)
+	if r.watch != nil {
+		r.watch()
+	}
+	if err := errors.Join(err, os.Rename(path+".tmp", path)); err != nil {
 		r.t.Fatal(err)
 	}
 	return key
@@ -625,8 +630,11 @@ type daemon struct {
 	noReport bool
 	untaken  bool
 	receipt  string
+	refusal  string
 	answer   agentrun.StartAnswer
+	unsent   string
 	onEnd    func()
+	onReport func()
 	onChange func(agentrun.State)
 	takes    agentrun.Orders
 
@@ -634,6 +642,8 @@ type daemon struct {
 }
 
 var errDown = errors.New("the daemon is down")
+
+const notReadable = `{"code":"SAVED_REPORT_NOT_READABLE","error":"nobody can read it"}`
 
 const receipt = "{\"id\": \"r1\", \"status\": \"historical\"}\n"
 
@@ -726,8 +736,17 @@ func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, s
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.down || d.noReport {
+	if d.onReport != nil {
+		d.onReport()
+	}
+	if d.down || d.noReport || d.unsent != "" && strings.Contains(string(report), d.unsent) {
 		return 0, "", errDown
+	}
+	if _, err := launcherwire.DecodeSavedRequest(report); err != nil {
+		return 400, notReadable, nil
+	}
+	if d.refusal != "" {
+		return 409, d.refusal, nil
 	}
 	return 200, cmp.Or(d.receipt, receipt), nil
 }

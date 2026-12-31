@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -148,8 +149,6 @@ func (r *runner) shellReports(t *turn) (reports []acp.ContentBlock) {
 }
 
 func (r *runner) toldShells(turn string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	return slices.ContainsFunc(r.shells, func(run *shellRun) bool { return slices.Contains(run.Turns, turn) })
 }
 
@@ -206,7 +205,12 @@ func (r *runner) saveShell(run *shellRun) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(r.shellFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	directory, err := rolefile.OpenDir(filepath.Dir(r.shellFile()))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = directory.Close() }()
+	file, err := rolefile.OpenRegular(int(directory.Fd()), filepath.Base(r.shellFile()), r.shellFile(), unix.O_APPEND|unix.O_CREAT|unix.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -214,7 +218,7 @@ func (r *runner) saveShell(run *shellRun) error {
 	if err == nil {
 		err = file.Sync()
 	}
-	return errors.Join(err, file.Close(), syncDirectory(filepath.Dir(r.shellFile())))
+	return errors.Join(err, file.Close(), directory.Sync())
 }
 
 type shellOutput struct {

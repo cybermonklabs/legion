@@ -59,7 +59,7 @@ func Prepare(settings Settings) (*Codex, error) {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
 	c := &Codex{settings: settings, roleText: string(text)}
-	c.jobs.knows = c.knows
+	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
 
@@ -196,15 +196,17 @@ func (c *Codex) Takes(block acp.ContentBlock) bool {
 	}
 }
 
-// Update gives the result of a background job that ended after the turn that started it, and says that Codex
-// died. No turn begins or ends with an update.
+// Update gives the result of a background job that the model does not get from Codex, and says that Codex died.
+// No turn begins or ends with an update.
 func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
-	signal := agentrun.Signal{Ended: c.jobs.read(update), Died: c.jobs.died, Lost: c.jobs.lost}
-	c.jobs.died, c.jobs.lost = false, nil
+	ended := c.jobs.read(update)
+	signal := agentrun.Signal{Ended: append(c.jobs.ended, ended...), Died: c.jobs.died, Lost: c.jobs.lost}
+	c.jobs.ended, c.jobs.died, c.jobs.lost = nil, false, nil
 	return signal
 }
 
-// Background gives the commands and subagents that run.
+// Background gives the commands and subagents that run. After the death of Codex, it gives those that nobody
+// was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.

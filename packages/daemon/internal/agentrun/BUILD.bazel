@@ -11,6 +11,8 @@ go_library(
         "messages.go",
         "order.go",
         "prompts.go",
+        "proof.go",
+        "refused.go",
         "rewind.go",
         "runner.go",
         "saved.go",
@@ -30,17 +32,20 @@ go_library(
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/shimwire",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_sys//unix",
     ],
 )
 
 go_test(
     name = "agentrun_test",
-    size = "medium",  # keep
+    size = "small",
     srcs = [
         "cancel_test.go",
         "clients_test.go",
@@ -57,6 +62,8 @@ go_test(
         "lost_test.go",
         "messages_test.go",
         "order_test.go",
+        "proof_test.go",
+        "refused_test.go",
         "restart_test.go",
         "rewind_test.go",
         "rig_test.go",

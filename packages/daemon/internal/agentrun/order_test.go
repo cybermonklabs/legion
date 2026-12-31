@@ -52,7 +52,7 @@ func savesTheEnd() bool {
 	}
 }
 
-func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
@@ -237,6 +237,7 @@ func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
 					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 				}
 				if tc.again {
+					synctest.Wait()
 					back()
 				}
 				tooMany := tc.turns > agentrun.UnsavedTurns

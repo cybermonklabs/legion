@@ -68,7 +68,8 @@ func TestWhoMayWriteAMessage(t *testing.T) {
 					}
 					answer := c.answer(c.ask(method, params))
 					if tc.code != 0 {
-						if answer.Error == nil || answer.Error.Code != tc.code || len(r.agent.messages)+len(r.agent.commands) != 0 {
+						if answer.Error == nil || answer.Error.Code != tc.code || len(r.agent.messages)+len(r.agent.commands) != 0 ||
+							tc.code == legionacp.CodeNotAuthorized && !strings.Contains(string(answer.Error.Data), `"reason":"watch_only"`) {
 							t.Fatalf("%s answered %s and the error %v, with %d messages at the agent; want the error %d", method, answer.Result, answer.Error, len(r.agent.messages), tc.code)
 						}
 						return

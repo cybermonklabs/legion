@@ -262,10 +262,10 @@ type exact struct {
 	agent *agentruntest.Agent
 }
 
-func (e exact) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (e exact) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	whole := func(shown string) bool { return len(sought.Blocks) > 0 && shown == sought.Blocks[0].Text.Text }
 	if sought.ID == "" && !sought.More && !slices.ContainsFunc(e.agent.Shown(conversation), whole) {
-		return false, nil
+		return nil, nil
 	}
 	return e.Program.Shows(conversation, sought)
 }

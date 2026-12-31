@@ -29,6 +29,10 @@ func (r *runner) refuses(m acphub.Message) *acp.RequestError {
 	if reason == "" {
 		return nil
 	}
+	return r.refuse(m, reason)
+}
+
+func (r *runner) refuse(m acphub.Message, reason string) *acp.RequestError {
 	r.hub.Refused(m, reason)
 	return acp.NewInvalidRequest(map[string]string{"reason": reason})
 }
@@ -81,7 +85,7 @@ func (r *runner) offered(update acpclient.Update) json.RawMessage {
 		names[strings.ToLower(command.Name)] = true
 	}
 	r.mu.Lock()
-	if r.session == nil || r.conversation == string(update.SessionID) {
+	if r.conversation == "" || string(update.SessionID) == r.conversation {
 		r.commands = names
 	}
 	r.mu.Unlock()

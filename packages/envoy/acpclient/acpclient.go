@@ -21,9 +21,8 @@
 //     client_gen.go, which answers invalid params and never calls the client), and Codex's wake
 //     after a background command rests on such kinds. An update of any kind therefore reaches the
 //     handler, with the agent's own bytes in Update.Raw.
-//   - Nothing it sends is a Legion rule: New is the only call that opens a session, Resume and
-//     Load each send one request and nothing else, and a failure of either is an error. A failed
-//     resume never becomes a new session.
+//   - Nothing it sends is a Legion rule: New is the only call that opens a new session. Load sends
+//     one request and nothing else, and a failed load is an error and never becomes a new session.
 //   - An error that the agent answered reads with errors.As as *acp.RequestError, with its Data as
 //     the agent sent it, also through the errors this package names. A lost connection (ErrLost)
 //     and a call that the caller stopped never read as one.
@@ -126,7 +125,7 @@ type Update struct {
 // Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
 // time, in the order in which the agent sent them.
 //
-// A handler never calls Prompt, Resume, Load or Session.Close. Each of them waits until the
+// A handler never calls Prompt, Load or Session.Close. Each of them waits until the
 // handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
 	// Update gets each session/update.
@@ -266,6 +265,20 @@ func (c *Conn) ListSessions(ctx context.Context, r acp.ListSessionsRequest) (acp
 // Call sends an extension method on this same connection and returns the agent's answer.
 func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	return request(ctx, c, func(ctx context.Context) (json.RawMessage, error) { return c.csc.CallExtension(ctx, method, params) })
+}
+
+// Attach joins a session that another client opened, on this same connection. What the session says
+// after that reaches the handler.
+func (c *Conn) Attach(ctx context.Context, p legionacp.AttachParams) (legionacp.AttachResult, error) {
+	var joined legionacp.AttachResult
+	answer, err := c.Call(ctx, attachCall, p)
+	if err != nil {
+		return joined, err
+	}
+	if err := json.Unmarshal(answer, &joined); err != nil {
+		return joined, fmt.Errorf("acpclient: the answer to %s does not decode: %w", legionacp.MethodAttach, err)
+	}
+	return joined, nil
 }
 
 // Notify sends an extension notification on this same connection.
@@ -546,17 +559,21 @@ func (c *Conn) end(cause error) {
 // errClosedByCaller is Err's answer after Close.
 var errClosedByCaller = errors.New("acpclient: the caller closed the connection")
 
-// agentInput is what the SDK writes to, one message at a time. A failed write ends the connection with its
-// own cause.
+// attachCall stands for session/attach until the bytes leave. ACP has that method in a draft only, and
+// the SDK sends no method that it does not list and that does not begin with "_".
+const attachCall = "_" + legionacp.MethodAttach
+
+// agentInput is what the SDK writes to, one whole message in each call. A failed write ends the
+// connection with its own cause.
 type agentInput struct {
 	c       *Conn
 	cursors bool
 }
 
 func (w agentInput) Write(p []byte) (int, error) {
-	line := p
+	line := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
 	if w.cursors {
-		line = askForCursors(p)
+		line = askForCursors(line)
 	}
 	if _, err := w.c.rw.Write(line); err != nil {
 		w.c.end(fmt.Errorf("acpclient: writing to the agent: %w", err))

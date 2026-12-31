@@ -197,9 +197,10 @@ type rig struct {
 }
 
 type disk struct {
-	mu   sync.Mutex
-	room int
-	used int
+	mu    sync.Mutex
+	room  int
+	used  int
+	reads func()
 }
 
 func (d *disk) is(change func(d *disk)) {
@@ -236,6 +237,13 @@ func (f *diskFile) WriteAt(data []byte, at int64) (int, error) {
 }
 
 func (f *diskFile) ReadAt(data []byte, at int64) (int, error) {
+	f.disk.mu.Lock()
+	before := f.disk.reads
+	f.disk.reads = nil
+	f.disk.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	f.disk.mu.Lock()
 	defer f.disk.mu.Unlock()
 	if f.closed {
@@ -682,6 +690,28 @@ func TestAClientLosesItsConnectionWhenItsNextLineIsGone(t *testing.T) {
 			if got := parsed(t, m.Params).Meta.Line; got != want {
 				t.Fatalf("got line %d, want %d or the end of the connection", got, want)
 			}
+		}
+	})
+}
+
+func TestAClientLosesItsConnectionWhenItsNextLineGoesWhileTheHubReadsIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, on := opened(t), &disk{room: 1 << 20}
+		r.hub.KeepOn(on.create)
+		r.hub.KeepLines(20_000)
+		c, _ := r.join("watch")
+		on.is(func(d *disk) {
+			d.reads = func() {
+				for i := range 300 {
+					r.says(fmt.Sprint(i))
+				}
+			}
+		})
+		r.says("the next line")
+		synctest.Wait()
+		m, open := <-c.messages
+		if said := r.log.String(); open || !strings.Contains(said, "its next line 1 is gone") {
+			t.Fatalf("the client got %+v, and the log says\n%s\nwant the end of the connection, because its next line is gone", m, said)
 		}
 	})
 }
@@ -1275,7 +1305,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
 		var used strings.Builder
-		var called, keys []string
+		var called, keys, onLines []string
 		asks := func(text string) {
 			t.Helper()
 			text = strings.ReplaceAll(text, "L/", "dev.theorem.legion/")
@@ -1320,6 +1350,9 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 				t.Fatalf("the hub sent\n%s\nwant\n%s", texts[0], texts[1])
 			}
 			used.WriteString(texts[0])
+			if strings.Contains(texts[0], `"method":"session/update"`) {
+				onLines = append(onLines, regexp.MustCompile(`dev\.theorem\.legion/\w+`).FindAllString(texts[0], -1)...)
+			}
 		}
 
 		hello := call[acp.InitializeResponse](r.connect(), acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1})
@@ -1386,6 +1419,11 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		for _, key := range keys {
 			if !slices.Contains(slices.Concat(offered.Requests, offered.Prompt), key) {
 				t.Errorf("the hub reads %s and does not offer it", key)
+			}
+		}
+		for _, key := range onLines {
+			if !slices.Contains(offered.Update, key) {
+				t.Errorf("a line has %s, and the hub does not offer it", key)
 			}
 		}
 	})
@@ -1754,6 +1792,20 @@ func TestTheFilesOfTheLinesCloseAtTheEnd(t *testing.T) {
 		hub.Serve(ctx, at)
 		if open := hub.OpenFiles(); open != 0 {
 			t.Fatalf("after the end of the hub %d files are open, want none", open)
+		}
+	})
+}
+
+func TestTheLinesFollowNoSymlink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "journal")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		hub := acphub.New(link, &stops{}, slog.New(slog.DiscardHandler))
+		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
+		if open := hub.OpenFiles(); open != 0 {
+			t.Fatalf("a hub whose directory is a symlink has %d open files, want none", open)
 		}
 	})
 }
