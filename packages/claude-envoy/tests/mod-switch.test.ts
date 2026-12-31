@@ -658,6 +658,11 @@ async function startWatched() {
       if (isNamed) await writeSessionHandoff(file, serves)
       return await startServer(serves, file)
     },
+    async serverCloses() {
+      const { looks } = acts
+      await server.close()
+      await until("a look for the server that closed", () => acts.looks > looks)
+    },
     async timeWithoutServer(ms: number) {
       const end = Date.now() + ms
       await until("the time without a server", () => {
@@ -918,9 +923,9 @@ test.each([
 ] as const)(
   "a mod that left its first session leaves a server of another terminal there, which %s, to the mod of that terminal",
   async (_, isNamed) => {
-    const { anotherServer, engine, passes, server, startsAndClears } = await startWatched()
+    const { anotherServer, engine, passes, serverCloses, startsAndClears } = await startWatched()
     await startsAndClears()
-    await server.close()
+    await serverCloses()
     const another = await anotherServer(STARTED_SESSION, isNamed)
     const isTaken = await comesWithinAMinute(passes, another.connected)
     const status = await postOfAnotherMod(engine, another)
@@ -941,7 +946,7 @@ test.each(POSTS)(
     await startsAndClears()
     void server.request("session.message", PERSON).catch(() => undefined)
     await until("the message's prompt", () => submits.length > 0)
-    await server.close()
+    await mod.serverCloses()
     const another = await anotherServer(STARTED_SESSION)
     void happens(mod).catch(() => undefined)
     const isTaken = await comesWithinAMinute(passes, another.connected)
@@ -1402,7 +1407,7 @@ test("a message is handed back only while its session is the one that Claude Cod
   let session = STARTED_SESSION
   let reads = 0
   let arrives: { readonly id: string; readonly atRead: number } | undefined
-  const { directory, run, server, submits } = await startMod({
+  const { directory, events, run, server, submits } = await startMod({
     sessionId: () => {
       reads += 1
       if (arrives !== undefined && reads >= arrives.atRead) session = arrives.id
@@ -1425,6 +1430,7 @@ test("a message is handed back only while its session is the one that Claude Cod
       until("a prompt", () => submits.length > 0).then(() => "written"),
     ])
   await run("session.start", { cwd: directory, isInteractive: true })
+  await until("the start of the session", () => events.some(({ kind }) => kind === "hello"))
 
   await leaveFor("another")
   expect(await send(STARTED_SESSION)).toBe("answered")
