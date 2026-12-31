@@ -201,11 +201,21 @@ async function localPage() {
 }
 // The files that the program saved of its conversation.
 const savedFiles = () => { const root = path.join(STATE, program === "claude" ? "claude/projects" : "codex/sessions"); return fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(root, f)) : []; };
+// The launcher dies at once, as in podAgain: SIGTERM to the stand-in for bwrap does not end it.
+async function killLauncher() {
+  launcher.kill("SIGKILL");
+  await until("the end of the connection", () => one.closed, 20000);
+  await sleep(1000);
+}
+// Each session's lines from the history: the agent's, and those of each subagent that a line or L/state names.
+async function historyOfEach(client, to) {
+  const root = await client.history(client.first, to), kids = new Set([...(client.at._meta[L + "state"] ?? []), ...root].filter((l) => l.update.sessionUpdate === "subagent_update").map((l) => l.update.sessionId)), all = new Map([[client.session, root]]);
+  for (const kid of kids) all.set(kid, await client.history(client.first, to, kid));
+  return all;
+}
+const inOrder = (sessions) => [...sessions.values()].flat().sort((a, b) => number(a) - number(b));
 async function loadAgain() {
-  const ended = new Promise((r) => launcher.once("exit", r));
-  launcher.kill("SIGTERM");
-  await Promise.race([ended, sleep(40000).then(() => { throw new Error("the launcher did not end in 40 s"); })]);
-  await sleep(500);
+  await killLauncher();
   await startLauncher();
   await startAgent(conversation, besideOrder);
 }
@@ -285,9 +295,13 @@ const steps = {
       check(`${act}: the turn ended`, end.update?.stopReason === "end_turn", { calls, said: text(mine).slice(-160) });
     }
     await quiet(4000);
-    const live = [...before, ...tap.raw], again = await tap.history(tap.first, number(tap.lines.at(-1)));
+    const live = [...before, ...tap.raw], parsed = live.map((l) => (typeof l === "string" ? JSON.parse(l) : l)), last = number(parsed.at(-1)), each = await historyOfEach(tap, last);
     keep(`${program}-tools.jsonl`, jsonl(live));
-    check("the live lines have no gap, and the history gives the same", whole(again, tap.first, number(tap.lines.at(-1))) && jsonl(again.map((l) => l)) === jsonl(live.map((l) => (typeof l === "string" ? JSON.parse(l) : l))), { lines: live.length, fromTheHistory: before.length, respelled });
+    check("the live lines have no gap", whole(parsed, tap.first, last), { lines: live.length, beforeTheJoin: before.length, respelled });
+    for (const session of new Set([...parsed.map((l) => l.sessionId), ...each.keys()])) {
+      const seen = parsed.filter((l) => l.sessionId === session), told = each.get(session) ?? [];
+      check(`the history of ${session === tap.session ? "the agent" : "a subagent"} gives the lines that came live`, seen.length > 0 && jsonl(seen) === jsonl(told), { session, live: seen.length, history: told.length });
+    }
     keep(`${program}-acts.json`, JSON.stringify(index, null, 1));
     keep(`${program}-offered.json`, JSON.stringify([...new Set(requests.map((r) => r.tools.join(",")))].map((t) => t.split(",")), null, 1));
     keep(`${program}-request.json`, requests.at(-1)?.text ?? "");
@@ -296,9 +310,9 @@ const steps = {
     const loaded = await until("a client at the new launcher", () => new Tap("loaded").join("watch").catch(() => 0), 90000);
     keep(`${program}-tools-joined.json`, JSON.stringify(loaded.at));
     await sleep(10000);
-    const newest = Math.max(loaded.last, ...loaded.lines.map(number)), lines = await loaded.history(loaded.first, newest);
+    const newest = Math.max(loaded.last, ...loaded.lines.map(number)), sessions = await historyOfEach(loaded, newest), lines = inOrder(sessions);
     keep(`${program}-tools-loaded.jsonl`, jsonl(lines));
-    check("the loaded lines are whole", lines.length > 0 && whole(lines, loaded.first, newest), { lines: lines.length, last: loaded.last, afterTheJoin: loaded.lines.length, kinds: kinds(lines).reduce((a, k) => ({ ...a, [k]: (a[k] ?? 0) + 1 }), {}) });
+    check("the loaded lines are whole", lines.length > 0 && whole(lines, loaded.first, newest), { lines: lines.length, last: loaded.last, afterTheJoin: loaded.lines.length, sessions: [...sessions].map(([s, l]) => [s, l.length]), kinds: kinds(lines).reduce((a, k) => ({ ...a, [k]: (a[k] ?? 0) + 1 }), {}) });
     loaded.leave();
     for (const f of savedFiles()) keep(`saved-${program}/${path.relative(STATE, f)}`, fs.readFileSync(f));
     keep(`${program}-launcher.log`, fs.readFileSync(path.join(S, "launcher.log")));
@@ -312,9 +326,7 @@ const steps = {
       await until(`the end of the turn: ${act}`, () => over(one, r.turn), 240000);
     }
     await quiet(4000);
-    const ended = new Promise((r) => launcher.once("exit", r));
-    launcher.kill("SIGTERM");
-    await Promise.race([ended, sleep(40000).then(() => { throw new Error("the launcher did not end in 40 s"); })]);
+    await killLauncher();
     const file = savedFiles().find((f) => path.basename(f) === `${conversation}.jsonl`), made = makeLong(file);
     note("  the saved conversation:", made);
     await startLauncher();
@@ -322,6 +334,7 @@ const steps = {
     const c = await until("a client at the new launcher", () => new Client("long").join("watch").catch(() => 0), 120000);
     const readAt = Date.now(), all = await c.history(c.first, c.last), kindsOf = kinds(all).reduce((a, k) => ({ ...a, [k]: (a[k] ?? 0) + 1 }), {});
     check("the long conversation is loaded whole", opened === conversation && whole(all, c.first, c.last) && (kindsOf.tool_call ?? 0) >= made.calls, { startMs: start, lines: all.length, first: c.first, last: c.last, MiB: +(JSON.stringify(all).length / 1048576).toFixed(1), parts: c.parts, readMs: Date.now() - readAt, kinds: kindsOf });
+    keep(`${name}-lines.jsonl.gz`, zlib.gzipSync(jsonl(all)));
     await sleep(20000);
     check("the agent is idle", c.lines.every((l) => !/turn|message/.test(l.update.sessionUpdate)), kinds(c.lines));
     c.leave();
@@ -618,6 +631,7 @@ try {
 } catch (e) {
   check("the run", false, String(e.stack ?? e).split("\n").slice(0, 3).join(" | "));
 }
+try { keep(`${program}-${process.env.INDEX ?? 1}-end.log`, fs.readFileSync(path.join(S, "launcher.log"))); } catch {}
 launcher?.kill("SIGTERM");
 await sleep(1500);
 launcher?.kill("SIGKILL");

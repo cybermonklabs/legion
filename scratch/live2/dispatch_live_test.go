@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,7 +133,11 @@ type liveRead struct {
 	Parts    []string `json:"parts,omitempty"`
 	Frames   int      `json:"frames"`
 	Rows     int      `json:"rows"`
+	First    string   `json:"firstRow"`
+	Last     string   `json:"lastRow"`
 	Page     int      `json:"page"`
+	Heap     float64  `json:"heapMiB"`
+	Held     float64  `json:"heldMiB"`
 	Error    string   `json:"error,omitempty"`
 }
 
@@ -142,8 +148,60 @@ type liveMeasure struct {
 	Dials   int        `json:"dials"`
 }
 
+// liveMemory is the memory of this process at its highest, in MiB: the objects on Go's heap, and what Go holds
+// from the system. This process is the view with the harness around it, and not the whole of Dispatch.
+type liveMemory struct {
+	BeforeHeap float64 `json:"beforeHeapMiB"`
+	BeforeHeld float64 `json:"beforeHeldMiB"`
+	Heap       float64 `json:"heapMiB"`
+	Held       float64 `json:"heldMiB"`
+	Readings   int     `json:"readings"`
+
+	mu                 sync.Mutex
+	stepHeap, stepHeld float64
+}
+
+func memoryNow() (heap, held float64) {
+	read := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
+	metrics.Read(read)
+	return float64(read[0].Value.Uint64()) / (1 << 20), float64(read[1].Value.Uint64()-read[2].Value.Uint64()) / (1 << 20)
+}
+
+func (m *liveMemory) look() {
+	heap, held := memoryNow()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Readings++
+	m.Heap, m.Held = max(m.Heap, heap), max(m.Held, held)
+	m.stepHeap, m.stepHeld = max(m.stepHeap, heap), max(m.stepHeld, held)
+}
+
+// watch looks every two milliseconds until the end that it returns.
+func (m *liveMemory) watch() (end func()) {
+	debug.FreeOSMemory()
+	m.BeforeHeap, m.BeforeHeld = memoryNow()
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(2 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-quit:
+				m.look()
+				return
+			case <-tick.C:
+				m.look()
+			}
+		}
+	}()
+	return func() { close(quit); <-done }
+}
+
 // counts is what passed on the connections of one session.
 type counts struct {
+	memory *liveMemory
+
 	mu      sync.Mutex
 	in, out int64
 	parts   []string
@@ -183,19 +241,34 @@ func (c *counts) step(do func() (frames []json.RawMessage, page int, err error))
 	c.mu.Lock()
 	in, out, parts := c.in, c.out, len(c.parts)
 	c.mu.Unlock()
+	c.memory.mu.Lock()
+	c.memory.stepHeap, c.memory.stepHeld = 0, 0
+	c.memory.mu.Unlock()
 	began := time.Now()
 	frames, page, err := do()
 	took := time.Since(began)
+	c.memory.look()
+	c.memory.mu.Lock()
+	heap, held := c.memory.stepHeap, c.memory.stepHeld
+	c.memory.mu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	r := liveRead{Ms: float64(took.Microseconds()) / 1000, In: c.in - in, Out: c.out - out, Requests: len(c.parts) - parts, Frames: len(frames), Page: page}
-	if r.Requests <= 12 {
+	r := liveRead{Ms: float64(took.Microseconds()) / 1000, In: c.in - in, Out: c.out - out, Requests: len(c.parts) - parts, Frames: len(frames), Page: page, Heap: heap, Held: held}
+	if r.Requests <= 150 {
 		r.Parts = slices.Clone(c.parts[parts:])
 	}
 	for _, frame := range frames {
-		var head struct{ Kind string }
+		var head struct {
+			Kind    string
+			Message struct{ ID string }
+			Result  struct{ ToolCallID string }
+		}
 		if json.Unmarshal(frame, &head) == nil && (head.Kind == "message" || head.Kind == "tool-result") {
 			r.Rows++
+			r.Last = head.Message.ID + head.Result.ToolCallID
+			if r.Rows == 1 {
+				r.First = r.Last
+			}
 		}
 	}
 	if err != nil {
@@ -206,11 +279,13 @@ func (c *counts) step(do func() (frames []json.RawMessage, page int, err error))
 
 // measure opens one page of each session at the same moment with one new Source, as a Dispatch that nobody
 // looked at does, and then asks each page for what is earlier.
-func measure(dial Dial, sessions []string, pages int) []liveMeasure {
+func measure(dial Dial, sessions []string, pages int) ([]liveMeasure, *liveMemory) {
+	memory := &liveMemory{}
 	all := map[string]*counts{}
 	for _, session := range sessions {
-		all[session] = &counts{}
+		all[session] = &counts{memory: memory}
 	}
+	defer memory.watch()()
 	source := New(func(ctx context.Context, session string) (io.ReadWriteCloser, error) {
 		c := all[session]
 		c.mu.Lock()
@@ -280,7 +355,31 @@ func measure(dial Dial, sessions []string, pages int) []liveMeasure {
 		})
 	}
 	wait.Wait()
-	return answers
+	return answers, memory
+}
+
+// wholePages is the first page of the session and each earlier one to the start of the conversation, as Dispatch
+// answers them.
+func wholePages(dial Dial, session string) (pages []json.RawMessage, err error) {
+	source := New(dial, agentstream.NewMemory(), clock.Real())
+	defer source.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	stop, err := source.Subscribe(session, func(agentstream.Frame) {})
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+	answer, err := source.Replay(ctx, session)
+	for err == nil {
+		pages = append(pages, json.RawMessage(answer))
+		var page struct{ Earlier *string }
+		if err := json.Unmarshal(answer, &page); err != nil || page.Earlier == nil || *page.Earlier == "" {
+			return pages, err
+		}
+		answer, err = source.History(ctx, session, *page.Earlier)
+	}
+	return pages, err
 }
 
 // TestDispatchForTheLiveRun is no test: it is Dispatch's side of an acceptance run with a real agent. It
@@ -439,7 +538,16 @@ func TestDispatchForTheLiveRun(t *testing.T) {
 			defer proxy.SetLatency(0)
 			dial = far
 		}
-		say(w, measure(dial, strings.Split(q.Get("sessions"), ","), pages))
+		agents, memory := measure(dial, strings.Split(q.Get("sessions"), ","), pages)
+		say(w, map[string]any{"agents": agents, "memory": memory})
+	})
+	mux.HandleFunc("POST /pages", func(w http.ResponseWriter, r *http.Request) {
+		pages, err := wholePages(near, r.URL.Query().Get("session"))
+		if err != nil {
+			http.Error(w, fmt.Sprintf("after %d pages: %v", len(pages), err), http.StatusBadGateway)
+			return
+		}
+		say(w, pages)
 	})
 	mux.HandleFunc("POST /cut", func(http.ResponseWriter, *http.Request) { proxy.Cut() })
 	mux.HandleFunc("POST /restore", func(http.ResponseWriter, *http.Request) { proxy.Restore() })

@@ -8,5 +8,5 @@ c=${5:-rejoin,away,stopped2,setting}
   --input "ep-live.tgz=infra-8609-da-live2-$1.tgz#$P" \
   --sh "d=\$(mktemp -d) && tar -xzf \$RT_INPUTS/ep-live.tgz -C \$d && bash \$d/job.sh $3:$c" > /work/infra-8609/dispatch-acp/live2/runs/$4.said 2>&1
 echo "exit $?"
-awk '/MEASURED|^AT | PASS | FAIL |==|TRACE|^ +[0-9.]+ .*(hub|file|kind)|passed,|UNKNOWN|ends:|what ended/ {print substr($0,1,420)}' /work/infra-8609/dispatch-acp/live2/runs/$4.log | awk 'NR<=130'
+awk '/^MEMORY|^PAGES|^measure:|^AT | PASS | FAIL |==|TRACE|^ +[0-9.]+ .*(hub|file|kind)|passed,|UNKNOWN|ends:|what ended/ {print substr($0,1,420)}' /work/infra-8609/dispatch-acp/live2/runs/$4.log | awk 'NR<=130'
 date -u +%H:%MZ

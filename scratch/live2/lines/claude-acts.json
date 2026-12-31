@@ -1,93 +1,93 @@
 [
  {
   "act": "write",
-  "turn": "022a4daa-6ea9-43bd-bda3-0b486dc10cd1",
+  "turn": "7e24878f-5f42-4f2b-a14e-a69416562f97",
   "from": 4,
   "to": 19,
   "stopReason": "end_turn"
  },
  {
   "act": "edit two places",
-  "turn": "f8b45def-2268-42e5-8051-4eed83ecc66e",
+  "turn": "d87eab56-e1f7-4154-a9e2-e7101dc37854",
   "from": 20,
-  "to": 67,
+  "to": 36,
   "stopReason": "end_turn"
  },
  {
   "act": "edit one place",
-  "turn": "8b7de1a2-62cf-45b6-a91e-076f4ef58f48",
-  "from": 68,
-  "to": 83,
+  "turn": "b4096814-70cc-4db9-a1ae-d5e086b1a6b5",
+  "from": 37,
+  "to": 51,
   "stopReason": "end_turn"
  },
  {
   "act": "command, exit 0",
-  "turn": "10f381bb-011c-4db1-99bc-aaa230460b40",
-  "from": 84,
-  "to": 98,
+  "turn": "42fb4a1a-2962-4bac-8026-ac634b87a888",
+  "from": 52,
+  "to": 66,
   "stopReason": "end_turn"
  },
  {
   "act": "command, exit 3",
-  "turn": "7cd19502-f066-403d-bd19-bb71aece4a17",
-  "from": 99,
-  "to": 112,
+  "turn": "1ad71bea-f664-4619-a36e-f79034b5b3c7",
+  "from": 67,
+  "to": 80,
   "stopReason": "end_turn"
  },
  {
   "act": "read lines 5 to 15",
-  "turn": "8b355718-4117-4c13-8db9-2a8eb02dc402",
-  "from": 113,
-  "to": 127,
+  "turn": "ab63d64f-d65a-4fed-8f89-384bbdfcf4bb",
+  "from": 81,
+  "to": 95,
   "stopReason": "end_turn"
  },
  {
   "act": "search, Grep",
-  "turn": "3b07bf3e-f98b-4f76-9cc2-60c387b9181c",
-  "from": 128,
-  "to": 143,
+  "turn": "7bad505b-050b-4802-a573-db4ef5516cf0",
+  "from": 96,
+  "to": 111,
   "stopReason": "end_turn"
  },
  {
   "act": "search, Glob",
-  "turn": "bde04897-731d-4662-be5a-49cf28e85fab",
-  "from": 144,
-  "to": 158,
+  "turn": "e9ebbce0-7bc7-41f1-8580-90d27f0a1bd0",
+  "from": 112,
+  "to": 126,
   "stopReason": "end_turn"
  },
  {
   "act": "fetch, the web",
-  "turn": "ee26810f-17a7-4c8a-a2f3-88ecc85fb4bc",
-  "from": 159,
-  "to": 183,
+  "turn": "ae359336-334d-40d3-b450-aff3bdb02dec",
+  "from": 127,
+  "to": 149,
   "stopReason": "end_turn"
  },
  {
   "act": "fetch, a page of this machine",
-  "turn": "c83b76db-f67a-4a96-bd3a-59e8a2641ff2",
-  "from": 184,
-  "to": 202,
+  "turn": "a74a30ea-26d2-44a7-aff5-8da3344f2232",
+  "from": 150,
+  "to": 167,
   "stopReason": "end_turn"
  },
  {
   "act": "to-do list",
-  "turn": "ddb1de16-63c0-4e7a-b0a7-5eab77ee71e8",
-  "from": 203,
-  "to": 241,
+  "turn": "b1822b4f-2b01-46e2-b484-ad32d11f909d",
+  "from": 168,
+  "to": 211,
   "stopReason": "end_turn"
  },
  {
   "act": "subagent",
-  "turn": "205b50d0-0120-4e98-9934-79c4a9c08874",
-  "from": 242,
-  "to": 263,
+  "turn": "82b10dfc-188a-43f2-9341-6fb43e91a85c",
+  "from": 212,
+  "to": 234,
   "stopReason": "end_turn"
  },
  {
   "act": "delete",
-  "turn": "0c2350d4-984b-4c36-bab3-3571f43f772f",
-  "from": 264,
-  "to": 279,
+  "turn": "46bd9ede-8f94-472f-910c-e7f35af03e70",
+  "from": 235,
+  "to": 250,
   "stopReason": "end_turn"
  }
 ]

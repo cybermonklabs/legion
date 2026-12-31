@@ -39,7 +39,7 @@ for each in "$@"; do
   (cd packages/envoy/internal/dispatch/acpview && LIVE_DIR=$LIVE_DIR exec $W/bin/dispatch.test -test.run '^TestDispatchForTheLiveRun$' -test.v -test.timeout 0 > $LIVE_DIR/dispatch.log 2>&1) & page=$!
   if [ "$c" = long ]; then
     pids=
-    for i in $(seq 1 ${AGENTS:-3}); do INDEX=$i timeout ${EACH:-3000} node "$here/mail.mjs" "$p" long > $LIVE_DIR/agent-$i.log 2>&1 & pids="$pids $!"; done
+    for i in $(seq 1 ${AGENTS:-3}); do (INDEX=$i timeout ${EACH:-3000} node "$here/mail.mjs" "$p" long > $LIVE_DIR/agent-$i.log 2>&1; e=$?; echo $e > $LIVE_DIR/ended-$i; exit $e) & pids="$pids $!"; done
     node "$here/measure.mjs" ${AGENTS:-3} 2>&1 | cut -c1-1500; r=${PIPESTATUS[0]}
     for i in $pids; do wait $i || r=1; done
     for i in $(seq 1 ${AGENTS:-3}); do echo "== agent $i"; cut -c1-700 $LIVE_DIR/agent-$i.log; done
