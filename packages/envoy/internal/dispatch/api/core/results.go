@@ -80,6 +80,7 @@ type ResultsView struct {
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
 	QueueWriters  bool   `json:"-" dispatch:"private"`
+	ForReader     bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -196,6 +197,9 @@ func (s *Server) discoverIssueChecks(
 	}
 	for index := range checks {
 		check := &checks[index]
+		if view.ForReader {
+			withholdUnseenResults(ctx, check)
+		}
 		if atCut {
 			ci := ValidCICheck(*check, HasOrdinaryResult(check.Results))
 			if view.Standing {

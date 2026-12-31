@@ -110,7 +110,14 @@ func (s *server) prepareResultCarry(ctx context.Context, q core.Queryer, check r
 	if err := words.Annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := core.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(atSource), nil)
+	judge := func(at displaymodel.CheckBlock) model.PassStandsSubject {
+		return core.SubjectState(at, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(at), nil)
+	}
+	state := judge(atSource)
+	if seen := core.SeenResults(ctx, atSource.Results); state.Answer == model.PassStandsYes && len(seen) < len(atSource.Results) {
+		atSource.Results = seen
+		state = judge(atSource)
+	}
 	if state.Answer != model.PassStandsYes {
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)

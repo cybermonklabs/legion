@@ -280,6 +280,14 @@ type issueWriteRead struct {
 	fold                          *issueFold
 }
 
+func seesParentOf(ctx context.Context, q Queryer, key string) (bool, error) {
+	var parent *string
+	if err := q.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	return parent == nil || IssueKeySeen(ctx)(*parent), nil
+}
+
 func (read issueWriteRead) p0() p0Write {
 	write := p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
 	if read.parentAbsent {
@@ -392,6 +400,10 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	}
 	if read.parent != nil {
 		read.parentKey = *read.parent
+	} else if read.parentProvided && ViewerHidesRows(ctx) {
+		if read.parentProvided, err = seesParentOf(ctx, q, call.Key); err != nil {
+			return issueWriteRead{}, err
+		}
 	}
 	read.targets = read.waits
 	if input.NeedsAdd != nil {

@@ -9,6 +9,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -695,5 +696,38 @@ func TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild(t *testing.T) {
 				t.Errorf("the refusal's message %q does not name the child %s", refusal.Error, child)
 			}
 		})
+	}
+}
+
+func TestAWriterWhoDoesNotSeeTheParentReplacesItAndNeverRemovesIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	above := rig.Issue(t, apitest.PrivateTestProject, "Above a public issue", nil)
+	beside := rig.Issue(t, apitest.BrokerTestProject, "Another public issue", nil)
+	below := rig.Issue(t, apitest.BrokerTestProject, "Below a private issue", map[string]any{"parent": above})
+	rig.MakePrivate(t)
+	for _, write := range []struct {
+		version, writer  string
+		parent           any
+		answered, stored string
+	}{
+		{"v1", apitest.UnlistedPerson, nil, `null`, above},
+		{"v2", apitest.UnlistedPerson, nil, `null`, above},
+		{"v2", apitest.UnlistedPerson, beside, `"` + beside + `"`, beside},
+		{"v2", apitest.BrokerTestPerson, above, `"` + above + `"`, above},
+		{"v2", apitest.BrokerTestPerson, nil, `null`, ""},
+	} {
+		what := fmt.Sprintf("%s sends the parent %v by %s", write.writer, write.parent, write.version)
+		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/"+write.version+"/issues/"+below,
+			map[string]any{"parent": write.parent, "title": "Below, as " + what}, write.writer)
+		apitest.RequireTaken(t, what, answer, http.StatusOK)
+		body := answer.Body.String()
+		if !strings.Contains(body, `"parent":`+write.answered) || write.writer == apitest.UnlistedPerson && strings.Contains(body, above) {
+			t.Errorf("%s: %s, want the parent %s and no word of a hidden one", what, body, write.answered)
+		}
+		if stored := apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and coalesce(parent_key, '') = $2", below, write.stored); stored != 1 {
+			t.Errorf("%s: %s does not have the parent %q", what, below, write.stored)
+		}
 	}
 }
