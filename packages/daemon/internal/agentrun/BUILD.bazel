@@ -58,7 +58,6 @@ go_test(
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/claudecode",
         "//packages/daemon/internal/agentrun/journal",
-        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/acpclient",

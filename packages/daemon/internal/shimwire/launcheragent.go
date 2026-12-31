@@ -223,9 +223,8 @@ func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
 }
 
 // LostToACorrection reports whether Dispatch refused a saved report because another report of its
-// launch, with other facts, already counts: the copy that lost to a correction, or the correction that
-// lost to its original. Neither the agent nor the architect hears of it, as when the other report's
-// receipt comes first.
+// launch, with other facts, holds that launch's submission. The other report may count, or it may
+// have come after its launch was over and count for nothing; only its own answer tells which.
 func LostToACorrection(status int, body string) bool {
 	var said struct{ Code, Error string }
 	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&

@@ -26,11 +26,33 @@ func counted(requests []savedRequest) map[string]bool {
 
 func (r *runner) refusals() []savedRequest {
 	requests, _ := r.savedRequests()
-	counts := counted(requests)
+	counts, held := counted(requests), heldRefusals(requests)
 	return slices.DeleteFunc(requests, func(request savedRequest) bool {
 		report, _ := request.request.(launcherwire.SavedReport)
-		return !request.refused || counts[report.Attempt]
+		return !request.refused || counts[report.Attempt] || held[request.key]
 	})
+}
+
+func heldRefusals(requests []savedRequest) map[string]bool {
+	type launch struct {
+		attempt string
+		number  uint64
+	}
+	unanswered := map[launch]bool{}
+	for _, request := range requests {
+		if report, is := request.request.(launcherwire.SavedReport); is && !request.answered {
+			unanswered[launch{report.Attempt, report.Launch}] = true
+		}
+	}
+	held := map[string]bool{}
+	for _, request := range requests {
+		report, is := request.request.(launcherwire.SavedReport)
+		if is && request.refused && unanswered[launch{report.Attempt, report.Launch}] &&
+			shimwire.LostToACorrection(request.answer.Status, request.answer.Body) {
+			held[request.key] = true
+		}
+	}
+	return held
 }
 
 func (r *runner) untold() (savedRequest, bool) {

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
@@ -168,11 +167,9 @@ func TestARefusedReportStaysUntilAnotherOneOfItsAttemptCounts(t *testing.T) {
 	})
 }
 
-func (r *rig) refusesInTheCommand(key string) { r.answersInTheCommand(key, replaced) }
-
-func (r *rig) answersInTheCommand(key, body string) {
+func (r *rig) refusesInTheCommand(key string) {
 	r.t.Helper()
-	answer, err := json.Marshal(launcherwire.SavedAnswer{Status: http.StatusConflict, Body: body, At: time.Now().UTC()})
+	answer, err := json.Marshal(launcherwire.SavedAnswer{Status: http.StatusConflict, Body: replaced, At: time.Now().UTC()})
 	path := strings.TrimSuffix(r.savedPath(key), launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix
 	if err := errors.Join(err, os.WriteFile(path, answer, 0o600)); err != nil {
 		r.t.Error(err)
@@ -339,45 +336,44 @@ func TestTheDaemonHearsOnceOfARefusalThatOnlyTheCommandGot(t *testing.T) {
 	}
 }
 
-func TestNobodyHearsOfAReportThatLostToACorrectionBeforeTheOtherReceiptCame(t *testing.T) {
+func TestARefusalForOtherFactsWaitsForTheAnswerOfTheOtherReportOfItsLaunch(t *testing.T) {
 	t.Parallel()
-	for name, command := range map[string]bool{"the launcher got the refusal": false, "the command got the refusal": true} {
+	for name, tc := range map[string]struct {
+		receipt string
+		told    bool
+	}{
+		"which counts":                         {receipt: accepted},
+		"which came after its launch was over": {receipt: receipt, told: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
-				var key string
+				var original string
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() == "Do it." {
-						key = r.save(report())
-						if command {
-							r.answersInTheCommand(key, lost)
-						}
+						original = r.save(report())
+						correction := r.save(report())
+						r.daemon.set(func(d *daemon) { d.noReport, d.refusal, d.unsent = false, lost, correction })
 					}
 					return agentruntest.Outcome{}
 				}
-				if command {
-					r.daemon.receipt = accepted
-				} else {
-					r.daemon.refusal = lost
-				}
+				r.daemon.noReport = true
 				r.launch()
 				r.turn("m1", "Do it.").next()
 				pass(time.Hour)
-				if err := r.end(); err != nil {
-					t.Fatal(err)
-				}
-				r.launch()
-				pass(time.Hour)
 				wantPrompts(t, r, "Do it.")
-				for _, sent := range r.daemon.reports {
-					if refused, ok := shimwire.ReadRefusedReport(json.RawMessage(sent)); ok {
-						t.Fatalf("the daemon heard of the refusal of %s, which another report of its launch counts for", refused.Report.Key)
-					}
+				r.daemon.set(func(d *daemon) { d.refusal, d.unsent, d.receipt = "", "", tc.receipt })
+				pass(time.Hour)
+				if tc.told {
+					wantPrompts(t, r, "Do it.", "already holds different report facts")
+				} else {
+					wantPrompts(t, r, "Do it.")
 				}
-				if r.keeps(key) {
-					t.Fatalf("the report %s that lost to another report of its launch is kept", key)
+				if r.keeps(original) != tc.told {
+					t.Fatalf("the report %s that Dispatch refused for the other facts of its launch is kept: %t; want %t, as the agent hears of it",
+						original, r.keeps(original), tc.told)
 				}
 			})
 		})
