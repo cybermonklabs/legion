@@ -55,6 +55,7 @@ go_test(
         "disk_allocation_linux_test.go",
         "disk_measurement_test.go",
         "disk_peak_test.go",
+        "engine_boundary_test.go",
         "engine_phases_test.go",
         "engine_pipeline_test.go",
         "engine_test.go",
