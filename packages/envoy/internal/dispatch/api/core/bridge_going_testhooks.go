@@ -4,16 +4,13 @@ package core
 
 import (
 	"context"
-
+	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/sjawhar/envoy/going/agentwire"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var AgentListenerClaimChangeForTest = (*AgentListener).claimChange
 
 var AgentListenerEndForTest = (*AgentListener).end
 
@@ -21,46 +18,29 @@ var AgentListenerClaimForTest = (*AgentListener).claim
 
 var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
-func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.decisionTime }
+func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.DecisionTime }
 
-var AgentListenerHoldChangeForTest = (*AgentListener).holdChange
+var AgentListenerRecordReadForTest = (*AgentListener).recordRead
 
-var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
+var AgentListenerCallForTest = (*AgentListener).call
 
-func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.rowTime }
-
-func AgentListenerRunTimeForTest(v *AgentListener) *time.Duration { return &v.runTime }
+var AgentListenerFramesForTest = (*AgentListener).frames
 
 func AgentListenerCallTimeForTest(v *AgentListener) *time.Duration { return &v.callTime }
 
-var AgentListenerWorkChangeForTest = (*AgentListener).workChange
+var AgentListenerHelloForTest = (*AgentListener).hello
+
+func AgentListenerLeaseSlotsForTest(v *AgentListener) *atomic.Int64 { return &v.leaseSlots }
+
+var AgentListenerRenewForTest = (*AgentListener).renew
+
+var AgentListenerStepForTest = (*AgentListener).step
+
+func AgentListenerWgForTest(v *AgentListener) *sync.WaitGroup { return &v.wg }
 
 type AgentResponseForTest = AgentResponse
 
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
-
-const ChangeOnlyReplyForTest = changeOnlyReply
-
-type ChangeWorkFieldsForTest struct {
-	A   *AgentListener
-	Run agentwire.ClaimedRun
-}
-
-type ChangeWorkForTest = changeWork
-
-var ChangeWorkReadForTest = (*changeWork).read
-
-var ChangeWorkReplyForTest = (*changeWork).reply
-
-var ChangeWorkRecordReadForTest = (*changeWork).recordRead
-
-var ChangeWorkRequestForTest = (*changeWork).request
-
-var ChangeWorkRetriedForTest = (*changeWork).retried
-
-var ChangeWorkShowForTest = (*changeWork).show
-
-func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.sources }
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
@@ -107,6 +87,8 @@ func GoingReadRowsUnheldForTest(v *goingReadRows) bool { return v.unheld }
 
 var GoingReadSourcesForTest = goingReadSources
 
+const GoingRenewWaitForTest = goingRenewWait
+
 const GoingReplyFrameForTest = GoingReplyFrame
 
 var GoingRequestBodyForTest = GoingRequestBody
@@ -132,19 +114,15 @@ type GoingSourceFieldsForTest struct {
 
 var GoingSourceListAllForTest = (*goingSourceList).all
 
+type GoingSourceListForTest = goingSourceList
+
 type GoingSourcesForTest = goingSources
 
 var GoingSourcesReadFromForTest = goingSources.readFrom
 
-func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
-	return &changeWork{a: f.A, run: f.Run}
-}
-
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
-
-var ServerChangePlannerForTest = (*Server).changePlanner
 
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
 
@@ -155,16 +133,6 @@ func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 }
 
 const QuestionReadToolForTest = questionReadTool
-
-func QuestionWorkAForTest(v *QuestionWork) *AgentListener { return v.a }
-
-var QuestionWorkRequestForTest = (*QuestionWork).request
-
-var QuestionWorkRetriedForTest = (*QuestionWork).retried
-
-func QuestionWorkRunForTest(v *QuestionWork) agentwire.ClaimedRun { return v.run }
-
-func QuestionWorkChangeWorkForTest(v *QuestionWork) *changeWork { return v.changeWork }
 
 const SourceProjectForTest = sourceProject
 

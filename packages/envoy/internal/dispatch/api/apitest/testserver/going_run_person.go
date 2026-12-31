@@ -8,21 +8,33 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) core.QuestionWorkForTest {
+// ClaimedQuestion is a question run that a planner claimed: the run's work in the agent, as an
+// answer sees it and as the planner does, and the listener it reaches the server by.
+type ClaimedQuestion struct {
+	question.Run
+	RunField agentwire.ClaimedRun
+	Work     *goingagent.Work
+	Listener *core.AgentListener
+}
+
+func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) ClaimedQuestion {
 	t.Helper()
 	StartBarRun(t, as, api.GoingRunInputForTest{Words: words, Line: "ask"})
-	planner := core.ServerChangePlannerForTest(w.Server.Server, t.Context())
-	claim, refusal := core.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: "claimed-witness"})
+	agent, listener := AgentOf(w.Server, t.Context())
+	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: "claimed-witness"})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	return *core.NewQuestionWorkForTest(core.QuestionWorkFieldsForTest{ChangeWork: core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})})
+	work := goingagent.NewWork(agent, *claim.Run)
+	return ClaimedQuestion{Run: work.Question(), RunField: *claim.Run, Work: work, Listener: listener}
 }
 
 func (w CommandWitness) Follow(t *testing.T, as http.Handler, run string) <-chan *httptest.ResponseRecorder {
