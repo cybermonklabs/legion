@@ -4158,3 +4158,5 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})
 }
+
+// INFRA-6469 one-job stress: do not merge.

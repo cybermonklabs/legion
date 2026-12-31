@@ -118,3 +118,5 @@ A person's pod token uses the session's authority.
 proxy to Dispatch on a unix socket (`src/dispatch-proxy.ts`). No Dispatch spec defines it.
 `src/dispatch-proxy-command.ts` holds its parser, its help and its exit line, and
 `dispatch proxy --help` prints the help.
+
+INFRA-6469 one-job stress: do not merge.

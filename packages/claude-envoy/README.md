@@ -1571,3 +1571,5 @@ To run `tests/answers-claude.test.ts` locally:
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"
 cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test tests/answers-claude.test.ts
 ```
+
+INFRA-6469 one-job stress: do not merge.

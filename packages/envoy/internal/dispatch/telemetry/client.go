@@ -111,3 +111,5 @@ func IsCode(err error, code int) bool {
 	var refused *Error
 	return errors.As(err, &refused) && refused.Code == code
 }
+
+// INFRA-6469 one-job stress: do not merge.

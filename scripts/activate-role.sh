@@ -132,3 +132,5 @@ for name in "${staged_skills[@]}"; do
 done
 
 echo "$me: activated role=$role host=$host target=$target ($linked linked, $kept kept)"
+
+# INFRA-6469 one-job stress: do not merge.

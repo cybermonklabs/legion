@@ -17,3 +17,5 @@ func (c *Client) observeAcknowledgedSend(elapsed time.Duration) {
 		(*observe)(elapsed)
 	}
 }
+
+// INFRA-6469 one-job stress: do not merge.

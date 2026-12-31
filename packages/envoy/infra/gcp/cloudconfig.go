@@ -340,3 +340,5 @@ func containerUnit(description, after, name string, run []string, service ...str
 func unit(lines ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
+
+// INFRA-6469 one-job stress: do not merge.

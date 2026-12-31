@@ -153,3 +153,5 @@ func collectBootConfig(env settingValues, problems *settingProblems) bootConfig 
 	}
 	return collectBootFeatures(env, boot, problems)
 }
+
+// INFRA-6469 one-job stress: do not merge.

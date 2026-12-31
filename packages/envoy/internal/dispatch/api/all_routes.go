@@ -3,3 +3,5 @@
 package api
 
 import _ "github.com/sjawhar/envoy/internal/dispatch/api/allroutes"
+
+// INFRA-6469 one-job stress: do not merge.

@@ -23,3 +23,5 @@ case $status in
   1) : >"$out" ;;
   *) exit "$status" ;;
 esac
+
+# INFRA-6469 one-job stress: do not merge.

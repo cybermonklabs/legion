@@ -3453,3 +3453,5 @@ what it proves is that a reader gets an answer on a real deployment's own path â
 reads rather than a status a job reports. Run it by hand, or as the role proving a change to
 `going/`, to the command bar's model group in `cmd/dispatch`, or to the three `going` routes, and
 paste its output: the frame lines are the evidence.
+
+INFRA-6469 one-job stress: do not merge.

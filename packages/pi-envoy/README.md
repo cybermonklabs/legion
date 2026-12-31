@@ -125,3 +125,5 @@ The prepack and `bun run build` build `extensions/envoy.ts` and `src/ask-form-qu
 same flags, their whitespace minified (`--minify-whitespace`) and no source map: every identifier,
 function name and literal stays, so a stack trace from the plugin still names each function, but
 its line and column point into the minified `dist/envoy.js` or `dist/ask-form-question.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
+
+INFRA-6469 one-job stress: do not merge.
