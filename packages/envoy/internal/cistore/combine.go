@@ -146,9 +146,9 @@ func (s *Store) awaitGap(ctx context.Context, key string, lastBudget time.Time) 
 	if gap == nil || left <= 0 {
 		return ctx.Err()
 	}
-	s.waitsForGap(key)
 	timer := s.clock.NewTimer(left)
 	defer timer.Stop()
+	s.waitsForGap(key)
 	select {
 	case <-gap:
 	case <-timer.C():
