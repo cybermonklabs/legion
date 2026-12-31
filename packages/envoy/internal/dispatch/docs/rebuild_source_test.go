@@ -179,7 +179,7 @@ func TestAStateItsGuardedPartCannotJoinIsUnloadable(t *testing.T) {
 type unloadableStore struct {
 	VersionedStore
 	broken          atomic.Bool
-	afterSourceRead func()
+	afterSourceRead func(RebuildSource)
 }
 
 func (s *unloadableStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
@@ -214,7 +214,7 @@ func (s *unloadableStore) LoadForEdit(ctx context.Context, room string, client c
 func (s *unloadableStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source, err := s.VersionedStore.RebuildSource(ctx, room)
 	if s.afterSourceRead != nil {
-		s.afterSourceRead()
+		s.afterSourceRead(source)
 	}
 	return source, err
 }

@@ -42,7 +42,14 @@ import {
 } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactText,
+  Ask,
+  AskWithTrees,
+  RequirementCoverage,
+  Version,
+} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -1000,11 +1007,10 @@ export function ProofDocument({
       );
       refusals += 1;
     };
-    let openedToken: string | undefined;
+    let openedText: ArtifactText | undefined;
     const admit = (reopening = false) => {
       let deleteCount: number | undefined;
-      let token: string | undefined;
-      const lastToken = queryClient.getQueryData(liveTextQueryOptions(artifact.id).queryKey)?.token;
+      let cachedText: ArtifactText | undefined;
       const textRead = (
         reopening
           ? readLiveTextAnew(queryClient, artifact.id)
@@ -1012,7 +1018,7 @@ export function ProofDocument({
       ).then(
         (text) => {
           deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-          token = text.token;
+          cachedText = queryClient.getQueryData(liveTextQueryOptions(artifact.id).queryKey);
           return undefined;
         },
         (error: unknown) => admissionBlock(error)
@@ -1046,10 +1052,10 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
-          if (reopening && (token !== openedToken || token !== lastToken)) {
+          if (reopening && cachedText !== openedText) {
             refreshReadsBesideText(queryClient, artifactRef.current);
           }
-          openedToken = token;
+          openedText = cachedText;
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);

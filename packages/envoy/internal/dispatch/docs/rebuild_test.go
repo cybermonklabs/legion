@@ -633,7 +633,7 @@ func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.
 				}
 				return standing
 			}
-			held.afterSourceRead = func() {
+			held.afterSourceRead = func(RebuildSource) {
 				before := owner()
 				test.giveUp(ctx, service, before)
 				if after := owner(); before.Owner != service.processID || after.Owner != "" || after.Fence != before.Fence {

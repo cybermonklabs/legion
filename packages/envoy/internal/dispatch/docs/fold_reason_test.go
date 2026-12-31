@@ -32,20 +32,23 @@ func TestAStoredLogThatDoesNotFoldIsRefusedNamingItsReasonOnce(t *testing.T) {
 	if misread == nil {
 		t.Fatal("the fold of a log whose second row does not decode reported no misread")
 	}
-	parked, _, _ := parkedHistory(t)
-	reads := 0
-	_, _, unread, err := fold(context.Background(), func(ctx context.Context, use func([]byte) error) error {
-		if reads++; reads == 2 {
-			return memoryUpdates([][]byte{parked[0], cut})(ctx, use)
-		}
-		return memoryUpdates(parked)(ctx, use)
-	}, maxUpdateItems)
-	if err != nil || !errors.Is(unread, errUnfoldable) || reads != 2 {
-		t.Errorf("the fold of parked updates that its second read cannot decode answered %v and the misread %v after %d reads, want no error and %v after 2", err, unread, reads, errUnfoldable)
-	}
-
 	want := errUnfoldable.Error() + ": " + refused.Error()
 	if misread.Error() != want || strings.Count(misread.Error(), crdt.ErrInvalidUpdate.Error()) != 1 || !errors.Is(misread, crdt.ErrInvalidUpdate) {
 		t.Fatalf("the fold's refusal = %q, want %q, an invalid update stated once", misread, want)
+	}
+}
+
+func TestAParkedUpdateThatItsSecondReadCannotDecodeIsAMisread(t *testing.T) {
+	t.Parallel()
+	parked, _, _ := parkedHistory(t)
+	reads := 0
+	_, _, misread, err := fold(context.Background(), func(ctx context.Context, use func([]byte) error) error {
+		if reads++; reads == 2 {
+			return memoryUpdates([][]byte{parked[0], {0xff}})(ctx, use)
+		}
+		return memoryUpdates(parked)(ctx, use)
+	}, maxUpdateItems)
+	if err != nil || !errors.Is(misread, errUnfoldable) || reads != 2 {
+		t.Fatalf("the fold of parked updates that its second read cannot decode answered %v and the misread %v after %d reads, want no error and %v after 2", err, misread, reads, errUnfoldable)
 	}
 }

@@ -222,12 +222,34 @@ test("a page that the server closed after a rebuild shows the rebuilt text with 
 });
 
 test.each([
-  ["and its text was not read again before the close", undefined, NEW_TEXT],
-  ["and its text was read again before the close", NEW_TEXT, NEW_TEXT],
-  ["and the rebuild undid what was read before the close", NEW_TEXT, OLD_TEXT],
+  ["the rebuilt text is new", [], undefined, NEW_TEXT, "rebuilt-block"],
+  [
+    "the page read the rebuilt text before the close",
+    [NEW_TEXT],
+    undefined,
+    NEW_TEXT,
+    "rebuilt-block",
+  ],
+  [
+    "the rebuild undid the text that the page read",
+    [NEW_TEXT],
+    undefined,
+    OLD_TEXT,
+    "rebuilt-block",
+  ],
+  [
+    "the page read that undone text too",
+    [NEW_TEXT, OLD_TEXT],
+    undefined,
+    OLD_TEXT,
+    "rebuilt-block",
+  ],
+  ["the read of the undone text was still out", [], NEW_TEXT, OLD_TEXT, "rebuilt-block"],
+  ["the text stayed as the page opened it", [OLD_TEXT], undefined, OLD_TEXT, "old-block"],
 ])(
-  "a page that the server closed after a rebuild refreshes the document's blocks where no read of its text failed %s",
-  async (_when, readBefore, rebuilt) => {
+  "a page that the server closed after a rebuild reads the document's blocks again only where its text changed since it opened: %s",
+  async (_where, readBefore, readOut, rebuilt, shown) => {
+    const out = Promise.withResolvers<ArtifactText>();
     const opened = openPlace(false);
     const page = opened.render();
     try {
@@ -235,23 +257,39 @@ test.each([
       await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
       const otherView = screen.getByLabelText("Blocks in another view");
       expect(otherView).toHaveTextContent("old-block");
-      if (readBefore !== undefined) {
-        opened.server.read = async () => textRead(readBefore);
+      for (const text of readBefore) {
+        const reads = opened.getText.mock.calls.length;
+        opened.server.read = async () => textRead(text);
         await opened.readTextAgain();
-        await waitFor(() =>
-          expect(opened.client.getQueryData(queryKey)?.markdown).toBe(readBefore)
-        );
+        await waitFor(() => {
+          expect(opened.getText.mock.calls.length).toBeGreaterThan(reads);
+          expect(opened.client.getQueryState(queryKey)?.fetchStatus).toBe("idle");
+          expect(opened.client.getQueryData(queryKey)?.markdown).toBe(text);
+        });
         expect(otherView).toHaveTextContent("old-block");
+      }
+      if (readOut !== undefined) {
+        opened.server.read = () => out.promise;
+        await opened.readTextAgain();
+        expect(opened.client.getQueryState(queryKey)?.fetchStatus, "a read is out").toBe(
+          "fetching"
+        );
       }
       opened.seed.text = rebuilt;
       opened.server.read = async () => textRead(rebuilt);
 
       await act(async () => page.refuse());
+      if (readOut !== undefined) {
+        await waitFor(() => expect(page.connections[0]?.destroyed).toBe(true));
+        await act(async () => out.resolve(textRead(readOut)));
+      }
 
       await waitFor(() => expect(page.connections).toHaveLength(2));
       act(() => opened.fake.sync());
       await waitFor(() => expect(page.view.container).toHaveTextContent(rebuilt));
-      await waitFor(() => expect(otherView).toHaveTextContent("rebuilt-block"));
+      await waitFor(() => expect(otherView).toHaveTextContent(shown));
+      await afterFrameAndTasks();
+      expect(otherView).toHaveTextContent(shown);
     } finally {
       page.view.unmount();
       opened.restore();

@@ -943,6 +943,38 @@ test("Discard removes that entry's rows and no other row", async () => {
   expect(held?.rows).toHaveLength(1);
 });
 
+test("where the storage fails after a Discard, the document's list says that stored edits may be missing", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" first"]);
+  await save(artifactId, alice, [" second"]);
+  quietConsoleError();
+  let failing: { mockRestore(): void } | undefined;
+  const discardRows = pendingStore.discardPendingEdits;
+  const discarding = spyOn(pendingStore, "discardPendingEdits").mockImplementation(async (keys) => {
+    await discardRows(keys);
+    failing = failEveryTransaction();
+  });
+  try {
+    renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    const panel = await screen.findByTestId("kept-edits");
+    const [first] = await within(panel).findAllByRole("button", { name: "Discard" });
+    await user.click(first as HTMLElement);
+
+    expect(await screen.findByText(STORAGE_FAILED)).toBeVisible();
+  } finally {
+    discarding.mockRestore();
+    failing?.mockRestore();
+  }
+  const held = (await listKeptForInbox("alice")).documents.find(
+    (each) => each.artifactId === artifactId
+  );
+  expect(held?.rows).toHaveLength(1);
+});
+
 test("Discard is held while its write is out, keeps the focus, and takes no second press", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -1255,24 +1287,32 @@ test.each([
   }
 );
 
-test("a list that fails for another reason than the storage says so, and its Retry loads it", async () => {
-  const user = userEvent.setup();
-  const listing = spyOn(pendingStore, "listKeptForInbox")
-    .mockResolvedValue({ documents: [], storageFailed: false })
-    .mockRejectedValueOnce(new Error("this test refuses the list"));
-  try {
-    renderSignedIn("alice", <KeptEditsView artifactId={undefined} waitingReadOnly={false} />);
+test.each([
+  ["the list of documents", undefined, "listKeptForInbox"],
+  ["a document's list", "a-document", "listKeptRows"],
+] as const)(
+  "%s that fails for another reason than the storage says so, and its Retry loads it",
+  async (_which, artifactId, read) => {
+    const user = userEvent.setup();
+    const listing = spyOn(pendingStore, read).mockRejectedValueOnce(
+      new Error("this test refuses the list")
+    );
+    try {
+      renderSignedIn("alice", <KeptEditsView artifactId={artifactId} waitingReadOnly={false} />);
 
-    await screen.findByText("Could not load the unsent edits.");
-    expect(screen.queryByText(STORAGE_FAILED)).toBeNull();
-    expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText("No unsent edits are kept in this browser.");
-    expect(screen.queryByText("Could not load the unsent edits.")).toBeNull();
-  } finally {
-    listing.mockRestore();
+      await screen.findByText("Could not load the unsent edits.");
+      expect(screen.queryByText(STORAGE_FAILED)).toBeNull();
+      expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => {
+        expect(listing).toHaveBeenCalledTimes(2);
+        expect(screen.queryByText("Could not load the unsent edits.")).toBeNull();
+      });
+    } finally {
+      listing.mockRestore();
+    }
   }
-});
+);
 
 test("while the storage fails, a list with no document to name does not say that no edit is kept", async () => {
   const artifactId = documentId();

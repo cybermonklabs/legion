@@ -67,18 +67,11 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 type slowSourceStore struct {
 	VersionedStore
 	beforeSource func()
-	afterSource  func(RebuildSource)
 }
 
 func (s *slowSourceStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
-	if s.beforeSource != nil {
-		s.beforeSource()
-	}
-	source, err := s.VersionedStore.RebuildSource(ctx, room)
-	if err == nil && s.afterSource != nil {
-		s.afterSource(source)
-	}
-	return source, err
+	s.beforeSource()
+	return s.VersionedStore.RebuildSource(ctx, room)
 }
 
 func TestARebuildOutwaitsASlowReadOfItsStoredUpdates(t *testing.T) {
@@ -138,7 +131,7 @@ func TestARebuildsWriteStartsItsIdleLimitAgainOnceItsTextIsRead(t *testing.T) {
 	var writer int
 	judging, judge := make(chan session, 1), make(chan struct{})
 	letJudge := sync.OnceFunc(func() { close(judge) })
-	held.VersionedStore = &slowSourceStore{VersionedStore: held.VersionedStore, afterSource: func(source RebuildSource) {
+	held.afterSourceRead = func(source RebuildSource) {
 		at := session{writer: writer}
 		if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&at.read); err != nil {
 			t.Errorf("read the time at which the stored updates were read: %v", err)
@@ -150,7 +143,7 @@ func TestARebuildsWriteStartsItsIdleLimitAgainOnceItsTextIsRead(t *testing.T) {
 		})
 		<-holds
 		judging <- at
-	}}
+	}
 	held.broken.Store(true)
 	var report RebuildReport
 	rebuilt := make(chan error, 1)
@@ -171,14 +164,15 @@ func TestARebuildsWriteStartsItsIdleLimitAgainOnceItsTextIsRead(t *testing.T) {
 		})
 	})
 	at := testwait.Receive(t, "the rebuild to read its stored updates", judging)
-	testwait.Eventually(t, "the write to start its idle limit again before it judges the text that it read", func() bool {
-		var again bool
+	testwait.Until(t, "the write to set its longer limit again before it judges the text that it read", func() (string, bool) {
+		var state, last string
+		var sinceRead bool
 		if err := database.Pool.QueryRow(context.Background(), `
-			select state = 'idle in transaction' and state_change > $2 from pg_stat_activity where pid = $1
-		`, at.writer, at.read).Scan(&again); err != nil {
-			t.Fatalf("read the state of the write's session: %v", err)
+			select state, query, state_change > $2 from pg_stat_activity where pid = $1
+		`, at.writer, at.read).Scan(&state, &last, &sinceRead); err != nil {
+			t.Fatalf("read the write's session: %v", err)
 		}
-		return again
+		return state + ": " + last, sinceRead && state == "idle in transaction" && strings.Contains(last, "set_config('idle_in_transaction_session_timeout'")
 	})
 	letJudge()
 	if err := testwait.Receive(t, "the rebuild to end once it may judge its text", rebuilt); err != nil {

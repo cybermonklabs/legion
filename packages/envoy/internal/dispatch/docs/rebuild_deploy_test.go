@@ -81,7 +81,7 @@ func TestARebuildIsRefusedWhereAProcessOfAnotherBuildStartsWhileItReads(t *testi
 	appendUpdates(t, NewPgVersioned(database), artifactID, first, second)
 	service, held, _ := newUnloadableService(t, database)
 	held.broken.Store(true)
-	held.afterSourceRead = func() { registerProcess(t, database, service.buildCommit+"-next") }
+	held.afterSourceRead = func(RebuildSource) { registerProcess(t, database, service.buildCommit+"-next") }
 	history := historyCountOf(t, service, artifactID)
 
 	_, _, err := rebuildDocument(t, service, artifactID, nil)

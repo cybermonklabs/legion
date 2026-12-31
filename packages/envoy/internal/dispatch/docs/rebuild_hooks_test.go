@@ -107,7 +107,7 @@ func TestARebuildThatLostToAnotherOneIsRefusedAndChangesNothing(t *testing.T) {
 			var head RoomHead
 			var history []historyRow
 			var retired map[crdt.ClientID]struct{}
-			held.afterSourceRead = func() {
+			held.afterSourceRead = func(RebuildSource) {
 				test.replace(t, database, artifactID)
 				head, history, retired = standing()
 			}
@@ -224,6 +224,9 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	_, _, err := rebuildDocument(t, taskA, artifactID, nil)
 	requireLiveRebuildRefusal(t, err, saved, "is open in another Dispatch process", "Stop. Ask a person whether to rebuild the document after two minutes")
 
+	registerProcess(t, database, taskA.buildCommit+"-next")
+	_, _, err = rebuildDocument(t, taskA, artifactID, nil)
+	requireLiveRebuildRefusal(t, err, saved, roomOtherBuild, askAfterDeploy)
 	if after := storedHead(t, database, artifactID); after != head {
 		t.Fatalf("the refused rebuild moved the head from %d to %d", head, after)
 	}

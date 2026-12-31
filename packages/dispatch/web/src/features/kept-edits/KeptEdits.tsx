@@ -1,7 +1,12 @@
 import { Button } from "@legion/design/ui";
 import { editText } from "@legion/proof-editor/pending-rows";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
-import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  notifyManager,
+  type UseQueryResult,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -125,6 +130,24 @@ function StorageFailed(): ReactNode {
       list.
     </p>
   );
+}
+
+function readFailure({
+  data,
+  isError,
+  isFetching,
+  refetch,
+}: UseQueryResult<{ readonly storageFailed: boolean }>): ReactNode {
+  if (isError) {
+    return (
+      <QueryError
+        message="Could not load the unsent edits."
+        onRetry={() => void refetch()}
+        retrying={isFetching}
+      />
+    );
+  }
+  return data?.storageFailed ? <StorageFailed /> : null;
 }
 
 function savedRange(entry: KeptEntry): string {
@@ -470,8 +493,9 @@ export function KeptEditsPanel({
       reason,
     }));
   }, [transport.data, groups, current, documentRevision]);
+  const failure = readFailure(kept);
   if (grouped.length === 0) {
-    return null;
+    return failure;
   }
   const apply = async (entry: KeptEntry, press: WritePress): Promise<void> => {
     const { applyKeptRows } = await loadKeptStore(login);
@@ -493,7 +517,7 @@ export function KeptEditsPanel({
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       <p className={textSecondaryOnSurface}>{name}</p>
-      {kept.data?.storageFailed ? <StorageFailed /> : null}
+      {failure}
       {unopened ? (
         <p className={dangerText} role="status">
           This document could not be opened, so these edits cannot be applied to it now. Copy the
@@ -561,31 +585,20 @@ export function KeptEditsNotFound({
 }
 
 function KeptDocumentsList(): ReactNode {
-  const { data, isError, isFetching, isPending, refetch } = useKeptDocuments();
-  if (isPending) {
+  const kept = useKeptDocuments();
+  if (kept.isPending) {
     return <p className={textMutedOnCanvas}>Loading unsent edits…</p>;
   }
-  const failed = isError ? (
-    <QueryError
-      message="Could not load the unsent edits."
-      onRetry={() => void refetch()}
-      retrying={isFetching}
-    />
-  ) : null;
-  const documents = data?.documents ?? [];
-  const storageFailed = data?.storageFailed ? <StorageFailed /> : null;
+  const failure = readFailure(kept);
+  const documents = kept.data?.documents ?? [];
   if (documents.length === 0) {
     return (
-      failed ??
-      storageFailed ?? (
-        <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>
-      )
+      failure ?? <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>
     );
   }
   return (
     <>
-      {failed}
-      {storageFailed}
+      {failure}
       <ul className="space-y-2">
         {documents.map((document) => (
           <li key={document.artifactId}>
