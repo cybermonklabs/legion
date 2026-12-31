@@ -166,6 +166,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempts.[].report.body",
+      "attempts.[].report.notice",
       "attempts.[].report.rating_reason",
       "attempts.[].report.reason",
       "attempts.[].report.summary",
@@ -183,6 +184,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempt.report.body",
+      "attempt.report.notice",
       "attempt.report.rating_reason",
       "attempt.report.reason",
       "attempt.report.summary",
