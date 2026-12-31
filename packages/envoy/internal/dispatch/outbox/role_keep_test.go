@@ -92,6 +92,25 @@ func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Enve
 	return w.publisher.takers[nth-1](publish)
 }
 
+func (p *takenKeeps) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep) (envoybustest.StoredAck, error)
+	})
+	if !ok {
+		return envoybustest.StoredAck{}, fmt.Errorf("the wrapped publisher cannot reserve delivery for %s", holder)
+	}
+	return publisher.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
+func (p *takenKeeps) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	if publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep, func() time.Time) (envoybustest.StoredAck, error)
+	}); ok {
+		return publisher.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	}
+	return p.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
 // lostKeepAck is a publisher whose first kept publish is made and then answered as a lost
 // acknowledgement: the stream stores the copy and the outbox is told nothing came back, which is
 // what a connection lost between the publish and its acknowledgement leaves behind

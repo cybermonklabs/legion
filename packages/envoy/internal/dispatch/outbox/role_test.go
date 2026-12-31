@@ -1619,7 +1619,9 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 		claimed <- rig.claimUnder(role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
-	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(ctx, unfenced{})
 
 	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
@@ -1697,7 +1699,9 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 		claimed <- rig.claimUnder(role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
-	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(ctx, unfenced{})
 
 	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
