@@ -82,6 +82,8 @@ func NewSlowWriteArmForTest(f SlowWriteArmFieldsForTest) *slowWriteArm {
 
 type ParentApprovalResponseForTest = parentApprovalResponse
 
+const PodSeriesUnavailableForTest = podSeriesUnavailable
+
 type PreparedPullCheckResultForTest = preparedPullCheckResult
 
 var ServerPublishForTest = (*server).Publish

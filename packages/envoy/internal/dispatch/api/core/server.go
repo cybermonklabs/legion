@@ -245,7 +245,7 @@ type Deps struct {
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
 	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
@@ -295,7 +295,7 @@ type Deps struct {
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// (accesslog.HandlerOn). A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
 	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
@@ -820,7 +820,7 @@ func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 }
 
 func MountedServiceList(ctx context.Context) ServiceList {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted {
 		return serviceListNone
 	}
