@@ -1,0 +1,7 @@
+# gazelle:ignore
+load("//bazel/go:defs.bzl", "all_files")
+load(":daemon_dispatch_skew_live.bzl", "daemon_dispatch_skew_live_test")
+
+all_files()
+
+daemon_dispatch_skew_live_test(name = "daemon_dispatch_skew_live_test")
