@@ -18,8 +18,14 @@ type StagingSelection struct {
 
 // SelectStagingCandidates selects which candidates a staging of group takes. A candidate the group
 // does not hold stays one where the group leaves it out beyond its size or as cooling down, as a
-// half of a split may hold: holds then keep one that waits out, naming its deadline (holdCause).
+// half of a split may hold: holds then keep one that waits out, naming its deadline (holdCause). A
+// candidate that group omits because the window has not read its checks at its head
+// (checksUnreadIn) is a fact still owed: the selection then does not match, so a pending half
+// waits whole, with no drop, until the window reads them.
 func SelectStagingCandidates(candidates []Member, group Group, excluded map[int][]string, holds []StagingMemberHold) StagingSelection {
+	if slices.ContainsFunc(candidates, func(m Member) bool { return checksUnreadIn(group, m) }) {
+		return StagingSelection{}
+	}
 	var out StagingSelection
 	for _, m := range candidates {
 		current, known := memberNumber(group.Members, m.Number)
@@ -71,6 +77,17 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		return !slices.ContainsFunc(out.Members, func(m Member) bool { return m.Number == number })
 	})
 	return out
+}
+
+func checksUnreadIn(group Group, m Member) bool {
+	if _, known := memberNumber(group.Members, m.Number); known {
+		return false
+	}
+	return slices.ContainsFunc(group.Verdicts, func(v WindowVerdict) bool {
+		return v.Number == m.Number && v.Head == m.Head && v.Fact == WindowFactChecksUnread
+	}) || slices.ContainsFunc(group.LeftOut, func(l LeftOut) bool {
+		return l.Number == m.Number && l.Head == m.Head && l.Reason == LeftOutFactNotRead && l.Fact == LeftOutFactChecks
+	})
 }
 
 type StagingSelectionReader interface {
