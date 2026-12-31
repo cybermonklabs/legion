@@ -209,7 +209,15 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	}
 	requireWaitingParent("with both slots released by the parked children")
 
-	recordScratchProtectedMerges(t, board.database, first, second)
+	merges := make([]scratchProtectedMerge, 0, len(children))
+	for _, key := range children {
+		task := typedPlanSlot(t, readTypedPlan(t, client, key), "check")
+		if task.Key == "" {
+			t.Fatalf("native check of %s has no task key for its delivery", key)
+		}
+		merges = append(merges, scratchProtectedMerge{issue: key, taskKey: task.Key})
+	}
+	recordScratchProtectedMerges(t, board.database, merges...)
 	closeChild := func(key string) {
 		t.Helper()
 		testwait.Eventually(t, "verified close of "+key, func() bool {
