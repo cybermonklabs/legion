@@ -32,7 +32,7 @@ export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
 
 function SnoozedUntil({ until }: { until: string }): ReactNode {
   return (
-    <span className="@max-card-head-snooze-date/askhead:sr-only @max-[72rem]/panehead:sr-only">
+    <span className="@max-card-head-snooze-date/askhead:sr-only @max-[72.5rem]/panehead:sr-only">
       {isIndefinite(until) ? (
         "Snoozed until you clear it"
       ) : (
