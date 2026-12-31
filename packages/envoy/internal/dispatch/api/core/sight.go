@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -111,6 +112,15 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
+}
+
+// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
+// viewer does not read that issue's project.
+func ShownIssueKey(ctx context.Context, key *string) *string {
+	if viewer, held := ViewerFrom(ctx); key != nil && held && !access.ShowsIssueKey(viewer, *key) {
+		return nil
+	}
+	return key
 }
 
 // SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
@@ -493,4 +503,15 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
 	}
 	return ScanSeen(row, "the "+read.noun+" "+value)
+}
+
+// ReadsRow reports whether the request's viewer may read the row that path names. While no project
+// is private, a full member may, whether or not the row exists.
+func (s *Server) ReadsRow(ctx context.Context, of ProjectPathForAPI, path PathValues) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return err == nil, err
+	}
+	_, reads, err := ReadSightRow(asof.WithoutCut(ctx), s.Deps.Store.Pool, of, path, viewer)
+	return reads, err
 }

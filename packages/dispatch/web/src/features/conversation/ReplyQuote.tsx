@@ -60,9 +60,16 @@ export function ReplyQuote({
   const quotedText = passage ? block.text : excerpt;
   const quotedTree = passage ? block.text_tree : excerptTree;
   const quotedSource =
-    source === undefined || !passage || block.question_document === undefined
-      ? source
-      : { ...source, document: block.question_document };
+    source === undefined
+      ? undefined
+      : {
+          ...source,
+          authorKind: source.authorKind ?? author?.kind,
+          document:
+            passage && block.question_document !== undefined
+              ? block.question_document
+              : source.document,
+        };
   const unknownParent = passage ? "Replying to a passage" : "Replying to a message";
   const quoted =
     deleted !== null ? (

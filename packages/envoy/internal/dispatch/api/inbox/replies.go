@@ -145,6 +145,7 @@ var myDismissedReachesQuery = `
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
 		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
+		  and ` + agentRootSeen("d.message_id", "$4") + `
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {
@@ -619,6 +620,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	if askType != nil {
 		row.AskType = *askType
 	}
+	row.PriorityFrom = core.ShownIssueKey(ctx, row.PriorityFrom)
 	row.EditedAt = subjectEditedAt
 	var err error
 	if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {

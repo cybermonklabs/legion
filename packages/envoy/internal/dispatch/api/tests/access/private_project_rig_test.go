@@ -698,13 +698,15 @@ func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 	}
 }
 
-func TestTheRootOfAPersonsOwnAnswersOnV2StopsAtAnIssueTheyMayNotRead(t *testing.T) {
+func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *testing.T) {
 	t.Parallel()
 	const owner, outsider = apitest.BrokerTestPerson, apitest.SightOutsider
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
-	under := func(parent string) map[string]any { return map[string]any{"parent": parent} }
-	top := rig.Issue(t, apitest.BrokerTestProject, "Over a hidden issue", nil)
+	under := func(parent string) map[string]any {
+		return map[string]any{"parent": parent, "spec": "# Spec\n\nA passage."}
+	}
+	top := rig.Issue(t, apitest.BrokerTestProject, "Over a hidden issue", map[string]any{"spec": "# Spec\n\nA passage."})
 	middle := rig.Issue(t, apitest.PrivateTestProject, "Hidden between two", under(top))
 	below := rig.Issue(t, apitest.BrokerTestProject, "Under the hidden issue", under(middle))
 	lowest := rig.Issue(t, apitest.BrokerTestProject, "Lowest", under(below))
@@ -717,6 +719,12 @@ func TestTheRootOfAPersonsOwnAnswersOnV2StopsAtAnIssueTheyMayNotRead(t *testing.
 			apitest.RequireTaken(t, "ask "+login, asked, http.StatusCreated)
 			apitest.RequireTaken(t, login+" answers", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 				"/api/v1/asks/"+apitest.DecodeBody[model.Ask](t, asked).ID+"/answer", map[string]any{"text": "This way."}, login), http.StatusOK)
+			var spec string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1`, issue).Scan(&spec); err != nil {
+				t.Fatalf("find the spec of %s: %v", issue, err)
+			}
+			apitest.RequireTaken(t, login+" reviews", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+				"/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, login), http.StatusCreated)
 		}
 	}
 	rig.MakePrivate(t)
@@ -737,25 +745,31 @@ func TestTheRootOfAPersonsOwnAnswersOnV2StopsAtAnIssueTheyMayNotRead(t *testing.
 		{"the owner, under the private top", owner, hiddenTop, map[string]string{second: hiddenTop, third: hiddenTop}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			target := "/api/v2/me/answers"
-			if tc.root != "" {
-				target += "?root=" + tc.root
-			}
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, tc.login)
-			apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
-			listed := apitest.DecodeBody[struct {
-				Items []struct {
-					Owner struct{ Issue struct{ Key string } }
-					Root  string
+			for _, target := range []string{"/api/v2/me/answers", "/api/v1/me/answers", "/api/v1/me/reviews"} {
+				if tc.root != "" {
+					target += "?root=" + tc.root
 				}
-				Total int
-			}](t, response)
-			roots := map[string]string{}
-			for _, item := range listed.Items {
-				roots[item.Owner.Issue.Key] = item.Root
-			}
-			if !maps.Equal(roots, tc.want) || listed.Total != len(tc.want) || len(listed.Items) != len(tc.want) {
-				t.Errorf("the root of each issue answered on: %v of %d, want %v of %d", roots, listed.Total, tc.want, len(tc.want))
+				response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, tc.login)
+				apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
+				type row struct {
+					Owner     struct{ Issue struct{ Key string } }
+					Ref, Root string
+				}
+				listed := apitest.DecodeBody[struct {
+					Items, Rows []row
+					Total       int
+				}](t, response)
+				rows, roots := append(listed.Items, listed.Rows...), map[string]string{}
+				for _, row := range rows {
+					key := row.Owner.Issue.Key
+					if key == "" {
+						key, _, _ = strings.Cut(strings.TrimPrefix(row.Ref, "dispatch://"), "/")
+					}
+					roots[key] = row.Root
+				}
+				if !maps.Equal(roots, tc.want) || listed.Total != len(tc.want) || len(rows) != len(tc.want) {
+					t.Errorf("GET %s: the root of each issue: %v of %d, want %v of %d", target, roots, listed.Total, tc.want, len(tc.want))
+				}
 			}
 		})
 	}
