@@ -150,10 +150,11 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, testserver.StoredSearchRecord) {
 	t.Helper()
 	reads := newBM25ReadTracer()
+	fake := clocktest.New(time.Now())
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		SearchTestOptions: apitest.SearchTestOptions{Embedder: e},
+		SearchTestOptions: apitest.SearchTestOptions{Embedder: e, EmbedBudget: core.SearchEmbedBudgetForTest},
 		Tracer:            reads,
-		Clock:             clocktest.Held(),
+		Clock:             fake,
 	})
 	apitest.CreateInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.AwaitBackgroundWrites(t, srv)
@@ -165,10 +166,11 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	testwait.Receive(t, "the search's query embedding to start", e.entered)
 	testwait.Receive(t, "the search's BM25 read to answer while its query embedding is held", reads.answered)
 	testwait.Receive(t, "the search's capped count to answer while its query embedding is held", reads.counted)
+	fake.AwaitArmedAt(t, "the search to wait for its query embedding", fake.Now().Add(core.SearchEmbedBudgetForTest))
 	time.Sleep(held)
 	close(e.gate)
 	response := testwait.Receive(t, "the full search", answered)
-	id := apitest.SearchIDOf(t, "the full search", response)
+	id := apitest.DecodeBody[displaymodel.SearchResponse](t, apitest.WantStatus(t, "the full search", response, http.StatusOK)).SearchID
 	api.ServerDetachedForTest(srv).Wait()
 	return response, oneSearchRecord(t, database, "id = $1::uuid", id)
 }
@@ -184,13 +186,13 @@ func requireEmbeddingBesideRead(t *testing.T, record testserver.StoredSearchReco
 	if got := record.Steps[embedAt]; got.Outcome != outcome || record.EmbedUS == nil || *record.EmbedUS != got.US {
 		t.Errorf("the embedding's step is %+v and embed_us %v, want outcome %s and embed_us its time", got, record.EmbedUS, outcome)
 	}
-	if got := record.Steps[waitAt]; got.Outcome != core.SearchOutcomeOKForTest || got.US < held.Microseconds()/2 {
-		t.Errorf("the wait for the embedding is %+v, want outcome ok and at least half the %s the embedding was held after the read", got, held)
+	if got := record.Steps[waitAt]; got.Outcome != core.SearchOutcomeOKForTest || got.US < held.Microseconds() {
+		t.Errorf("the wait for the embedding is %+v, want outcome ok and at least the %s the embedding was held once the search waited for it", got, held)
 	}
 	requireStepsWithinTotal(t, "a search whose embedding ran beside its read", record)
 }
 
-const embeddingHeldPastTheRead = 150 * time.Millisecond
+const embeddingHeldPastTheRead = 20 * time.Millisecond
 
 func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.T) {
 	t.Parallel()

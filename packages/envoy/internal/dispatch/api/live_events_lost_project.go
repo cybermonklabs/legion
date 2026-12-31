@@ -35,23 +35,26 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model.Event, after int64) (again, ok bool) {
 	var privateNow *string
 	var staysPublic bool
+	var err error
 	switch event.Type {
 	case model.ProjectAccessChangedEventType:
-		change, read := storedPayload[model.ProjectAccessEventPayload](event)
-		if !read {
-			d.server.Log().Warn("dispatch: a change of a project's access cannot be read; each open page reads what its reader sees again", "event", event.ID)
-		}
+		var change model.ProjectAccessEventPayload
+		change, err = storedPayload(model.ProjectAccessChanged, event)
 		staysPublic = change.Visibility == model.ProjectPublic
 		if change.Visibility == model.ProjectPrivate && change.Change == model.AccessVisibilityChanged && !slices.Contains(d.toldHidings, event.ID) {
 			privateNow = &change.Project
 		}
 	case model.ProjectCreatedEventType:
-		created, _ := storedPayload[model.ProjectCreatedPayload](event)
+		var created model.ProjectCreatedPayload
+		created, err = storedPayload(model.ProjectCreated, event)
 		staysPublic = created.Visibility == model.ProjectPublic
 	case model.AccessGroupChangedEventType:
 		staysPublic = true
 	default:
 		return false, true
+	}
+	if err != nil {
+		d.server.Log().Warn("dispatch: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
 	}
 	if staysPublic && access.SeesEveryRow(d.viewer) {
 		return false, true

@@ -217,6 +217,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			}
 			spec.Repository = repo
 		}
+		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
+			worktree := task.taskWorktree(c.Issue)
+			spec.TaskWorktree = &worktree
+		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
 		spec.WaitForPodRound = task.Definition.Type == "production"
@@ -394,8 +398,10 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
 		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
-			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+		if spec.TaskWorktree == nil || spec.ReviewsRecordedCommits() {
+			if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+				return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+			}
 		}
 	}
 	env := map[string]string{
