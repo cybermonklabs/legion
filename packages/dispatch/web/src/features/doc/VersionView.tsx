@@ -147,8 +147,6 @@ export function VersionView({
           : embedHighlight(tree ?? (editor.view.state.doc.toJSON() as DocumentJSON), highlighted);
       if (embedded !== undefined) {
         editor.setDocumentJSON(embedded);
-      } else if (tree !== undefined) {
-        editor.setDocumentJSON(tree);
       }
       if (baseline !== undefined) {
         await warmMarkdownRenderer().catch(() => undefined);

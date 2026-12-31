@@ -1040,6 +1040,11 @@ function AgentFilterBar({
       chips={chosen}
       className="mb-3"
       keyScope="agents"
+      main={{
+        icon: null,
+        label: "Clear machine filter",
+        onPress: () => onFilters({ machines: [] }),
+      }}
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",

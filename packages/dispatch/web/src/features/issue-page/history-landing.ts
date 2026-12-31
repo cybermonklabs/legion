@@ -99,7 +99,7 @@ export function useHistoryLandings({
   useEffect(() => {
     const element = drawnHeading(heading.current, listDrawn);
     if (element === null || headingLanding.settled()) return;
-    if (!headingLanding.note()) landHeading(element);
+    headingLanding.note();
   });
   useEffect(() => {
     const element = drawnHeading(heading.current, listDrawn);

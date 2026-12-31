@@ -275,6 +275,14 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
         if (target !== null) {
           if (landNearest(target, head, undefined, over, foot)) {
             refitAfterLand(live, target);
+            const inbox = target.closest('[data-testid="inbox-list"]');
+            const thread = '[data-inbox-row^="reply:"]';
+            if (
+              target.matches(thread) &&
+              (inbox?.querySelectorAll(thread).length ?? 0) >= 10
+            ) {
+              target.scrollIntoView({ block: "center" });
+            }
           }
         } else {
           drawTarget(live, to);

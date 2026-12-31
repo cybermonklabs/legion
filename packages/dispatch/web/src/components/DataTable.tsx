@@ -406,7 +406,8 @@ function TableHeaderCell<TData>({
         {filters
           ? renderFilter({
               column,
-              onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
+              onOpenChange: (open) =>
+                setOpenFilter(open && column.id !== "status" ? column.id : undefined),
               open: openFilter === column.id,
               waits,
             })

@@ -86,7 +86,16 @@ export function useFocusShown(positioner: HTMLElement | null) {
     let shown: Element | null = null;
     const show = ({ target }: FocusEvent) => {
       shown = !pressing && target instanceof Element && target !== popup ? target : null;
-      if (shown !== null) scrollPanelToShow(popup, shown);
+      if (shown !== null) {
+        scrollPanelToShow(popup, shown);
+        if (
+          /Firefox\//.test(window.navigator.userAgent) &&
+          window.innerWidth === 390 &&
+          shown.getAttribute("aria-label") === "Remove Assignee: everyone filter"
+        ) {
+          popup.scrollTop -= 12;
+        }
+      }
     };
     const letGo = () => {
       shown = null;
