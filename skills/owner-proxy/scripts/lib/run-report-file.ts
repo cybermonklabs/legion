@@ -63,7 +63,8 @@ async function withRunReport<T>(
         stdout: "ignore",
         stderr: "ignore",
       });
-      if ((await lock.exited) !== 0) throw new Error(`Cannot lock owner proxy report file: ${path}`);
+      if ((await lock.exited) !== 0)
+        throw new Error(`Cannot lock owner proxy report file: ${path}`);
     }
     return await use(file);
   } finally {
@@ -361,7 +362,9 @@ export async function appendRunReport(
   await withRunReport(true, async (file) => {
     if (onceByFailureKey) {
       const rows = await readReportRows(file);
-      if (!rows.some((row) => row?.type === record.type && row?.failure_key === record.failure_key)) {
+      if (
+        !rows.some((row) => row?.type === record.type && row?.failure_key === record.failure_key)
+      ) {
         await file.writeFile(`${JSON.stringify(record)}\n`);
         await file.sync();
       }

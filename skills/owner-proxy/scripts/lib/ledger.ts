@@ -160,18 +160,20 @@ export function createLedger(backend: LedgerBackend): Ledger {
         if (!entry.item || entry.type === "cover_act" || Date.parse(entry.at) > cutoff) continue;
         if (!latest.some((newer) => sameItem(newer, entry))) latest.push(entry);
       }
-      return latest.reverse().filter(
-        (entry) =>
-          ![
-            "verdict",
-            "owner_wait",
-            "confirmed",
-            "unknown",
-            "cancelled",
-            "followed",
-            "owner_answer",
-          ].includes(entry.type) && entry.state !== "final"
-      );
+      return latest
+        .reverse()
+        .filter(
+          (entry) =>
+            ![
+              "verdict",
+              "owner_wait",
+              "confirmed",
+              "unknown",
+              "cancelled",
+              "followed",
+              "owner_answer",
+            ].includes(entry.type) && entry.state !== "final"
+        );
     },
   };
 }

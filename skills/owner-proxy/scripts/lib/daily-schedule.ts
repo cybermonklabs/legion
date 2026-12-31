@@ -149,7 +149,8 @@ export function scheduledDailyWork({
   const today = dailyWindow(now, config.review_at);
   let window =
     today &&
-    (!completedDailyReports(records).has(today.day) || !completedDailyReviews(records).has(today.day))
+    (!completedDailyReports(records).has(today.day) ||
+      !completedDailyReviews(records).has(today.day))
       ? today
       : undefined;
   if (!window && pendingReview?.to) {

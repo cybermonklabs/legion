@@ -467,7 +467,8 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
     if (stopIsCurrent(await ledger.readDays())) return { stopped: true };
     try {
       const saved =
-        fileReports.find((entry) => entry.day === reportWindow.day) ?? (await prepare(reportWindow));
+        fileReports.find((entry) => entry.day === reportWindow.day) ??
+        (await prepare(reportWindow));
       if (!saved || stopIsCurrent(await ledger.readDays())) return { stopped: true };
       const delivered = await deliver(saved);
       if (saved.day === day) todayResult = delivered;
@@ -481,7 +482,9 @@ async function reportDailyWindows({ config, now, ledger, session }: DailyCommand
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length) {
-    const messages = failures.map((error) => (error instanceof Error ? error.message : String(error)));
+    const messages = failures.map((error) =>
+      error instanceof Error ? error.message : String(error)
+    );
     throw new AggregateError(failures, messages.join("\n"));
   }
   return todayResult ?? { due: false };

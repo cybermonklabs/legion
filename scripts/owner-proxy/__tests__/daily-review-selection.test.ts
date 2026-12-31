@@ -142,7 +142,7 @@ test("the daily review finds an earlier personal answer without a judge hint", (
   expect(omitted).toEqual([
     {
       id: verdict.id,
-      item: verdict.item,
+      item: "dispatch://TEST-7/ask/item-70",
       why: "Matches the owner's earlier decision dispatch://TEST-7/ask/earlier-answer.",
     },
   ]);
@@ -154,7 +154,9 @@ test.each([
   ["another kind", { kind: "approvals" }],
   [
     "a delegated answer",
-    { owner_answer: { user: owner, text: "Use the existing setting", act: { session: "delegate" } } },
+    {
+      owner_answer: { user: owner, text: "Use the existing setting", act: { session: "delegate" } },
+    },
   ],
   ["a later answer", { answered_at: "2026-11-05T15:00:00Z" }],
 ] as const)("the daily review keeps a verdict when the hint identifies %s", (_, answerFields) => {

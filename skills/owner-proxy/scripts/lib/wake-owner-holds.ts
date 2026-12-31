@@ -41,7 +41,10 @@ export async function administrativeAskFilter(wake: WakeState) {
             .filter((row) => row.type === "daily_review" && row.state === "sent")
             .map((row) => row.day)
         );
-        const attempts = await readDailyAskAttempts(dailyAskIdentity(config).slice(0, -1), completed);
+        const attempts = await readDailyAskAttempts(
+          dailyAskIdentity(config).slice(0, -1),
+          completed
+        );
         const hasPendingSender = [...attempts.values()].some((senders) => senders.size > 0);
         for (const id of hasPendingSender ? candidates : []) {
           try {
@@ -50,8 +53,12 @@ export async function administrativeAskFilter(wake: WakeState) {
             if (field(ask, "issue_key") !== issue) continue;
             for (const [day, senders] of attempts) {
               if (
-                matchingDailyAsk(ask, `daily-review-${day}`, config.owner.email.toLowerCase(), senders) ===
-                id
+                matchingDailyAsk(
+                  ask,
+                  `daily-review-${day}`,
+                  config.owner.email.toLowerCase(),
+                  senders
+                ) === id
               ) {
                 ids.add(id);
                 break;

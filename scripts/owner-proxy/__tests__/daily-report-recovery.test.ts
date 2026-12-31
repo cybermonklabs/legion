@@ -94,8 +94,8 @@ case "$1" in
     for arg do last="$arg"; done
     case "$last" in
       /auth/whoami) printf '%s\n' '{"event_head":"0"}' ;;
-      /api/v1/events/log\?*) printf '%s\n' '[]' ;;
-      /api/v1/inbox\?*)
+      /api/v1/events/log\\?*) printf '%s\n' '[]' ;;
+      /api/v1/inbox\\?*)
         if test -f "$OWNER_PROXY_FIXTURE_STATE.inbox"; then
           cat "$OWNER_PROXY_FIXTURE_STATE.inbox"
         else
@@ -406,7 +406,10 @@ test.each([false, true])(
               `${body}\n\n<!-- owner-proxy:daily-report-${yesterday} -->`,
             ]
       );
-      expect(await f.invoke("wake", `${today}T00:07:00Z`)).toMatchObject({ code: 0, json: { work: [] } });
+      expect(await f.invoke("wake", `${today}T00:07:00Z`)).toMatchObject({
+        code: 0,
+        json: { work: [] },
+      });
     }),
   30_000
 );
@@ -597,7 +600,9 @@ test(
         );
       };
       const reviewRows = async () =>
-        (await f.ledger.readDays()).filter((entry) => entry.type === "daily_review" && entry.state === "sent");
+        (await f.ledger.readDays()).filter(
+          (entry) => entry.type === "daily_review" && entry.state === "sent"
+        );
 
       await f.ledger.append(
         newEntry({
@@ -737,7 +742,9 @@ test.each(["00:00Z", "12:00Z"])(
           (await f.ledger.readDays()).filter(
             (row) => row.type === "daily_report" && row.state === "sent"
           )
-        ).toMatchObject(reviewAt === "00:00Z" ? [{ day: yesterday }, { day: today }] : [{ day: yesterday }]);
+        ).toMatchObject(
+          reviewAt === "00:00Z" ? [{ day: yesterday }, { day: today }] : [{ day: yesterday }]
+        );
       },
       reviewAt,
       "2026-11-06T08:00:00Z"
@@ -891,10 +898,12 @@ test(
       expect(await f.invoke("review", roundSixNextWake)).toMatchObject({ code: 0 });
       await f.invoke("wake", `${roundSixNextDay}T08:01:00Z`);
       const rows = await f.ledger.readDays();
-      expect(rows.find((row) => row.type === "daily_review" && row.state === "sent")).toMatchObject({
-        day: roundSixDay,
-        expires_at: `${roundSixNextDay}T12:00:00.000Z`,
-      });
+      expect(rows.find((row) => row.type === "daily_review" && row.state === "sent")).toMatchObject(
+        {
+          day: roundSixDay,
+          expires_at: `${roundSixNextDay}T12:00:00.000Z`,
+        }
+      );
       expect(rows.filter((row) => row.type === "review_comment")).toMatchObject([
         { entry_id: verdict.id, answer_event_id: "before-ledger" },
       ]);

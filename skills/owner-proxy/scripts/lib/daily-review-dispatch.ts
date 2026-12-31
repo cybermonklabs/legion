@@ -174,13 +174,13 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
     const recipient = config.owner.email.toLowerCase();
     const identity = `${dailyAskIdentity(config).slice(0, -1)},${JSON.stringify(key)}]`;
     const requestKey = dispatchCreateKey("daily-ask", base, recipient, key);
-    const readCurrent = async ({ senders }: DailyPublicationJournal) => {
+    const readCurrent = async ({ senders, committed }: DailyPublicationJournal) => {
       if (!senders.size) return;
       let rows: unknown;
       try {
         rows = await getDailyDispatch(target.path);
       } catch (error) {
-        if (!journal.committed || !onCommittedUnattributed) throw error;
+        if (!committed || !onCommittedUnattributed) throw error;
         return;
       }
       if (!Array.isArray(rows)) throw new Error("Dispatch returned no review ask list");
@@ -203,7 +203,9 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
           journal,
           session
         );
-        id = matchingDailyAsk(receipt, key, recipient, journal.senders) ?? (await readCurrent(journal));
+        id =
+          matchingDailyAsk(receipt, key, recipient, journal.senders) ??
+          (await readCurrent(journal));
       }
       if (!id) {
         if (journal.committed && onCommittedUnattributed) {
@@ -309,9 +311,7 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
       if (!Array.isArray(rows)) throw new Error(`Dispatch returned no comments list for ${issue}`);
       const id = field(
         rows.find(
-          (row) =>
-            delivery.senders.has(ownNameWriter(row) ?? "") &&
-            field(row, "body") === text
+          (row) => delivery.senders.has(ownNameWriter(row) ?? "") && field(row, "body") === text
         ),
         "id"
       );
