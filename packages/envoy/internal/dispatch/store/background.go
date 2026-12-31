@@ -75,13 +75,16 @@ const stepWithoutNumber = math.MaxUint64
 // the order: it goes only when no write of this process waits for a lock of its own, and when
 // another process has one, it asks again later. Then it takes its place behind the writes that came
 // before that moment. A step that needs several locks and does not have them after TurnLimits.Round
-// begins again with half as many owners, and with one owner left it keeps its place. It gives its
-// locks back whenever it has waited TurnLimits.Partial, or half of its Hold, with some of them.
+// begins again with half as many owners, and with one owner left it keeps its place. Such a step
+// leaves Postgres's line after TurnLimits.Partial, or when it has had some of its locks for half of
+// its Hold.
 //
-// Each write that waits when the step gives its locks back, or begins again, and that only the step
-// holds up, goes before the step takes one of those locks again. So the step delays such a write by
-// one try at most, in this process and in Postgres's line. A write that needs the lock that the step
-// waits for keeps its place in the order.
+// When the step gives its locks back, each write and each other step that waits and that only this
+// step holds up goes before the step takes one of those locks again. So such a write waits for one
+// try of the step, and not for the lock that the step needs. A write that needs that lock too keeps
+// its place in the order. A lock that another turn of this process works under is such a lock for
+// one TurnLimits.Round, and then the step keeps its place at all its locks, so that it gets its turn
+// while writes of each of them go on.
 //
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless its work lifted the limit
 // (LiftHold) or has begun to commit. A step that keeps them for longer than TurnLimits.Hold is
@@ -203,9 +206,8 @@ type stepWait struct {
 	began  time.Time
 	gives  time.Duration
 	tries  time.Time
+	lined  time.Time
 	busy   turnLock
-
-	elsewhere bool
 }
 
 func (w *turnWriter) giveWay(ctx context.Context) time.Duration {
@@ -239,16 +241,14 @@ func (w *turnWriter) roundLeft() (time.Duration, bool) {
 
 func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
 	if elsewhere != (turnLock{}) {
-		w.step.busy, w.step.elsewhere = elsewhere, true
+		w.step.busy = elsewhere
 	} else if busy := w.queue.busiest(w.turn); busy != (turnLock{}) {
 		w.step.busy = busy
 	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
 		if w.step.most == 1 {
-			if w.step.elsewhere || w.queue.waitsInMemory(w.turn) {
-				w.queue.yield(w.turn)
-			}
-			w.step.tries, w.step.elsewhere = time.Now(), false
+			w.queue.endRound(w.turn)
+			w.step.tries = time.Now()
 		} else {
 			w.nextRound(ctx)
 		}
@@ -278,6 +278,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		return false, nil
 	}
 	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+		w.step.lined = time.Now()
 		return true, nil
 	}
 	return false, w.pauseStep(ctx, elsewhere, time.Hour)
@@ -319,20 +320,16 @@ func (w *turnWriter) nextRound(ctx context.Context) {
 
 func (w *turnWriter) partialLeft(locks int) (time.Duration, bool) {
 	left, limited := w.roundLeft()
-	if w.queue.knownCount(w.turn) < 2 || w.firstHeld.IsZero() && locks < 2 {
-		return left, limited
+	if !limited {
+		return 0, false
 	}
-	held := w.limits.Partial
-	if hold := w.stepHold(); hold > 0 {
-		held = min(held, hold/2)
+	left = min(left, w.limits.Partial-time.Since(w.step.lined))
+	if hold := w.stepHold(); hold > 0 && !w.firstHeld.IsZero() {
+		left = min(left, hold/2-time.Since(w.firstHeld))
+	} else if hold > 0 && locks > 1 {
+		left = min(left, hold/2)
 	}
-	if !w.firstHeld.IsZero() {
-		held -= time.Since(w.firstHeld)
-	}
-	if limited {
-		held = min(held, left)
-	}
-	return held, true
+	return left, true
 }
 
 func (q *turnQueue) withoutNumber(t *turn) {

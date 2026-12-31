@@ -119,7 +119,7 @@ func LockOwners(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 
 func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners []Owner, read *guardedRead) error {
 	if turn := openingTurn(tx); turn != nil && len(owners) > 0 {
-		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, read)
+		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, true, read)
 	}
 	watchLocks(tx, owners)
 	keys := lockKeys(owners)
