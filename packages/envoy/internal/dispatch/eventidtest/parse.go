@@ -77,18 +77,12 @@ func (p *ParseCache) nestedSQL(sql string) (string, error) {
 	if p == nil {
 		return parseSQLJSON(sql)
 	}
-	if p.reference != nil {
-		return p.reference.parseSQL(sql)
-	}
 	return p.sql.parse(sql, parseSQLJSON)
 }
 
 func (p *ParseCache) routine(source string) (string, error) {
 	if p == nil {
 		return parsePLpgSQLJSON(source)
-	}
-	if p.reference != nil {
-		return p.reference.parseRoutine(source)
 	}
 	return p.routines.parse(source, parsePLpgSQLJSON)
 }
@@ -176,9 +170,6 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
 func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
-	if reference := w.reference(); reference != nil {
-		return reference.walkSQLValue(w, tree)
-	}
 	var selectNode func(string) (bool, bool)
 	if w.visitor.SQLNode == nil {
 		selectNode = func(kind string) (bool, bool) {
@@ -200,21 +191,6 @@ func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
 type treeNode struct {
 	kind string
 	body json.RawMessage
-}
-
-type treeReference interface {
-	walkSQLValue(w *sqlWalker, tree json.RawMessage) error
-	walkPLValue(w *sqlWalker, tree json.RawMessage) error
-	cursorLoopRecords(action json.RawMessage) (map[int]bool, error)
-	parseSQL(sql string) (string, error)
-	parseRoutine(source string) (string, error)
-}
-
-func (w *sqlWalker) reference() treeReference {
-	if w.parses == nil {
-		return nil
-	}
-	return w.parses.reference
 }
 
 func treeNodes(tree json.RawMessage, selectNode func(string) (keep, descend bool)) ([]treeNode, error) {
@@ -688,9 +664,6 @@ func (f plpgsqlFunction) recordLines(loops map[int]bool) []int {
 }
 
 func (w *sqlWalker) cursorLoopRecords(action json.RawMessage) (map[int]bool, error) {
-	if reference := w.reference(); reference != nil {
-		return reference.cursorLoopRecords(action)
-	}
 	loops := map[int]bool{}
 	if len(action) == 0 {
 		return loops, nil
@@ -721,9 +694,6 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
-	if reference := w.reference(); reference != nil {
-		return reference.walkPLValue(w, raw)
-	}
 	nodes, err := treeNodes(raw, func(kind string) (bool, bool) {
 		keep := w.plNodeReader(kind) != nil
 		return keep, !keep

@@ -24,32 +24,64 @@ type walkInput struct {
 	name, sql string
 }
 
-var dynamicPLpgSQLWalkInputs = []walkInput{
-	{"a for loop over an execute", `do $$
+type fixedWalkInput struct {
+	walkInput
+	writes, reasons map[string]int
+}
+
+var dynamicPLpgSQLWalkInputs = []fixedWalkInput{
+	{walkInput{"a for loop over an execute", `do $$
 declare
   r record;
 begin
   for r in execute 'delete from comments returning id' loop
   end loop;
-end $$`},
-	{"an open for execute", `do $$
+end $$`}, map[string]int{"DeleteStmt": 1}, nil},
+	{walkInput{"an open for execute", `do $$
 declare
   c refcursor;
 begin
   open c for execute 'update comments set body = body returning id';
-end $$`},
-	{"a return query execute", `create function returned_comments() returns setof bigint language plpgsql as $$
+end $$`}, map[string]int{"UpdateStmt": 1}, nil},
+	{walkInput{"a return query execute", `create function returned_comments() returns setof bigint language plpgsql as $$
 begin
   return query execute 'insert into comments default values returning id';
-end $$`},
-	{"a cursor for loop", `do $$
+end $$`}, map[string]int{"InsertStmt": 1}, nil},
+	{walkInput{"a cursor for loop", `do $$
 declare
   c cursor for select id from comments;
 begin
   for r in c loop
     delete from comments where id = r.id;
   end loop;
-end $$`},
+end $$`}, map[string]int{"DeleteStmt": 1}, nil},
+}
+
+var functionTextWalkInputs = []fixedWalkInput{
+	{walkInput{"ts_stat of a constant query",
+		`select word from ts_stat('with gone as (delete from comments returning body) select to_tsvector(body) from gone')`},
+		map[string]int{"DeleteStmt": 1}, nil},
+	{walkInput{"ts_stat of a built query", `select word from ts_stat(format('select %s', 'body'))`},
+		nil, map[string]int{"ts_stat": 1}},
+	{walkInput{"ts_stat of text that is no query", `select word from ts_stat('not a query')`},
+		nil, map[string]int{"unreadable ts_stat": 1}},
+	{walkInput{"ts_stat with no argument", `select ts_stat()`},
+		nil, map[string]int{"ts_stat": 1}},
+	{walkInput{"ts_rewrite of a constant query",
+		`select ts_rewrite('a'::tsquery, 'with changed as (update comments set body = body returning body) select to_tsquery(body), ''b''::tsquery from changed')`},
+		map[string]int{"UpdateStmt": 1}, nil},
+	{walkInput{"ts_rewrite of a built query", `select ts_rewrite('a'::tsquery, command) from pending_commands`},
+		nil, map[string]int{"ts_rewrite": 1}},
+	{walkInput{"ts_rewrite of three tsqueries", `select ts_rewrite('a'::tsquery, 'a'::tsquery, 'b'::tsquery)`},
+		nil, nil},
+	{walkInput{"functions that run remote or XML query text",
+		`select dblink('a', 'b'), public.dblink_exec('a', 'b'), dblink_open('c', 'select 1'), dblink_send_query('a', 'b'),
+  query_to_xml('select 1', true, true, ''), query_to_xmlschema('select 1', true, true, ''),
+  query_to_xml_and_xmlschema('select 1', true, true, '')`},
+		nil, map[string]int{
+			"dblink": 1, "dblink_exec": 1, "dblink_open": 1, "dblink_send_query": 1,
+			"query_to_xml": 1, "query_to_xmlschema": 1, "query_to_xml_and_xmlschema": 1,
+		}},
 }
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
