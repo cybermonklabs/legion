@@ -14,6 +14,7 @@ go_library(
     name = "config",
     srcs = [
         "acproles.go",
+        "actors.go",
         "answers.go",
         "backends.go",
         "caller_records.go",
@@ -79,6 +80,7 @@ go_test(
     name = "config_test",
     srcs = [
         "acproles_test.go",
+        "actors_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",

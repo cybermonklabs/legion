@@ -309,13 +309,13 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
-			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
+			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}`, `{tmux: {…}}` or `{actors: {…}}`, whose block the loader reads; a bare `kubernetes` or `actors` scalar is refused, since the block is the only source of what a pod or an actor needs. This release reads and checks `actors`, and its daemon refuses to start with it.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
-				kubernetes, tmux, warnings, err := readRuntime(value)
+				kubernetes, tmux, actors, warnings, err := readRuntime(value)
 				if err != nil {
 					return err
 				}
-				file.Kubernetes, file.Tmux = kubernetes, tmux
+				file.Kubernetes, file.Tmux, file.Actors = kubernetes, tmux, actors
 				file.Warnings = append(file.Warnings, warnings...)
 				return nil
 			},
@@ -651,6 +651,64 @@ var nestedKeys = []memberGroup{
 			Description: "Where every pane's Oh My Pi is to keep its sessions: `files`, on the daemon's own host, or `postgres`, as rows of the database `session_dsn_file` names; any other value is refused. This release's loader reads and checks the key, and no daemon code reads it yet, so every pane keeps its sessions as files whatever it says."},
 		{Name: "session_dsn_file", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The file holding the `postgres://` URL of that database, kept as a path: a relative path resolved against this file's directory, and against the working directory too where this file was named by a relative path, and an absolute one kept as written; the loader does not read the file, and no daemon code reads it yet. Panes are to read it, so give its login no rights beyond that database; `files` refuses the key rather than leaving it inert."},
+	}},
+	{Path: actorsKey, Members: []member{
+		{Name: "api_address", Default: "none: a block that names no address is refused", RequiredBy: "yes",
+			Description: "The HTTPS origin of Agent Substrate's control API, `https://<host>[:port]` with no path, query or fragment, which the daemon calls to make, suspend, resume and delete its actors."},
+		{Name: "api_audience", Default: "`api_address`", RequiredBy: "no",
+			Description: "The audience of the Google ID token the daemon presents to the control API."},
+		{Name: "issue_template", Default: "none: a block that names no template is refused", RequiredBy: "yes",
+			Description: "The name of the actor template CI wrote for the project's issue actors, a DNS label: the template sets the image, PID 1's command `legion launcher --actor …`, the resources and the volume, and the daemon writes no template."},
+		{Name: "controller_template", Default: "none: a block that names no template is refused", RequiredBy: "yes",
+			Description: "The name of the actor template CI wrote for the project's controller actor, a DNS label."},
+		{Name: "worker_stream_host", Default: "none: a block that names no host is refused", RequiredBy: "yes",
+			Description: "The DNS name of the project's worker stream, in lowercase, with no scheme, port or path: an actor's launcher dials it over WSS, and the actor token it says hello with has the audience `https://` and this name."},
+		{Name: "actor_token_issuers", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
+			Description: "The actor-token issuers the daemon trusts, one for each Agent Substrate stack, each with its `url` and an optional `ca_file`, each named once: the daemon reads each issuer's keys by OIDC discovery and refuses a token that another issuer signed."},
+		{Name: "token_routes", Default: "none: a block that names no routes is refused", RequiredBy: "yes",
+			Description: "The HTTPS origins of the actor-token routes the egress gateway inspects, one for each audience and each origin its own: `launcher`, `model_gateway` and `cipher`. A process in an actor GETs `<origin>/v1/actor-token` with no credential, and the gateway puts the actor token for that route's audience into the request."},
+		{Name: "egress", Default: "none: a block that names no hosts is refused", RequiredBy: "yes",
+			Description: "The hosts an actor reaches, each `host` or `host:port` with a lowercase DNS name and port 443 where none is named, from which the daemon writes each actor's egress policy: no host is both passed through and inspected."},
+	}},
+	{Path: actorsIssuersKey, Members: []member{
+		{Name: "url", Default: "none: an issuer that names no URL is refused", RequiredBy: "yes",
+			Description: "The issuer's HTTPS origin exactly as the `iss` claim of its tokens names it: `https://<host>[:port]`, with no path, query or fragment."},
+		{Name: "ca_file", Default: "the system's certificate authorities", RequiredBy: "no",
+			Description: "A clean absolute path to a PEM bundle of the only certificate authorities trusted for this issuer's discovery document and keys."},
+	}},
+	{Path: actorsRoutesKey, Members: []member{
+		{Name: "launcher", Default: "none: a block that names no launcher route is refused", RequiredBy: "yes",
+			Description: "The origin of the route whose token an actor's launcher says hello with (`legion launcher --actor-token-url`): its audience is `https://` and `worker_stream_host`."},
+		{Name: "model_gateway", Default: "none: a block that names no model gateway route is refused", RequiredBy: "yes",
+			Description: "The origin of the route whose token an agent's model client presents to the model gateway: its audience is `" + ModelGatewayAudience + "`."},
+		{Name: "cipher", Default: "none: a block that names no Cipher route is refused", RequiredBy: "yes",
+			Description: "The origin of the route whose token PID 1 keeps fresh for Cipher: its audience is the HTTPS origin of `egress.cipher_api`."},
+	}},
+	{Path: actorsEgressKey, Members: []member{
+		{Name: "envoy_wss", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Envoy's WebSocket listener, which NATS reaches: passed through."},
+		{Name: "envoy_listener", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Envoy's HTTP listener: passed through."},
+		{Name: "dispatch", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Dispatch's API: passed through."},
+		{Name: "cipher_api", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Cipher's API: passed through, and its HTTPS origin is the audience of the Cipher token route."},
+		{Name: "cipher_airlock", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "Cipher's airlock and its port: passed through, with no relay."},
+		{Name: "session_store", Default: "none: refused unset", RequiredBy: "yes",
+			Description: "The session store's pooler and its port, such as `pooler.internal:6432`: passed through, the client starting TLS at once."},
+		{Name: "model_gateway", Default: "`" + defaultModelGatewayHost + "`", RequiredBy: "no",
+			Description: "The model gateway: passed through."},
+		{Name: "github", Default: "`" + defaultGitHubHost + "`", RequiredBy: "no",
+			Description: "GitHub over HTTPS: passed through."},
+		{Name: "spend_relay", Default: "none: an actor reaches no spend relay", RequiredBy: "no",
+			Description: "The spend relay: passed through."},
+		{Name: "google_apis", Default: "`[]`", RequiredBy: "no",
+			Description: "Google API hosts, each a name under `googleapis.com`: inspected, the gateway putting the exchanged Google token into each request."},
+		{Name: "build_endpoints", Default: "`[]`", RequiredBy: "no",
+			Description: "The control-plane endpoints of the build clusters' Kubernetes APIs: inspected."},
+		{Name: "grade_endpoints", Default: "`[]`", RequiredBy: "no",
+			Description: "The control-plane endpoints of the grade clusters' Kubernetes APIs: inspected."},
 	}},
 	{Path: kubernetesKey, Members: []member{
 		{Name: "namespace", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",

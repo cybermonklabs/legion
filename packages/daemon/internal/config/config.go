@@ -36,6 +36,15 @@ type Runtime struct {
 	Name       string
 	Kubernetes *Kubernetes
 	Tmux       *Tmux
+	Actors     *Actors
+}
+
+// RunsLaunchers is whether the runtime runs every role under `legion launcher`, which dials the
+// daemon's worker stream: kubernetes, where the launcher is PID 1 of a pod's roles container, and
+// actors, where it is PID 1 of an Agent Substrate actor. Tmux runs each role in a pane that dials
+// the daemon's own socket.
+func (r Runtime) RunsLaunchers() bool {
+	return r.Name == "kubernetes" || r.Name == RuntimeActors
 }
 
 type ControllerLaunch string
@@ -212,6 +221,7 @@ type fileConfig struct {
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	CallerRecords    *CallerRecordsConfig
+	Actors           *Actors
 	DaemonURL        *string
 	TLSCertFile      *string
 	TLSKeyFile       *string
@@ -330,6 +340,9 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 		}
 	} else {
 		cfg.SourceDigest = sha256.Sum256(data)
+	}
+	if purpose == loadRuntime && cfg.Runtime.Name == RuntimeActors {
+		return Config{}, errActorsNotRun
 	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
 		return cfg, nil
@@ -453,35 +466,43 @@ func memberField(key, name, place string) string {
 	return key + "." + name
 }
 
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, []string, error) {
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, *Actors, []string, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil, nil
+			return nil, nil, nil, nil, nil
 		case "kubernetes":
-			return nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+		case RuntimeActors:
+			return nil, nil, nil, nil, errors.New("runtime.actors is required when runtime is actors")
 		}
-		return nil, nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, nil, errors.New("runtime must be 'tmux', 'kubernetes' or 'actors'")
 	}
-	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
+	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, nil, shape
+		return nil, nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		return k, nil, retiredKubernetesWarnings(value.Content[1]), nil
+		return k, nil, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, nil, err
+		return nil, t, nil, nil, err
+	case RuntimeActors:
+		a, err := readActors(value.Content[1])
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		return nil, nil, a, []string{actorsNotRunWarning}, nil
 	}
-	return nil, nil, nil, shape
+	return nil, nil, nil, nil, shape
 }
 
 func readString(value *yaml.Node, key string) (*string, error) {
@@ -1005,7 +1026,10 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, errors.New("bind must not be empty")
 	}
 	if file.AdvertiseHost != nil {
-		if file.Kubernetes == nil {
+		switch {
+		case file.Actors != nil:
+			return Config{}, errors.New("advertise_host is not used when runtime is actors: an actor's launcher dials runtime.actors.worker_stream_host; remove advertise_host")
+		case file.Kubernetes == nil:
 			return Config{}, errors.New("advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host")
 		}
 		cfg.AdvertiseHost = *file.AdvertiseHost
@@ -1018,6 +1042,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
 			return Config{}, err
 		}
+	}
+	if file.Actors != nil {
+		cfg.Runtime = Runtime{Name: RuntimeActors, Actors: file.Actors}
 	}
 	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
 		return Config{}, err
