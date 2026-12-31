@@ -7,7 +7,7 @@ import {
 import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
 
 import { ApiError, api, type WriteRequest } from "../../api/client";
-import { untilAnswered } from "../../api/query-client";
+import { readAfresh } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
@@ -267,15 +267,12 @@ export function useNodeActs({
 
   const endIfStored = useCallback(
     async ({ address, row, stored }: EditSession, held: UnsavedWords) => {
-      const treeKey = conversationTreeKey(issueKey);
-      await readAgain();
-      await untilAnswered(client, hashKey(treeKey));
-      if (client.getQueryState(treeKey)?.status !== "success") return;
+      if (!(await readAfresh(client, conversationTreeKey(issueKey)))) return;
       const node = nodeNow(client, issueKey, stored === undefined ? address : nodeAddress(stored));
       if (node?.text.trim() !== held.text.trim()) return;
       setUnsaved((before) => (before.get(row) === held ? without(before, row) : before));
     },
-    [client, issueKey, readAgain]
+    [client, issueKey]
   );
 
   const write = useKeyedWrite<PressAnswer, Press>({

@@ -574,6 +574,11 @@ const SECOND_SAVES = [
   },
   { ends: "without an answer", errorOf: () => new SendStoppedError(), reread: "answered" },
   { ends: "without an answer", errorOf: () => new SendStoppedError(), reread: "refused" },
+  {
+    ends: "without an answer",
+    errorOf: () => new SendStoppedError(),
+    reread: "refused as another row is stored",
+  },
 ] as const;
 
 for (const { ends, errorOf, reread } of SECOND_SAVES) {
@@ -598,6 +603,13 @@ for (const { ends, errorOf, reread } of SECOND_SAVES) {
       await user.keyboard("{Escape}");
       await waitFor(() => expect(given.reads).toBeGreaterThan(2));
       expect(textOf(given.sent[1])).toEqual([["52", original]]);
+      const stop = client.getQueryCache().subscribe((event) => {
+        if (reread !== "refused as another row is stored") return;
+        if (event.type !== "updated" || event.action.type !== "error") return;
+        client.setQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(KEY), (now) =>
+          now === undefined ? now : { ...now }
+        );
+      });
       await act(async () => {
         client.setQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(KEY), (now) =>
           now === undefined ? now : { ...now, pages: [old] }
@@ -606,11 +618,12 @@ for (const { ends, errorOf, reread } of SECOND_SAVES) {
         if (reread === "answered") read.resolve();
         else read.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not yours." }));
       });
-      const ended = reread === "answered" ? "success" : "error";
+      const ended = reread === "refused" ? "error" : "success";
       await waitFor(() => {
         const state = client.getQueryState(conversationTreeKey(KEY));
         expect([state?.fetchStatus, state?.status]).toEqual(["idle", ended]);
       });
+      stop();
       await act(async () => {
         await Bun.sleep(50);
         given.readAfter = undefined;
