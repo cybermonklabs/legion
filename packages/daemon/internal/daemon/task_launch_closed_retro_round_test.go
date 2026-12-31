@@ -97,12 +97,23 @@ func (p *pacedLaunchRig) supervises() bool {
 	return held
 }
 
+func (p *pacedLaunchRig) theRoundsEndReachesTheClaims() {
+	p.t.Helper()
+	testwait.Eventually(p.t, "the end of the round to reach the claims of the issue", func() bool {
+		return !slices.ContainsFunc(p.w.outbox.claimsOfIssue(p.issue), func(m *supervise.Machine) bool {
+			awaited, _ := m.AwaitsPod()
+			return awaited != nil || m.View().Claim.UpdateRound != ""
+		})
+	})
+}
+
 func (p *pacedLaunchRig) runsAfterTheRound(s *supervision) {
 	p.t.Helper()
 	testwait.Eventually(p.t, "the sweeps to replace the pod the retro waits on", func() bool {
 		s.sweepOnce(p.ctx)
 		return p.replacements() == 1
 	})
+	p.theRoundsEndReachesTheClaims()
 	p.nextPacedRead(p.dispatch.asked())
 	launch := p.launch()
 	worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
@@ -288,6 +299,7 @@ func TestTwoRetrosOfAClosedIssueStartInThePodOfOneRound(t *testing.T) {
 					s.sweepOnce(p.ctx)
 					return p.replacements() == 1
 				})
+				p.theRoundsEndReachesTheClaims()
 				p.nextPacedRead(p.dispatch.asked())
 				p.bothRunAfterOneRound(s)
 			})
@@ -315,6 +327,7 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 				s.plan.clock.(*heldClock).advance(podUpdateGrace)
 				return p.replacements() == 1
 			})
+			p.theRoundsEndReachesTheClaims()
 			working, held := p.sup.Machine(p.launch().Claim)
 			if !held {
 				t.Fatal("the round let the machine of the retro at work go")
