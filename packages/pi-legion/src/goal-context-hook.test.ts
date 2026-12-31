@@ -34,7 +34,14 @@ function copies(request: Request): number {
 }
 
 async function startRig(
-  { overloadFirst = false, compactBetweenTools = false, refuseGoalView = false } = {},
+  {
+    overloadFirst = false,
+    compactBetweenTools = false,
+    refuseGoalView = false,
+    // The root's plan in the goal view: a plan document, the default task, or none, which the goal
+    // view says of an issue imported into Dispatch's task workflow that Dispatch selects no plan for.
+    rootPlan = "document" as "document" | "default" | "unselected",
+  } = {},
   dispose = cleanup
 ) {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
@@ -101,6 +108,7 @@ export default function (pi) {
   let role = "architect";
   let issue = root;
   let goalViewRefused = refuseGoalView;
+  let refusalReason: string | undefined;
   const bootToken = fixtureSecret("boot");
   const claimSecret = fixtureSecret("claim");
   const dispatchSecret = fixtureSecret("dsp");
@@ -169,9 +177,16 @@ export default function (pi) {
         )
           return new Response(null, { status: 403 });
         // The daemon refuses the goal view where it cannot read the tree's plans and tasks from
-        // Dispatch; its plain record still holds the root's goal, with the daemon's own tasks.
+        // Dispatch, naming the cause where one is set; its plain record still holds the root's goal,
+        // with the daemon's own tasks.
         if (goalViewRefused && url.searchParams.get("view") === "goal") {
-          return Response.json({ error: "goal task state unavailable" }, { status: 502 });
+          return Response.json(
+            {
+              error: "goal task state unavailable",
+              ...(refusalReason === undefined ? {} : { reason: refusalReason }),
+            },
+            { status: 502 }
+          );
         }
         const issue = {
           tree: root,
@@ -180,8 +195,14 @@ export default function (pi) {
           priority: null,
           resolvedPriority: null,
           goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
-          plan: { document: "plan", version: planVersion, source: "document" },
-          tasks: [{ id: `task-plan-${planVersion}`, state: "running" }],
+          ...{
+            document: {
+              plan: { document: "plan", version: planVersion, source: "document" },
+              tasks: [{ id: `task-plan-${planVersion}`, state: "running" }],
+            },
+            default: { plan: { version: 0, source: "default" }, tasks: [] },
+            unselected: { noPlanSelected: true },
+          }[rootPlan],
         };
         return Response.json(
           url.pathname === "/legion/v1/state" ? { issues: { [root]: issue } } : issue
@@ -318,6 +339,11 @@ export default function (pi) {
     answerGoalView: () => {
       goalViewRefused = false;
     },
+    // refuseGoalViewFor refuses the goal view from now on, naming the cause given.
+    refuseGoalViewFor: (reason: string) => {
+      goalViewRefused = true;
+      refusalReason = reason;
+    },
   };
 }
 
@@ -370,6 +396,87 @@ test.skipIf(skip)(
     expectContext(await pane.step("second", { type: "prompt", message: "Second task." }), 3, 7);
     expect(rig.stateReads()).toBe(2);
     expect(rig.recordReads()).toBe(1);
+  }
+);
+
+const unplannedRoot = `Dispatch selects no plan for ${root} yet; the root runs no task.`;
+const defaultTaskRoot = "The root runs the default task: no plan document, no links.";
+
+// expectRootPlanLine starts one Oh My Pi whose goal view answers the root's plan as given, and
+// checks that the first request says the line wanted and not the other one.
+async function expectRootPlanLine(
+  rootPlan: "unselected" | "default",
+  want: string,
+  not: string
+): Promise<void> {
+  const rig = await startRig({ rootPlan });
+  const requests = await rig.open().step("first", { type: "prompt", message: "First task." });
+  expect(requests).toHaveLength(1);
+  const request = requests[0];
+  if (request === undefined) throw new Error("No model request");
+  expect(copies(request)).toBe(1);
+  const body = JSON.stringify(request.body);
+  expect(body).toContain("Approved spec version: 3");
+  expect(body).toContain(want);
+  expect(body).not.toContain(not);
+  expect(body).not.toContain("goal context could not be read");
+  expect(body).not.toContain("Could not be read:");
+  expect([rig.stateReads(), rig.recordReads()]).toEqual([1, 0]);
+}
+
+test.skipIf(skip)(
+  "through the goal view, the first request says an imported root that Dispatch selects no plan for runs no task, not that it runs the default task",
+  async () => {
+    await expectRootPlanLine("unselected", unplannedRoot, defaultTaskRoot);
+  }
+);
+
+test.skipIf(skip)(
+  "through the goal view, the first request says a root that runs its default task runs the default task, not that Dispatch selects no plan for it",
+  async () => {
+    await expectRootPlanLine("default", defaultTaskRoot, unplannedRoot);
+  }
+);
+
+test.skipIf(skip)(
+  "while the goal view refuses with 502 and names its cause, each next request reads it again and gives that cause beside the refusal, for each cause the daemon names",
+  async () => {
+    const imported = ", an issue imported into Dispatch's task workflow";
+    // The causes the daemon names (readNativeGoalPlans in packages/daemon/internal/api/state_route.go,
+    // whose test holds each body to these words).
+    const reasons = [
+      `Dispatch holds no workflow for ${root}${imported}: no workflow`,
+      `Dispatch omitted 2 selected goal tasks for ${root}${imported}`,
+      `Dispatch selected a step-based plan for ${root}${imported}`,
+      `no Dispatch workflow reader is configured for ${root}${imported}`,
+      `read the selected goal plan of ${root}: boom`,
+    ];
+    const rig = await startRig({ refuseGoalView: true });
+    const pane = rig.open();
+    for (const [index, reason] of reasons.entries()) {
+      rig.refuseGoalViewFor(reason);
+      const requests = await pane.step(`request ${index}`, {
+        type: "prompt",
+        message: `Task ${index}.`,
+      });
+      expect({ reason, requests: requests.length }).toEqual({ reason, requests: 1 });
+      const request = requests[0];
+      if (request === undefined) throw new Error("No model request");
+      expect({ reason, copies: copies(request) }).toEqual({ reason, copies: 1 });
+      const body = JSON.stringify(request.body);
+      expect({
+        reason,
+        shown: body.includes(
+          `Could not be read: GET /legion/v1/state?view=goal failed with 502: goal task state unavailable (reason: ${reason})`
+        ),
+      }).toEqual({ reason, shown: true });
+      expect({ reason, spec: body.includes("Approved spec version: 3") }).toEqual({
+        reason,
+        spec: true,
+      });
+      expect({ reason, copied: body.includes("task-plan-7") }).toEqual({ reason, copied: false });
+      expect({ reason, reads: rig.stateReads() }).toEqual({ reason, reads: index + 1 });
+    }
   }
 );
 

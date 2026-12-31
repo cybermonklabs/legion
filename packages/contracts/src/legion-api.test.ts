@@ -521,7 +521,7 @@ test("a served issue whose starts are bare roles still parses", () => {
   ]);
 });
 
-test("the goal read's state schema reads each issue's tree, goal, plan and task fields as the state schema does", () => {
+test("the goal read's state schema reads each issue's tree, goal, plan, no-plan mark and task fields as the state schema does", () => {
   const defined = (value: Readonly<Record<string, unknown>>) =>
     Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
   let inTurn = 0;
@@ -531,17 +531,22 @@ test("the goal read's state schema reads each issue's tree, goal, plan and task 
     const narrow = LegionGoalStateResponse.parse(file);
     expect(Object.keys(narrow.issues), name).toEqual(Object.keys(full.issues));
     for (const [key, issue] of Object.entries(full.issues)) {
-      const { tree, goal, plan } = issue;
+      const { tree, goal, plan, noPlanSelected } = issue;
       const tasks = issue.tasks?.map(({ id, state, workerInTurn, lastMovedAt }) =>
         defined({ id, state, workerInTurn, lastMovedAt })
       );
-      expect(narrow.issues[key], `${name} ${key}`).toEqual(defined({ tree, goal, plan, tasks }));
+      expect(narrow.issues[key], `${name} ${key}`).toEqual(
+        defined({ tree, goal, plan, noPlanSelected, tasks })
+      );
       inTurn += (issue.tasks ?? []).filter((task) => task.workerInTurn !== undefined).length;
     }
   }
   expect(inTurn, "no fixture task carries workerInTurn, so this test reads none").toBeGreaterThan(
     0
   );
+  // The plain state never carries the goal view's mark, so the goal read schema is shown to keep it.
+  const marked = { issues: { "LEGION-209": { tree: "LEGION-208", noPlanSelected: true } } };
+  expect(LegionGoalStateResponse.parse(marked)).toEqual(marked);
 });
 
 test("every message of a Go-written run parses to a value equal to its payload, and every state to the state", () => {
@@ -922,8 +927,12 @@ test("the build's table serves no answer on a route an entry removed", () => {
 
 test("the pod release routes and records are retired without losing their contract history", () => {
   const build = daemonApiRecords(fixtureDir);
-  const added = build.entries.find((entry) => entry.name.endsWith("_workspace-release-confirmation"));
-  const retired = build.entries.find((entry) => entry.name.endsWith("_round-and-close-read-nothing"));
+  const added = build.entries.find((entry) =>
+    entry.name.endsWith("_workspace-release-confirmation")
+  );
+  const retired = build.entries.find((entry) =>
+    entry.name.endsWith("_round-and-close-read-nothing")
+  );
   if (added === undefined || retired === undefined) {
     throw new Error("the daemon contract history must contain the consent and removal entries");
   }

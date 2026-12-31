@@ -449,6 +449,10 @@ type Issue struct {
 	startWaitsHidden      bool
 	Tasks                 []TaskView `json:"tasks,omitempty"`
 	Plan                  *PlanView  `json:"plan,omitempty"`
+	// NoPlanSelected is set by the goal view alone, on an issue imported into Dispatch's task
+	// workflow for which Dispatch selects no plan: the issue has no plan and no task, and no default
+	// task runs for it (readNativeGoalPlans).
+	NoPlanSelected bool `json:"noPlanSelected,omitempty"`
 
 	branchRefusedForCaller bool
 	pullRequestsForCaller  bool

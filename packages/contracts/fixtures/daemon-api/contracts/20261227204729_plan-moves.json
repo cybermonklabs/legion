@@ -3,6 +3,7 @@
     {
       "answer": "issue-record",
       "addKeyPaths": [
+        "noPlanSelected",
         "plan",
         "plan.document",
         "plan.source",
@@ -13,8 +14,15 @@
       ]
     },
     {
+      "answer": "refusal",
+      "addKeyPaths": [
+        "reason"
+      ]
+    },
+    {
       "answer": "state",
       "addKeyPaths": [
+        "issues.*.noPlanSelected",
         "issues.*.plan",
         "issues.*.plan.document",
         "issues.*.plan.source",

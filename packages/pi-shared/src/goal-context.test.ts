@@ -230,6 +230,7 @@ test("open plan tasks show their state, worker activity and last movement", asyn
 test("child plan links still count when the root runs its default task", async () => {
   const text = await textOf(fixture({ defaultTask: true, taskCount: 0 }).input);
   expect(text).toContain("The root runs the default task: no plan document, no links.");
+  expect(text).not.toContain("selects no plan");
   expect(text).toContain("60 requirements; 58 unlinked; 1 open tasks");
 });
 
@@ -336,7 +337,7 @@ const GOAL_VIEW_REFUSAL =
 // record with the daemon's own rows: the goal if asked for, and the plan and task an import read,
 // which the goal view refused to answer.
 function goalViewDaemon(
-  refusal: { status: number; error: string; code?: string },
+  refusal: { status: number; error: string; code?: string; reason?: string },
   withGoal: boolean
 ) {
   const asked: string[] = [];
@@ -365,6 +366,93 @@ function goalViewDaemon(
   });
   return { daemon, asked };
 }
+
+// The causes the daemon names in its goal view's refusal (readNativeGoalPlans in
+// packages/daemon/internal/api/state_route.go, whose test holds each body to these words), for the
+// root ACME-1.
+const GOAL_VIEW_REASONS: Readonly<Record<string, string>> = {
+  "Dispatch holds no workflow for the root": `Dispatch holds no workflow for ${ROOT}, an issue imported into Dispatch's task workflow: no workflow`,
+  "Dispatch holds no state for the selected plan's tasks": `Dispatch omitted 2 selected goal tasks for ${ROOT}, an issue imported into Dispatch's task workflow`,
+  "Dispatch selects a step-based plan": `Dispatch selected a step-based plan for ${ROOT}, an issue imported into Dispatch's task workflow`,
+  "the daemon has no Dispatch workflow reader": `no Dispatch workflow reader is configured for ${ROOT}, an issue imported into Dispatch's task workflow`,
+  "the daemon's read of Dispatch fails": `read the selected goal plan of ${ROOT}: boom`,
+};
+
+test("where the goal view's 502 names its cause, the goal context and the cuts give that cause with the refusal, for each cause the daemon names", async () => {
+  for (const [name, reason] of Object.entries(GOAL_VIEW_REASONS)) {
+    const { input } = fixture({ requirementCount: 120 });
+    const { daemon, asked } = goalViewDaemon(
+      { status: 502, error: "goal task state unavailable", reason },
+      true
+    );
+
+    const read = await readGoalState(daemon, READER, ROOT);
+
+    const shown = `${GOAL_VIEW_REFUSAL} (reason: ${reason})`;
+    expect(asked, name).toEqual(["/legion/v1/state?view=goal", `/legion/v1/issues/${ROOT}/record`]);
+    expect(read.tasksUnreadable, name).toBe(shown);
+    const result = await readGoalContext({ ...input, ...read });
+    if (result.kind !== "partial") throw new Error(`${name}: ${JSON.stringify(result)}`);
+    expect(result.reason, name).toBe(shown);
+    expect(section(result.text, "Open plan tasks and their state"), name).toBe(
+      `Could not be read: ${shown}`
+    );
+    expect(section(result.text, "Unlinked requirements"), name).toBe(`Could not be read: ${shown}`);
+    await expect(omittedRecords({ ...input, ...read }, "tasks"), name).rejects.toThrow(
+      `The goal context's task lines could not be read: ${shown}`
+    );
+    await expect(omittedRecords({ ...input, ...read }, "unlinked"), name).rejects.toThrow(
+      `The goal context's unlinked requirements could not be read: ${shown}`
+    );
+  }
+});
+
+// goalViewAnswering answers the goal view of the root's tree with the state given.
+function goalViewAnswering(state: unknown) {
+  return createLegionDaemonClient("http://daemon.test", {
+    pluginContract: 60,
+    fetch: (async (input: Parameters<typeof fetch>[0]) => {
+      const url = new URL(input.toString());
+      if (url.pathname === "/legion/v1/state" && url.search === "?view=goal") {
+        return Response.json(state);
+      }
+      return Response.json({ error: `no route ${url.pathname}${url.search}` }, { status: 404 });
+    }) as typeof fetch,
+  });
+}
+
+test("through the goal view, an imported root that Dispatch selects no plan for is said to run no task, while a root that runs its default task keeps the default task's sentence", async () => {
+  const { input } = fixture({ defaultTask: true, taskCount: 0 });
+  const child = {
+    tree: ROOT,
+    plan: { document: "child-plan", version: 1, source: "document" },
+    tasks: [{ id: "child", state: "pending" }],
+  };
+  const unplanned = `Dispatch selects no plan for ${ROOT} yet; the root runs no task.`;
+  const defaulted = "The root runs the default task: no plan document, no links.";
+  for (const [name, root, want, not] of [
+    ["imported root", { tree: ROOT, goal, noPlanSelected: true }, unplanned, defaulted],
+    [
+      "default-task root",
+      { tree: ROOT, goal, plan: { version: 1, source: "default" } },
+      defaulted,
+      unplanned,
+    ],
+  ] as const) {
+    const read = await readGoalState(
+      goalViewAnswering({ issues: { [ROOT]: root, [CHILD]: child } }),
+      READER,
+      ROOT
+    );
+    expect(read.tasksUnreadable, name).toBeUndefined();
+    const text = await textOf({ ...input, ...read });
+    const head = text.split("\n\n")[0]?.split("\n") ?? [];
+    expect(head, name).toContain(want);
+    expect(text, name).not.toContain(not);
+    expect(head, name).toContain("Plan: dispatch://ACME-2/artifact/child-selected-plan@v1");
+    expect(text, name).toContain("- ACME-2/child: pending; worker not working; never moved");
+  }
+});
 
 test("where the daemon's goal view refuses with 502, the goal context keeps the goal, the approved spec, its links and the requirement headlines, and says why the plans and tasks are missing", async () => {
   const { input, calls } = fixture({ requirementCount: 120 });
@@ -450,11 +538,19 @@ test("a goal view that answers is read alone, and any failure of it but the daem
     { status: 502, error: "upstream unavailable" },
     // The daemon's own goal-task refusal carries no code: a coded 502 is another answer of its.
     { status: 502, error: "goal task state unavailable", code: "DISPATCH_FAILED" },
+    // A reason does not make a coded 502 the refusal either.
+    {
+      status: 502,
+      error: "goal task state unavailable",
+      code: "DISPATCH_FAILED",
+      reason: `read the selected goal plan of ${ROOT}: boom`,
+    },
   ]) {
     const { daemon, asked } = goalViewDaemon(refusal, true);
     const coded = refusal.code === undefined ? "" : ` ${refusal.code}`;
+    const given = "reason" in refusal ? ` (reason: ${refusal.reason})` : "";
     await expect(readGoalState(daemon, READER, ROOT)).rejects.toThrow(
-      `GET /legion/v1/state?view=goal failed with ${refusal.status}${coded}: ${refusal.error}`
+      `GET /legion/v1/state?view=goal failed with ${refusal.status}${coded}: ${refusal.error}${given}`
     );
     expect(asked).toEqual(["/legion/v1/state?view=goal"]);
   }

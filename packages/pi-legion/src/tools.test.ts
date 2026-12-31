@@ -5111,3 +5111,92 @@ test("read_goal_context names the goal view's 502 refusal for the task lines and
     ["record", { issue: root }],
   ]);
 });
+
+test("read_goal_context gives, for each cause the goal view's 502 names, that cause beside the refusal in its task and unlinked lines", async () => {
+  const root = "LEGION-208";
+  const active = claimSession("architect");
+  const imported = ", an issue imported into Dispatch's task workflow";
+  // The causes the daemon names (readNativeGoalPlans in packages/daemon/internal/api/state_route.go,
+  // whose test holds each body to these words).
+  const reasons = [
+    `Dispatch holds no workflow for ${root}${imported}: no workflow`,
+    `Dispatch omitted 2 selected goal tasks for ${root}${imported}`,
+    `Dispatch selected a step-based plan for ${root}${imported}`,
+    `no Dispatch workflow reader is configured for ${root}${imported}`,
+    `read the selected goal plan of ${root}: boom`,
+  ];
+  const board = fakeDispatchFetch({
+    routes: {
+      [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
+      "/api/v1/artifacts/spec": { slug: "spec" },
+      "/api/v1/artifacts/spec/reviews": [
+        { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
+      ],
+      "/api/v1/artifacts/spec/versions/3": {
+        number: 3,
+        markdown: "## Summary\n\nRead.",
+        blocks: [],
+      },
+      [`/api/v1/issues/${root}/artifacts/goal-check-md/text`]: {
+        version: 1,
+        markdown: "## Outcome\n\nRead it.",
+      },
+    },
+  });
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(DISPATCH_TOKEN),
+    board.fetchImpl
+  );
+  const record = {
+    tree: root,
+    phase: "implementing",
+    status: "in_progress",
+    priority: null,
+    resolvedPriority: null,
+    goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
+  };
+  for (const reason of reasons) {
+    // The daemon refuses the goal view with the reason, and the root's plain record holds the goal.
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch: (async (input: Parameters<typeof fetch>[0]) => {
+        const url = new URL(input.toString());
+        if (url.pathname === "/legion/v1/state" && url.search === "?view=goal") {
+          return Response.json({ error: "goal task state unavailable", reason }, { status: 502 });
+        }
+        if (url.pathname === `/legion/v1/issues/${root}/record`) return Response.json(record);
+        return Response.json({ error: `no route ${url.pathname}` }, { status: 404 });
+      }) as typeof fetch,
+    });
+    const tool = createLegionTool({
+      pi,
+      daemon: () => client,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: async () => dispatch,
+      session: () => active,
+    });
+    const run = (input: Record<string, unknown>) =>
+      tool.execute("", { op: "read_goal_context", ...input }, undefined, undefined, context());
+    const refusal = `GET /legion/v1/state?view=goal failed with 502: goal task state unavailable (reason: ${reason})`;
+
+    expect(await run({ part: "tasks" }), reason).toMatchObject({
+      isError: true,
+      content: [
+        { type: "text", text: `The goal context's task lines could not be read: ${refusal}` },
+      ],
+    });
+    expect(await run({ part: "unlinked" }), reason).toMatchObject({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `The goal context's unlinked requirements could not be read: ${refusal}`,
+        },
+      ],
+    });
+  }
+});

@@ -436,8 +436,10 @@ func TestTheGoalStateServesTheTreesGoalViewAndRefusesWhenDispatchFails(t *testin
 			t.Fatalf("the goal state served %d %s, want 502", got.Code, got.Body)
 		}
 		// The Oh My Pi goal reader (readGoalState in packages/pi-shared/src/goal-context.ts) takes only
-		// this body, a 502 with no code, as the refusal it reads the root's goal around.
-		if want := `{"error":"goal task state unavailable"}` + "\n"; got.Body.String() != want {
+		// this body, a 502 with no code and this `error`, as the refusal it reads the root's goal
+		// around, and shows its `reason` where the plans and tasks would stand. The members are read
+		// in key order, so the root is the one named.
+		if want := `{"error":"goal task state unavailable","reason":"read the selected goal plan of ` + goalViewIssue + `: boom"}` + "\n"; got.Body.String() != want {
 			t.Errorf("the refusal = %q, want exactly %q", got.Body, want)
 		}
 		if lines := log.lines("api: goal task source failed", "read the selected goal plan of"); len(lines) != 1 {

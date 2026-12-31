@@ -264,18 +264,20 @@ func goalViewImportedSnapshot() dispatch.WorkflowSnapshot {
 // an issue it imported into Dispatch's task workflow are the copy the import read, and its record
 // shows no plan for it. The goal view answers the plan Dispatch selected and that plan's open tasks
 // in the state and with the last movement Dispatch names for each, and not the copy. Where Dispatch
-// selects no plan for the issue it holds no task of it, and the goal view answers no plan and no
-// task. Both the goal view of the record and the goal state of the tree answer so, and the plain
-// record keeps answering the daemon's own rows.
+// selects no plan for the issue it holds no task of it, and the goal view answers no plan, no task
+// and `noPlanSelected`, so a reader does not take the missing plan for the default task. Both the
+// goal view of the record and the goal state of the tree answer so, and the plain record keeps
+// answering the daemon's own rows, with no such mark.
 func TestTheGoalViewOfAnImportedIssueTakesItsPlanAndTasksFromDispatchAlone(t *testing.T) {
 	t.Parallel()
 	built, reviewed := goalViewTaskMoves()
 	withoutAPlan := dispatch.WorkflowSnapshot{Issue: goalViewIssue, Project: goalViewProject, Revision: 1, Open: true}
 	for _, tc := range []struct {
-		name  string
-		read  dispatch.WorkflowSnapshot
-		plan  *PlanView
-		tasks []TaskView
+		name   string
+		read   dispatch.WorkflowSnapshot
+		plan   *PlanView
+		tasks  []TaskView
+		noPlan bool
 	}{
 		{
 			name: "Dispatch selects a plan and names the state of its tasks",
@@ -286,7 +288,7 @@ func TestTheGoalViewOfAnImportedIssueTakesItsPlanAndTasksFromDispatchAlone(t *te
 				{ID: goalViewReviewTask, State: "waiting", Role: "reviewer", Needs: []string{goalViewBuildTask}, LastMovedAt: &reviewed},
 			},
 		},
-		{name: "Dispatch selects no plan for the issue", read: withoutAPlan},
+		{name: "Dispatch selects no plan for the issue", read: withoutAPlan, noPlan: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -298,6 +300,9 @@ func TestTheGoalViewOfAnImportedIssueTakesItsPlanAndTasksFromDispatchAlone(t *te
 			plain := recordOf(t, handler, goalViewRemote, goalViewIssue, DaemonAPIVersion())
 			if got, want := goalViewTaskIDs(goalViewIssueOf(t, "the plain record", plain).Tasks), goalViewTaskIDs(goalViewStaleState().Issues[goalViewIssue].Tasks); !slices.Equal(got, want) {
 				t.Fatalf("the plain record holds the tasks %v, want the copy the daemon keeps, %v: %s", got, want, plain)
+			}
+			if goalViewIssueOf(t, "the plain record", plain).NoPlanSelected {
+				t.Errorf("the plain record says Dispatch selects no plan for the issue, a mark only the goal view gives: %s", plain)
 			}
 			asked := goalRecord(t, handler)
 			if asked.Code != http.StatusOK {
@@ -323,6 +328,9 @@ func TestTheGoalViewOfAnImportedIssueTakesItsPlanAndTasksFromDispatchAlone(t *te
 			} {
 				if (issue.Plan == nil) != (tc.plan == nil) || issue.Plan != nil && *issue.Plan != *tc.plan {
 					t.Errorf("%s answers the plan %+v, want Dispatch's %+v", what, issue.Plan, tc.plan)
+				}
+				if issue.NoPlanSelected != tc.noPlan {
+					t.Errorf("%s says Dispatch selects no plan for the issue = %t, want %t", what, issue.NoPlanSelected, tc.noPlan)
 				}
 				if got, want := goalViewTaskIDs(issue.Tasks), goalViewTaskIDs(tc.tasks); !slices.Equal(got, want) {
 					t.Errorf("%s holds the tasks %v, want the tasks of Dispatch's plan, %v, and not the copy the daemon keeps", what, got, want)
@@ -554,8 +562,9 @@ func goalViewTreeState(rootImported, memberImported bool) State {
 }
 
 // TestTheGoalStateOfATreeTreatsEachMemberByItsOwnImport: in one goal tree, an imported member that
-// Dispatch selects no plan for shows no plan and no task, while a positional member that Dispatch
-// holds no workflow or no plan for keeps the plan and tasks the daemon runs. It is tried with the
+// Dispatch selects no plan for shows no plan, no task and `noPlanSelected`, while a positional member
+// that Dispatch holds no workflow or no plan for keeps the plan and tasks the daemon runs, with no
+// such mark, and so does an imported member that Dispatch selects a plan for. It is tried with the
 // imported issue as the member and as the root.
 func TestTheGoalStateOfATreeTreatsEachMemberByItsOwnImport(t *testing.T) {
 	t.Parallel()
@@ -563,8 +572,9 @@ func TestTheGoalStateOfATreeTreatsEachMemberByItsOwnImport(t *testing.T) {
 		return goalSnapshotAnswer(dispatch.WorkflowSnapshot{Issue: issue, Project: goalViewProject, Revision: 1, Open: true})
 	}
 	type shown struct {
-		plan  *PlanView
-		tasks []string
+		plan   *PlanView
+		tasks  []string
+		noPlan bool
 	}
 	stale := &PlanView{Document: goalViewStaleDocument, Version: goalViewStaleVersion, Source: "owner"}
 	for _, tc := range []struct {
@@ -578,14 +588,14 @@ func TestTheGoalStateOfATreeTreatsEachMemberByItsOwnImport(t *testing.T) {
 			root: goalViewMissingAnswer, member: withoutAPlan(goalViewMember), memberImported: true,
 			want: map[string]shown{
 				goalViewIssue:  {plan: stale, tasks: []string{"root-copy"}},
-				goalViewMember: {},
+				goalViewMember: {noPlan: true},
 			},
 		},
 		{
 			name: "an imported root Dispatch selects no plan for, a positional member Dispatch selects no plan for",
 			root: withoutAPlan(goalViewIssue), member: withoutAPlan(goalViewMember), rootImported: true,
 			want: map[string]shown{
-				goalViewIssue:  {},
+				goalViewIssue:  {noPlan: true},
 				goalViewMember: {plan: &PlanView{Source: "default"}, tasks: []string{"member-copy"}},
 			},
 		},
@@ -594,7 +604,7 @@ func TestTheGoalStateOfATreeTreatsEachMemberByItsOwnImport(t *testing.T) {
 			root: goalSnapshotAnswer(goalViewImportedSnapshot()), member: withoutAPlan(goalViewMember), rootImported: true, memberImported: true,
 			want: map[string]shown{
 				goalViewIssue:  {plan: &PlanView{Document: goalViewDocument, Version: goalViewSelectedVersion, Source: "owner"}, tasks: []string{goalViewBuildTask, goalViewReviewTask}},
-				goalViewMember: {},
+				goalViewMember: {noPlan: true},
 			},
 		},
 	} {
@@ -629,6 +639,9 @@ func TestTheGoalStateOfATreeTreatsEachMemberByItsOwnImport(t *testing.T) {
 				}
 				if ids := goalViewTaskIDs(issue.Tasks); !slices.Equal(ids, want.tasks) && (len(ids) != 0 || len(want.tasks) != 0) {
 					t.Errorf("the goal state shows %s with the tasks %v, want %v: %s", key, ids, want.tasks, got.Body)
+				}
+				if issue.NoPlanSelected != want.noPlan {
+					t.Errorf("the goal state says Dispatch selects no plan for %s = %t, want %t: %s", key, issue.NoPlanSelected, want.noPlan, got.Body)
 				}
 			}
 			if lines := log.lines("task source failed"); len(lines) != 0 {

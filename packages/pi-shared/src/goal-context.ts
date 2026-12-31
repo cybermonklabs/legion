@@ -31,7 +31,8 @@ export type GoalContextInput = {
 
 // The goal view of the root's tree writes exactly this refusal, a 502 with no code, where it cannot
 // take the tree's plans and tasks from Dispatch (goalStateRoute in
-// packages/daemon/internal/api/state_route.go, whose test holds its body to this text). A proxy's
+// packages/daemon/internal/api/state_route.go, whose test holds its body to this text). Beside it
+// the daemon names the cause, `reason`, which the client's error carries into its message. A proxy's
 // 502, and a 502 the daemon codes, are no such refusal. A body that is not the daemon's refusal
 // shape never has this detail, so the detail alone tells the refusal from such a body.
 const GOAL_TASKS_REFUSED = "goal task state unavailable";
@@ -49,9 +50,9 @@ function goalTasksRefused(error: unknown): boolean {
  * Reads the goal view of the root's tree for the goal context. The daemon's goal view refuses with
  * 502 where it cannot take the tree's plans and tasks from Dispatch: an issue imported into
  * Dispatch's task workflow has no other copy of them than the stale one the import read. That
- * refusal says nothing about the goal, so the root's own record supplies the goal, and the refusal
- * becomes the reason the context gives in place of the plans and tasks. Any other failure, another
- * 502 included, fails the read as before.
+ * refusal says nothing about the goal, so the root's own record supplies the goal, and the refusal,
+ * with the cause the daemon names in it, becomes the reason the context gives in place of the plans
+ * and tasks. Any other failure, another 502 included, fails the read as before.
  */
 export async function readGoalState(
   daemon: Pick<LegionDaemonClient, "goalState" | "record">,
@@ -99,6 +100,9 @@ type GoalBoard = {
   readonly outcome: string;
   readonly lines: Lines;
   readonly unreadable: string | undefined;
+  // Dispatch selects no plan for the root, an issue imported into Dispatch's task workflow: the root
+  // has no plan and runs no task, not even the default one.
+  readonly rootUnplanned: boolean;
 };
 
 const versionNumber = /* @__PURE__ */ lazySchema("goalContextVersionNumber", () =>
@@ -367,6 +371,8 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
     outcome,
     lines,
     unreadable,
+    rootUnplanned:
+      unreadable === undefined && input.state.issues[input.root]?.noPlanSelected === true,
   };
 }
 
@@ -437,7 +443,11 @@ function render(root: string, read: GoalBoard) {
       ? `${lines.headlines.length} requirements; ${lines.unlinked.length} unlinked; ${lines.tasks.length} open tasks`
       : `${lines.headlines.length} requirements; the plans, unlinked requirements and open tasks could not be read`,
   ];
-  if (unreadable === undefined && plans[0]?.key !== root)
+  // An imported root that Dispatch selects no plan for runs no task at all, so it does not get the
+  // default task's sentence: that would name work that does not run.
+  if (read.rootUnplanned)
+    mandatory.push(`Dispatch selects no plan for ${root} yet; the root runs no task.`);
+  else if (unreadable === undefined && plans[0]?.key !== root)
     mandatory.push("The root runs the default task: no plan document, no links.");
   const planLinks = plans.map(
     ({ key, slug, version }) =>

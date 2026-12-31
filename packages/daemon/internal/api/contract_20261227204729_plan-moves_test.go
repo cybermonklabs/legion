@@ -15,6 +15,11 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  planMovesContract,
 		states: func(*testing.T) []State { return []State{planMovesState()} },
+		answers: func(*testing.T) map[AnswerID]answerFixture {
+			return map[AnswerID]answerFixture{
+				AnswerRefusal: {roots: typesOf(GoalTasksRefusal{}), bodies: []any{planMovesRefusal()}},
+			}
+		},
 		carry: func(state State) State {
 			state.Issues = maps.Clone(state.Issues)
 			fixture := planMovesState().Issues["LEGION-208"]
@@ -41,7 +46,73 @@ func planMovesState() State {
 		"LEGION-208": {Key: "LEGION-208", Tree: "LEGION-208", Generation: 2, Phase: phase.Reviewing, Status: "needs_review",
 			Plan:  &PlanView{Document: "plan-doc", Version: 7, Source: "owner"},
 			Tasks: []TaskView{{ID: "a", Needs: []string{}, State: "running", LastMovedAt: &moved, WorkerState: string(ClaimRunning), WorkerInTurn: new(true)}}},
+		// An issue imported into Dispatch's task workflow that Dispatch selects no plan for, as the goal
+		// view shows it.
+		"LEGION-209": {Key: "LEGION-209", Tree: "LEGION-208", Generation: 1, Phase: phase.Implementing, Status: "in_progress",
+			NoPlanSelected: true},
 	}}
+}
+
+func planMovesRefusal() GoalTasksRefusal {
+	return GoalTasksRefusal{Error: goalTasksUnavailable,
+		Reason: "Dispatch selected a step-based plan for LEGION-209, an issue imported into Dispatch's task workflow"}
+}
+
+// TestACallerBelowPlanMovesGetsNeitherNoPlanSelectedNorTheGoalRefusalsReason: the goal view's
+// `noPlanSelected` and the reason its refusal gives are served from the plan-moves entry on; a
+// caller below it is served the issue without the mark and the bare refusal it reads already.
+func TestACallerBelowPlanMovesGetsNeitherNoPlanSelectedNorTheGoalRefusalsReason(t *testing.T) {
+	const key, operator = "LEGION-209", "192.0.2.1:41000"
+	entry := entryNumber(planMovesContract)
+	for _, tc := range []struct {
+		name     string
+		contract int
+		want     bool
+	}{
+		{name: "one below", contract: entry - 1},
+		{name: "at entry", contract: entry, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := stateServer(t, planMovesState(), podClaims(entry))
+			var state struct {
+				Issues map[string]json.RawMessage `json:"issues"`
+			}
+			if err := json.Unmarshal(stateStating(t, handler, operator, tc.contract), &state); err != nil {
+				t.Fatal(err)
+			}
+			response := asked(t, handler, operator, "/legion/v1/issues/"+key+"/record", tc.contract)
+			if response.Code != http.StatusOK {
+				t.Fatalf("issue record status %d: %s", response.Code, response.Body)
+			}
+			for what, data := range map[string][]byte{"state": state.Issues[key], "record": response.Body.Bytes()} {
+				var issue struct {
+					Key            string          `json:"key"`
+					NoPlanSelected json.RawMessage `json:"noPlanSelected"`
+				}
+				if err := json.Unmarshal(data, &issue); err != nil {
+					t.Fatal(err)
+				}
+				if issue.Key != key {
+					t.Fatalf("the %s names the issue %q, want %s; this proves nothing: %s", what, issue.Key, key, data)
+				}
+				if want := map[bool]string{false: "", true: "true"}[tc.want]; string(issue.NoPlanSelected) != want {
+					t.Errorf("the %s served to a caller at %d carries noPlanSelected %q, want %q: %s", what, tc.contract, issue.NoPlanSelected, want, data)
+				}
+			}
+			served, _ := shapeAnswer(AnswerRefusal, planMovesRefusal(), tc.contract, tc.contract)
+			encoded, err := json.Marshal(served)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `{"error":"goal task state unavailable"}`
+			if tc.want {
+				want = `{"error":"goal task state unavailable","reason":"Dispatch selected a step-based plan for LEGION-209, an issue imported into Dispatch's task workflow"}`
+			}
+			if string(encoded) != want {
+				t.Errorf("the goal refusal served to a caller at %d = %s, want %s", tc.contract, encoded, want)
+			}
+		})
+	}
 }
 
 func TestACallerBelowPlanMovesGetsNeitherKey(t *testing.T) {

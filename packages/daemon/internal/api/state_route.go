@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -177,11 +178,24 @@ func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.readNativeGoalPlans(ctx, issues); err != nil {
 		s.logRequestFailure(r, err, "api: goal task source failed")
-		s.refuse(w, r, http.StatusBadGateway, "goal task state unavailable")
+		s.writeAnswer(w, r, AnswerRefusal, http.StatusBadGateway, GoalTasksRefusal{
+			Error: goalTasksUnavailable, Reason: redact.URLCredentials(err.Error())})
 		return
 	}
 	state.Issues = issues
 	s.writeAnswer(w, r, AnswerState, http.StatusOK, state)
+}
+
+const goalTasksUnavailable = "goal task state unavailable"
+
+// GoalTasksRefusal is the goal state's 502 where it cannot take the plans and tasks of the root's
+// tree from Dispatch. `error` is always goalTasksUnavailable, the one sentence the Oh My Pi goal
+// reader matches on (readGoalState in packages/pi-shared/src/goal-context.ts); `reason` names the
+// issue and the cause, so the architect's goal context can say what stands in the way. A caller
+// below the plan-moves entry is served the bare refusal (shapeAnswer).
+type GoalTasksRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type goalTaskLaunch struct {
@@ -209,7 +223,9 @@ func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issu
 	}
 	snapshots := make([]dispatch.WorkflowSnapshot, 0, len(issues))
 	keys := make([]string, 0, len(issues))
-	for key := range issues {
+	// The members are read in key order, so where several cannot be read the refusal names the same
+	// one on every read.
+	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		imported := issues[key].taskWorkflowImported
 		snapshot, err := client.WorkflowSnapshot(ctx, key)
 		// Dispatch holds no workflow for this issue, or no route to one. An issue the daemon never
@@ -232,9 +248,10 @@ func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issu
 		// An issue imported into Dispatch's task workflow has its plan and tasks in Dispatch alone: the
 		// daemon's own rows of them are the copy the import read, and the record shows none of the
 		// plan's moves for it. So where Dispatch selects no plan for it, as after an import that carried
-		// a person's wait and no plan, the issue has no plan and no tasks.
+		// a person's wait and no plan, the issue has no plan and no tasks, and the goal view says so,
+		// since no default task runs for it either.
 		if member := issues[key]; imported && snapshot.Plan == nil {
-			member.Plan, member.Tasks = nil, nil
+			member.Plan, member.Tasks, member.NoPlanSelected = nil, nil, true
 			issues[key] = member
 			continue
 		}

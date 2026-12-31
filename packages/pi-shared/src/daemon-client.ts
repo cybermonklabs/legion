@@ -232,10 +232,13 @@ export class LegionDaemonApiError extends Error {
     readonly code: string | undefined,
     readonly detail: string,
     readonly refusalShape: boolean,
-    readonly retryAfterMs: number
+    readonly retryAfterMs: number,
+    // The cause the daemon names beside `detail`, as the goal state's refusal of the tree's plans and
+    // tasks does. `detail` stays the refusal's own `error`, which a caller matches on.
+    readonly reason?: string
   ) {
     super(
-      `${method} ${path} failed with ${status}${code === undefined ? "" : ` ${code}`}: ${detail}`
+      `${method} ${path} failed with ${status}${code === undefined ? "" : ` ${code}`}: ${detail}${reason === undefined ? "" : ` (reason: ${reason})`}`
     );
     this.name = "LegionDaemonApiError";
   }
@@ -606,7 +609,8 @@ export function createLegionDaemonClient(
         refusal.value.code,
         refusal.value.error,
         true,
-        asked
+        asked,
+        refusal.value.reason
       );
     }
     throw new LegionDaemonApiError(
@@ -670,7 +674,14 @@ export function createLegionDaemonClient(
     state: (reader) =>
       read("GET", "/legion/v1/state", LegionStateResponse, undefined, undefined, reader),
     goalState: (reader) =>
-      read("GET", "/legion/v1/state?view=goal", LegionGoalStateResponse, undefined, undefined, reader),
+      read(
+        "GET",
+        "/legion/v1/state?view=goal",
+        LegionGoalStateResponse,
+        undefined,
+        undefined,
+        reader
+      ),
     record: async (issue, reading) => {
       const params: string[] = [];
       if (reading.claim !== undefined) params.push(`claim=${encodeURIComponent(reading.claim)}`);
