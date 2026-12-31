@@ -44,3 +44,5 @@ func servedAt(version core.ApiVersion, routes []core.ApiRoute) []core.ApiRoute {
 	}
 	return served
 }
+
+// Comment-only change: makes CI select the OpenAPI checks against main's entries.
