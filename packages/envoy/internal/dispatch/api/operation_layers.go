@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,6 +19,9 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 	}
 	return func(next http.Handler) http.Handler {
 		route.Handler = humaserve.Handler(route, facts, next)
+		if slices.Contains(referenceReadRoutes(), route.Method+" "+route.Pattern) {
+			s.mountReferenceRead(s.ReferenceReads, route)
+		}
 		return s.routeHandler(route)
 	}
 }

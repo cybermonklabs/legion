@@ -690,8 +690,8 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	s.openAPI.routes, s.openAPI.join = s.servedOpenAPIRoutes(servedAt(core.ApiV2, table)), s.Deps.JoinOpenAPI
 	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
-	// (reference_reads.go); a read it names that the table does not hold refuses the table.
-	s.ReferenceReads = referenceReadsMux(s, table)
+	// (reference_reads.go); a read it names that the server does not hold refuses the table.
+	s.ReferenceReads = referenceReadsMux(s, routes)
 	served := servedMux{RouteMux: mux, agentReads: registerGoingAgentReads(s), goingWrites: registerGoingWrites(s)}
 	s.mux = served
 	for _, route := range rows {

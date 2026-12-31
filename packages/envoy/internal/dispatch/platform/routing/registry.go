@@ -134,7 +134,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     read through an alias; it lets every list be null, also one that is left out when it is nil,
 //     and a pointer to a scalar that omitzero leaves out. The tag nullable:"false" says that the
 //     server never leaves the field nil, and nullable:"true" that a field is null at times though it
-//     is left out when it is nil.
+//     is left out when it is nil. Huma refuses that tag on a pointer to an object, which says the
+//     same by ornull:"true".
 //   - A pointer to a number has no format but the one that its format tag gives, since oasdiff
 //     counts a new format in a request as a break.
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
@@ -243,12 +244,13 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 				continue
 			}
 		}
+		orNil := field.Tag.Get("ornull") == "true"
 		switch kind := field.Type.Kind(); {
-		case (kind == reflect.Slice && member.Type == huma.TypeArray || kind == reflect.Pointer) && omitsNil(options) && field.Tag.Get("nullable") != "true":
+		case (kind == reflect.Slice && member.Type == huma.TypeArray || kind == reflect.Pointer) && omitsNil(options) && field.Tag.Get("nullable") != "true" && !orNil:
 			written := *member
 			written.Nullable = false
 			member = &written
-		case (kind == reflect.Pointer || kind == reflect.Map) && !omitsNil(options) && field.Tag.Get("nullable") != "false":
+		case (kind == reflect.Pointer || kind == reflect.Map) && (!omitsNil(options) || orNil) && field.Tag.Get("nullable") != "false":
 			member = orNull(member)
 		}
 		listNull(member)
