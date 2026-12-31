@@ -49,7 +49,7 @@ func message(delivery, text, writer string, at int64) string {
 	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
 }
 
-func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing.T) {
+func TestTwoEqualMessagesThatAreReadTogetherKeepTheirWritersOverARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
@@ -62,11 +62,13 @@ func TestTwoEqualMessagesThatAreReadTogetherHaveNoWriterAfterARestart(t *testing
 		began := time.Now().UnixMilli()
 		r.turn("m-1", "Do it.").next()
 		pass(time.Second)
+		went := time.Now().UnixMilli()
 		a.steer("m-2", "Yes.", legionacp.OutcomeInjected)
 		b.steer("m-3", "Yes.", legionacp.OutcomeInjected)
 		pass(time.Minute)
 		r.dies()
-		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began), message("", "Yes.\n", "", 0), message("", "Yes.", "", 0))
+		wantLines(t, r.view("watch").messages(), message("m-1", "Do it.", "", began),
+			message("m-2", "Yes.\n", ana, went), message("m-3", "Yes.", ben, went))
 	})
 }
 
@@ -118,8 +120,7 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				if tc.together {
-					went("m-2", "Use main.\n", ben)
-					want = append(want, message("", "By nobody.\n", "", 0))
+					want = append(want, message("", "Use main.\n", "", 0), message("", "By nobody.\n", "", 0))
 				} else {
 					went("m-2", "Use main.", ben)
 				}
@@ -195,5 +196,20 @@ func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
 		told("")
 		r.dies()
 		told("saved-report-refused/" + *key)
+	})
+}
+
+func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.stoppedTurn()
+		pass(time.Minute)
+		went := time.Now().UnixMilli()
+		r.viewAs(ana, "write").prompt("m-2", "Go on.")
+		pass(time.Minute)
+		r.dies()
+		wantLines(t, r.view("watch").messages()[1:],
+			message("job:One", "The stop ended your background subagent One"+stopped, "legion", went), message("m-2", "Go on.", ana, went))
 	})
 }
