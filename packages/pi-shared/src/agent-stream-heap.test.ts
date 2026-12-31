@@ -18,7 +18,10 @@ function runProbe(...args: string[]): string {
     args[0] ?? ""
   );
   const child = Bun.spawnSync([process.execPath, "--no-install", PROBE, ...args], {
-    env: replies ? { ...process.env, BUN_JSC_useJIT: "false" } : process.env,
+    env: {
+      ...process.env,
+      ...(replies ? { BUN_JSC_useJIT: "false" } : { BUN_JSC_useConcurrentJIT: "false" }),
+    },
     stderr: "pipe",
     stdout: "pipe",
   });
