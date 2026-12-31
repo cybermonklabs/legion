@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -28,20 +29,20 @@ import (
 
 func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *testing.T) {
 	t.Parallel()
-	owner, name, _ := strings.Cut(snippetRepository, "/")
+	owner, name, _ := strings.Cut(apitest.SnippetRepository, "/")
 	for _, row := range []struct {
 		name string
 		read func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error
 	}{
 		{"the file read", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error {
-			blob := snippetCommit + "/main.go"
+			blob := apitest.SnippetCommit + "/main.go"
 			_, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, githubauthority.Reader{}, githubapp.Credential{},
 				authority.Generation, owner, name, blob, strings.Split(blob, "/"))
 			return err
 		}},
 		{"the authority recheck", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error {
 			verdict, _ := githubauthority.Judge(authority.State)
-			return apiMoveGithub.ServerRecheckSnippetAuthorityForTest(&apiMoveGithub.Server{Server: served.Server}, t.Context(), held, snippetRepository, owner, name, githubauthority.Reader{}, githubapp.Credential{}, verdict)
+			return apiMoveGithub.ServerRecheckSnippetAuthorityForTest(&apiMoveGithub.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, githubauthority.Reader{}, githubapp.Credential{}, verdict)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -57,7 +58,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 				}
 				return count
 			}
-			authority, err := store.GitHubSnippets{Pool: rig.database.Pool}.Authority(t.Context(), snippetRepository, githubauthority.Reader{})
+			authority, err := store.GitHubSnippets{Pool: rig.database.Pool}.Authority(t.Context(), apitest.SnippetRepository, githubauthority.Reader{})
 			if err != nil {
 				t.Fatalf("read the repository's authority: %v", err)
 			}

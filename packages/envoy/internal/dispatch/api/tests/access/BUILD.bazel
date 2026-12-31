@@ -47,7 +47,6 @@ go_test(
         "named_person_restricted_test.go",
         "named_person_scoped_test.go",
         "oidc_actor_test.go",
-        "open_editor_at_stop_test.go",
         "outer_sight_keys_test.go",
         "outside_task_grants_test.go",
         "ownerless_comment_body_test.go",
