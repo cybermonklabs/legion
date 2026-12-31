@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -9,6 +9,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
@@ -278,6 +279,7 @@ interface WorkerRun {
   readonly activity: readonly { readonly running: boolean; readonly kinds: readonly string[] }[]
   readonly record: unknown
   readonly debug: string
+  readonly workspace: string
 }
 
 async function runWorker(options: {
@@ -298,6 +300,7 @@ async function runWorker(options: {
     readonly blocks: readonly Block[]
     readonly after: Promise<void>
   }
+  readonly env?: Readonly<Record<string, string>>
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -457,6 +460,7 @@ async function runWorker(options: {
         ENVOY_NATS_URL: broker.url,
         [MOD_POLL_HOLD_VARIABLE]: "250",
         ...QUIET_LIMITS,
+        ...options.env,
       },
       stdin: "pipe",
       stdout: "pipe",
@@ -567,6 +571,7 @@ async function runWorker(options: {
       }),
     record,
     debug,
+    workspace,
   }
 }
 
@@ -971,4 +976,153 @@ test.skipIf(skipped)(
     expect(implementer).not.toContain(join("compound-engineering", "skills", "ce-dogfood"))
   },
   ROW_TIMEOUT_MS,
+)
+
+// A Lattice pod's launcher: it answers each save request on its Unix socket with one receipt.
+const LATTICE = "https://lattice.example.test:8443"
+const SAVE_RECEIPT = {
+  state: "stored",
+  reason: "saved for the tool",
+  notCovered: ["/legion/scratch", "build/out"],
+}
+const SAVE_LINE =
+  "Lattice save: stored (saved for the tool). Not covered: /legion/scratch, build/out."
+const WRITE_THEN_FAIL = "printf saved > written.txt; exit 3"
+
+interface SaveRequest {
+  readonly path: string
+  readonly body: unknown
+}
+
+async function serveLauncher(): Promise<{
+  readonly socket: string
+  readonly saves: SaveRequest[]
+}> {
+  const prefix = "claude-envoy-lattice-"
+  const root = socketRoot("the Lattice launcher's save socket", (base) =>
+    socketPathRefusal(join(base, `${prefix}XXXXXX`, "save.sock")),
+  )
+  const directory = await mkdtemp(join(root, prefix))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const socket = join(directory, "save.sock")
+  const saves: SaveRequest[] = []
+  const server = Bun.serve({
+    unix: socket,
+    async fetch(request) {
+      const text = await request.text()
+      let body: unknown = text
+      try {
+        body = JSON.parse(text)
+      } catch {}
+      saves.push({ path: new URL(request.url).pathname, body })
+      return Response.json(SAVE_RECEIPT)
+    },
+  })
+  cleanup.push(async () => {
+    await server.stop(true)
+  })
+  return { socket, saves }
+}
+
+// The model request that carries the result of the one tool call the stand-in asked for.
+function resultTurn(run: WorkerRun): Request {
+  const turn = run.turns.find((request) =>
+    JSON.stringify(request.body["messages"] ?? []).includes('"tool_result"'),
+  )
+  if (turn === undefined) {
+    throw new Error(`none of the ${run.turns.length} model requests carried a tool result`)
+  }
+  return turn
+}
+
+// The receipt check: the next model request has the launcher's receipt in it.
+const carriesSave = (request: Request): boolean => JSON.stringify(request.body).includes(SAVE_LINE)
+
+// The events on which a hook gave the receipt, as Claude Code's debug log names them.
+const savedEvents = (run: WorkerRun): string[] =>
+  run.hooks
+    .filter(({ answer }) => JSON.stringify(answer).includes(SAVE_LINE))
+    .map(({ event }) => event)
+
+async function writeThenFail(env: Readonly<Record<string, string>>): Promise<WorkerRun> {
+  if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+  return runWorker({
+    binary: claude,
+    prompts: ["Write the file."],
+    replies: [
+      [
+        {
+          type: "tool_use",
+          name: "Bash",
+          input: { command: WRITE_THEN_FAIL, description: "Write a file, then fail" },
+        },
+      ],
+      [{ type: "text", text: "The command wrote the file and failed." }],
+    ],
+    env,
+  })
+}
+
+test.skipIf(skipped)(
+  "in a Lattice pod, a Bash call that writes and then fails gives the next model request the launcher's save receipt",
+  async () => {
+    const launcher = await serveLauncher()
+    const run = await writeThenFail({
+      LEGION_LATTICE_SERVER: LATTICE,
+      LEGION_LATTICE_SAVE_SOCKET: launcher.socket,
+    })
+
+    expect(await readFile(join(run.workspace, "written.txt"), "utf8")).toBe("saved")
+    expect(carriesSave(resultTurn(run))).toBe(true)
+    expect(savedEvents(run)).toEqual(["PostToolUseFailure"])
+    expect(launcher.saves).toHaveLength(1)
+    const [save] = launcher.saves
+    expect(save?.path).toBe("/save")
+    expect([run.workspace, await realpath(run.workspace)]).toContainEqual(
+      (save?.body as { cwd?: unknown } | undefined)?.cwd,
+    )
+  },
+)
+
+test.skipIf(skipped)(
+  "in a Lattice pod, a Read sends no save request and the next model request has no receipt",
+  async () => {
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+    const launcher = await serveLauncher()
+    const input: Record<string, unknown> = {}
+    const run = await runWorker({
+      binary: claude,
+      prompts: ["Read the notes."],
+      prepare: async (workspace) => {
+        input["file_path"] = join(workspace, "notes.txt")
+        await writeFile(join(workspace, "notes.txt"), "the notes of the task\n")
+      },
+      replies: [
+        [{ type: "tool_use", name: "Read", input }],
+        [{ type: "text", text: "I have read the notes." }],
+      ],
+      env: { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
+    })
+
+    const next = resultTurn(run)
+    expect(JSON.stringify(next.body)).toContain("the notes of the task")
+    expect(JSON.stringify(next.body)).not.toContain("Lattice save:")
+    expect(savedEvents(run)).toEqual([])
+    expect(launcher.saves).toEqual([])
+  },
+)
+
+// The control: the same Bash call with the hook off (no LEGION_LATTICE_SERVER, as outside a
+// Lattice pod). The tool writes, the launcher gets nothing, and the receipt check fails.
+test.skipIf(skipped)(
+  "the control: outside a Lattice pod the same Bash call sends no save request and the receipt check fails",
+  async () => {
+    const launcher = await serveLauncher()
+    const run = await writeThenFail({ LEGION_LATTICE_SAVE_SOCKET: launcher.socket })
+
+    expect(await readFile(join(run.workspace, "written.txt"), "utf8")).toBe("saved")
+    expect(carriesSave(resultTurn(run))).toBe(false)
+    expect(savedEvents(run)).toEqual([])
+    expect(launcher.saves).toEqual([])
+  },
 )
