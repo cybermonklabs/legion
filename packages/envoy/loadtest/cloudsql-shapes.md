@@ -637,6 +637,28 @@ A shape's run.json records the same, since it ships with the measured step: the 
 `loadgen shapes-report -sql-proxy-version` reads run.json, and voids a run (class `sql_proxy`) whose servers, or whose neighbour load, connected directly or through another version, whatever its lines say.
 A dry run may connect directly: none of its CPU figures is used, no run of it is void for its connections, and its shapes-result.md says how it connected.
 
+## The end of a campaign without its pod
+
+`cluster/end-job.sh` makes the Job `clean-<campaign>`, which deletes everything that is named for a campaign, in the namespace and in Cloud SQL, with no process outside the cluster.
+Start it before the campaign's leading Job, the Job with the label `dispatch-loadtest/role=campaign-lead`; with `--create` it returns once the Job's pod has read the namespace, and only then may the leading Job start:
+
+```sh
+cluster/end-job.sh --campaign ID --at 2027-01-02T18:00:00Z --namespace NS --image REF@sha256:DIGEST \
+  --instance-prefix P --tool-configmap NAME --tool-key KEY --create
+```
+
+The deletion begins `--after-lead` (2 hours) after the last leading Job ended or failed, `--after-wait` (12 hours) after its `podFailurePolicy` ended it on a code that waits or after it went away, and at `--at` at the latest.
+A leading Job that runs again takes the clock back.
+Until then the Job deletes nothing, and its log names the claims it keeps and until when; the time kept ends at `--at` too, so set `--at` that long after the latest end you expect.
+The records' claim and each evidence claim go as well, with no look at a recorded disposition: restore the records with `loadgen campaign-records -out` before.
+
+The leading Job goes first, then what makes objects, then the rest with the claims last. Once no Job and no pod is left the instances go too, by the deployment's scratch-instance tool under the restore identity.
+Before the first delete the log holds every name and each claim's disk.
+A name is found by the pattern `<campaign>-`, alone or after `migrate-`, `dispatch-copy-`, `dispatch-copy-prepared-`, `word-` or `data-`, an instance's by the deployment's prefix and then `<campaign>-` or, a prepared copy, `prepared-<campaign>-`, and compared once more without a pattern before each delete; where one does not fit, the pod ends with an error and deletes none of them.
+Each pod has 55 minutes, and the next one goes on with the start that stands on the Job.
+The last line of the log is `DONE <campaign>` with the start, the end and the seconds.
+Where an instance, a Secret, a claim or a snapshot still carries the campaign's ID in its name, a label or the annotation `dispatch-loadtest/campaign` in another form, the pod deletes none of these, names each and ends with `NOT EVERYTHING IS GONE` instead; a later pod says `DONE` once they are gone.
+
 ## The campaign's records off its pod
 
 `loadgen campaign` keeps its records on the PersistentVolumeClaim `<campaign>-records` of `-namespace`, 10 GiB, which its start makes, with a pod of the same name that mounts it, before anything else in the cluster.

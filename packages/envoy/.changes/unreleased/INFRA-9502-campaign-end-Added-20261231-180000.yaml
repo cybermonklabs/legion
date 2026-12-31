@@ -1,0 +1,5 @@
+kind: Added
+body: The load test's `cluster/end-job.sh` starts a Job that deletes everything named for a campaign, in the namespace and in Cloud SQL, after its leading Job ended or at a fixed time, with no process outside the cluster.
+time: 2026-12-31T18:00:00Z
+custom:
+  Issue: INFRA-9502
