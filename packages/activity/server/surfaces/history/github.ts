@@ -8,10 +8,16 @@ const failed = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"]);
 /** GitHub's app that runs Actions: CI is its check suites and runs. */
 export const actionsApp = "github-actions";
 
-/** The check suites read per push. A push with more has its check runs read instead (REST). */
-const suitePage = 100;
+/**
+ * The check suites read per push with the pull request: most pushes have a few. A push with more
+ * (GitHub's `totalCount`) is asked again for `suitesAgain`, and one with more still has its check
+ * runs read instead (REST). A heavier first query makes GitHub leave suites out (null) when it
+ * runs past its resource limits.
+ */
+const suitesFirst = 20;
+const suitesAgain = 100;
 const suiteFields = "totalCount nodes { createdAt updatedAt status conclusion app { slug } }";
-const commitFields = `totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { oid committedDate checkSuites(first: ${suitePage}) { ${suiteFields} } } }`;
+const commitFields = `totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { oid committedDate checkSuites(first: ${suitesFirst}) { ${suiteFields} } } }`;
 const timelineTypes = `itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_REVIEW, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]`;
 const timelineFields = `pageInfo { hasNextPage endCursor }
     nodes { __typename
@@ -46,15 +52,15 @@ export function timelineQuery(id: string, after: string) {
 }
 
 /**
- * A query for the check suites of some pushes (commit `oids`) of one pull request, each under an
- * alias: for pushes whose suites GitHub left out of a larger answer.
+ * A query for the first hundred check suites of some pushes (commit `oids`) of one pull request,
+ * each under an alias: for pushes with more suites than the first query read, or none returned.
  */
 export function suitesQuery(id: string, oids: readonly string[]) {
   const { owner, name } = splitPull(id);
   const aliases = oids.map((_, index) => `c${index}`);
   const parts = oids.map(
     (oid, index) =>
-      `c${index}: object(oid: ${JSON.stringify(oid)}) { ... on Commit { checkSuites(first: ${suitePage}) { ${suiteFields} } } }`
+      `c${index}: object(oid: ${JSON.stringify(oid)}) { ... on Commit { checkSuites(first: ${suitesAgain}) { ${suiteFields} } } }`
   );
   return {
     query: `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { ${parts.join("\n")} } }`,
@@ -128,11 +134,26 @@ type Suite = {
  * were asked for. GitHub returns null for them, or for their list, when a query runs past its
  * resource limits.
  */
-export type Suites = { totalCount?: number; nodes: Suite[] | null } | null;
+export type Suites = { totalCount?: number; nodes: (Suite | null)[] | null } | null;
 
-/** The push's check suites, or null when GitHub did not return them. */
+/** The push's check suites, or null when GitHub did not return them, or left one of them out. */
 export function suitesOf(commit: { checkSuites: Suites }): Suite[] | null {
-  return commit.checkSuites?.nodes ?? null;
+  const nodes = commit.checkSuites?.nodes;
+  return nodes?.every((item) => item !== null) ? (nodes as Suite[]) : null;
+}
+
+/**
+ * What of the pull request GitHub left out: null in place of its list of pushes or of events, or
+ * of one of them, as when a query runs past its resource limits. Null when nothing is left out.
+ */
+export function partsLeftOut(pull: PullRecord): "pushes" | "events" | null {
+  const node = pull.node;
+  if (!node) return null;
+  const pushes = (node.commits as { nodes?: unknown[] | null } | null)?.nodes;
+  if (!pushes?.every((item) => (item as { commit?: unknown } | null)?.commit)) return "pushes";
+  const events = (node.timelineItems as { nodes?: unknown[] | null } | null)?.nodes;
+  if (!events?.every((item) => item !== null && item !== undefined)) return "events";
+  return null;
 }
 type TimelineNode = {
   __typename: string;
@@ -319,7 +340,7 @@ const longSuiteMs = 60 * 60 * 1000;
 export function suitesCut(
   checkSuites: { totalCount?: number; nodes: readonly unknown[] | null } | null
 ) {
-  if (!checkSuites?.nodes) return true;
+  if (!checkSuites?.nodes?.every((item) => item !== null)) return true;
   return checkSuites.totalCount === undefined
     ? checkSuites.nodes.length >= 20
     : checkSuites.totalCount > checkSuites.nodes.length;
@@ -593,8 +614,9 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
             ? `GitHub did not return its check runs (${read.error})`
             : "GitHub listed no Actions check runs for it";
       const push = `Push ${commit.oid.slice(0, 7)}`;
-      const listed = commit.checkSuites?.nodes
-        ? `GitHub listed ${commit.checkSuites.totalCount ?? "more than 20"} groups of checks and the page read ${commit.checkSuites.nodes.length}`
+      const got = suitesOf(commit);
+      const listed = got
+        ? `GitHub listed ${commit.checkSuites?.totalCount ?? "more than 20"} groups of checks and the page read ${got.length}`
         : notReturned(commit.oid);
       if (suitesCut(commit.checkSuites)) {
         const from = pushedAt[index] as number;

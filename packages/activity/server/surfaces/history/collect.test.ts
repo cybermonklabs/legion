@@ -126,7 +126,7 @@ type Page = {
     commit: {
       oid: string;
       committedDate: string;
-      checkSuites: { totalCount?: number; nodes: SuiteOnGitHub[] | null } | null;
+      checkSuites: { totalCount?: number; nodes: (SuiteOnGitHub | null)[] | null } | null;
     };
   }[];
 };
@@ -193,8 +193,11 @@ const nameOf = (owner: string, name: string, number: string) =>
  * error whose path names its alias. An owner in `down` makes the whole call throw. For a pull
  * request in `pushesDown`, the earlier-pushes query throws or answers errors and no data. A push
  * in `suitesGone` comes back as GitHub returns one past its resource limits: its check suites
- * null, or their list null, with an error whose path names them; asked again on its own, it
- * comes back whole, unless `stillGone` holds GitHub's words for it.
+ * null, their list null, or the first of them null, with an error whose path names them; asked
+ * again on its own, it comes back whole, unless `stillGone` holds GitHub's words for it (its
+ * suites null) or `againItem` names it (the first of them null again). A pull request in
+ * `partsGone` comes back with its pushes or events left out: the list null, or its first push
+ * null.
  */
 function fakeGitHub(
   pulls: Record<string, PullOnGitHub>,
@@ -204,12 +207,16 @@ function fakeGitHub(
     pushesDown = {},
     suitesGone = {},
     stillGone = {},
+    partsGone = {},
+    againItem = [],
   }: {
     refused?: Record<string, string>;
     down?: Record<string, string>;
     pushesDown?: Record<string, "throws" | "errors">;
-    suitesGone?: Record<string, "suites" | "list">;
+    suitesGone?: Record<string, "suites" | "list" | "item">;
     stillGone?: Record<string, string>;
+    partsGone?: Record<string, "pushes" | "push" | "events">;
+    againItem?: string[];
   } = {}
 ) {
   const batches: { owner: string; ids: string[] }[] = [];
@@ -217,17 +224,30 @@ function fakeGitHub(
   const later: { id: string; after: string }[] = [];
   const again: { repo: string; oids: string[] }[] = [];
   const limits = "Resource limits for this query exceeded.";
-  /** A copy of `page` with the suites of each push in `suitesGone` left out, and the errors. */
-  const gone = (page: Page | undefined, at: unknown[]) => {
+  /** How many check suites per push `query` asks for. */
+  const firstOf = (query: string) =>
+    Number(/checkSuites\(first: (\d+)\)/.exec(query)?.[1] ?? Number.POSITIVE_INFINITY);
+  /**
+   * A copy of `page` with the first `first` check suites of each push (GitHub's count as the page
+   * gives it), the suites of each push in `suitesGone` left out, and the errors.
+   */
+  const gone = (page: Page | undefined, at: unknown[], first: number) => {
     const copy = structuredClone(page);
     const errors: { message: string; path: unknown[] }[] = [];
     for (const [index, { commit }] of (copy?.nodes ?? []).entries()) {
+      if (commit.checkSuites?.nodes)
+        commit.checkSuites.nodes = commit.checkSuites.nodes.slice(0, first);
       const shape = suitesGone[commit.oid];
       if (!shape) continue;
       const path = [...at, "nodes", index, "commit", "checkSuites"];
       if (shape === "suites") commit.checkSuites = null;
+      else if (shape === "item" && commit.checkSuites?.nodes) commit.checkSuites.nodes[0] = null;
       else commit.checkSuites = { totalCount: commit.checkSuites?.nodes?.length, nodes: null };
-      errors.push({ message: limits, path: shape === "suites" ? path : [...path, "nodes"] });
+      errors.push({
+        message: limits,
+        path:
+          shape === "suites" ? path : shape === "item" ? [...path, "nodes", 0] : [...path, "nodes"],
+      });
     }
     return { copy, errors };
   };
@@ -249,8 +269,13 @@ function fakeGitHub(
         const found = commits.find(({ commit }) => commit.oid === oid)?.commit;
         const words = stillGone[oid];
         if (words) errors.push({ message: words, path: ["repository", alias, "checkSuites"] });
+        const nodes = structuredClone(found?.checkSuites?.nodes?.slice(0, firstOf(query))) ?? null;
+        if (nodes && againItem.includes(oid)) {
+          nodes[0] = null;
+          errors.push({ message: limits, path: ["repository", alias, "checkSuites", "nodes", 0] });
+        }
         data[alias] = found
-          ? { checkSuites: words ? null : structuredClone(found.checkSuites) }
+          ? { checkSuites: words ? null : { ...structuredClone(found.checkSuites), nodes } }
           : null;
       }
       return errors.length > 0
@@ -271,7 +296,11 @@ function fakeGitHub(
       const pages = pulls[id]?.pages ?? [];
       const index = pages.findIndex((page) => page.pageInfo.startCursor === before);
       if (index < 1) throw new Error(`No pushes before ${before} on ${id}`);
-      const { copy, errors } = gone(pages[index - 1], ["repository", "pullRequest", "commits"]);
+      const { copy, errors } = gone(
+        pages[index - 1],
+        ["repository", "pullRequest", "commits"],
+        firstOf(query)
+      );
       const data = { repository: { pullRequest: { commits: copy } } };
       return errors.length > 0 ? { data, errors } : { data };
     }
@@ -317,8 +346,21 @@ function fakeGitHub(
         continue;
       }
       const number = Number(id.split("#")[1]);
-      const page = gone(pull.pages.at(-1), [alias, "pullRequest", "commits"]);
+      const page = gone(pull.pages.at(-1), [alias, "pullRequest", "commits"], firstOf(query));
       errors.push(...page.errors);
+      const commits = page.copy as { nodes: unknown[] | null } | undefined;
+      const timeline = structuredClone(pull.timeline[0]) as { nodes: unknown[] | null } | undefined;
+      const part = partsGone[id];
+      if (part && commits && timeline) {
+        if (part === "pushes") commits.nodes = null;
+        if (part === "push") commits.nodes = [null, ...(commits.nodes ?? []).slice(1)];
+        if (part === "events") timeline.nodes = null;
+        const where = part === "events" ? "timelineItems" : "commits";
+        errors.push({
+          message: limits,
+          path: [alias, "pullRequest", where, "nodes", ...(part === "push" ? [0] : [])],
+        });
+      }
       data[alias as string] = {
         pullRequest: {
           number,
@@ -330,8 +372,8 @@ function fakeGitHub(
           mergedAt: pull.state === "MERGED" ? (pull.ended ?? iso(90)) : null,
           closedAt: pull.state === "OPEN" ? null : (pull.ended ?? iso(90)),
           author: { login: "example-author" },
-          commits: page.copy,
-          timelineItems: structuredClone(pull.timeline[0]),
+          commits,
+          timelineItems: timeline,
         },
       };
     }
@@ -1328,6 +1370,63 @@ describe("readTree: check runs of long CI suites", () => {
     expect(ciOf(cached.result.pulls.get(id))).toEqual([[minute(1), minute(3), "Checks ran"]]);
   });
 
+  test("a push with more groups of checks than the first query reads is asked again for a hundred, and counts every one", async () => {
+    const id = "example-org/example-repo#96";
+    const suites = Array.from({ length: 30 }, (_, index) =>
+      actionsSuite(iso(index), iso(index + 1))
+    );
+    const pull = pullWithSuites({ p30: suites });
+    const push = (pull.pages[0] as Page).nodes[0] as Page["nodes"][number];
+    push.commit.checkSuites = { totalCount: 30, nodes: suites };
+    const github = fakeGitHub({ [id]: pull });
+    const rest = fakeRest({});
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(world({ "EX-1": { pulls: [id] } })).get,
+      github: github.graphql,
+      rest: rest.rest,
+      cacheDir: cacheDir(),
+    });
+    expect(github.again).toEqual([{ repo: "example-org/example-repo", oids: ["p30"] }]);
+    expect(rest.calls).toEqual([]);
+    expect(ciOf(read.pulls.get(id))).toEqual([[minute(0), minute(30), "Checks ran"]]);
+  });
+
+  test("a push asked again that still holds a left-out check suite counts as its suites not returned; one asked again for its count that GitHub does not answer keeps the suites read", async () => {
+    const id = "example-org/example-repo#97";
+    const many = Array.from({ length: 25 }, (_, index) => actionsSuite(iso(index), iso(index + 1)));
+    const pull = pullWithSuites({
+      many,
+      half: [actionsSuite(iso(100), iso(105)), actionsSuite(iso(101), iso(106))],
+    });
+    const first = (pull.pages[0] as Page).nodes[0] as Page["nodes"][number];
+    first.commit.checkSuites = { totalCount: 25, nodes: many };
+    const github = fakeGitHub(
+      { [id]: pull },
+      {
+        suitesGone: { half: "item" },
+        againItem: ["half"],
+        stillGone: { many: "Something went wrong while executing your query." },
+      }
+    );
+    const rest = fakeRest({
+      many: [wireRun(iso(0), iso(25))],
+      half: [wireRun(iso(100), iso(106))],
+    });
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(world({ "EX-1": { pulls: [id] } })).get,
+      github: github.graphql,
+      rest: rest.rest,
+      cacheDir: cacheDir(),
+    });
+    const record = read.pulls.get(id);
+    expect(record?.suitesErrors).toEqual({ half: "Resource limits for this query exceeded." });
+    expect(rest.oids().sort()).toEqual(["half", "many"]);
+    expect(ciOf(record)).toEqual([
+      [minute(0), minute(25), "Checks ran"],
+      [minute(100), minute(106), "Checks ran"],
+    ]);
+  });
+
   test("pushes whose check suites GitHub left out past its resource limits are asked again; one still without them has its check runs read, keeps GitHub's words and is not cached", async () => {
     const id = "example-org/example-repo#91";
     const records = world({ "EX-1": { pulls: [id] } });
@@ -1386,6 +1485,63 @@ describe("readTree: check runs of long CI suites", () => {
       [minute(500), minute(510), "Checks ran"],
       [minute(600), minute(605), "Checks ran"],
     ]);
+  });
+
+  test("a pull request whose pushes or events GitHub left out is not read this time, with GitHub's words, and is read again next time; a left-out check suite is asked again", async () => {
+    const ids = [92, 93, 94, 95].map((number) => `example-org/example-repo#${number}`);
+    const [pushes, push, events, suiteGone] = ids as [string, string, string, string];
+    const records = world({ "EX-1": { pulls: ids } });
+    const onGitHub = Object.fromEntries(
+      ids.map((id, index) => [
+        id,
+        pullWithSuites({ [`s${index}`]: [actionsSuite(iso(0), iso(5))] }),
+      ])
+    );
+    const read = async (cache: string, gone: boolean) => {
+      const github = fakeGitHub(
+        onGitHub,
+        gone
+          ? {
+              partsGone: { [pushes]: "pushes", [push]: "push", [events]: "events" },
+              suitesGone: { s3: "item" },
+            }
+          : {}
+      );
+      const result = await readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github: github.graphql,
+        rest: fakeRest({}).rest,
+        cacheDir: cache,
+      });
+      return { result, github };
+    };
+    const cache = cacheDir();
+    const first = await read(cache, true);
+    const limits = "Resource limits for this query exceeded";
+    expect(ids.map((id) => first.result.pulls.get(id)?.error)).toEqual([
+      `GitHub left out some of its pushes (${limits}).`,
+      `GitHub left out some of its pushes (${limits}).`,
+      `GitHub left out some of its events (${limits}).`,
+      null,
+    ]);
+    const lost = first.result.pulls.get(pushes) as PullRecord;
+    expect(
+      pullWaits(lost, Date.UTC(2027, 0, 1), t0).map((item) => [item.state, item.from, item.reason])
+    ).toEqual([
+      [
+        "unknown",
+        t0,
+        `GitHub did not return this pull request: GitHub left out some of its pushes (${limits}).`,
+      ],
+    ]);
+    expect(first.github.again).toEqual([{ repo: "example-org/example-repo", oids: ["s3"] }]);
+    expect(ciOf(first.result.pulls.get(suiteGone))).toEqual([[minute(0), minute(5), "Checks ran"]]);
+    // None of the three was cached: the next read asks again, and reads them.
+    const second = await read(cache, false);
+    expect(second.github.batches.flatMap((call) => call.ids).sort()).toEqual(
+      [pushes, push, events].sort()
+    );
+    expect(ids.map((id) => second.result.pulls.get(id)?.error)).toEqual([null, null, null, null]);
   });
 
   test("a suite spanning two days whose jobs ran 1 and 44 minutes gives 45 minutes of CI", async () => {

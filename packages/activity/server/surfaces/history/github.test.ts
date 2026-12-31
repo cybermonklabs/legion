@@ -4,6 +4,7 @@ import {
   commitsQuery,
   type PullRecord,
   parsePull,
+  partsLeftOut,
   pullQuery,
   pullWaits,
   pullWork,
@@ -64,15 +65,15 @@ describe("pullQuery", () => {
     expect(query).toContain('p1: repository(owner: "acme", name: "lib") { pullRequest(number: 12)');
   });
 
-  test("asks for a hundred check suites of each push and how many GitHub lists", () => {
+  test("asks for the first 20 check suites of each push and how many GitHub lists", () => {
     const { query } = pullQuery(["acme/app#7"]);
-    expect(query).toContain("checkSuites(first: 100) { totalCount nodes {");
+    expect(query).toContain("checkSuites(first: 20) { totalCount nodes {");
     expect(commitsQuery("acme/app#7", "CURSOR")).toContain(
-      "checkSuites(first: 100) { totalCount nodes {"
+      "checkSuites(first: 20) { totalCount nodes {"
     );
   });
 
-  test("asks again for the check suites of named pushes of one pull request, each under its own alias", () => {
+  test("asks again for the first hundred check suites of named pushes of one pull request, each under its own alias", () => {
     const { query, aliases } = suitesQuery("acme/app#7", ["a1", "b2"]);
     expect(aliases).toEqual(["c0", "c1"]);
     expect(query).toContain(
@@ -1014,5 +1015,58 @@ describe("pullWaits: check runs", () => {
       [ms(40), ms(60), "Checks ran"],
       [ms(300), ms(310), "Checks ran"],
     ]);
+  });
+
+  test("a push with one of its check suites left out (null) counts as its suites not returned", () => {
+    const groups = [null, suite(0, 5, "SUCCESS")];
+    expect(suitesCut({ totalCount: 2, nodes: groups })).toBe(true);
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 2,
+          nodes: [
+            {
+              commit: {
+                oid: "h1",
+                committedDate: t(0),
+                checkSuites: { totalCount: 2, nodes: groups },
+              },
+            },
+            commit("c2", [suite(300, 310, "SUCCESS")]),
+          ],
+        },
+      }),
+      suitesErrors: { h1: limits },
+    };
+    expect(pushesToRead(record, ms(1000))).toEqual(["h1"]);
+    expect(
+      pullWaits(record, ms(1000))
+        .filter((item) => item.state === "unknown")
+        .map((item) => [item.from, item.to, item.reason])
+    ).toEqual([
+      [
+        ms(0),
+        ms(300),
+        "Push h1: GitHub returned no groups of checks for it (Resource limits for this query exceeded), and its check runs were not read, so the time its checks ran is not known.",
+      ],
+    ]);
+  });
+});
+
+describe("partsLeftOut", () => {
+  test("names the pushes or events GitHub left out: the list null, or one of them null", () => {
+    const one = commit("a1", [suite(0, 5, "SUCCESS")]);
+    const event = { __typename: "ReadyForReviewEvent", createdAt: t(1) };
+    const events = (nodes: unknown) => ({ pageInfo: { hasNextPage: false }, nodes });
+    expect(partsLeftOut(pull({ commits: { totalCount: 1, nodes: [one] } }))).toBeNull();
+    expect(partsLeftOut(pull({ commits: { totalCount: 1, nodes: null } }))).toBe("pushes");
+    expect(partsLeftOut(pull({ commits: { totalCount: 2, nodes: [null, one] } }))).toBe("pushes");
+    expect(partsLeftOut(pull({ commits: { totalCount: 1, nodes: [{ commit: null }] } }))).toBe(
+      "pushes"
+    );
+    expect(partsLeftOut(pull({ timelineItems: events(null) }))).toBe("events");
+    expect(partsLeftOut(pull({ timelineItems: events([event, null]) }))).toBe("events");
+    expect(partsLeftOut(pull({ timelineItems: events([event]) }))).toBeNull();
+    expect(partsLeftOut(parsePull("acme/app#7", null, "gone"))).toBeNull();
   });
 });
