@@ -432,6 +432,21 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 			for queued, call := range []string{"reply", test.first, test.second} {
 				go func() { outcomes <- outcome{call: call, response: calls[call]()} }()
 				apitest.WaitForDatabaseLocks(t, holder, queued+1)
+				if _, err := holder.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+					t.Fatal(err)
+				}
+				var seen string
+				if err := holder.QueryRow(ctx, `
+					with recursive waiting(pid) as (
+						select pid from pg_stat_activity where pg_backend_pid() = any(pg_blocking_pids(pid))
+						union
+						select a.pid from pg_stat_activity a join waiting w on w.pid = any(pg_blocking_pids(a.pid))
+					)
+					select coalesce(string_agg(format('%s [%s] by %s %s/%s: %s', a.pid, a.application_name, pg_blocking_pids(a.pid)::text, a.wait_event_type, a.wait_event, left(regexp_replace(a.query, '\s+', ' ', 'g'), 300)), E'\n' order by a.query_start), '')
+					from waiting join pg_stat_activity a using (pid)`).Scan(&seen); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("after %s:\n%s", call, seen)
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the attempt row: %v", err)
