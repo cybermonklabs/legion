@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,7 +128,8 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				Servers []any  `json:"mcpServers"`
 				Meta    struct {
 					SystemPrompt struct {
-						Append string `json:"append"`
+						Append   string `json:"append"`
+						Snapshot *bool  `json:"snapshot"`
 					} `json:"systemPrompt"`
 					Claude struct {
 						Options struct {
@@ -148,6 +150,9 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
 				t.Fatalf("the program got %s", requests[1].Params)
+			}
+			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
+				t.Errorf("the program keeps the first system prompt of the conversation: %s", requests[1].Params)
 			}
 			var option struct{ ConfigID, Value string }
 			if err := json.Unmarshal(requests[2].Params, &option); err != nil || option.ConfigID != "mode" || option.Value != "bypassPermissions" {
@@ -227,7 +232,7 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
 	} {
 		claude, _ := prepare(t)
-		if got := raw(claude, message); got != want {
+		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s says %+v, want %+v", message, got, want)
 		}
 	}

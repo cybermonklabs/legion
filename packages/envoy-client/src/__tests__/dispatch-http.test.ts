@@ -2415,16 +2415,14 @@ describe("DispatchClient waits out Retry-After", () => {
   ] as const)("a %s answered 429 %s is sent again after its Retry-After", async (method, code) => {
     const { fetchImpl, requests } = fakeFetch([
       refusal(429, code, "2"),
-      method === "PUT"
-        ? jsonResponse(routeAnswer("PUT /api/v2/asks/{id}/followers/{session_id}", {}))
-        : new Response(null, { status: 204 }),
+      new Response(null, { status: 204 }),
     ]);
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
 
     await (method === "PUT"
-      ? client.followAsk("ask-1", "session-1", actor)
-      : client.unfollowAsk("ask-1", "session-1", actor));
+      ? client.followCommentThread("comment-1", "session-1", actor)
+      : client.unfollowCommentThread("comment-1", "session-1", actor));
 
     expect(requests.map((request) => request.init.method)).toEqual([method, method]);
     expect(keysOf(requests)).toEqual([undefined, undefined]);
@@ -2443,8 +2441,8 @@ describe("DispatchClient waits out Retry-After", () => {
 
     const error = await unsettled(
       method === "PUT"
-        ? client.followAsk("ask-1", "session-1", actor)
-        : client.unfollowAsk("ask-1", "session-1", actor)
+        ? client.followCommentThread("comment-1", "session-1", actor)
+        : client.unfollowCommentThread("comment-1", "session-1", actor)
     );
     expect(error.attempts).toBe(1);
     expect(error.key).toBeUndefined();
@@ -2950,7 +2948,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
 
     const error = await retryClient(fetchImpl, writeRetry)
-      .deleteArtifact("doc-1", actor)
+      .deleteComment("comment-1", actor)
       .then(
         () => undefined,
         (caught: unknown) => caught
@@ -3013,7 +3011,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(fetchImpl, writeRetry).deleteArtifact("doc-1", actor)
+        retryClient(fetchImpl, writeRetry).deleteComment("comment-1", actor)
       );
 
       expect(error.attempts).toBe(1);
@@ -3027,7 +3025,10 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test.each([
-    ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
+    [
+      "a PUT",
+      (client: DispatchClient) => client.followCommentThread("comment-1", "session-1", actor),
+    ],
     [
       "sendRoute's POST",
       (client: DispatchClient) =>
@@ -4267,8 +4268,8 @@ describe("a write that Dispatch made just before its kept connection broke", () 
   test.each([
     ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
     [
-      "PUT /api/v2/asks/ask-1/followers/session-1",
-      (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),
+      "PUT /api/v1/comments/c-2/followers/session-1",
+      (client: DispatchClient) => client.followCommentThread("c-2", "session-1", actor),
     ],
   ] as const)(
     "goes out once without a key, and its outcome is unknown: %s",
