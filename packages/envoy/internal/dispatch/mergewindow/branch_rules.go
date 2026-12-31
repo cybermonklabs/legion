@@ -187,7 +187,7 @@ func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, 
 	_, err := duty.ExecFenced(ctx, e.Pool, `
 		with settled as (
 			select not exists (select from merge_window_readiness_policy_fences p
-				where p.repo = lower($1) and p.recorded_at > clock_timestamp() - $11::interval) as rules_read
+				where p.repo = lower($1) and p.recorded_at > clock_timestamp() - $11::float8 * interval '1 second') as rules_read
 		)
 		update merge_window_repositories set required_checks = $3, required_check_apps = $4::jsonb, merge_queue = $5,
 			required_approving_review_count = $6, require_code_owner_review = $7, require_last_push_approval = $8,
@@ -198,6 +198,6 @@ func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, 
 				require_last_push_approval, required_review_thread_resolution, required_reviewers, reviews_read)
 			is distinct from ($3, $4::jsonb, $5, $6, $7, $8, $9, $10, settled.rules_read)`,
 		repo, branch, required, apps, rules.Checks.MergeQueue, reviews.Approvals, reviews.CodeOwners,
-		reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, RulesSettle)
+		reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, RulesSettle.Seconds())
 	return err
 }

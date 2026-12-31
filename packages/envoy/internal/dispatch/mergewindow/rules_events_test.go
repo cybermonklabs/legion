@@ -157,6 +157,7 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 				requireReadinessOwedSince(t, h, since)
 				h.Pass()
 				requireRulesUnread(t, h, before)
+				h.SettleRulesetWake()
 				h.ReadGitHub(1)
 				h.Pass()
 				if moved := h.Clock.Now().Sub(at) - time.Since(wall); moved > time.Second || moved < -time.Second {

@@ -447,10 +447,14 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
+	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
+	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
+	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
+	// the intake keeps every status, as it does where no rules are known.
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
-			case when proof.bootstrap then w.required_checks end,
-			case when proof.bootstrap then w.required_check_apps end
+			case when proof.bootstrap and w.reviews_read then w.required_checks end,
+			case when proof.bootstrap and w.reviews_read then w.required_check_apps end
 		from pull_request_window_facts f
 		cross join lateral (
 			select f.github_readiness->>'head' as head,
@@ -472,7 +476,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
 		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
 			case when proof.verified then v.observation->'rules'->'required' ? $5
-				when proof.bootstrap then $5 = any(w.required_checks)
+				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
 				else true end))
 		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
 	if err != nil {

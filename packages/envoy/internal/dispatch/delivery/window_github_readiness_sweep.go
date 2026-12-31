@@ -388,8 +388,37 @@ func readinessCoverageError(uncovered map[int]error) error {
 	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
 }
 
+// readReadinessBatch reads and stores the GitHub facts of numbers. It reads the rules each fact
+// keeps before the query of the facts (githubReadiness): the trunk's, and each task pull request's
+// base's. A pull request whose facts answer rules of another branch, whose rules the pass has not
+// read, is read again once those rules are read.
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
+	if repo.trunk != "" {
+		r.readinessRules(ctx, repo, repo.trunk, cost)
+	}
+	for _, n := range numbers {
+		if task, ok := repo.taskSubjects[n]; ok && task.base != "" {
+			r.readinessRules(ctx, repo, task.base, cost)
+		}
+	}
+	missing, late, err := r.readReadinessFacts(ctx, repo, numbers, expected, cost)
+	if err != nil || len(late) == 0 {
+		return missing, err
+	}
+	again, still, err := r.readReadinessFacts(ctx, repo, late, expected, cost)
+	maps.Copy(missing, again)
+	for _, n := range still {
+		missing[n] = fmt.Errorf("the rules #%d's facts answer could not be read before them", n)
+	}
+	return missing, err
+}
+
+// readReadinessFacts reads the facts of numbers in one query and stores them. A candidate whose
+// rules the pass has not read yet is left out (late): its rules are read now, after the query, so
+// the caller reads its facts again.
+func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowReadinessRepo, numbers []int,
+	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (missing map[int]error, late []int, err error) {
 	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
 	for i := range numbers {
@@ -402,13 +431,13 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){
 		repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if data.Repository == nil || !strings.EqualFold(data.Repository.NameWithOwner, repo.gitHubName()) {
-		return nil, errors.New("the readiness batch did not answer its repository")
+		return nil, nil, errors.New("the readiness batch did not answer its repository")
 	}
 	observations := make([]windowReadinessSubject, 0, len(numbers))
-	missing := map[int]error{}
+	missing = map[int]error{}
 	for i, number := range numbers {
 		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
 		if p == nil || p.Number != number || p.Refused != "" {
@@ -419,11 +448,18 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
 			continue
 		}
+		if ref := windowReadinessRulesRef(*p); p.State == "OPEN" && ref != "" && repo.candidate(*p) {
+			if _, read := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; !read {
+				r.readinessRules(ctx, repo, ref, cost)
+				late = append(late, number)
+				continue
+			}
+		}
 		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
 	}
 	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
 	maps.Copy(missing, uncovered)
-	return missing, err
+	return missing, late, err
 }
 
 func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) (map[int]error, error) {
@@ -540,7 +576,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	var held *mergewindow.GitHubReadiness
 	var fence *windowReadinessFence
-	var invalidated *time.Time
+	var invalidated, settled *time.Time
 	var settlement []byte
 	var checkVersion *int64
 	observed := ""
@@ -548,22 +584,27 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
-		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
+			(select max(p.recorded_at) + $4::float8 * interval '1 second'
+				from merge_window_readiness_policy_fences p where p.repo = f.repo)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion); err != nil {
+		repo.full, p.Number, observed, mergewindow.RulesSettle.Seconds()).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &settled); err != nil {
 		return false, err
 	}
 	// A read is as old as its oldest part. A pass reads a branch's rules once and keeps them for each
 	// later batch (githubReadiness), so where an invalidation, a ruleset wake among them, came after
 	// that rules read, the read answers rules that may have changed: it stores nothing, and the
-	// facts stay owed to the readiness repair.
+	// facts stay owed to the readiness repair. A ruleset wake also fences the repository (settled):
+	// a read must start after the wake and the settle margin past it, since GitHub's rules endpoint
+	// can answer the old rules for a while after it sends the delivery, and a pull request whose
+	// facts row did not exist at the wake has no invalidation of its own.
 	read := started
 	if o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
 	}
-	if invalidated != nil && !read.After(*invalidated) {
+	if invalidated != nil && !read.After(*invalidated) || settled != nil && !read.After(*settled) {
 		_, native := repo.taskSubjects[p.Number]
 		return !native || p.Mergeable != "CONFLICTING", tx.Commit(ctx)
 	}
@@ -606,8 +647,14 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	covered := repo.covered(p, o)
+	// A read after an invalidation that kept no rules, as where the rules read failed, owes another
+	// read: the repair reads it again (Retry) until one keeps the rules.
+	owed := invalidated != nil || settled != nil
+	if o != nil && o.Rules == nil && !covered && owed && fence == nil {
+		fence = &windowReadinessFence{Head: o.Head}
+	}
 	if fence != nil {
-		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+		fence.Retry = !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
 		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)

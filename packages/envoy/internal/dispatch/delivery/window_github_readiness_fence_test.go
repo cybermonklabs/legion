@@ -91,16 +91,19 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 			if err := json.Unmarshal(raw, &p); err != nil {
 				t.Fatal(err)
 			}
-			started, err := r.windowClock(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
 			repo, err := settingRepo("acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
 			scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
-			o := r.githubReadiness(ctx, scope, p, started, &windowPassCost{})
+			// A read keeps the rules read before its facts (readReadinessBatch).
+			cost := &windowPassCost{}
+			r.readinessRules(ctx, scope, "main", cost)
+			started, err := r.windowClock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := r.githubReadiness(ctx, scope, p, started, cost)
 			if o == nil || o.Review != "APPROVED" || o.Rules == nil {
 				t.Fatalf("the pending first read must be positive: %+v", o)
 			}
@@ -150,6 +153,7 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 	}
 	scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
 	cost := &windowPassCost{}
+	r.readinessRules(ctx, scope, "main", cost)
 	first, err := r.windowClock(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1026,7 +1030,7 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set required_checks = $2, required_check_apps = $3::jsonb,
-		merge_queue = $4 where repo = $1`, "acme/widgets", rules.Required, rules.Checks.CheckApps, rules.Checks.MergeQueue); err != nil {
+		merge_queue = $4, reviews_read = true where repo = $1`, "acme/widgets", rules.Required, rules.Checks.CheckApps, rules.Checks.MergeQueue); err != nil {
 		t.Fatal(err)
 	}
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}

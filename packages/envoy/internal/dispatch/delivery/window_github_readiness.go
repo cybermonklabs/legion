@@ -73,6 +73,25 @@ func (c *windowPassCost) rememberReadinessRules(repo windowRepo, ref string, rul
 	return result
 }
 
+// readinessRules answers the rules GitHub applies to ref of repo, read once a pass: the read cost
+// holds where this pass read them, else a read now, which cost then holds
+// (rememberReadinessRules). A failure to read the database clock answers its error and keeps
+// nothing, so a later call reads again.
+func (r *WindowReconcile) readinessRules(ctx context.Context, repo windowReadinessRepo, ref string, cost *windowPassCost) windowReadinessRuleResult {
+	if result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; ok {
+		return result
+	}
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		return windowReadinessRuleResult{err: err}
+	}
+	begin := r.clock.Now()
+	cost.readinessRuleReads++
+	rules, err := r.readRules(ctx, repo.windowRepo, ref)
+	cost.readinessRuleTime += r.clock.Now().Sub(begin)
+	return cost.rememberReadinessRules(repo.windowRepo, ref, rules, err, started)
+}
+
 func windowReviewDecision(raw json.RawMessage) string {
 	switch string(raw) {
 	case `"APPROVED"`:
@@ -250,22 +269,18 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if out.NonCandidate {
 		return out
 	}
+	// GitHub answered the facts, its review decision among them, under the rules it applied when
+	// their query ran. The facts keep rules read before that query (readReadinessBatch reads them
+	// first): rules read after it may be newer than the ones the facts answer, which would then
+	// pass as current, where older rules make the facts stale and owe them another read.
 	ref := windowReadinessRulesRef(p)
-	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
-	if !ok {
-		rulesStarted, err := r.windowClock(ctx)
-		if err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_rules")
-			return out
-		}
-		begin := r.clock.Now()
-		cost.readinessRuleReads++
-		rules, err := r.readRules(ctx, repo.windowRepo, ref)
-		cost.readinessRuleTime += r.clock.Now().Sub(begin)
-		result = cost.rememberReadinessRules(repo.windowRepo, ref, rules, err, rulesStarted)
-	}
+	result := r.readinessRules(ctx, repo, ref, cost)
 	if result.err != nil {
 		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
+		return out
+	}
+	if result.started.After(started) {
+		cost.leftUnread(repo.full, p.Number, "the rules of "+ref+" were read after the pull request's facts", "github_readiness_rules")
 		return out
 	}
 	rules := result.rules

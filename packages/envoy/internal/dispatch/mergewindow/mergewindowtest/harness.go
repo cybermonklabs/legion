@@ -945,6 +945,14 @@ func (h *Harness) DeliverRuleset(org bool) {
 	}
 }
 
+// SettleRulesetWake moves each ruleset wake of Repo an hour back, past its settle margin
+// (mergewindow.RulesSettle), as if the margin had passed: a readiness read and a record of the
+// rules after it are then current.
+func (h *Harness) SettleRulesetWake() {
+	h.t.Helper()
+	h.Exec(`update merge_window_readiness_policy_fences set recorded_at = recorded_at - interval '1 hour' where repo = $1`, Repo)
+}
+
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
 // pull request's head row (UpsertPullRequestHead) with GitHub's ids of it (RepositoryID,
 // PullRequestID), as the listener's envelope of every pull request event carries them, linked to
