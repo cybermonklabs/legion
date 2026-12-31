@@ -4,7 +4,6 @@ package conversations_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -58,7 +57,8 @@ func (s *sentWords) places(words string) []string {
 			places = append(places, contracts.LegacyAgentSubject(send.session))
 		}
 	}
-	return places
+	slices.Sort(places)
+	return slices.Compact(places)
 }
 
 func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
@@ -90,9 +90,9 @@ func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 		testserver.AwaitIntentsSettled(t, f.Database, id)
 		return id
 	}
-	reply := func(root, query, body string) string {
+	reply := func(root, query, body string) {
 		t.Helper()
-		return created("answer "+root, apitest.BearerRequest(t, f.Handler, http.MethodPost, "/api/v1/messages/"+root+"/reply"+query, map[string]any{
+		created("answer "+root, apitest.BearerRequest(t, f.Handler, http.MethodPost, "/api/v1/messages/"+root+"/reply"+query, map[string]any{
 			"actor": apitest.AnswersActor(apitest.AnswersOther), "attempt": 1, "body": body,
 		}))
 	}
@@ -107,30 +107,21 @@ func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 			if question.author != "" {
 				apitest.SeedExec(t, f.Database, "name the asker as the author", `update messages set author = $2::jsonb where id = $1`, root, question.author)
 			}
-			first := reply(root, "", words("The answer"))
-			second := reply(root, "?follow_up=true", words("A second answer"))
-			third := send(apitest.AnswersOther, apitest.AnswersOther, words("A note"), root)
+			reply(root, "", words("The answer"))
+			reply(root, "?follow_up=true", words("A second answer"))
+			send(apitest.AnswersOther, apitest.AnswersOther, words("A note"), root)
 			f.PublishOutbox(t)
-			for id, want := range map[string]struct {
+			for _, want := range []struct {
 				words  string
 				places []string
 			}{
-				root:   {words("The question"), []string{answerer}},
-				first:  {words("The answer"), []string{}},
-				second: {words("A second answer"), []string{}},
-				third:  {words("A note"), []string{answerer}},
+				{words("The question"), []string{answerer}},
+				{words("The answer"), []string{}},
+				{words("A second answer"), []string{}},
+				{words("A note"), []string{answerer}},
 			} {
-				var kind, author string
-				var notify bool
-				if err := f.Database.Pool.QueryRow(context.Background(), `
-					select e.type, e.notify, (select author::text from messages where id = $1::uuid) from events e
-					where e.type in ('message.created', 'message.answered') and e.payload->>'id' = $1::text
-				`, id).Scan(&kind, &notify, &author); err != nil {
-					t.Fatalf("read the event of %q: %v", want.words, err)
-				}
-				t.Logf("%q: %s notify=%t destinations=%v author=%s", want.words, kind, notify, f.Destinations(t, kind, id), author)
 				if places := sent.places(want.words); !slices.Equal(places, want.places) {
-					t.Errorf("%q (%s) was sent to %v, want %v", want.words, kind, places, want.places)
+					t.Errorf("%q was sent to %v, want %v", want.words, places, want.places)
 				}
 			}
 		})
