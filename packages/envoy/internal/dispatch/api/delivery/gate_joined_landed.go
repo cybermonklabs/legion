@@ -258,9 +258,11 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 // the decider when it made the merge, needs the kept carry to get its task
 // (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
 // ends too, and its row loses its scopes, so no approval resting on the missing result outlives it.
-// A merge in that state delivers the work through the carry, as a merge before any approval does.
-// The caller has proved the carry again in the same transaction (recordTaskCarry). It answers
-// whether a row changed.
+// A merge in that state delivers the source's work through the carry, as for a delivery of one
+// task, and the joined inputs' work only once a read of the merge commit finds it there
+// (workflowstore.TaskWorkflow.UnheldJoinedInputs): the kept carry proves no joined input. The caller
+// has proved the carry again in the same transaction (recordTaskCarry). It answers whether a row
+// changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c

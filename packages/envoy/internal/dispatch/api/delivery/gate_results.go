@@ -245,9 +245,12 @@ func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHea
 // tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
 // receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
 // read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
-// check waits, and the merger gets its task. A joined approval recorded there before, when the
-// check passed, is withdrawn and the carry kept (withdrawJoinedApprovalKeepingCarry). A failure, a
-// check CI proves, or a missing task step is no such wait.
+// check waits, and the merger gets its task. That carry holds no joined approval, so the gate reads
+// no tree for a joined delivery's inputs there: after a merge it proves the source's report only,
+// and the inputs wait for the read of the merge commit (workflowstore.TaskWorkflow.UnheldJoinedInputs).
+// A joined approval recorded there before, when the check passed, is withdrawn and the carry kept
+// (withdrawJoinedApprovalKeepingCarry). A failure, a check CI proves, or a missing task step is no
+// such wait.
 func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
 	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
