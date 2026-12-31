@@ -62,16 +62,20 @@ export function useAskSnoozeState(
   const carried = useSyncExternalStore(subscribe, () => {
     if (!readsCache) return undefined;
     let read = false;
+    let newest: { readonly at: number; readonly until: string | null } | undefined;
     for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
       const rows = query.state.data as InboxRow[] | undefined;
       if (rows === undefined) {
         read ||= query.state.status === "error";
         continue;
       }
-      const row = rows.find(({ id }) => id === askId);
-      if (row !== undefined) return row.snoozed_until ?? null;
       read = true;
+      const row = rows.find(({ id }) => id === askId);
+      if (row !== undefined && (newest === undefined || query.state.dataUpdatedAt > newest.at)) {
+        newest = { at: query.state.dataUpdatedAt, until: row.snoozed_until ?? null };
+      }
     }
+    if (newest !== undefined) return newest.until;
     return read ? UNLISTED : undefined;
   });
   const readsOwnList =
@@ -81,9 +85,13 @@ export function useAskSnoozeState(
       .findAll({ queryKey: inboxKey })
       .some(({ queryKey }) => queryKey.length > inboxKey.length);
   useQueries({
-    queries: [{ ...inboxQuery(), refetchOnMount: false, retryOnMount: false }].filter(
-      () => readsOwnList
-    ),
+    queries: [
+      {
+        ...inboxQuery(),
+        refetchOnMount: (query: { state: { isInvalidated: boolean } }) => query.state.isInvalidated,
+        retryOnMount: false,
+      },
+    ].filter(() => readsOwnList),
   });
   if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
   if (carried === undefined) return { state: "loading" };
