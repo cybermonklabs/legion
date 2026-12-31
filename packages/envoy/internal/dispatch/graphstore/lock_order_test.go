@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -85,6 +86,7 @@ func newLockOrderFixture(t *testing.T) *lockOrderFixture {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	_, writers := storetest.ReopenedWithPool(t, database, func(*pgxpool.Config) {})
 	fixture := &lockOrderFixture{database: database, writers: writers, broker: events.NewBroker()}
 	actor := `{"kind":"user","id":"alice"}`

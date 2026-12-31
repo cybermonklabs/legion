@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -148,53 +147,4 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn catches a check that runs when the write's turn has
-// come: one that gets no answer would then hold up each later write of the same owner.
-func TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn(t *testing.T) {
-	t.Parallel()
-	database, issue := openTestStore(t), turnIssues(1)[0]
-	if _, err := database.Pool.Exec(turnBackground(t), `create table checked_writes (id int)`); err != nil {
-		t.Fatalf("make the table of the checked write: %v", err)
-	}
-	process := newTurnProcess(t, database, "write-checked", defaultTurnLimits)
-	release := holdOutside(t, database, issue)
-	first := process.start(turnBackground(t), "the write at the lock", lockEach(issue))
-	process.awaitCounts("the first write at the lock", turnCounts{inLine: 1})
-
-	var checks, asked, commits atomic.Int64
-	refused := errors.New("the credential ended")
-	checked := func(answer error) context.Context {
-		ctx := WithBeforeWrite(turnRequestContext(t), func(context.Context) (func(), error) {
-			checks.Add(1)
-			return func() { commits.Add(1) }, answer
-		})
-		return WithBeforeWriteCommit(ctx, func(context.Context, pgx.Tx) error { asked.Add(1); return nil })
-	}
-	if _, err := process.pool.BeginInTurn(checked(refused), lockEach(issue)); !errors.Is(err, refused) {
-		t.Fatalf("a write that its check refuses got %v while its issue is busy, want the refusal at once", err)
-	}
-	checks.Store(0)
-	write := process.start(checked(nil), "the checked write", func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockOwner(ctx, tx, issue); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into checked_writes values (1)`)
-		return err
-	})
-	process.awaitCounts("the checked write behind it", turnCounts{inLine: 1, inMemory: 1})
-	release()
-	for _, each := range []struct {
-		result <-chan turnWriteResult
-		what   string
-	}{{first, "the first write"}, {write, "the checked write"}} {
-		if err := process.granted(each.result, each.what).Commit(turnBackground(t)); err != nil {
-			t.Fatalf("commit %s: %v", each.what, err)
-		}
-	}
-	if checks.Load() != 1 || asked.Load() != 1 || commits.Load() != 1 {
-		t.Errorf("the write was checked %d times, asked again before its commit %d times and confirmed %d times, want once each", checks.Load(), asked.Load(), commits.Load())
-	}
-	process.requireNobodyLeft()
 }

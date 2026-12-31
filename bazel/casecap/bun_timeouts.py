@@ -29,7 +29,10 @@ FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile"
 # it also reads, each probed with `bun test FLAG VALUE a.test`, `bun test FLAG=VALUE a.test` and
 # `bun test FLAG a.test`. bun_timeouts_test holds these tables to the pinned Bun's help, and the lists of
 # bazel/bun/case-timeout.sh to these tables. VALUE_FLAGS take the next word, whatever it is, as their value
-# where no `=` gives one, so `-t --timeout=60000` gives -t that value.
+# where no `=` gives one, so `-t --timeout=60000` gives -t that value. The help shows `=<val>` after the flags of
+# VALUE_FLAGS and EQUALS_FLAGS alike, so that test cannot tell the two apart: with each new pinned Bun, probe
+# each of those flags again (`bun test FLAG --timeout=9000 a.test` on a test that outlasts Bun's default 5 s
+# passes where FLAG takes no next word) and move each one that changed, in both readers.
 PRELOAD_FLAGS = frozenset(("--preload", "-r", "--require", "--import"))
 VALUE_FLAGS = PRELOAD_FLAGS | frozenset((
     "--conditions", "--console-depth", "--coverage-dir", "--coverage-reporter", "--cpu-prof-dir",

@@ -135,3 +135,33 @@ tool_harness_test(
         "node",
     ],
 )
+
+# bazel/test-inventory.sh itself on a repository of one Bun target with a saved graph: it names the
+# target of a command that files_run does not judge.
+tool_harness_test(
+    name = "inventory_unjudged_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.inventory_unjudged_test",
+    ],
+    data = [
+        "bun_timeouts.py",
+        "graph.py",
+        "inventory_unjudged_test.py",
+        "stale.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+        "//bazel:size_ratchet.py",
+        "//bazel:slow_tests.py",
+        "//bazel:test-inventory.sh",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+    ],
+)

@@ -37,13 +37,13 @@ func joinedAfterBoard() (*gcBoard, int64) {
 // TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop reads the walk the custody
 // write and the workflow's stop both take from Dispatch's children (lifecycleIssues). What the tree
 // held at the move is marked or walked: sjaEarly, sjaBefore and the grandchild beneath the closed
-// intermediate, which the walk passes through and answers as closed. sjaEarly's own status move and
-// its notice after the stop do not change its place. What joined after the move is neither marked
-// nor walked: sjaLate, sjaLateBelow and sjaLateChild.
+// intermediate, which the walk passes through. sjaEarly's own status move and its notice after the
+// stop do not change its place. What joined after the move is neither marked nor walked: sjaLate,
+// sjaLateBelow and sjaLateChild.
 func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *testing.T) {
 	t.Parallel()
 	board, move := joinedAfterBoard()
-	targets, walked, joined, closed, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
+	targets, walked, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,9 +61,6 @@ func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *tes
 	if want := []string{sjaLate, sjaLateBelow, sjaLateChild}; !slices.Equal(joined, sortedKeys(want)) {
 		t.Errorf("the stop of %s at event %d answers %v as joined after it, want %v", gcStopped, move, joined, sortedKeys(want))
 	}
-	if want := []string{gcMiddle}; !slices.Equal(closed, want) {
-		t.Errorf("the stop of %s at event %d answers %v as closed, want %v: the walk passes through the closed intermediate", gcStopped, move, closed, want)
-	}
 }
 
 // TestTheStopWalkWithNoMoveEventMarksWhatDispatchShows is the control for an unknown cut: with no
@@ -72,7 +69,7 @@ func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *tes
 func TestTheStopWalkWithNoMoveEventMarksWhatDispatchShows(t *testing.T) {
 	t.Parallel()
 	board, _ := joinedAfterBoard()
-	targets, _, joined, _, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, 0)
+	targets, _, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

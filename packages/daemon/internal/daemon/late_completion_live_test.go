@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -241,9 +240,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
 	if inputs == nil {
-		if err := sqlcheck.Load(t.Context(), proof.st.Pool()); err != nil {
-			t.Fatalf("load the current SQL fences before booting the retained database: %v", err)
-		}
 		st, dsn := storeOfTheReleaseBefore(t)
 		proof.st, proof.cfg.PostgresDSN = st, dsn
 	}
@@ -1005,9 +1001,8 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	t := r.t
 	t.Helper()
 	token := r.workerToken(role)
-	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
-		held := r.claim(token)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+	r.await(fmt.Sprintf("the %s to stand between turns holding no task its agent has not taken", role), time.Minute, func() bool {
+		return freeForAnOperatorTask(r.claim(token))
 	})
 	call := r.panes[r.drivenToken(token)].arm(marker, input, false)
 	task := lateRepeatTask(marker)

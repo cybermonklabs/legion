@@ -30,9 +30,8 @@ func ThreadsTourSteps() []TourStep {
 		}
 	}
 	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.stepIssue(t)) }
+	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
-	targetedForStep := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.stepIssue(t)) }
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
 	threadFollower := func(session func() string) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
@@ -74,7 +73,7 @@ func ThreadsTourSteps() []TourStep {
 				if deleted := apitest.DispatchRequest(t, tour.Handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); deleted.Code != http.StatusOK {
 					t.Fatalf("delete comment: %d %s", deleted.Code, deleted.Body.String())
 				}
-				after := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) + ",1"
+				after := apitest.DriveClock(-time.Hour, time.RFC3339Nano) + ",1"
 				return TourRequest{Path: map[string]string{"id": id}, Query: url.Values{"after": {after}, "limit": {"1"}}, As: alice}
 			},
 			Missing: commentMissing,
@@ -196,17 +195,17 @@ func ThreadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/messages/{id}", Name: "a direct conversation read as its session, with the blocks",
-			Status: http.StatusOK,
+			Status: http.StatusOK, Unowned: true,
 			Setup: on("id", func(t *testing.T, tour *RouteTour) string { return tour.DirectMessage(t) },
 				url.Values{"session": {apitest.TourRecipient}, "include": {"blocks"}}, nil, recipient),
 			Missing: messageMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Status: http.StatusCreated,
-			Setup: on("id", targetedForStep, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
+			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
 		},
 		{
-			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
+			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
 					Path: map[string]string{"id": tour.DirectMessage(t), "attempt": "1"},
@@ -220,7 +219,7 @@ func ThreadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/messages/{id}/replies", Status: http.StatusCreated,
-			Setup:   on("id", targetedForStep, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
+			Setup:   on("id", targeted, nil, map[string]any{"actor": asRecipient, "attempt": 1, "body": "Green."}, recipient),
 			Missing: messageMissing,
 		},
 		{
@@ -342,6 +341,17 @@ func ThreadsTourSteps() []TourStep {
 				return TourRequest{
 					Path:  map[string]string{"key": issue.Key},
 					Query: url.Values{"phase": {"plan"}, "sort": {"-version"}, "limit": {"1"}, "include": {"body"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				return TourRequest{
+					Path:  map[string]string{"key": issue.Key},
+					Query: url.Values{"ids": {tour.Handoff(t, issue) + "," + uuid.NewString()}}, As: alice,
 				}
 			},
 			Missing: issueMissing,

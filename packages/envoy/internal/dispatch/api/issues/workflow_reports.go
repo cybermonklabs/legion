@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -57,7 +58,6 @@ func runReportLaunchNumber(r *http.Request) (int64, error) {
 }
 
 var (
-	ErrReportHeld       = core.Errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
 	errReportWriteRoute = core.Errorf(apicode.RunReportConflict, "the launch was not bound for durable report submission")
 )
 
@@ -445,12 +445,12 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 				return nil, err
 			}
 			if previous.Result != "stopped" {
-				return nil, ErrReportHeld
+				return nil, core.ErrReportHeld
 			}
 		}
 	}
 	if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
-		return nil, ErrReportHeld
+		return nil, core.ErrReportHeld
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -703,7 +703,7 @@ func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueW
 	if err != nil {
 		return "", err
 	}
-	if teamIssue != "" && writer.CallerProject != teamProject {
+	if teamIssue != "" && !writer.CallerProject.Is(teamProject) {
 		return "", core.ErrReportSession
 	}
 	if teamProject != "" {
@@ -894,7 +894,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if write.teamIssue != "" && write.writer.CallerProject != write.teamProject {
+	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
 		return nil, core.ErrReportSession
 	}
 	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
@@ -989,7 +989,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	historical := taskReport != nil && taskReport.historical
 	if !historical {
 		if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
-			return write.keepRefusal(launch.Number, ErrReportHeld)
+			return write.keepRefusal(launch.Number, core.ErrReportHeld)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
@@ -999,15 +999,12 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	if historical {
 		receipt, err := s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
-		if errors.Is(err, ErrReportHeld) {
+		if errors.Is(err, core.ErrReportHeld) {
 			return write.keepRefusal(launch.Number, err)
 		}
 		return receipt, err
 	}
 	receipt = report.Receipt{Issue: write.Issue, Run: write.Run, Launch: input.Launch, Session: launch.Session, Status: report.Accepted, Facts: input.Facts}
-	if taskReport != nil {
-		receipt.Notice = taskReport.Notice
-	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
@@ -1030,14 +1027,14 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
-		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.Decision, taskReport.Serial, taskReport.Failed, taskReport.Tested); err != nil {
+		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
-		joinOwed := taskReport.Decision == report.TaskPass && core.HasJoinedMerge(taskReport.workflow)
-		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
+		joinOwed := taskReport.decision == report.TaskPass && core.HasJoinedMerge(taskReport.workflow)
+		reviewOwed := taskReport.decision == report.TaskWaiting && receipt.Verdict == "pass" &&
 			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
 		if joinOwed || reviewOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
@@ -1077,7 +1074,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
-	if task.Decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
+	if task.decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
 		workflowstore.TestedHead(placement, receipt.Commit) != "" {
 		return nil, nil
 	}
@@ -1251,9 +1248,14 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 			s.WriteHandlerError(w, r, errors.New("the request key has no original report answer"))
 			return
 		}
-		receipt = *point.Answer
+		core.WriteJSON(w, http.StatusOK, *point.Answer)
+		return
 	}
-	core.WriteJSON(w, http.StatusOK, receipt)
+	read := core.RunReportRead{Receipt: receipt}
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	core.ShapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, read)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

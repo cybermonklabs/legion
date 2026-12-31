@@ -45,11 +45,11 @@ func (k askKit) RunRewrite(ctx context.Context, person model.Actor, route string
 	}
 }
 
-func (s *server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
+func (s *server) openIssueAsk(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	s.askRoutes().Create(w, r, s.askIssue(r))
 }
 
-func (s *server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
+func (s *server) openDocumentAsk(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().Create(w, r, s.AskOwner(owner))
 	}
@@ -71,15 +71,43 @@ func (s *server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
 	s.askRoutes().ListOfOwner(w, r, s.AskOwner(core.DocumentOwner(id)))
 }
 
-func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
 		s.askRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r))
 	}
 }
 
-func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
+func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().CreateV2(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
+	}
+}
+
+func (s *server) replayIssueAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if missing := s.askIssue(r).Missing; missing != nil {
+		if err := missing(r.Context()); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	s.askRoutes().ReplayCreated(w, r, point.Opened(), core.ReplayedSuggestions())
+}
+
+func (s *server) replayDocumentAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if _, ok := s.DocumentOwnerForHandler(w, r, core.ReadsDeleted); ok {
+		s.askRoutes().ReplayCreated(w, r, point.Opened(), core.ReplayedSuggestions())
+	}
+}
+
+func (s *server) replayIssueAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if s.RequireIssueV2(w, r, r.PathValue("key")) {
+		s.askRoutes().ReplayCreatedV2(w, r, point.Opened(), core.ReplayedSuggestions())
+	}
+}
+
+func (s *server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if _, ok := s.DocumentOwnerForHandler(w, r, core.ReadsDeleted); ok {
+		s.askRoutes().ReplayCreatedV2(w, r, point.Opened(), core.ReplayedSuggestions())
 	}
 }
 

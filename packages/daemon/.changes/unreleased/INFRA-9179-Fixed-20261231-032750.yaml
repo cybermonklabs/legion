@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When an issue is parked or loses its Legion label, the daemon uses the stop's Dispatch walk to decide which work to end. It leaves issues that were closed when the stop committed to finish closing on their own event. A member that moved out before the stop keeps running even if its record still puts it in the old tree. A member that moved beneath the stopped issue before the stop has its work ended even if the daemon has yet to read that move.
-time: 2026-12-31T03:27:50Z
-custom:
-  Issue: INFRA-9179

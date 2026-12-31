@@ -17,9 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -411,21 +409,6 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{delta}) {
 		t.Fatalf("the reopened document's next version credits %+v, want %+v alone", authors, delta)
 	}
-}
-
-type dialedBrowser struct {
-	peer *docspeer.Peer
-	err  error
-}
-
-func connectBrowserAsync(serverURL, artifactID, login string) chan dialedBrowser {
-	dialed := make(chan dialedBrowser, 1)
-	go func() {
-		peer, err := docspeer.DialContext(context.Background(), socketURL(serverURL, artifactID),
-			http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
-		dialed <- dialedBrowser{peer: peer, err: err}
-	}()
-	return dialed
 }
 
 func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {

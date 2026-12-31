@@ -18,7 +18,8 @@ import (
 const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
+		NodeOperationsRecovery | AskRecovery
 }
 
 type RecoveryHandle[T RecoveryPoint] struct{}

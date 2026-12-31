@@ -461,7 +461,7 @@ func (p *handoffReportLive) seedFirstImplementation(taskText string) {
 	}
 	listed := p.dispatch.issue(p.key)
 	cfg := engineConfig(r.cfg, "", nil)
-	cfg.ReadTotals = (&workflowRuntime{}).collectFactTotals
+	cfg.ReadTotals = (&workflowRuntime{}).readTotals
 	engine := workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
 	roles := stepplan.BuiltinRoles()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{

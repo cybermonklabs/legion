@@ -35,23 +35,12 @@ export function tokenPrefix(token: AgentToken): string {
   return `dsp_${token.prefix}`;
 }
 
-export function revokerOf(
-  token: AgentToken,
-  person: string | undefined
-): { readonly another: boolean; readonly words: string } {
-  const by = token.revoked_by ?? undefined;
-  if (by === undefined) return { another: false, words: "" };
-  const own = by === person;
-  return { another: person !== undefined && !own, words: ` by ${own ? "you" : by}` };
-}
-
 export function EditTokenDialog({
   live,
   now,
   offered,
   onCancel,
   onSave,
-  person,
   refusal,
   saving,
   token,
@@ -61,7 +50,6 @@ export function EditTokenDialog({
   offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
   onSave: (scopes: WritingTokenScope[]) => void;
-  person: string | undefined;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
   saving: boolean;
@@ -74,7 +62,7 @@ export function EditTokenDialog({
   const expiry = readExpiry(token.expires_at);
   const standing =
     token.revoked_at !== null
-      ? `revoked ${new Date(token.revoked_at).toLocaleString()}${revokerOf(token, person).words}`
+      ? "revoked"
       : expiry === undefined
         ? undefined
         : live
@@ -93,7 +81,7 @@ export function EditTokenDialog({
       onSubmit={submit}
       title={live ? `Edit ${token.name}` : token.name}
     >
-      <p className={`text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
+      <p className={`text-xs ${textMutedOnSurface}`}>
         {tokenPrefix(token)}
         {standing === undefined ? null : ` · ${standing}`}
       </p>

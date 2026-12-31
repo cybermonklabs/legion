@@ -74,6 +74,7 @@ type taskLifecyclePayload struct {
 	StatusRole        string   `json:"status_role"`
 	LegionLabelChange string   `json:"legion_label_change"`
 	Labels            []string `json:"labels"`
+	StatusRights      *bool    `json:"status_rights"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
@@ -94,8 +95,17 @@ func TaskIssueParked(status string) bool {
 }
 
 func (p taskLifecyclePayload) canChangeWork() bool {
-	return p.LegionLabelChange == "removed" ||
+	return p.LegionLabelChange == "removed" || p.explicitStop() ||
 		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
+}
+
+func (p taskLifecyclePayload) explicitStop() bool {
+	return explicitStop("issue.updated", p.Changed, p.Status, p.StatusRights, p.LegionLabelChange)
+}
+
+func explicitStop(eventType string, changed []string, status string, rights *bool, labelChange string) bool {
+	return eventType == "issue.updated" && labelChange != "removed" && !statusChanged(eventType, changed) && status == "backlog" &&
+		rights != nil && *rights
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -498,6 +508,12 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
+		if issue.ExplicitStop {
+			change.Parked, change.Actor = true, record.StopActorDispatch
+			if controller := payload.StatusRole == "controller"; controller || personOf(actor) != "" {
+				change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
+			}
+		}
 		return change, issue, nil
 	}
 	controller := payload.StatusRole == "controller"
@@ -755,7 +771,7 @@ func taskRetractionOf(event dispatchEvent) (TaskCloseObservation, error) {
 
 func retractsCheckResult(retraction, failure DispatchResultChanged) bool {
 	return retraction.Retracted && retraction.Key == failure.Key && retraction.ResultID == failure.ResultID &&
-		retraction.Check == failure.Check && retraction.Commit == failure.Commit
+		retraction.Check == failure.Check && (retraction.Commit == "" || retraction.Commit == failure.Commit)
 }
 
 func removeRetractedTaskFailure(facts []TaskCloseObservation, retraction DispatchResultChanged) []TaskCloseObservation {
@@ -1045,7 +1061,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	return hint, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
 		return false
@@ -1059,9 +1075,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
+		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 		return true
 	}
 	complete := func(err error) {
@@ -1072,9 +1086,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if unstored {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
 				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", "[]")
-			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
-				progress.settle(metadata, c.spec.Clock.Now())
-			}
+			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 			return
 		}
 		if readErr != nil {
@@ -1086,9 +1098,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
+		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 	}
 	if !handoff(ctx, hint, complete) {
 		c.returnDispatchMessage(message, metadata)

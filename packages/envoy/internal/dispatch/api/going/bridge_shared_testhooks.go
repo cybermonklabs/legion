@@ -32,3 +32,5 @@ const GoingStoppedByPersonForTest = goingStoppedByPerson
 var SweepGoingRequestsForTest = SweepGoingRequests
 
 var UndoneGoingFieldForTest = undoneGoingField
+
+var EachGoingRunForTest = eachGoingRun

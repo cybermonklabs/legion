@@ -61,12 +61,11 @@ func (e *Engine) stopLeaving(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return err
 	}
+	spare := e.spareProvenRuns
 	if in.Alone {
-		fenced, err = e.spareTree(ctx, tx, issue, fenced)
-	} else {
-		fenced, err = e.spareRootStopMembers(ctx, tx, issue, in.Issue, fenced)
+		spare = e.spareTree
 	}
-	if err != nil {
+	if fenced, err = spare(ctx, tx, issue, fenced); err != nil {
 		return err
 	}
 	return e.leaveCutting(ctx, tx, issue, status, by, true, true, fenced)
@@ -134,7 +133,7 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	cut := slices.DeleteFunc(beneath, func(member record.Issue) bool { return !stopEligibleForRelease(ctx, member, reaches) })
-	reason := fmt.Sprintf("%s was cancelled by its managing parent", left.Key)
+	reason := fmt.Sprintf("%s was cancelled", left.Key)
 	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
 	for _, member := range append(cut, issue) {
 		if err := e.superviseIssueClaims(ctx, tx, member, request, false); err != nil {
@@ -968,9 +967,7 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return nil
 }
 
-// openStopMembers answers the root of issue's tree and the members beneath issue that the stop of
-// named reaches.
-func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, named string, issue record.Issue) (record.Issue, []record.Issue, error) {
+func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, []record.Issue, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
 			return issue, nil, err
@@ -984,41 +981,28 @@ func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, named string, i
 	if i := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == issue.Tree }); i >= 0 {
 		root = members[i]
 	}
-	var beneath []record.Issue
-	if walked := stopWalkMembers(ctx, named); named == issue.Key && walked != nil {
-		for _, member := range members {
-			if walked[member.Key] {
-				beneath = append(beneath, member)
-			}
-		}
-	} else {
-		beneath = record.Beneath(issue, members)
-	}
-	reaches, err := e.walkReaches(ctx, tx, named, beneath...)
+	beneath := record.Beneath(issue, members)
+	reaches, err := e.walkReaches(ctx, tx, beneath...)
 	if err != nil {
 		return record.Issue{}, nil, err
 	}
 	return root, slices.DeleteFunc(beneath, func(member record.Issue) bool { return reaches[member.Key] != stopReachesIssue }), nil
 }
 
-// walkReaches answers which issues the stop of named reaches. It spares runs
-// that began on their own proven move, and issues the Dispatch walk passed
-// through as closed or left out of the stop's subtree.
-func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, named string, issues ...record.Issue) (map[string]stopReach, error) {
+func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, issues ...record.Issue) (map[string]stopReach, error) {
 	reaches, err := e.stopReaches(ctx, tx, issues...)
 	if err != nil {
 		return nil, err
 	}
-	closed, walked := stopWalkClosedKeys(ctx, named), stopWalkMembers(ctx, named)
 	for _, issue := range issues {
-		if issue.Readmitted() != nil || closed[issue.Key] || walked != nil && !walked[issue.Key] {
+		if issue.Readmitted() != nil {
 			reaches[issue.Key] = stopDoesNotReach
 		}
 	}
 	return reaches, nil
 }
 
-func (e *Engine) spareRootStopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, named string, fenced map[string]bool) (map[string]bool, error) {
+func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Issue, fenced map[string]bool) (map[string]bool, error) {
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return fenced, nil
 	}
@@ -1026,9 +1010,8 @@ func (e *Engine) spareRootStopMembers(ctx context.Context, tx pgx.Tx, root recor
 	if err != nil {
 		return nil, err
 	}
-	walked := stopWalkMembers(ctx, named)
 	for _, member := range members {
-		if member.Key != root.Key && (member.Readmitted() != nil || walked != nil && !walked[member.Key]) {
+		if member.Key != root.Key && member.Readmitted() != nil {
 			if fenced == nil {
 				fenced = map[string]bool{}
 			}
@@ -1156,16 +1139,11 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
 // fenceStops claims the stop on each reached issue, and answers the ones whose claim it won and that
 // it releases (stopNeedsRelease): the open ones it marks and releases. A held issue is claimed too,
 // so a replay of this stop after the issue's own todo does not take it again. It also answers the
-// issues whose claim already stood, those that joined the tree after the stop (stopJoinedKeys), and
-// those Dispatch's walk for the stop showed closed (stopWalkClosedKeys): the leave cut of a root
-// leaves each of these as it stands, as the stop does.
+// issues whose claim already stood, and those that joined the tree after the stop (stopJoinedKeys).
 func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, map[string]bool, error) {
 	reached = stopLeavesJoined(ctx, in.Issue, reached)
 	open := make([]record.Issue, 0, len(reached))
 	fenced := stopJoinedKeys(ctx, in.Issue)
-	for key := range stopWalkClosedKeys(ctx, in.Issue) {
-		fenced[key] = true
-	}
 	for _, issue := range reached {
 		won, err := e.fenceStop(ctx, tx, issue.Key, in)
 		if err != nil {
@@ -1285,7 +1263,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	root, reached := issue, []record.Issue(nil)
 	if !in.Alone {
 		var err error
-		if root, reached, err = e.openStopMembers(ctx, tx, in.Issue, issue); err != nil {
+		if root, reached, err = e.openStopMembers(ctx, tx, issue); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1329,7 +1307,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err := e.stopMembers(ctx, tx, root, members, status, in.By); err != nil {
 		return nil, nil, err
 	}
-	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in)
+	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in.By)
 }
 
 // treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
@@ -1337,7 +1315,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 // into its tree only on a won claim: a lost one means this stop already reached that tree.
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
 	roots = stopLeavesJoined(ctx, in.Issue, roots)
-	reaches, err := e.walkReaches(ctx, tx, in.Issue, roots...)
+	reaches, err := e.walkReaches(ctx, tx, roots...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1353,7 +1331,7 @@ func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue,
 				continue
 			}
 		}
-		_, reachedMembers, err := e.openStopMembers(ctx, tx, in.Issue, below)
+		_, reachedMembers, err := e.openStopMembers(ctx, tx, below)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1373,23 +1351,23 @@ func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue,
 	return trees, keys, nil
 }
 
-func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, status string, in record.StopInput) error {
+func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, status, by string) error {
 	for _, tree := range trees {
-		if err := e.stopMembers(ctx, tx, tree.root, tree.members, status, in.By); err != nil {
+		if err := e.stopMembers(ctx, tx, tree.root, tree.members, status, by); err != nil {
 			return err
 		}
 		if !tree.reached {
 			continue
 		}
 		if !tree.root.Lingers() && tree.root.Phase != phase.Done {
-			fenced, err := e.spareRootStopMembers(ctx, tx, tree.root, in.Issue, tree.fenced)
+			fenced, err := e.spareProvenRuns(ctx, tx, tree.root, tree.fenced)
 			if err != nil {
 				return err
 			}
-			if err := e.leaveCutting(ctx, tx, tree.root, status, in.By, true, true, fenced); err != nil {
+			if err := e.leaveCutting(ctx, tx, tree.root, status, by, true, true, fenced); err != nil {
 				return err
 			}
-		} else if err := e.stopMembers(ctx, tx, tree.root, []record.Issue{tree.root}, status, in.By); err != nil {
+		} else if err := e.stopMembers(ctx, tx, tree.root, []record.Issue{tree.root}, status, by); err != nil {
 			return err
 		}
 	}

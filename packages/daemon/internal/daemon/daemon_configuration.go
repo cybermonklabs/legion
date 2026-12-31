@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/client-go/kubernetes"
 
 	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -105,7 +106,6 @@ type overrides struct {
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	gateRegistrationRead    func(ctx context.Context, issue string)
-	beforeTaskSnapshot      func(context.Context, string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -118,7 +118,6 @@ type overrides struct {
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
 	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
-	modelTotalsJoined       func(claim.Token)
 	totalsClock             supervise.Clock
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
@@ -134,6 +133,7 @@ type plan struct {
 	knownIdentity            func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	repository               func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	launchRepository         func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository        func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	recordedRepository       func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace          func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	provisionTask            func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
@@ -195,6 +195,7 @@ type plan struct {
 	listener                 listenerCredential
 	roleService              *notify.RoleServiceClient
 	nats                     natsConnection
+	callerRecords            kubernetes.Interface
 	instructions             string
 	instructionsCopies       *instructionsCopies
 	planGuidance             string
@@ -336,7 +337,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	}
 	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
-		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		commandPrompts: commandComposer,
 		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,

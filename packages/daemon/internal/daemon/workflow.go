@@ -101,9 +101,6 @@ type workflowRuntime struct {
 	catchUps                                                *catchUpPacing
 	totalsClock                                             supervise.Clock
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
-	modelTotalsDiscovering                                  sync.Map
-	modelTotalsStreams                                      sync.Map
-	modelTotalsJoined                                       func(claim.Token)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
@@ -313,8 +310,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.RereadIssue = w.wakeIssueReconcile
 	engineCfg.StepAgent = w.stepAgent
-	engineCfg.ReadTotals = w.collectFactTotals
-	engineCfg.FinalWriteCovers = w.finalWriteCovers
+	engineCfg.ReadTotals = w.readTotals
+	engineCfg.FinalWriteStarted = w.finalWriteStarted
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}

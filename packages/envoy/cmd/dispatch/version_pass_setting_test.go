@@ -95,20 +95,11 @@ func awaitAWholeVersionPass(t *testing.T, database *store.Store, process *dispat
 		return process.goroutinesIn(t, functionName(runVersionPass), functionName(processes.LackingVersionForms))
 	}
 	for _, call := range []string{"a call of the version pass", "the call after it"} {
-		gate, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatalf("hold the version pass at its gate: %v", err)
-		}
-		t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-		if _, err := gate.Exec(t.Context(), `lock table server_process_version_forms in access exclusive mode`); err != nil {
-			t.Fatalf("hold the version pass at its gate: %v", err)
-		}
+		gate := coverageHold(t, database, "server_process_version_forms")
 		testwait.Until(t, call+" to wait at its read of the live processes", func() (fmt.Stringer, bool) {
 			return process.Output, len(reading()) != 0
 		})
-		if err := gate.Rollback(t.Context()); err != nil {
-			t.Fatalf("let the version pass go on: %v", err)
-		}
+		endHold(t, gate)
 		testwait.Until(t, call+" to end its read of the live processes", func() (string, bool) {
 			held := reading()
 			return strings.Join(held, "\n\n"), len(held) == 0
@@ -172,6 +163,9 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env("off")})
 		process.waitHealthy(t)
 		awaitRegistryAdmission(t, database, process)
+		if started := process.startedJobs(t); slices.Contains(started, jobs[jobVersionPass].name) {
+			t.Errorf("with DISPATCH_VERSION_PASS=off the process started the pass: %q", started)
+		}
 		if passing := process.goroutinesIn(t, functionName(runVersionPass)); len(passing) != 0 {
 			t.Errorf("with DISPATCH_VERSION_PASS=off the process runs the pass:\n%s", strings.Join(passing, "\n\n"))
 		}
@@ -198,6 +192,9 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		})
 		if passing := process.goroutinesIn(t, functionName(runVersionPass)); len(passing) == 0 {
 			t.Error("the goroutines of a process that runs the pass name no pass, so the read of the process with the pass off shows nothing")
+		}
+		if started := process.startedJobs(t); !slices.Contains(started, jobs[jobVersionPass].name) {
+			t.Errorf("the jobs of a process that runs the pass name no pass, so the list of the process with the pass off shows nothing: %q", started)
 		}
 		if process.loggedLine(versionPassDeferral) {
 			t.Errorf("the process logged the deferral with DISPATCH_VERSION_PASS=on:\n%s", process.Output.String())

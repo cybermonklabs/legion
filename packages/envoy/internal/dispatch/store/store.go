@@ -124,6 +124,9 @@ type openOptions struct {
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
 	idleSessionEnded    func(EndedSession)
+	applicationName     string
+	hasApplicationName  bool
+	noStatementTimeout  bool
 	locking             pgmigrate.Locking
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
@@ -155,6 +158,26 @@ func WithLocking(locking pgmigrate.Locking) OpenOption {
 // sitting idle in a transaction. A process reads that at its next statement on the connection.
 func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 	return func(options *openOptions) { options.idleSessionEnded = ended }
+}
+
+// WithApplicationName selects the root connection identity after DSN, environment and service
+// expansion, which each separate pool puts before its own name (separateConfig). An empty value
+// clears that identity, and each separate pool then goes by its own name alone.
+func WithApplicationName(application string) OpenOption {
+	return func(options *openOptions) {
+		options.applicationName = application
+		options.hasApplicationName = true
+	}
+}
+
+// WithNoStatementTimeout sets statement_timeout to 0 in the root connection's startup parameters
+// after DSN, environment and service expansion, in place of the role's default and of any spelling
+// of the setting the supplied configuration carries. A separate pool that sends a statement_timeout
+// of its own keeps it.
+func WithNoStatementTimeout() OpenOption {
+	return func(options *openOptions) {
+		options.noStatementTimeout = true
+	}
 }
 
 // WithDecorator opens the pool under decorators, as NewPool does.
@@ -212,9 +235,6 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if err != nil {
 		return nil, err
 	}
-	if setsApplicationName(config.ConnConfig.RuntimeParams, IndexBuildApplication) {
-		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
-	}
 	config.MaxConns = int32(sizes[sharedPool])
 	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
@@ -228,6 +248,12 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
+	}
+	if options.hasApplicationName {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
+	}
+	if options.noStatementTimeout {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
 	}
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
@@ -297,6 +323,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if err := refuseQueryMode(config.ConnConfig); err != nil {
 		return nil, err
 	}
+	observeIndexBuildErrors(&config.ConnConfig.Config)
 	config.AfterConnect = scanTimestampsInUTC
 	advisorystore.TracePool(config)
 	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
@@ -318,6 +345,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err := refuseQueryMode(config); err != nil {
 		return nil, err
 	}
+	observeIndexBuildErrors(&config.Config)
 	advisorystore.TraceConn(config)
 	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
@@ -569,11 +597,14 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 
 func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
-	run.GiveWayTo, run.GiveWayKey = IndexBuildApplication, OwedIndexLockKey
+	run.GiveWayTo = IndexBuildApplication
+	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey}
 	return run
 }
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+	ctx, endRun := s.guardMigrationRun(ctx)
+	defer endRun()
 	run := s.migrationRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
@@ -628,9 +659,9 @@ const migrationLockKey int64 = 8150001
 const migrationKeyName = "the migration key"
 
 // deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or after a step-off process
-// serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
-// INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
+// the six index migrations that release defers, in its migrate run or in a step-off process's
+// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
+// build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
 // and no progress row, holding a snapshot that a search index build's last wait would wait for:
 // a search index build reads this key before its first drop or build of each index and defers while a
 // session holds it, which a session does only while a process of that release runs.
@@ -652,6 +683,7 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 const migrationLockName = "the migration advisory lock"
 
 func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, name string) error {
+	ensureMigrationRunKey(ctx)
 	started := time.Now()
 	pause := migrationLockBackoff.Next(0)
 	waited := false
@@ -710,9 +742,13 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Info("dispatch: "+name+"'s connection was closed before the unlock; its session ended the key",
 			"key", key, "error", err)
 	default:
-		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
-			"key", key, "error", err)
+		logUnreleasedKey(name, key, err)
 	}
+}
+
+func logUnreleasedKey(name string, key int64, err error) {
+	slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
+		"key", key, "error", err)
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
@@ -815,10 +851,10 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	}
 	if migration.Name == documentBlockPositionMigration {
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
-		return ran, err
+		return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
-	return ran, err
+	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *indexBuildStep) (bool, error) {
@@ -897,8 +933,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
+		keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName)
+		if err != nil {
 			err = errors.Join(err, keyErr)
+		} else if keyErr != nil {
+			logUnreleasedKey(migrationKeyName, migrationLockKey, keyErr)
 		}
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {

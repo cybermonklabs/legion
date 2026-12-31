@@ -9,10 +9,9 @@ import (
 )
 
 type RoleMessage struct {
-	Role          string            `json:"role"`
-	Body          string            `json:"body"`
-	Conflict      *ConflictDelivery `json:"conflict,omitempty"`
-	WaitForHolder bool              `json:"waitForHolder,omitempty"`
+	Role     string            `json:"role"`
+	Body     string            `json:"body"`
+	Conflict *ConflictDelivery `json:"conflict,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }

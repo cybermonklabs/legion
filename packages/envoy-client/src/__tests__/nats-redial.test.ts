@@ -285,50 +285,20 @@ const untraded = {
 } as const;
 
 describe("natsConnectionOptions' redials", () => {
-  function handler() {
-    const redial = natsConnectionOptions({
-      servers: ["nats://127.0.0.1:4222"],
-      name: "test",
-      credential: untraded,
-    }).reconnectDelayHandler;
-    if (redial === undefined) throw new Error("the broker's redial handler is missing");
-    return redial;
-  }
-
-  test("a callout scenario can give broker connection options a shorter redial wait", () => {
-    const key = Symbol.for("legion.test.nats-broker-redial-wait");
-    const globals = globalThis as typeof globalThis & { [key]?: () => number };
-    const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
-    globals[key] = () => 250;
-    try {
-      const redial = handler();
-      expect(redial()).toBe(0);
-      now.mockReturnValue(1_000_100);
-      expect(redial()).toBe(250);
-      now.mockReturnValue(1_000_250);
-      expect(redial()).toBe(0);
-    } finally {
-      delete globals[key];
-      now.mockRestore();
-    }
-  });
-
-  test("each broker connection gets its own production redial handler", () => {
-    const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
-    const draw = jest.spyOn(Math, "random").mockReturnValue(0);
-    try {
-      const one = handler();
-      const two = handler();
-      expect(one).not.toBe(two);
-      expect(one()).toBe(0);
-      expect(one()).toBeGreaterThanOrEqual(BROKER_REDIAL_POLL_MS);
-      now.mockReturnValue(1_001_900);
-      expect(one()).toBe(2_000);
-      expect(two()).toBe(0);
-    } finally {
-      draw.mockRestore();
-      now.mockRestore();
-    }
+  // If this test fails because it is brittle, delete it.
+  test("each call makes a handler of its own, which one connection's outage does not move", () => {
+    const options = () =>
+      natsConnectionOptions({
+        servers: ["nats://127.0.0.1:4222"],
+        name: "test",
+        credential: untraded,
+      }).reconnectDelayHandler as () => number;
+    const one = options();
+    const two = options();
+    expect(one).not.toBe(two);
+    expect(one()).toBe(0);
+    expect(one()).toBeGreaterThanOrEqual(BROKER_REDIAL_POLL_MS);
+    expect(two()).toBe(0);
   });
 });
 

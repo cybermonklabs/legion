@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The recorded checks decide a tester's task report, whatever verdict it states: a fail against passing checks no longer fails the task, and a pass against failing checks no longer passes it. The answer to a report that states a verdict carries `notice`, "Dispatch did not use your verdict; the recorded checks decide.", also on a replay and a read of the report. A report that names no commit is judged at the head of the task's pull request when it arrives, and a later push does not move it; the attempt in `GET /workflow` shows that commit as `tested_commit`. At a failure the attempt names in `checks_not_passed` each applicable check, other than CI, that did not pass, an undecided one included. Dispatch refuses a `failed_tasks` entry that the test does not attest, also while the checks wait. A test of several inputs that names no failed task fails the input whose own pull request holds the failed check; when the checks cannot show that, Dispatch refuses the report and asks for `failed_tasks`. Migration `20261231045220` adds three nullable columns to `workflow_run_reports`.
-time: 2026-12-31T05:28:28Z
-custom:
-  Issue: INFRA-3570

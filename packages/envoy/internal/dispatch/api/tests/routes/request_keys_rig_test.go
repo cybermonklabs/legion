@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -72,8 +71,8 @@ func TestAKeyedAskWhoseAnswerIsLostAfterItsCommitIsStoredOnce(t *testing.T) {
 	if count := rig.Count(t); count != 1 {
 		t.Errorf("repeat after the lost answer left %d ask rows with question %q, want 1", count, keyedAskQuestion)
 	}
-	if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
-		t.Errorf("repeat after the lost answer: status=%d body=%s, want 409 %s", repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyCommitted)
+	if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) {
+		t.Errorf("repeat after the lost answer: status=%d replayed=%v body=%s, want the first ask's 201 replayed", repeat.Code, apitest.Replayed(repeat), repeat.Body.String())
 	}
 }
 

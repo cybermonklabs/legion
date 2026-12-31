@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Work that Dispatch starts by itself no longer holds up a comment or another write on a busy issue: a deploy's fan-out, a pull request's new head or its close, the merge bot's message and the expiry of a session's roles let the writes go first, and wait without a database connection. New series `envoy_dispatch_background_*`, by step, count the steps that kept their locks for longer than 5 s, those that were stopped for it, and those that often began again because they did not get their locks.
-time: 2026-12-29T08:25:00Z
-custom:
-  Issue: INFRA-7423

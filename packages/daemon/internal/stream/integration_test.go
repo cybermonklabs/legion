@@ -288,13 +288,9 @@ func (d *daemonEnd) expect(t *testing.T, want ...stream.Event) {
 
 func (d *daemonEnd) expectFinalTotals(t *testing.T) {
 	t.Helper()
-	event := d.next(t)
-	final, ok := event.(stream.FinalTotals)
-	want := shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}
-	if !ok || final.Claim != integrationClaim || final.Generation != integrationGeneration ||
-		!reflect.DeepEqual(final.Totals, want) || final.ObservedAt.IsZero() {
-		t.Fatalf("the shim's event as its harness exited = %#v, want observed final totals %#v for %s launch %d",
-			event, want, integrationClaim, integrationGeneration)
+	want := stream.FinalTotals{Claim: integrationClaim, Generation: integrationGeneration, Totals: shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}}
+	if got := d.next(t); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the shim's event as its harness exited = %#v, want its final totals %#v", got, want)
 	}
 }
 

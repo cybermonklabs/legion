@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -282,11 +283,7 @@ func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
 
 	var mu sync.Mutex
 	var asked [][]claim.Token
-	read := func(_ string, discover workflow.FactAgents) *workflow.FactTotals {
-		agents, err := discover(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+	read := func(ctx context.Context, agents []claim.Token, _ bool) (workflow.FactReads, workflow.FactPendingFinals, workflow.FactSkippedReads) {
 		mu.Lock()
 		asked = append(asked, slices.Sorted(slices.Values(agents)))
 		mu.Unlock()
@@ -296,7 +293,7 @@ func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
 			case <-time.After(2 * time.Second):
 			}
 		}
-		return nil
+		return nil, nil, nil
 	}
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", ReadTotals: read}, quietLogger(), workflowtest.Core)
 	fact := intake.DispatchIssue{Key: custodyTestIssue, Title: "Build the fixture again"}

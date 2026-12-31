@@ -271,11 +271,11 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 	t.Parallel()
 	documents := placementDocuments(t)
 	counts := make([]int, len(documents))
-	// Not parallel: each document's placements are CPU-bound work of this one case.
 	t.Run("documents", func(t *testing.T) {
 		for index, name := range slices.Sorted(maps.Keys(documents)) {
 			doc := documents[name]
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				listed, err := TableRows(doc)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)

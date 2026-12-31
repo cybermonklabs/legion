@@ -492,12 +492,12 @@ const keepFinalBound = 30 * time.Second
 
 func (s *supervision) keepFinal(final stream.FinalTotals) {
 	key := record.LaunchKey{Claim: final.Claim, Generation: final.Generation}
-	read := record.LaunchRead{Totals: final.Totals, At: final.ObservedAt, StableSince: final.StableSince}
+	read := record.LaunchRead{Totals: final.Totals, At: s.plan.totalsClock.Now()}
 	profile := ""
 	if m, ok := s.supervisor.supervisedMachine(final.Claim); ok {
 		profile = m.LaunchProfileAt(final.Generation)
 	}
-	done := s.supervisor.finals.begin(key, read)
+	done := s.supervisor.finals.begin(key)
 	go func() {
 		if s.writeFinal(final, key, read, profile, done) {
 			s.countLateFinal(key)
@@ -543,7 +543,6 @@ type finalWrite struct {
 	done         chan struct{}
 	begun, ended bool
 	at           time.Time
-	observation  record.LaunchRead
 }
 
 const finalsKept = 10 * time.Minute
@@ -553,7 +552,7 @@ type keptWrite struct {
 	done <-chan struct{}
 }
 
-func (p *pendingFinals) begin(key record.LaunchKey, read record.LaunchRead) func() {
+func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	p.mu.Lock()
 	write := p.entryLocked(key)
 	if write.begun {
@@ -561,7 +560,6 @@ func (p *pendingFinals) begin(key record.LaunchKey, read record.LaunchRead) func
 		p.writes[key] = write
 	}
 	write.begun, write.at = true, time.Now()
-	write.observation = record.LaunchRead{At: read.At, StableSince: read.StableSince}
 	p.mu.Unlock()
 	return func() {
 		p.mu.Lock()
@@ -571,21 +569,11 @@ func (p *pendingFinals) begin(key record.LaunchKey, read record.LaunchRead) func
 	}
 }
 
-func (p *pendingFinals) covers(key record.LaunchKey, boundary time.Time) bool {
+func (p *pendingFinals) started(key record.LaunchKey) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	write := p.writes[key]
-	return write != nil && write.begun && write.observation.FinalCovers(boundary)
-}
-
-func (p *pendingFinals) startedWrite(key record.LaunchKey) (keptWrite, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	write := p.writes[key]
-	if write == nil || !write.begun {
-		return keptWrite{}, false
-	}
-	return keptWrite{key: key, done: write.done}, true
+	return write != nil && write.begun
 }
 
 func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {

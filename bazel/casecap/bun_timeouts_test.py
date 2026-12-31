@@ -474,8 +474,8 @@ class BunTimeoutTest(TestCase):
                 ("a target of the base gave the row this limit",
                  graph(first=("old", 55_000)), graph(first=("old", 55_000), second=("old", 55_000)), []),
                 ("the highest limit of the base counts",
-                 graph(first=("old", 20_000), other=("old", 55_000)),
-                 graph(first=("old", 20_000), other=("old", 55_000), second=("old", 55_000)), []),
+                 graph(first=("old", 20_000), high=("old", 55_000), last=("old", 20_000)),
+                 graph(first=("old", 20_000), high=("old", 55_000), last=("old", 20_000), second=("old", 55_000)), []),
                 ("the target of the base has a new name",
                  graph(first=("old", 55_000)), graph(second=("old", 55_000)), []),
                 ("each target of the base gave the row less",
@@ -970,6 +970,18 @@ class CaseTimeoutTest(TestCase):
         done = subprocess.run(["bash", str(self.SCRIPT), *words], capture_output=True, check=True)
         self.assertEqual(done.stdout.split(b"\0")[:-1], [word.encode() for word in words])
         self.assertEqual(command_timeout(words), 5_000)
+
+    def test_a_flag_that_takes_a_value_only_after_equals_leaves_the_next_word_a_timeout(self):
+        """Bun 1.4.4 takes the value of --bail, --changed, --inspect and --parallel only after `=`
+        (probed: `bun test FLAG --timeout=9000 a.test` runs a 6.5 s test to a pass, as
+        `bun test --timeout=9000 a.test` does), so both readers keep the word after one of them as
+        the timeout. The flags are named here, not read from the tables, so a flag moved to
+        VALUE_FLAGS and the script's value list fails this test."""
+        cases = [[flag, "--timeout=9000", "a.test"] for flag in ("--bail", "--changed", "--inspect", "--parallel")]
+        for words, result in zip(cases, self.shell(*cases)):
+            with self.subTest(words=words):
+                self.assertEqual(command_timeout(words), 9_000)
+                self.assertEqual(result, (0, [words[0], "a.test", "--timeout=9000"]))
 
 
 class BunFlagTableTest(TestCase):

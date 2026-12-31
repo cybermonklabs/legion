@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -513,10 +513,22 @@ type countedTries struct {
 	tries atomic.Int64
 }
 
-func (l *countedTries) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	tag, err := l.DurableLeases.Exec(ctx, sql, arguments...)
-	l.tries.Add(1)
-	return tag, err
+func (l *countedTries) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	row := l.DurableLeases.QueryRow(ctx, sql, args...)
+	if !strings.HasPrefix(sql, holdTake) {
+		return row
+	}
+	return countedTake{row: row, tries: &l.tries}
+}
+
+type countedTake struct {
+	row   pgx.Row
+	tries *atomic.Int64
+}
+
+func (c countedTake) Scan(dest ...any) error {
+	defer c.tries.Add(1)
+	return c.row.Scan(dest...)
 }
 
 func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testing.T) {

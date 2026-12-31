@@ -60,83 +60,27 @@ func stopJoinedKeys(ctx context.Context, named string) map[string]bool {
 	return keys
 }
 
-type stopWalkMembershipKey struct{}
-
-type stopWalkMembership struct {
-	issue string
-	keys  map[string]bool
-}
-
-// WithStopWalkMembership carries the descendants found by the stop walk at a
-// known move. A walk with no descendants still supplies a membership set.
-func WithStopWalkMembership(ctx context.Context, issue string, keys []string) context.Context {
-	members := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		members[key] = true
-	}
-	return context.WithValue(ctx, stopWalkMembershipKey{}, stopWalkMembership{issue: issue, keys: members})
-}
-
-func stopWalkMembers(ctx context.Context, named string) map[string]bool {
-	if walk, ok := ctx.Value(stopWalkMembershipKey{}).(stopWalkMembership); ok && walk.issue == named {
-		return walk.keys
-	}
-	return nil
-}
-
-type stopWalkClosedKey struct{}
-
-type stopWalkClosed struct {
-	issue string
-	keys  map[string]bool
-}
-
-// WithStopWalkClosed carries the descendants of issue that Dispatch's walk for the stop this fact
-// applies to issue shows closed when that stop committed. A stop covers the open descendants of its
-// issue (R36), and Dispatch's fan-out notifies none of the closed ones, so the stop leaves each as it
-// stands, however this daemon's record and mirror of it still read: its close is a committed fact the
-// daemon has yet to read, and that close ends its work. The walk still passes through each one to
-// the open issues beneath it.
-func WithStopWalkClosed(ctx context.Context, issue string, keys []string) context.Context {
-	closed := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		closed[key] = true
-	}
-	return context.WithValue(ctx, stopWalkClosedKey{}, stopWalkClosed{issue: issue, keys: closed})
-}
-
-func stopWalkClosedKeys(ctx context.Context, named string) map[string]bool {
-	if closed, ok := ctx.Value(stopWalkClosedKey{}).(stopWalkClosed); ok && closed.issue == named {
-		return closed.keys
-	}
-	return nil
-}
-
 type StopWalkReader interface {
 	ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 }
 
 // StopWalk walks Dispatch's subtree of source. recorded names the issues this daemon's records place
-// beneath source. closed names the walked descendants Dispatch shows closed (WithStopWalkClosed).
-// Where the stop's move is known, each walked descendant counts by the status Dispatch's log of it
-// shows at that move, which Dispatch's fan-out read when the stop committed: a later close or reopen
-// changes neither what the stop reached nor what it passed through. A descendant whose log shows no
-// status by then, or a walk without a move, counts by the status Dispatch shows now.
-func StopWalk(ctx context.Context, reader StopWalkReader, project, source string, marksSource bool, move int64, recorded ...string) (targets, walked, joined, closed []string, err error) {
+// beneath source.
+func StopWalk(ctx context.Context, reader StopWalkReader, project, source string, marksSource bool, move int64, recorded ...string) (targets, walked, joined []string, err error) {
 	if marksSource {
 		targets = append(targets, source)
 	}
 	walk := []string{source}
 	places := stopPlaces{reader: reader, project: project, source: source, move: move, parents: map[string]string{source: ""},
-		inside: map[string]bool{source: true}, status: map[string]string{}}
-	status := map[string]string{}
+		inside: map[string]bool{source: true}}
+	open := map[string]bool{}
 	// The walk grows while it is read, so its length is read on each pass.
 	for i := 0; i < len(walk); i++ {
 		parent := walk[i]
 		children, err := reader.ListChildren(ctx, parent)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
+			return nil, nil, nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
 		}
 		for _, child := range children {
 			if _, seen := places.parents[child.Key]; seen || !claim.KeyOfProject(project, child.Key) {
@@ -144,7 +88,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 			}
 			places.parents[child.Key] = parent
 			walk = append(walk, child.Key)
-			status[child.Key] = child.Status
+			open[child.Key] = !record.OutOfWorkflow(child.Status)
 		}
 	}
 	for _, key := range walk[1:] {
@@ -153,7 +97,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 			if inside = places.inside[places.parents[key]]; !inside {
 				places.inside[key] = false
 			} else if inside, err = places.insideAt(ctx, key); err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		if !inside {
@@ -161,14 +105,8 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 			continue
 		}
 		walked = append(walked, key)
-		at := status[key]
-		if logged, found := places.status[key]; found {
-			at = logged
-		}
-		if !record.OutOfWorkflow(at) {
+		if open[key] {
 			targets = append(targets, key)
-		} else if at == record.DoneStatus {
-			closed = append(closed, key)
 		}
 	}
 	if move > 0 {
@@ -178,7 +116,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 			}
 		}
 	}
-	return targets, walked, joined, closed, nil
+	return targets, walked, joined, nil
 }
 
 type stopPlaces struct {
@@ -188,7 +126,6 @@ type stopPlaces struct {
 	move    int64
 	parents map[string]string
 	inside  map[string]bool
-	status  map[string]string // the status each issue's log shows at move, where it shows one
 }
 
 func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
@@ -206,9 +143,6 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 	place, err := stopPlaceOf(key, log, p.move)
 	if err != nil {
 		return false, err
-	}
-	if place.statusAt > 0 {
-		p.status[key] = place.status
 	}
 	parent, walked := p.parents[key]
 	switch {
@@ -233,8 +167,8 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 
 type stopPlace struct {
 	createdAfter, movedAfter, known bool
-	at, statusAt                    int64
-	parent, status                  string
+	at                              int64
+	parent                          string
 }
 
 func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, error) {
@@ -250,13 +184,9 @@ func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, erro
 		var issue struct {
 			Changed []string        `json:"changed"`
 			Parent  json.RawMessage `json:"parent"`
-			Status  string          `json:"status"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return stopPlace{}, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
-		}
-		if event.ID <= move && event.ID > place.statusAt && issue.Status != "" {
-			place.statusAt, place.status = event.ID, issue.Status
 		}
 		switch {
 		case event.ID > move:

@@ -121,6 +121,7 @@ export function useWaitingPanel(
       ({ target }) => {
         pressing = true;
         began = held(target, box) ? "box" : held(target, anchorRef.current) ? "button" : "outside";
+        if (loading && began === "outside") close.current("press");
       },
       () => {
         pressing = false;

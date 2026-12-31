@@ -8,7 +8,7 @@
 
 - **For a pull request of cybermonklabs/legion whose trunk is `main`, read the pull request and the effective rules on each wake.**
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
-  Read the rules with `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
+  Read all pages of the rules with `gh api repos/cybermonklabs/legion/rules/branches/main`.
   If GitHub reports the pull request merged, follow “After GitHub confirms each merge” under “Working with Legion”.
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
@@ -39,7 +39,7 @@
 
 - **If you selected the train, send it accepted heads.**
   Submit the accepted head to the train in place of merging or enqueuing it yourself.
-  For the current head, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
+  For the current head, or the last head before your merges of main, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
   If the acceptance is missing, ask the architect once to record it and wait as below.
   Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
   Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
@@ -50,7 +50,7 @@
   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
   For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
   For a named failed check, follow “Diagnosis” in the merger prompt.
-  If you move the head, submit it once the architect accepts the new head.
+  If you move the head, submit it with the acceptance above.
   Rerun none of the train's jobs.
   If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
 

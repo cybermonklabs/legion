@@ -64,13 +64,8 @@ var lockedTitle = lockedWrite{
 
 func holdIssueInItsProcess(t *testing.T, pair *testserver.CheckPair) func() {
 	t.Helper()
-	return holdIssueInTheProcessOf(t, pair.B.Database.Pool, "TEST-1")
-}
-
-func holdIssueInTheProcessOf(t *testing.T, pool *store.Pool, issue string) func() {
-	t.Helper()
-	tx, err := pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	tx, err := pair.B.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner("TEST-1"))
 	})
 	if err != nil {
 		t.Fatalf("hold the issue in the write's own process: %v", err)
@@ -122,7 +117,8 @@ func answeredOnceItWaits(t *testing.T, pair *testserver.CheckPair, hold func(*te
 // refused write leaves its key free, and a live one is stored once, also when its membership
 // confirmation lapsed meanwhile, which its next request renews.
 //
-// Control: without the question before the commit, each ended write is stored, in both places.
+// Control: without the question before the commit, each ended write behind another process is
+// stored, and so is the title behind its own.
 func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	t.Parallel()
 	question := lockedWrite{
@@ -313,8 +309,12 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if l.silent.CompareAndSwap(true, false) {
 		close(l.asked)
-		<-l.hangsUp
-		return nil, errors.New("the broker hung up")
+		select {
+		case <-l.hangsUp:
+			return nil, errors.New("the broker hung up")
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }
@@ -325,8 +325,8 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 // end: it is answered 503 and stores nothing, and the same keyed request is stored once the broker
 // answers again.
 //
-// Control: without the question before the commit, each write whose token ended or whose session
-// moved is stored, also the one that waited in memory.
+// Each row goes on once a connection of the request itself waits behind the held lock: the server's
+// own work and the request's admission wait for locks too.
 func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	t.Parallel()
 	const token, keptFor = "a-token-behind-a-lock", oauthwire.MaxValidFor - time.Second
@@ -337,7 +337,6 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 	}
 	for _, row := range []struct {
 		name     string
-		inMemory bool
 		admitted time.Duration
 		waits    time.Duration
 		end      func(*testing.T, *testserver.BrokerTokenRig, *brokerLine)
@@ -346,8 +345,6 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 		code     string
 	}{
 		{name: "revoked", waits: apitest.RevokedWithin, end: revoke, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
-		{name: "revoked while the write waits in memory", inMemory: true, waits: oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest, end: revoke,
-			status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "revoked before the write came, which a kept answer admitted", admitted: keptFor, waits: apitest.RevokedWithin + 500*time.Millisecond - keptFor, end: revoke,
 			status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "its session moved to another Sandbox", waits: apitest.RevokedWithin, end: func(t *testing.T, rig *testserver.BrokerTokenRig, _ *brokerLine) {
@@ -367,7 +364,7 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 			line := &brokerLine{asked: make(chan struct{}), hangsUp: make(chan struct{})}
 			hangUp := sync.OnceFunc(func() { close(line.hangsUp) })
 			testcleanup.Add(t, hangUp)
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) {
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) {
 				options.Now, options.HTTP = fake.Now, &http.Client{Transport: line}
 			})
 			caller := testserver.NewBrokerCaller(t)
@@ -387,25 +384,13 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 				row.end(t, rig, line)
 				fake.Advance(row.admitted)
 			}
-			var release func()
-			awaitWaiting := func() { apitest.AwaitLockWaiters(t, rig.Database, 1) }
-			if row.inMemory {
-				pool := rig.Database.Pool
-				release = holdIssueInTheProcessOf(t, pool, issue)
-				before := pool.WritersInMemoryForTest()
-				awaitWaiting = func() {
-					testwait.Eventually(t, "the comment to wait in memory", func() bool { return pool.WritersInMemoryForTest() > before })
-				}
-			} else {
-				release = apitest.HoldIssueElsewhere(t, rig.Database, issue).Release
-			}
-			answer := apitest.StartResultRequest(rig.Handler, write())
-			awaitWaiting()
+			hold := apitest.HoldIssueElsewhere(t, rig.Database, issue)
+			answer := apitest.StartBehind(t, rig.Handler, write(), hold)
 			if row.admitted == 0 {
 				row.end(t, rig, line)
 			}
 			fake.Advance(row.waits)
-			release()
+			hold.Release()
 			if row.silent {
 				testwait.Receive(t, "the broker to be asked", line.asked)
 				fake.Advance(time.Second)
@@ -454,7 +439,7 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 		t.Run(fmt.Sprintf("revoked: %t", revoked), func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
-			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Clock: fake, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) { options.Now = fake.Now })
 			rig.SaySession(token, project, apitest.BrokerTestSession)
 			rig.PublishRevision(t, project, new(apitest.BrokerTestSession), 1)
 			write := func() *http.Request {
@@ -470,8 +455,7 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 			}
 			binding := lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "the controller's binding", Step: "binding"},
 				`select 1 from project_controllers where project_key = $1 for update`, project)
-			answer := apitest.StartResultRequest(rig.Handler, write())
-			apitest.AwaitLockWaiters(t, rig.Database, 1)
+			answer := apitest.StartBehind(t, rig.Handler, write(), binding)
 			if revoked {
 				rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
 			}

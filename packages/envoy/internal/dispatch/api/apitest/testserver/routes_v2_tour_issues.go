@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("issues", issuesTourSteps) }
@@ -398,7 +399,7 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.stepIssue(t)
+				issue := tour.Issue(t)
 				return TourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.SubscribeToIssue(t, issue.Key)}, As: alice}
 			},
 			Missing: issueMissing,
@@ -534,17 +535,7 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
-	session := tour.subscriberSession()
-	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
-	tour.Listener.Mu.Unlock()
+	session := "session-tour-subscriber-" + uuid.NewString()[:8]
+	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.LegacyDispatchIssueSubject(key, ">")}}})
 	return session
-}
-
-func (tour *RouteTour) subscriberSession() string {
-	id := uuid.NewString()
-	if tour.stepFixture == nil {
-		id = id[:8]
-	}
-	return "session-tour-subscriber-" + id
 }
