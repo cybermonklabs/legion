@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -532,7 +533,7 @@ func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter+page, nil, "alice")
 				if response.Code != http.StatusOK {
 					t.Errorf("route_status=%s%s while the listener %s: status=%d body=%s, want 200", filter, page, listener.state, response.Code, response.Body)
-				} else if rows, _ := crossRankListed(t, response); len(rows) != 0 {
+				} else if rows, _ := issuestest.CrossRankListed(t, response); len(rows) != 0 {
 					t.Errorf("route_status=%s%s while the listener %s lists %s, want no issue", filter, page, listener.state, response.Body)
 				}
 			}
@@ -562,7 +563,7 @@ func TestARouteStatusFilterFailsOnlyWhereItKeepsAClaimThatDoesNotDecode(t *testi
 		if leftOut.Code != http.StatusOK {
 			t.Fatalf("route_status=no_holder%s, which leaves %s out: status=%d body=%s, want 200", page, broken, leftOut.Code, leftOut.Body)
 		}
-		if rows, _ := crossRankListed(t, leftOut); len(rows) != 1 || rows[0].Key != unheld {
+		if rows, _ := issuestest.CrossRankListed(t, leftOut); len(rows) != 1 || rows[0].Key != unheld {
 			t.Errorf("route_status=no_holder%s lists %s, want %s alone", page, leftOut.Body, unheld)
 		}
 	}

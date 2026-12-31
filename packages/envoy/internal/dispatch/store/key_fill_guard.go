@@ -71,6 +71,7 @@ type keyFillGuard struct {
 	lock             string
 	before           map[string]countedRows
 	changed, strayed int64
+	walked           walkedBlocks
 }
 
 func (l RowSecurityList) guardKeyFill(table string, compares bool, writes ...string) *keyFillGuard {
@@ -141,7 +142,7 @@ func (guard *keyFillGuard) begin(ctx context.Context, tx pgx.Tx) (err error) {
 	if guard == nil {
 		return nil
 	}
-	guard.changed, guard.strayed = 0, 0
+	guard.changed, guard.strayed, guard.walked = 0, 0, walkedBlocks{}
 	if guard.turn != "" {
 		if err := takeBatchTurn(ctx, tx, guard.turn); err != nil {
 			return err
@@ -198,7 +199,7 @@ func (guard *keyFillGuard) end(ctx context.Context, tx pgx.Tx) error {
 		return fmt.Errorf("%w: with the keys of %s it would also change %s", ErrKeyFillStrayed, guard.table, strings.Join(strayed, "; "))
 	}
 	if guard.turn != "" {
-		return endBatchTurn(ctx, tx, guard.turn)
+		return endBatchTurn(ctx, tx, guard.turn, guard.walked)
 	}
 	return nil
 }

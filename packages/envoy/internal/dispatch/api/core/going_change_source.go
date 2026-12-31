@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -265,6 +266,8 @@ func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
 	}
 	return keys, err
 }
+
+const changeRetryPause = 500 * time.Millisecond
 
 func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	request := w.request(agentwire.KindDecision)
