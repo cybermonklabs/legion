@@ -108,7 +108,7 @@ type twoBuilds struct {
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	if build.variable == previousBuildVariable && os.Getenv(twoBuildSnapshotEnv) == "1" {
+	if build.variable == previousBuildVariable && os.Getenv(twoBuildSnapshotEnv) == "1" && !storetest.WithoutOwableIndexes() {
 		return storetest.OpenSnapshot(t, twoBuildSnapshotName)
 	}
 	earlier := build.executable()

@@ -29,7 +29,7 @@ ln -s -- "$stamped" "$fixture_runfiles/stamped-dispatch"
   printf -v ENVOY_TEST_BINARIES '{"command":"envoy-dispatch","binaries":[{"flags":["-tags","testhooks"],"path":"plain-dispatch"},{"flags":["-tags","testhooks","-ldflags","-X main.buildCommit=%s"],"path":"stamped-dispatch"}]}' "$commit"
   export ENVOY_TEST_BINARIES
   cd "$fixture_runfiles/_main"
-  "$inner" '-test.run=^TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold$' -test.timeout=120s -test.v
+  "$inner" '-test.run=^TestBuildTwoBuildSnapshot$' -test.timeout=120s -test.v
 )
 
 if [[ ! -s $dump/database.sql ]]; then

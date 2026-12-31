@@ -1492,7 +1492,7 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
     ],
-    gotags = _TWOBUILD_GOTAGS,
+    gotags = _TWOBUILD_GOTAGS + ["dispatchsnapshotfixture"],
 )
 
 # keep
