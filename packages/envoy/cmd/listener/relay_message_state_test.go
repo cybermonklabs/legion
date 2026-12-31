@@ -201,7 +201,7 @@ func newCellRig(t testing.TB, s cellState) *cellRig {
 		identity.notices = []*relayToken{tokens[1]}
 	}
 	if s.seen {
-		tokens[0].state, tokens[0].entry = published|relayTokenAnswered, cellClosedEntry
+		tokens[0].state, tokens[0].entry, tokens[0].sending.heard = published|relayTokenAnswered, cellClosedEntry, true
 	}
 	if s.naked {
 		tokens[0].state |= relayTokenSettled
@@ -478,7 +478,7 @@ var cellEvents = []cellEvent{
 		{"U", cellWant{next: "D·c", counts: orderCounts{sent: 1, refused: 1, refusal: cellReason}}},
 		{"S·c S·c+r", cellWant{next: "D·c", counts: orderCounts{refused: 1, refusal: cellReason}}},
 		{"S·o S·o-r", cellWant{next: "D·o", counts: orderCounts{refused: 1, refusal: cellReason}}},
-		{"A·c/unrefused", cellWant{counts: orderCounts{refused: 1, refusal: cellReason}}},
+		{"S·o/seen A·c/unrefused", cellWant{counts: orderCounts{refused: 1, refusal: cellReason}}},
 		{"G/done", cellWant{counts: orderCounts{sent: 1, redelivered: 1, acks: 1}}},
 		{"G", cellWant{counts: orderCounts{sent: 1, acks: 1}}},
 		{"*", cellWant{}},

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -519,48 +520,70 @@ func TestAStopSendsTheReceiptOfAProbeWhoseStreamIsGone(t *testing.T) {
 }
 
 // An earlier copy's receipt can be on its way while a probe's done comes. Where it fails after the
-// stop has ended the relay, the receipt is owed again, and the probe's settlement sends it before its
-// acknowledgement. Control: a settlement that finds no claim in the ended record acknowledges first.
+// stop has ended the relay, also while the probe's answer is still being recorded, the receipt is owed
+// again, and the probe's settlement sends it before its acknowledgement. Control: a settlement that
+// finds no claim in the ended record, or asks for one only before it waits, acknowledges first.
 func TestAStopSendsAProbesReceiptAgainWhereAnEarlierCopysFailed(t *testing.T) {
 	t.Parallel()
-	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}, {frame: 1}}})
-	defer close(r.abandoned)
-	m := r.relays
-	failing := make(chan struct{})
-	var calls atomic.Int32
-	m.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
-		if calls.Add(1) == 1 {
-			<-failing
-			return errOrderReceiptUnstored
-		}
-		if acks := r.acks.Load(); acks != 0 {
-			t.Errorf("the relay acknowledged the message %d times before its receipt was stored", acks)
-		}
-		r.receipts.Add(1)
-		return nil
+	for _, recording := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the probe's answer is being recorded: %t", recording), func(t *testing.T) {
+			t.Parallel()
+			r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}, {frame: 1}}})
+			defer close(r.abandoned)
+			m := r.relays
+			failing := make(chan struct{})
+			var calls atomic.Int32
+			m.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+				if calls.Add(1) == 1 {
+					<-failing
+					return errOrderReceiptUnstored
+				}
+				if acks := r.acks.Load(); acks != 0 {
+					t.Errorf("the relay acknowledged the message %d times before its receipt was stored", acks)
+				}
+				r.receipts.Add(1)
+				return nil
+			}
+			r.probed(1)
+			r.finishes(0)
+			m.forget(r.run, relayForgetOther)
+			r.created = r.created.Add(time.Minute)
+			r.run.consumerCreated = r.created
+			makes(m, r.run, r.start(true))
+			for copy := 1; copy <= 2; copy++ {
+				r.framed(copy, 1)
+				r.flight.attempt.result <- nil
+				<-r.flight.done
+			}
+			r.finishes(1)
+			probe, write := r.frames[1], &answerWrite{ended: make(chan struct{})}
+			held := &heldRelayAnswer{}
+			if recording {
+				m.framesMu.Lock()
+				probe.write, probe.recordedFirst = write, true
+				m.heldAnswers = map[string]map[session.ExpiryKey]*heldRelayAnswer{orderSessionID: {probe.expiryKey(): held}}
+				m.framesMu.Unlock()
+			}
+			unlock := m.delivery.locks.lock(orderSessionID)
+			r.ends(relayCancelListenerStopping, nil)
+			if recording {
+				testwait.Eventually(t, "the settlement to wait for the write of the probe's answer", func() bool {
+					m.framesMu.Lock()
+					defer m.framesMu.Unlock()
+					return held.frame == probe
+				})
+			}
+			close(failing)
+			testwait.Eventually(t, "the earlier copy's receipt to be owed again", func() bool {
+				m.framesMu.Lock()
+				defer m.framesMu.Unlock()
+				return probe.identity.role == relayRoleOwed
+			})
+			close(write.ended)
+			unlock()
+			r.requireSettled(t, 1, 1, 1)
+		})
 	}
-	r.probed(1)
-	r.finishes(0)
-	m.forget(r.run, relayForgetOther)
-	r.created = r.created.Add(time.Minute)
-	r.run.consumerCreated = r.created
-	makes(m, r.run, r.start(true))
-	for copy := 1; copy <= 2; copy++ {
-		r.framed(copy, 1)
-		r.flight.attempt.result <- nil
-		<-r.flight.done
-	}
-	r.finishes(1)
-	unlock := m.delivery.locks.lock(orderSessionID)
-	r.ends(relayCancelListenerStopping, nil)
-	close(failing)
-	testwait.Eventually(t, "the earlier copy's receipt to be owed again", func() bool {
-		m.framesMu.Lock()
-		defer m.framesMu.Unlock()
-		return r.frames[1].identity.role == relayRoleOwed
-	})
-	unlock()
-	r.requireSettled(t, 1, 1, 1)
 }
 
 // A probe's receipt that is on its way when the stop comes goes on past its run, and ends with the

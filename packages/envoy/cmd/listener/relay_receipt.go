@@ -49,7 +49,15 @@ func (r roleReceiptResult) label() string {
 	return "not_stored"
 }
 
-func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID string, record *relayRecord, identity *relayIdentity, owed *relayRoleReceipt, frame *relayFrame) time.Time {
+func (m *sessionRelays) settleOwedReceipt(ctx context.Context, sessionID string, record *relayRecord, identity *relayIdentity, owed *relayRoleReceipt, frame *relayFrame) time.Time {
+	answer, comesAgain := m.sendOwedReceipt(ctx, sessionID, record, identity, owed, frame)
+	if answer == bus.RelayReplyDone {
+		m.acknowledgeAnswered(frame)
+	}
+	return comesAgain
+}
+
+func (m *sessionRelays) sendOwedReceipt(parent context.Context, sessionID string, record *relayRecord, identity *relayIdentity, owed *relayRoleReceipt, frame *relayFrame) (answer string, comesAgain time.Time) {
 	sender := owed.item.SourceSession
 	if owed.owed.Project != "" {
 		sender = ciphertoken.LegionDaemonSessionPrefix + owed.owed.Project
@@ -80,6 +88,9 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID stri
 	}
 	m.framesMu.Lock()
 	counted, answer := m.receiptResultLocked(record, identity, frame, result)
+	if frame != nil && answer != bus.RelayReplyDone {
+		m.dropHeldAnswerLocked(sessionID, frame.expiryKey())
+	}
 	m.framesMu.Unlock()
 	switch counted {
 	case roleReceiptAgain:
@@ -94,15 +105,12 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID stri
 	if counted != roleReceiptAgain {
 		m.cfg.roleReceipts.Inc([2]string{"result", counted.label()})
 	}
-	switch answer {
-	case bus.RelayReplyDone:
-		m.acknowledgeAnswered(frame)
-	case bus.RelayReplyNak:
-		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
-		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
-		return m.clk().Now().Add(delay)
+	if answer != bus.RelayReplyNak {
+		return answer, time.Time{}
 	}
-	return time.Time{}
+	delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+	m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+	return answer, m.clk().Now().Add(delay)
 }
 
 func roleReceiptItem(item contracts.Envelope) contracts.Envelope {
@@ -133,7 +141,7 @@ func (m *sessionRelays) answerConsumer(frame *relayFrame, reply string, err erro
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
 		return
 	}
-	if reply == bus.RelayReplyDone && frame.withheld {
+	if reply == bus.RelayReplyDone && frame.withheld != nil {
 		m.framesMu.Lock()
 		m.withheldLocked(frame.relay, frame.streamID, frame.streamSeq)
 		m.framesMu.Unlock()

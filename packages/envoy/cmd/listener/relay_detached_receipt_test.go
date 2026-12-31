@@ -25,6 +25,7 @@ const (
 type detachedRig struct {
 	*delivererRig
 	private *privateProjects
+	ahead   []contracts.Envelope
 	item    contracts.Envelope
 	receipt string
 	seq     uint64
@@ -94,6 +95,9 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 			t.Parallel()
 			rig := &detachedRig{delivererRig: newDelivererRig(t), private: listedCopy()}
 			rig.relays.private = rig.private
+			if row.known {
+				rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
+			}
 			judging, holdJudging, releaseJudging := detachedGate(t)
 			sending, holdSending, releaseSending := detachedGate(t)
 			var second atomic.Bool

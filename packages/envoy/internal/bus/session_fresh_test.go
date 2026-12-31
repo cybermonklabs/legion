@@ -21,13 +21,23 @@ import (
 
 func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
+	return freshSessionConsumersCutOverAt(t, 1)
+}
+
+func freshSessionConsumersCutOverAt(t *testing.T, boundary uint64) (*Client, *SessionConsumers, *consumernames.KVStore) {
+	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
-	return owner, consumers, selectionStore(t, conn)
+	return owner, consumers, selectionStoreCutOverAt(t, conn, boundary)
 }
 
 func selectionStore(t *testing.T, conn *natsgo.Conn) *consumernames.KVStore {
 	t.Helper()
-	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+	return selectionStoreCutOverAt(t, conn, 1)
+}
+
+func selectionStoreCutOverAt(t *testing.T, conn *natsgo.Conn, boundary uint64) *consumernames.KVStore {
+	t.Helper()
+	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: boundary})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}

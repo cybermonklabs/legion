@@ -185,7 +185,7 @@ func (c *Client) OnItsStream(ctx context.Context, start SessionConsumerStart) (S
 		return refused(fmt.Errorf("%w: it names %q, and the stream is %q", ErrStreamUnconfirmed, start.StreamID, state.id))
 	}
 	start.StreamID, start.FirstSeq, start.LastSeq = state.id, state.firstSeq, state.lastSeq
-	start.Gap, start.readFloor, start.LostDelivered = start.StartSeq < state.firstSeq, start.AckFloor, 0
+	start.Gap, start.readFloor, start.LostDelivered, start.HandedOut = start.StartSeq < state.firstSeq, start.AckFloor, 0, 0
 	if start.Created {
 		start.PriorDelivered, start.Position = start.AckFloor, SessionPosition{}
 	} else {

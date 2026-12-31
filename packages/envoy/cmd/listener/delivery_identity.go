@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,17 +58,12 @@ type relayRecord struct {
 	open          int
 	receiver      string
 	expiry        relayExpiry
+	withheld      []forwardedReply
 	superseded    bool
 }
 
 type settledRanges struct {
 	all, answered, withheld, taken seqRanges
-}
-
-func (r *settledRanges) dropThrough(floor uint64) {
-	r.all.dropThrough(floor)
-	r.answered.dropThrough(floor)
-	r.withheld.dropThrough(floor)
 }
 
 type relayStartGap struct {
@@ -97,6 +94,7 @@ type relayToken struct {
 	relay     *relayRecord
 	identity  *relayIdentity
 	copied    countedDelivery
+	sending   relaySending
 	notice    bool
 	again     bool
 	state     relayTokenState
@@ -104,6 +102,20 @@ type relayToken struct {
 }
 
 func (t *relayToken) is(state relayTokenState) bool { return t.state&state != 0 }
+
+type relaySending struct {
+	delivery  session.ExpiryDelivery
+	mail      session.ExpiryCandidate
+	number    uint64
+	at        time.Time
+	handedOut bool
+	heard     bool
+	withheld  bool
+}
+
+func (f *relayFrame) sendingNow() relaySending {
+	return relaySending{delivery: f.delivery, mail: f.mail, number: f.sending, at: f.sentAt, handedOut: f.handedOut, heard: f.heard}
+}
 
 type relayConsumer struct {
 	name     string
@@ -167,28 +179,19 @@ func (r seqRanges) contains(seq uint64) bool {
 
 func (r *seqRanges) add(seq uint64) { r.addWithin(seq, 0) }
 
-func (r *seqRanges) addWithin(seq uint64, bound int) {
+func (r *seqRanges) addWithin(seq uint64, bound int) { r.join(seqRange{first: seq, last: seq}, bound) }
+
+// join adds span whole. One that touches no range held is let go where bound, if it is not 0, is reached.
+func (r *seqRanges) join(span seqRange, bound int) {
 	ranges := *r
-	i := ranges.at(seq)
-	if i < len(ranges) && ranges[i].first <= seq {
+	from := sort.Search(len(ranges), func(i int) bool { return ranges[i].last+1 >= span.first })
+	to := sort.Search(len(ranges), func(i int) bool { return ranges[i].first > span.last+1 })
+	if from < to {
+		span.first, span.last = min(span.first, ranges[from].first), max(span.last, ranges[to-1].last)
+	} else if bound != 0 && len(ranges) >= bound {
 		return
 	}
-	joinsBefore := i > 0 && ranges[i-1].last+1 == seq
-	joinsAfter := i < len(ranges) && ranges[i].first == seq+1
-	switch {
-	case joinsBefore && joinsAfter:
-		ranges[i-1].last = ranges[i].last
-		ranges = slices.Delete(ranges, i, i+1)
-	case joinsBefore:
-		ranges[i-1].last = seq
-	case joinsAfter:
-		ranges[i].first = seq
-	case bound != 0 && len(ranges) >= bound:
-		return
-	default:
-		ranges = slices.Insert(ranges, i, seqRange{first: seq, last: seq})
-	}
-	*r = ranges
+	*r = slices.Replace(ranges, from, to, span)
 }
 
 func (r *seqRanges) dropThrough(floor uint64) {
@@ -303,12 +306,12 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 	}
 	m.streamStartedLocked(start.StreamID)
 	m.leaveAnswersLocked(record)
-	for streamID, done := range record.done {
+	for streamID := range record.done {
 		if start.StreamID != "" && streamID != start.StreamID {
 			delete(record.done, streamID)
 			continue
 		}
-		done.dropThrough(start.AckFloor)
+		m.dropPassedLocked(record, streamID, start.AckFloor)
 	}
 	for key, identity := range record.identities {
 		if start.StreamID != "" && key.streamID != start.StreamID || key.seq <= start.AckFloor {
@@ -418,9 +421,9 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 		return
 	}
 	record.floorLearned(key.streamID, floor.ackFloor)
-	if done := record.done[key.streamID]; done != nil {
+	if record.done[key.streamID] != nil {
 		m.leaveAnswersLocked(record)
-		done.dropThrough(floor.ackFloor)
+		m.dropPassedLocked(record, key.streamID, floor.ackFloor)
 	}
 	for settled, identity := range record.identities {
 		if settled.streamID == key.streamID && settled.seq <= floor.ackFloor {
@@ -679,7 +682,7 @@ func (m *sessionRelays) answeredLocked(sessionID string, key session.ExpiryKey, 
 			record.settledOn(key.StreamID).answered.addWithin(key.Sequence, m.doneRangesBound)
 			continue
 		}
-		m.leaveAnswerLocked(sessionID, key, 0)
+		m.leaveAnswerLocked(sessionID, key.StreamID, seqRange{first: key.Sequence, last: key.Sequence}, m.doneRangesBound)
 	}
 	for _, stop := range m.stops[sessionID] {
 		stop.answeredLocked(key)
@@ -815,6 +818,10 @@ func (m *sessionRelays) keepForgottenLocked(frame *relayFrame, token *relayToken
 		m.forgotten = map[string]*relayToken{}
 	}
 	token.sessionID, token.relay, token.identity = frame.run.sessionID, frame.relay, frame.identity
+	if !token.sending.withheld {
+		token.sending = frame.sendingNow()
+	}
+	token.sending.handedOut = true
 	m.forgotten[token.name] = token
 	frame.identity.forgotten = append(frame.identity.forgotten, token)
 }
@@ -905,9 +912,12 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 		}
 		m.dropForgottenLocked(identity)
 	}
+	for _, kept := range record.withheld {
+		delete(m.withheldTokens, kept.subject)
+	}
 	delete(m.records, record)
 	m.leaveAnswersLocked(record)
-	record.identities, record.done, record.unacked, record.open = nil, nil, nil, 0
+	record.identities, record.done, record.unacked, record.withheld, record.open = nil, nil, nil, nil, 0
 	record.owner.releaseEndedLocked()
 	return open
 }
@@ -994,4 +1004,9 @@ func relayAnswerOf(msg *nats.Msg, reply string) (counted, withheld bool, reason 
 		return true, true, metrics.Other
 	}
 	return false, marked && settles, ""
+}
+
+func namesEarlierSending(answer *nats.Msg, last uint64) bool {
+	named, err := strconv.ParseUint(answer.Header.Get(relayHeaderSending), 10, 64)
+	return err == nil && named < last
 }

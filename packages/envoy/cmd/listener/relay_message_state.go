@@ -148,6 +148,12 @@ func edgeRefuses(token *relayToken, reply string, refused bool) bool {
 	return refused && (!token.notice || reply == bus.RelayReplyReceived)
 }
 
+func (m *sessionRelays) edgeRefusedLocked(token *relayToken, record *relayRecord, identity *relayIdentity, reply string, refused bool, reason string) {
+	if edgeRefuses(token, reply, refused) && m.countingLocked(record, identity) {
+		m.refusedLocked(identity, token.copied, reason)
+	}
+}
+
 func (m *sessionRelays) edgeAnsweredLocked(token *relayToken, record *relayRecord, identity *relayIdentity, reply string, live, refused bool, reason string) {
 	m.proveLocked(token, record, identity)
 	if reply == bus.RelayReplyNak || reply == bus.RelayReplyDone {
