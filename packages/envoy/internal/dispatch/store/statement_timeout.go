@@ -284,7 +284,7 @@ func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
 		select pg_catalog.set_config('statement_timeout', $1, true)
 		from saved where previous is not null`
 	b.Queue(what, saveAndSet, strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10))
-	return func() { b.Queue(what, RestoreStatementTimeout) }
+	return func() {}
 }
 
 // QueueLockWait queues on b, as Queue does, sql with args, a statement whose only work is to take
