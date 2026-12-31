@@ -16,8 +16,6 @@ import (
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const Bm25CountsFillLeaseForTest = bm25CountsFillLease
-
 const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
 
 const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
@@ -58,11 +56,11 @@ var ParseSearchKindsForTest = parseSearchKinds
 
 const RelatedExcludeLimitForTest = relatedExcludeLimit
 
-var RunBM25CountsFillOnForTest = runBM25CountsFillOn
-
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
+
+var RunSearchCountsOnForTest = runSearchCountsOn
 
 var RunKeyFillOnForTest = runKeyFillOn
 
@@ -75,8 +73,6 @@ const SearchIndexBuildFailedLineForTest = searchIndexBuildFailedLine
 const SearchIndexReadyFailedLineForTest = searchIndexReadyFailedLine
 
 const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
-
-var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
@@ -101,8 +97,6 @@ var SearchPipelineVersionForTest = searchPipelineVersion
 const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
 const SearchStepDisplayForTest = core.SearchStepDisplayForTest
-
-const SearchWordCountsFillLeaseForTest = searchWordCountsFillLease
 
 var ServerAwaitCrossProjectForTest = (*server).AwaitCrossProject
 
