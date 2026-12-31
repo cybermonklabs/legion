@@ -8,9 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -68,8 +73,12 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
+	profileRouteTour(t)
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
+		pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("phase", "contract")))
+		var totals routeTourPathTime
+		t.Cleanup(func() { totals.report(t) })
 		gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 		tour := witnessed(t, testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules, gates)).Walking(table)
 		steps := testserver.TourSteps()
@@ -78,9 +87,14 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
+				started := time.Now()
 				tour, request := step.SetupMethod(t, tour)
+				setupDone := time.Now()
 				gates.Taken()
+				sending := time.Now()
 				response := tour.Send(t, route, request, "")
+				replied := time.Now()
+				defer totals.add(started, setupDone, sending, replied)
 				visits.Add(route)
 				for sender, sql := range gates.UntimedQuestions() {
 					t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
@@ -95,13 +109,18 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
+		pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("phase", "unknown-keys")))
+		var totals routeTourPathTime
+		t.Cleanup(func() { totals.report(t) })
 		tour := witnessedTour(t).Walking(table)
 		testserver.EnsureRelayBeside(t, tour.Database)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
+				started := time.Now()
 				tour, request := step.SetupMethod(t, tour)
+				setupDone := time.Now()
 				write := route.Method != http.MethodGet
 				request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.Request(t, route, request, "")
@@ -119,7 +138,10 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
 					sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 				}
+				requestStarted := time.Now()
 				response := tour.Serve(sending)
+				replied := time.Now()
+				defer totals.add(started, setupDone, requestStarted, replied)
 				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 				if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
@@ -447,4 +469,61 @@ func refusalKeyedStatusChange(_ *testing.T, _ *testserver.RouteTour, request tes
 	request.As = testserver.TourCaller{}
 	request.Key = "tour-status-change-no-credential"
 	return request
+}
+
+// This scratch probe times the existing setup, pre-request, request and post-request boundaries.
+type routeTourPathTime struct {
+	steps                         int
+	setup, before, request, after time.Duration
+}
+
+func (m *routeTourPathTime) add(started, setupDone, requestStarted, replied time.Time) {
+	m.steps++
+	m.setup += setupDone.Sub(started)
+	m.before += requestStarted.Sub(setupDone)
+	m.request += replied.Sub(requestStarted)
+	m.after += time.Since(replied)
+}
+
+func (m *routeTourPathTime) report(t *testing.T) {
+	t.Helper()
+	if m.steps < 402 || m.setup == 0 || m.request == 0 || m.after == 0 {
+		t.Errorf("incomplete timing at %s: %+v", t.Name(), m)
+	}
+	t.Logf("TOUR_CRITICAL_PATH %s steps=%d setup_ns=%d before_ns=%d request_ns=%d after_ns=%d", t.Name(), m.steps, m.setup, m.before, m.request, m.after)
+}
+
+func profileRouteTour(t *testing.T) {
+	t.Helper()
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("the route tour profile requires a Bazel undeclared output directory")
+	}
+	cpu, err := os.Create(filepath.Join(output, "route-tour-cpu.pb.gz"))
+	if err != nil {
+		t.Fatalf("open the route tour CPU profile: %v", err)
+	}
+	if err := pprof.StartCPUProfile(cpu); err != nil {
+		cpu.Close()
+		t.Fatalf("start the route tour CPU profile: %v", err)
+	}
+	runtime.SetBlockProfileRate(int(time.Millisecond))
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := cpu.Close(); err != nil {
+			t.Errorf("close the route tour CPU profile: %v", err)
+		}
+		runtime.SetBlockProfileRate(0)
+		blocks, err := os.Create(filepath.Join(output, "route-tour-block.pb.gz"))
+		if err != nil {
+			t.Errorf("open the route tour block profile: %v", err)
+			return
+		}
+		if err := pprof.Lookup("block").WriteTo(blocks, 0); err != nil {
+			t.Errorf("write the route tour block profile: %v", err)
+		}
+		if err := blocks.Close(); err != nil {
+			t.Errorf("close the route tour block profile: %v", err)
+		}
+	})
 }
