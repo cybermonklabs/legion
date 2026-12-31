@@ -25,7 +25,7 @@ var (
 
 // Orders are the controller's orders to a running agent. Each names the conversation that it is for.
 //
-// CancelTurn stops this turn and no other, as a person's stop does. It returns false when the turn has
+// CancelTurn stops this turn and no other, as a person's stop does, and its end says that no person did. It returns false when the turn has
 // ended already, and ErrNotKnown when the turn has not ended after cancelTimeout.
 //
 // Compact compacts the conversation of an idle agent, in a turn of its own. Instructions say what the
@@ -54,7 +54,7 @@ func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (boo
 	if stale {
 		return false, ErrStale
 	}
-	switch r.stop(ctx, launcherwire.StopRequest{Conversation: conversation, Turn: turn}, cancelTimeout) {
+	switch r.stop(ctx, launcherwire.StopRequest{Conversation: conversation, Turn: turn}, cancelTimeout, r.journal.Cancel) {
 	case launcherwire.StopOutcomeStopped:
 		return true, nil
 	case launcherwire.StopOutcomeNothing:

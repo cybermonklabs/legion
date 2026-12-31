@@ -324,14 +324,14 @@ func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
 	return taken
 }
 
-func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time.Duration) launcherwire.StopOutcome {
+func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time.Duration, save func(turn string) error) launcherwire.StopOutcome {
 	r.mu.Lock()
 	t := r.turn
 	if t == nil || t.id != q.Turn || r.conversation != q.Conversation {
 		r.mu.Unlock()
 		return launcherwire.StopOutcomeNothing
 	}
-	if err := r.failure(r.journal.Stop(t.id)); err != nil {
+	if err := r.failure(save(t.id)); err != nil {
 		r.mu.Unlock()
 		r.log.Error("the stop is not saved, and the turn goes on", "turn", t.id, "error", err)
 		return launcherwire.StopOutcomeNotKnown
