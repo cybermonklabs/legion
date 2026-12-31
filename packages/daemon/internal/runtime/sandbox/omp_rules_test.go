@@ -159,10 +159,21 @@ func TestTheLauncherTakesEachStartTheDaemonSendsAndRefusesOneWithoutTheRuleOrIts
 		t.Fatalf("the Oh My Pi start's argv %q names no --extension %s", omp.Argv, extension)
 	}
 	noExtension.Argv = slices.Delete(slices.Clone(omp.Argv), at-1, at+1)
-	for name, start := range map[string]shimwire.LauncherStart{"without its rule": noRule, "without its rule extension": noExtension} {
-		err := launcher.CheckLaunchRules(start, generationDir(start.Generation))
-		if err == nil || !strings.Contains(err.Error(), budgetRule) || !strings.Contains(err.Error(), extension) {
-			t.Errorf("the launcher's check of the Oh My Pi start %s = %v; want a refusal that names %s and %s", name, err, budgetRule, extension)
+	stale := generationDir(omp.Generation+1) + "/" + omprules.Dir
+	otherGeneration := noRule
+	otherGeneration.Argv = slices.Clone(omp.Argv)
+	otherGeneration.Argv[at] = stale
+	for name, tc := range map[string]struct {
+		start     shimwire.LauncherStart
+		extension string
+	}{
+		"without its rule":                                        {noRule, extension},
+		"without its rule extension":                              {noExtension, extension},
+		"without its rule, naming another generation's extension": {otherGeneration, stale},
+	} {
+		err := launcher.CheckLaunchRules(tc.start, generationDir(tc.start.Generation))
+		if err == nil || !strings.Contains(err.Error(), budgetRule) || !strings.Contains(err.Error(), tc.extension) {
+			t.Errorf("the launcher's check of the Oh My Pi start %s = %v; want a refusal that names %s and %s", name, err, budgetRule, tc.extension)
 		}
 	}
 }
