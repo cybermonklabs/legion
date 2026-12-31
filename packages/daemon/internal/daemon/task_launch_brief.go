@@ -101,7 +101,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		if source, found := taskAttemptOf(snapshot, input.Attempt); found && source.Report != nil {
 			r := source.Report
 			fmt.Fprintf(&text, "\n\nInput %s at %s: %s\n", source.TaskKey, r.Commit, r.Summary)
-			if input.Attests && r.ID != "" && r.Run == source.ID && r.Launch != 0 {
+			if r.ID != "" && r.Run == source.ID && r.Launch != 0 {
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
 			}
 			text.WriteString(r.Body)
