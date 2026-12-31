@@ -22,7 +22,7 @@ import (
 // grant that is not exempt from a deny publishes on no subject of it, and one that is exempt does not take
 // it. The held operator's deletes of the retention durables are left out: the record exempts more of them
 // than the grant keeps. A builder that the service signs
-// no grant of is named here, so a new one joins the grants or this list.
+// no grant of, or only inside another, is named here, so a new one joins the grants or this list.
 func TestLoginLevelRecordIssued(t *testing.T) {
 	t.Parallel()
 	inventory := natsgrant.LevelExample()
@@ -34,11 +34,12 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
-		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake,
+		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
+		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "CatchupStore", config.NATSCatchupAnswer: "CatchupAnswer",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost",
-		"SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"RoleDispatch", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
 		builder string
@@ -46,8 +47,10 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	sends, err := natsgrant.RoleSession("ses_a", measuredContext)
+	require.NoError(t, err)
 	grants := []grant{
-		{"Session", issued(inventory, Decision{Grant: session})},
+		{"Session", issued(inventory, Decision{Grant: joined(session, sends)})},
 		{"ClickHouse", issued(inventory, Decision{Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner()})},
 	}
 	layouts, err := stepLayouts()
@@ -95,7 +98,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	consumers, err := natsgrant.DaemonConsumers(project)
 	require.NoError(t, err)
 	for _, consumer := range consumers {
-		if consumer.FixedName {
+		if consumer.NoGenerations {
 			continue
 		}
 		heldDaemon("DaemonGenerationGrant("+consumer.Name+")", consumer.Name+"/"+strings.Repeat("0", consumernames.FreshSuffixLength))

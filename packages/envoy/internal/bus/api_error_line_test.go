@@ -28,7 +28,7 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	ctx := testwait.Context(t)
 	read := func(t *testing.T) {
 		t.Helper()
-		if _, err := owner.ConsumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		if _, err := owner.consumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("the read of the consumer missing answered %v, want %v", err, jetstream.ErrConsumerNotFound)
 		}
 	}
@@ -118,7 +118,7 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 		},
 		{
 			name: "the epoch of a stream that does not exist",
-			read: func() error { _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
+			read: func() error { _, _, err := StreamEpochFromLeader(ctx, conn, "ENVOY_ABSENT"); return err },
 			want: eventlinetest.APIError{Family: "STREAM.INFO", Caller: "StreamEpochFromLeader", Code: 10059},
 		},
 		{

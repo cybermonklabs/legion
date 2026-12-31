@@ -45,6 +45,22 @@ test("the arrows go round the tabs, Home and End go to the ends, and a key with 
   }
 });
 
+test("a tab's panel is a Tab stop unless the page says otherwise", () => {
+  render(
+    <>
+      <Tabs value="overview">
+        <TabPanel value="overview">Words alone</TabPanel>
+      </Tabs>
+      <Tabs value="overview">
+        <TabPanel tabIndex={-1} value="overview">
+          A form with its own stops
+        </TabPanel>
+      </Tabs>
+    </>
+  );
+  expect(screen.getAllByRole("tabpanel").map((panel) => panel.tabIndex)).toEqual([0, -1]);
+});
+
 test("a key that the page has handled on a tab does not move the focus again", () => {
   render(
     <Tabs value="overview">

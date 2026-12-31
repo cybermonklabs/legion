@@ -3,7 +3,6 @@ package barrierread
 import (
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +31,11 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 				{"one server reports no level", func(r *census.Reading) { r.Servers[1].Login = nil }, RuleNoLoginLevels},
 				{"one declared server gives no answer", func(r *census.Reading) { r.Servers[1].VarzAfter = nil }, RuleServerSilent},
 				{"one declared server is absent", func(r *census.Reading) { r.Servers = append(r.Servers[:1], r.Servers[2:]...) }, RuleServerSilent},
+				{"one server that the StatefulSet does not declare", func(r *census.Reading) {
+					undeclared := r.Servers[1]
+					undeclared.Name = "example-nats-3"
+					r.Servers = append(r.Servers, undeclared)
+				}, RuleServerUndeclared},
 				{"no server", func(r *census.Reading) { r.Servers = nil }, RuleNoServer},
 				{"no reading", func(r *census.Reading) { *r = census.Reading{} }, RuleNoServer},
 				{"a hub of that name in another namespace", func(r *census.Reading) { r.Hub.Namespace = "other" }, RuleOtherHub},
@@ -55,9 +59,12 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 					var refusal *Refusal
 					require.ErrorAs(t, err, &refusal)
 					require.Equal(t, row.want, refusal.Rule)
-					if slices.Contains([]Rule{RuleNoServer, RuleOtherHub, RuleHubChanged}, row.want) {
+					switch row.want {
+					case RuleNoServer, RuleOtherHub, RuleHubChanged:
 						require.Empty(t, refusal.Servers)
-					} else {
+					case RuleServerUndeclared:
+						require.Equal(t, []string{"example-nats-3"}, refusal.Servers)
+					default:
 						require.Equal(t, []string{"example-nats-1"}, refusal.Servers)
 					}
 					require.Zero(t, result)
@@ -149,11 +156,7 @@ func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
 					requirePassed(t, result, err)
 					return
 				}
-				var refusal *Refusal
-				require.ErrorAs(t, err, &refusal)
-				require.Equal(t, row.want, refusal.Rule)
-				require.Equal(t, hubConfigMap, refusal.Object)
-				require.Zero(t, result)
+				requireRefused(t, result, err, Refusal{Rule: row.want, Object: hubConfigMap})
 			})
 		}
 	}

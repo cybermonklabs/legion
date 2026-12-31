@@ -563,6 +563,13 @@ type NewItemPlan struct {
 	indexing ItemIndexing
 }
 
+// NeverIndexed is the index ReadItemIndex reads of an item no index holds yet, such as one whose
+// insert the calling transaction has just made: never indexed, with no block and no block mention,
+// and its first block numbered 1. A plan against it numbers the item's blocks as its create did.
+func NeverIndexed() ItemIndex {
+	return ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+}
+
 // PlanNewItemIndex is PlanItemIndex of body against the index of an item no index holds yet: the
 // index ReadItemIndex reads of an item whose insert the calling transaction has just made, never
 // indexed, with no block and no block mention. It reads nothing and writes nothing; its document
@@ -570,7 +577,7 @@ type NewItemPlan struct {
 // (BlockExcerpt), and the extraction located came from - is all of the index's, so binding the
 // plan does none.
 func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
-	fresh := ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+	fresh := NeverIndexed()
 	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
 	if err != nil {
 		return NewItemPlan{}, err
@@ -991,15 +998,10 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	}
 }
 
-// ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
-// empty ids when only the window text or count is needed.
-func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
+func itemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
 	windowed := make([]itemblocks.WindowBlock, len(blocks))
 	for i, block := range blocks {
-		windowed[i] = itemblocks.WindowBlock{Type: block.Type, Text: block.Text}
-		if ids != nil {
-			windowed[i].ID = ids[i]
-		}
+		windowed[i] = itemblocks.WindowBlock{ID: ids[i], Type: block.Type, Text: block.Text}
 	}
 	return itemblocks.Windows(context, windowed)
 }
@@ -1449,6 +1451,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tables, err := item.Kind.tables()
 	if err != nil {
 		return false, err
@@ -1468,13 +1471,17 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 	if err != nil {
 		return false, err
 	}
+	reindexPlanned()
+	if pmdoc.ServedSchema() != schema {
+		return false, nil
+	}
 	return indexed, tx.Commit(ctx)
 }
 
 // LockItemOwner takes the lock of the owner of comment, message or ask itemID - its issue, or
 // the document a comment or an ask on a document hangs on - which every writer of the item
-// takes, and reports whether the item is still there: one deleted since it was listed took its
-// state row with it (on delete cascade), so nothing is owed of it. A direct message, whose
+// takes, and returns it with whether the item is still there: one deleted since it was listed took
+// its state row with it (on delete cascade), so nothing is owed of it. A direct message, whose
 // conversation is no owner, has none and needs none, since nothing rewrites a direct message's
 // body: only an issue message is edited or deleted.
 //
@@ -1511,18 +1518,17 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // holds the owner this takes, by taking it itself or through the lock its caller took.
 //
 // A new writer of one of those rows takes this lock before it reads what it writes:
-// store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as this function,
-// api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take it, and then
-// reads in the statement after it. Where it opens its own transaction, it goes on the lock table.
-func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
+// store.HoldOwner or store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as
+// this function, api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take
+// it, and then reads in the statement after it. Where it opens its own transaction, it goes on
+// the lock table.
+func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (store.OwnerLock, bool, error) {
 	owner, found, err := sourceOwner(ctx, tx, string(kind), itemID)
-	if err != nil || !found {
-		return false, err
+	if err != nil || owner == nil {
+		return store.OwnerLock{}, found, err
 	}
-	if owner == nil {
-		return true, nil
-	}
-	return true, store.LockOwner(ctx, tx, *owner)
+	lock, err := store.HoldOwner(ctx, tx, *owner)
+	return lock, found, err
 }
 
 // WriteItemWindows writes the windows of comment, message or ask itemID's blocks, and nothing
@@ -1555,7 +1561,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if err != nil {
 		return false, err
 	}
-	found, err := LockItemOwner(ctx, tx, kind, itemID)
+	_, found, err := LockItemOwner(ctx, tx, kind, itemID)
 	if err != nil || !found {
 		return false, err
 	}
@@ -1571,7 +1577,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
-		ItemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
+		itemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context

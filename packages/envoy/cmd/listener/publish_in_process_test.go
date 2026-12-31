@@ -600,7 +600,7 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 		t.Fatalf("publish the message: %v", err)
 	}
 	carried := nextInProcessMessage(t, carrier, "the carrier for the durable message")
-	message := deliveryMessage{data: carried.Data, mode: durableDelivery, msg: carried}
+	message := deliveryMessage{frame: checkedStoredFrame(t, carried.Subject, carried.Data), mode: durableDelivery, msg: carried}
 
 	rig.requireLeader(t)
 	heard := rig.hear(t, subject)
@@ -725,7 +725,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(cfg.clk(), client, item, reason, recipient) }()
+			go func() { other <- publishTestException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)

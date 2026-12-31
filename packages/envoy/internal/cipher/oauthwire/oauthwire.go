@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
@@ -81,6 +82,10 @@ const (
 	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
 	// FormPaths are answered it and ExtraPathProblem.
 	ExtraPath = "envoy_path"
+	// ExtraPathPlace is how many times the session's path was changed until the path was read, 0 for a
+	// session that never moved. It is absent where that is not known: without a path, and beside
+	// not_moved, whose path is not the stored one. It is no claim of the token.
+	ExtraPathPlace = "envoy_path_place"
 	// ExtraPathProblem is why the session's program takes no mail with the token.
 	ExtraPathProblem = "envoy_path_problem"
 	// ExtraListDiffers is, beside the problem another_list alone, the parts in which the token's list
@@ -91,6 +96,17 @@ const (
 	// the value FormPathStored.
 	FormPath       = "envoy_path"
 	FormPathStored = "stored"
+	// FormServes is, beside FormPath with FormPathStored, a listener's word that it is about to serve
+	// the token's session on the path that it names. FormServesLegacy is the one value: a session
+	// without a path then gets legacy where the hub would store that for the token, and a stored legacy
+	// does not lapse.
+	FormServes       = "envoy_serves"
+	FormServesLegacy = "legacy"
+
+	// FormMailProjects opts a listener into current project access instead of the issued list.
+	FormMailProjects = "envoy_projects"
+	// FormMailProjectsCurrent is the current-project answer form.
+	FormMailProjectsCurrent = "current"
 )
 
 const (
@@ -304,7 +320,7 @@ func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
 
-const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
+const TokenNotActiveCode = listenerwire.CodeBrokerTokenNotActive
 
 const MaxProjects = 16
 
@@ -351,7 +367,11 @@ func JoinProjects(projects []string) string { return strings.Join(projects, " ")
 
 const NotHeldUntilPassed int64 = 1
 
-const MaxValidFor = 8 * time.Second
+// MaxValidFor bounds producer emission and reader reuse from the request's send.
+const MaxValidFor = 6 * time.Second
+
+// MaxAcceptedValidFor preserves the historical wire range across rollout and rollback.
+const MaxAcceptedValidFor = 8 * time.Second
 
 // ValidForSkew is how long before a token's expiry the broker stops counting an introspection
 // answer's validity (Introspection.ValidFor): an answer holds no later than exp less ValidForSkew.
@@ -473,8 +493,16 @@ type Introspection struct {
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
-	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
-	Projects []string `json:"projects,omitempty"`
+	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
+	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
+	Projects []string `json:"projects,omitzero"`
+	// IssuedProjects is the token's original project list when the listener requests effective
+	// projects. It preserves the issued identity while Projects reflects current authorization.
+	IssuedProjects []string `json:"issued_projects,omitzero"`
+	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
+	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
+	// use this introspection's check time. Zero means no usable check time.
+	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
@@ -519,8 +547,9 @@ type Introspection struct {
 	// listener mount (internal/ciphertoken) and the NATS auth service (internal/cipher/natscallout),
 	// count it from their own send of the introspection on their monotonic clocks, admit nobody
 	// once it has passed, and admit nobody on an active answer that names none or names a count
-	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached. A reader
-	// built before it reads exp and not_held_until as it always has.
+	// outside 0 to MaxAcceptedValidFor, which each answers as a broker that could not be reached.
+	// Readers clamp historical answers to MaxValidFor. A reader built before this member reads exp
+	// and not_held_until as it always has.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
@@ -537,8 +566,13 @@ type Introspection struct {
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
-	// it (FormPath) is answered it, and PathProblem, PathInstall and ListDiffers beside it.
+	// it (FormPath) is answered it, and StoredPathPlace, PathProblem, PathInstall and ListDiffers
+	// beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
+	// StoredPathPlace is how many times the session's path was changed until StoredPath was read, 0 for
+	// a session that never moved. Nil says that it is not known: with unknown, and from a broker built
+	// before the member.
+	StoredPathPlace *int64 `json:"envoy_stored_path_place,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
 	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`

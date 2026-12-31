@@ -82,7 +82,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
         workflow, selected = world.source_sha, world.base_sha
-        jobs = ("image_source", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
+        jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
                 "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
         required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
         optional = {
@@ -98,6 +98,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
+                self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "")])
+                self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "10.1.2", selected, "")])
                 self.assertEqual(set(run.artifacts), required | {artifact for path, artifacts in optional.items()
                                                                 if path not in missing for artifact in artifacts})
                 self.assertEqual(run.ledger("reserve", "attest", "consume"), [])
@@ -106,12 +108,18 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
                                  "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
+                self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
+                stamped = ("worker_image_test",) if missing else ("worker_image_test", "dist_build")
+                self.assertEqual(sorted(row[1] for row in run.ledger("contract-stamp")), sorted(stamped))
+                for job in stamped:
+                    self.assertIn(("checkout", job, "0", "blob:none"), run.ledger("checkout"))
                 notices = [("notices", workflow, selected)]
                 if not missing:
                     notices.append(("notices", workflow, selected))
                     [dist] = run.ledger("dist-input")
                     self.assertEqual(dist[1:3], (selected, selected))
                     self.assertIn(f"LEGION_REVISION={selected}", dist)
+                    self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
                     self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
                     self.assertEqual(run.ledger("dist-archive"), [("dist-archive", selected, selected, "11.2.3")])
                 else:
@@ -129,6 +137,10 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 order = [smoke, *map(rows.index, judges), export]
                 self.assertEqual(order, sorted(order))
                 self.assertIn(("toolchain", "intake_receiver_docker", workflow), rows)
+        world.missing = {}
+        run = WorkflowRun("rollback-target", world, event="workflow_dispatch", source_commit=selected, rollback_target="legion-v9.8.7")
+        self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "legion-v9.8.7")])
+        self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "9.8.7", selected, "")])
         world.missing = {workflow: (".github/release-version-args.json",)}
         missing_args = WorkflowRun("missing-workflow-version-args", world, event="workflow_dispatch", source_commit=selected)
         missing_args.assert_published()
@@ -156,6 +168,31 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, world, event="workflow_dispatch", **options)
                 run.assert_published()
                 self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
+
+    def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
+        job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]
+        step, = [step for step in job["steps"] if step.get("name") == "Require the build run's daemon rollback check"]
+        bin_dir = self.work / "rollback-bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text("#!/usr/bin/env bash\nset -eu\n"
+                      "[[ \"$*\" == 'api --paginate --slurp repos/example/project/actions/runs/123/attempts/4/jobs' ]]\n"
+                      "printf '%s\\n' \"$FIXTURE_JOBS\"\n")
+        gh.chmod(0o755)
+        guard = dict(name="daemon_rollback", conclusion="success")
+        for name, jobs, code in (
+            ("checked", [guard], 0),
+            ("old build", [], 1),
+            ("refused", [guard | {"conclusion": "failure"}], 1),
+            ("duplicate approval", [guard, guard], 1),
+        ):
+            with self.subTest(name=name):
+                env = os.environ | {"PATH": f"{bin_dir}:{os.environ['PATH']}", "BUILD_RUN": "123",
+                                    "BUILD_ATTEMPT": "4", "GITHUB_REPOSITORY": "example/project",
+                                    "FIXTURE_JOBS": json.dumps([{"jobs": jobs}])}
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env,
+                                        cwd=self.work, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
 
     def test_manual_publisher_tags_only_checked_images(self):
         check_test_image_tags(WORKFLOWS, self.work)

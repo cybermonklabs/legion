@@ -704,13 +704,6 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
-		consumernames.DispatchJobDurable: {
-			filterSubject: "notifications.github.*.*.job.>",
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
-			ackWait:       30 * time.Second,
-			maxAckPending: 64,
-		},
 	},
 	2: {
 		consumernames.DispatchDeliveryDurable: {
@@ -719,13 +712,6 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			ackPolicy:     natsgo.AckExplicitPolicy,
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
-		},
-		consumernames.DispatchJobDurable: {
-			filterSubject: "notifications.github.*.*.job.>",
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
-			ackWait:       30 * time.Second,
-			maxAckPending: 64,
 		},
 	},
 	3: {
@@ -752,13 +738,6 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
-		consumernames.DispatchJobDurable: {
-			filterSubject: "notifications.github.*.*.job.>",
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
-			ackWait:       30 * time.Second,
-			maxAckPending: 64,
-		},
 	},
 	4: {
 		consumernames.DispatchDeliveryDurable: {
@@ -784,13 +763,6 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			ackPolicy:     natsgo.AckExplicitPolicy,
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
-		},
-		consumernames.DispatchJobDurable: {
-			filterSubject: "notifications.github.*.*.job.>",
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
-			ackWait:       30 * time.Second,
-			maxAckPending: 64,
 		},
 	},
 	5: {
@@ -819,14 +791,19 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			ackWait:       5 * time.Minute,
 			maxAckPending: 4,
 		},
-		consumernames.DispatchJobDurable: {
-			filterSubject: "notifications.github.*.*.job.>",
-			deliverPolicy: natsgo.DeliverNewPolicy,
-			ackPolicy:     natsgo.AckExplicitPolicy,
-			ackWait:       30 * time.Second,
-			maxAckPending: 64,
-		},
 	},
+}
+
+func TestGitHubSubjectsKeepTheirRecordedNames(t *testing.T) {
+	t.Parallel()
+	config := deliveryConsumerConfig(&intakeTuning{maxAckPending: intakeMaxAckPending, messageTimeout: intakeMessageTimeout, ackLanding: intakeAckLanding})
+	recorded := consumerGenerations[consumerConfigGeneration][consumernames.DispatchDeliveryDurable]
+	if got := strings.Join(config.FilterSubjects, ","); got != recorded.filterSubjects {
+		t.Errorf("GitHub intake filters = %s, recorded %s", got, recorded.filterSubjects)
+	}
+	if got := deliveryFallbackConfig(config).FilterSubject; got != "notifications.github.>" {
+		t.Errorf("GitHub fallback filter = %q, recorded notifications.github.>", got)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -838,8 +815,7 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 	}
 	tuning := newIntakeTuning()
 	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, NewAttributor())
-	jobs := newJobIntake(tuning, nil, nil, nil, nil, nil, nil)
-	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning), jobs.config(jobs.tuning)} {
+	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning)} {
 		row, ok := rows[config.Durable]
 		if !ok {
 			t.Errorf("generation %d has no pinned row for %s", consumerConfigGeneration, config.Durable)

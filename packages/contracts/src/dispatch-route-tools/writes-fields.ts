@@ -173,6 +173,7 @@ export const issueFieldWrites = ({
         "Both flags skip children outside your credential's scope or hidden from you. They skip descendants reached through those children. " +
         "The parent-status rule can still refuse a close because of a skipped open descendant. Each planned change needs permission. " +
         "On a closed issue, change board rank or components, reopen it, or change external links without adding any URLs. " +
+        "On a Done issue, you can remove labels in a separate update. Send only the labels you want to keep, using their existing spelling. " +
         "Reopen it before making other changes. It still accepts comments and messages, but not asks or artifacts. " +
         "Where the parent-status rule applies, a closed issue cannot have open descendants. " +
         "On PARENT_STATUS_CONFLICT, read the issues listed in the refusal before changing status or parent. " +
@@ -280,7 +281,7 @@ export const issueFieldWrites = ({
             "Remove one exact URL and keep all other links, including their kind and order. " +
               "The URL must already be linked. This uses expected_sequence or the sequence from the command's own read. " +
               "Without a valid sequence, nothing is written. On ISSUE_CHANGED, read the issue again before retrying. " +
-              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; the catalogue refuses this field with GOING_INPUT."
+              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; no route of the catalogue takes this field."
           )
           .optional(),
         route: z
@@ -365,7 +366,7 @@ export const issueFieldWrites = ({
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
         `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
-        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself. " +
+        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
         "To replace a blocker, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",

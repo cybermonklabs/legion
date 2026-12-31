@@ -61,14 +61,30 @@ type IssueWriter struct {
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
-	caller, human, ok := AdmittedCallerOf(r)
-	if !ok {
-		return IssueWriter{}, ErrNoAdmittedCaller
-	}
-	actor, err := s.RecordedActor(r, caller, human, supplied)
+	writer, noted, err := s.ResolveRequestWriter(r, supplied)
 	if err != nil {
 		return IssueWriter{}, err
 	}
+	if err := s.writeAsSession(r, writer.Caller, noted, supplied); err != nil {
+		return IssueWriter{}, err
+	}
+	return writer, nil
+}
+
+func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
+	caller, human, ok := AdmittedCallerOf(r)
+	if !ok {
+		return IssueWriter{}, "", ErrNoAdmittedCaller
+	}
+	actor, noted, err := s.ResolveRecordedActor(r, caller, human, supplied)
+	if err != nil {
+		return IssueWriter{}, "", err
+	}
+	writer, err := s.issueWriterAs(r, caller, actor)
+	return writer, noted, err
+}
+
+func (s *Server) issueWriterAs(r *http.Request, caller, actor model.Actor) (IssueWriter, error) {
 	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
 		return IssueWriter{}, err
@@ -423,7 +439,7 @@ type ParentStatusConflict struct {
 type parentStatusConflictIssue struct {
 	Key      string `json:"key"`
 	Title    string `json:"title"`
-	Status   string `json:"status"`
+	Status   string `json:"status" closedset:"issue_status"`
 	Relation string `json:"relation"`
 	of       string
 	reason   string
@@ -460,9 +476,9 @@ func (conflict *ParentStatusConflict) Error() string {
 	return text.String()
 }
 
-func (conflict *ParentStatusConflict) Body(code string) ParentStatusConflictBody {
+func (conflict *ParentStatusConflict) Body(name string) ParentStatusConflictBody {
 	return ParentStatusConflictBody{
-		Code:   code,
+		Code:   name,
 		Error:  conflict.Error(),
 		Issues: conflict.issues,
 	}
@@ -581,7 +597,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 }
 
 func (s *Server) queueReopenAboveEvents(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, joined *IssueWriteTransaction,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, scope issueWriteScope,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
 	moved := make(reopenedIssues, 0, len(above.moves))
@@ -596,8 +612,8 @@ func (s *Server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		joined.explain(&payload)
-		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
+		scope.explain(&payload)
+		updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
 		}

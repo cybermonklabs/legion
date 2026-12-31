@@ -69,6 +69,8 @@ type Options struct {
 	PluginRelaunchable   bool
 	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
+	AgentRun             func(claim.Token, uint64) bool
+	AgentOrders          AgentOrders
 	Ready                func() bool
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
@@ -110,6 +112,7 @@ type Options struct {
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
+	TaskDeliveryCheck    func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
 	Pause                PauseService
@@ -161,6 +164,8 @@ type server struct {
 	pluginRelaunchable       bool
 	noPluginInstall          func(c supervise.Claim) bool
 	backend                  func(role claim.Role) runtime.Backend
+	agentRun                 func(claim.Token, uint64) bool
+	agentOrders              AgentOrders
 	controllerMu             sync.Mutex
 	tokens                   appauth.Source
 	served                   func(ghrepo.Repository) bool
@@ -196,6 +201,7 @@ type server struct {
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
+	taskDeliveryCheck        func(context.Context, dispatch.TaskWorkflowClient, supervise.Claim, claim.TaskLaunch) error
 	completions              workflowcore.CompletionRunner
 	reportCompletion         completionWork
 	issueLocks               *issuelock.Locks
@@ -263,6 +269,8 @@ func newServer(opts Options) *server {
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
+		agentRun:                 opts.AgentRun,
+		agentOrders:              opts.AgentOrders,
 		tokens:                   opts.Tokens,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
@@ -297,6 +305,7 @@ func newServer(opts Options) *server {
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
+		taskDeliveryCheck:        opts.TaskDeliveryCheck,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -380,6 +389,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
+		{"POST " + cancelTurnPath, s.claimCancelTurn},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},

@@ -754,7 +754,7 @@ func TestAMissingResolvedPriorityReplacesAKnownOne(t *testing.T) {
 			})
 			t.Run("a held summary", func(t *testing.T) {
 				admission := New(record.NewStore(), nil, 1, testProject, nil)
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": {Key: "LEGION-9", Status: "todo", Seq: 5, Resolved: resolvedFrom(record.P0)}}, 10)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": {Key: "LEGION-9", Status: "todo", Seq: 5, Resolved: resolvedFrom(record.P0)}}, intake.BarrierAt(heldSource, 10))
 				admission.refreshHeldSummary(intake.DispatchIssue{Key: "LEGION-9", Status: "todo", Seq: 7, Resolved: tc.sent})
 				if got := stillHeld(admission)["LEGION-9"].Resolved; got != tc.sent {
 					t.Fatalf("the held summary after a newer event holds %s, want %s", resolvedName(got), resolvedName(tc.sent))
