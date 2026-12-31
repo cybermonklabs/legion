@@ -347,7 +347,7 @@ var sharedCloseFiller = sync.OnceValues(func() (checkedCloseFiller, error) {
 		encoded.WriteVarString("item-limit-filler")
 		encoded.WriteVarBytes(strconv.AppendInt(key, int64(item), 10))
 		encoded.WriteVarUint(1)
-		encoded.WriteAny(true)
+		encoded.WriteAny(item != full/2)
 		if !bytes.HasPrefix(body[ends[item]:], encoded.Bytes()) {
 			return checkedCloseFiller{}, fmt.Errorf("the shared filler item %d differs from the live %d-item transaction", item, full)
 		}
