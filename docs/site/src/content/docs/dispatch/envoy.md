@@ -1612,7 +1612,7 @@ It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to.
-The wide grant may create such a consumer under any name, and it goes on delivering after the entry is narrowed.
+The wide grant may create such a consumer under any name but that of a configured protected durable that the daemon does not own, and it goes on delivering after the entry is narrowed.
 So read the consumers of `ENVOY_NOTIFICATIONS` (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`), and look at each that has a delivery subject.
 Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
 Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
