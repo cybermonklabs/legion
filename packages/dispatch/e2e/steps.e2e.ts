@@ -2,7 +2,7 @@
  *  keeps the server's first */
 import { readFileSync } from "node:fs";
 
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { statusText } from "../web/src/features/project/board-model";
 import {
   createIssue,
   createIssueArtifact,
@@ -11,8 +11,7 @@ import {
   putStep,
   recordCheckResult,
 } from "./api";
-import { nodeRow, openIssue, recorderActor } from "./issue-page-g";
-import { childRow } from "./issue-page-i";
+import { recorderActor } from "./issue-page-g";
 import { putPlan } from "./issue-page-m";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
@@ -182,7 +181,10 @@ test("a child whose work finished and whose production check has no pass reads u
   await patchIssue(child.key, { status: "in_progress" });
   const content = planCorpus.replaceAll("CORE-1", child.key);
   const { artifact } = await createIssueArtifact(child.key, { content, name: "plan.md" });
-  const verification = await createIssueArtifact(child.key, { content, name: "verification.md" });
+  await createIssueArtifact(child.key, {
+    content: content.replaceAll("/plan-md#", "/verification-md#"),
+    name: "verification.md",
+  });
   await putPlan(
     child.key,
     [
@@ -231,12 +233,16 @@ test("a child whose work finished and whose production check has no pass reads u
     { actor: recorderActor, as: "agent" }
   );
 
-  await openIssue(page, parent.key);
-  const facts = childRow(page, child.key).first().locator("[data-child-facts]");
-  await expect(facts).toHaveAttribute("data-child-status", "in_progress");
-  await expect(facts).toContainText("In progress");
-  await childRow(page, child.key).first().locator("[data-child-key]").click();
-  await expect(page).toHaveURL(new RegExp(`/issues/${child.key}(?:/|$)`));
+  await page.goto(`/issues/${parent.key}/children`);
+  await expect(page.getByTestId("issue-progress-children")).toHaveText("0/1 child");
+  const childItem = page
+    .getByRole("tabpanel", { name: "Children" })
+    .getByRole("listitem")
+    .filter({ hasText: child.key });
+  await expect(childItem).toContainText(statusText("in_progress"));
+  await expect(childItem).toContainText("0/1 done");
+  await childItem.getByRole("link", { name: `${child.key} · ${child.title}` }).click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${child.key}(?:/[a-z]+)?$`));
 
   await page.goto(`/issues/${child.key}/steps?task=t2#runs`);
   const task = page.getByRole("tabpanel", { name: "Plan" }).locator('[data-plan-task="t2"]');
@@ -251,13 +257,15 @@ test("a child whose work finished and whose production check has no pass reads u
     "2 reviewer passed"
   );
 
-  await openIssue(page, child.key);
-  const slug = verification.artifact.slug;
-  await expect(nodeRow(page, blockNodeId(slug, "k1"))).toHaveAttribute("data-node-state", "passed");
-  await expect(nodeRow(page, blockNodeId(slug, "k2"))).toHaveAttribute(
-    "data-node-state",
-    "no-result"
-  );
+  await page.getByRole("tab", { name: "Verification" }).click();
+  const checks = page.getByTestId("verification-check");
+  await expect(checks).toHaveCount(2);
+  const before = checks.filter({ hasText: "the most urgent first" });
+  const production = checks.filter({ hasText: "No answered ask is drawn" });
+  await expect(before.getByTestId("verification-result-verdict")).toHaveText("Pass");
+  await expect(before).toHaveAttribute("data-pass-stands", "no");
+  await expect(production).toHaveAttribute("data-pass-stands", "no");
+  await expect(production.getByTestId("verification-check-no-results")).toBeVisible();
 });
 
 async function historicalTask(steps = ["reviewer"]) {
