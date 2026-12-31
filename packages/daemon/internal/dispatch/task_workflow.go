@@ -263,6 +263,8 @@ type WorkflowAttempt struct {
 	Report            *report.Receipt   `json:"report,omitempty"`
 	Decision          string            `json:"decision,omitempty"`
 	CheckSerial       int64             `json:"check_serial,omitempty"`
+	TestedCommit      string            `json:"tested_commit,omitempty"`
+	ChecksNotPassed   []string          `json:"checks_not_passed,omitempty"`
 	Current           bool              `json:"current"`
 	PassStands        bool              `json:"pass_stands"`
 	Delivered         bool              `json:"delivered"`
