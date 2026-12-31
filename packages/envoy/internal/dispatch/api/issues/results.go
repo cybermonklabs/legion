@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -821,6 +822,6 @@ func (s *Server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if _, _, err := s.Deps.Attributor.ReadThroughCommitPulls(
 		ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
-			"repo", *repo, "commit", sha, "error", err)
+			append([]any{"repo", *repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
 }
