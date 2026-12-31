@@ -56,6 +56,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CODEX_ACP")
 	program := liveProgram{
 		waits:   "Call exec_command with the cmd `%s` and with yield_time_ms 30000. ",
+		writes:  "one call of exec_command with yield_time_ms 30000",
 		results: func(t *testing.T, r *rig, _, output string) int { return len(given(t, rowsOf(t, r, r.opened), output)) },
 		asked: func(t *testing.T, r *rig) (all []string) {
 			for _, row := range rowsOf(t, r, r.opened) {
@@ -105,6 +106,7 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CLAUDE_ACP")
 	program := liveProgram{
 		waits:   "Call your tool Bash, not in the background, with exactly the command `%s` and with the timeout 400000. ",
+		writes:  "one shell command",
 		results: notifications,
 		asked:   claudeRows,
 	}
@@ -181,6 +183,7 @@ func liveSettings(t *testing.T, adapter string) (install, gateway, token string)
 // for, how often the conversation on the disk brings the model the result of a job, and the prompts in it.
 type liveProgram struct {
 	waits   string
+	writes  string
 	results func(t *testing.T, r *rig, command, output string) int
 	asked   func(t *testing.T, r *rig) []string
 }
@@ -209,12 +212,12 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
 	seconds, then := "30", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
-		seconds, then = "6", "Now call no further tool, and end your turn with the numbers from 1 to 600 in words, each on a line of its own."
+		seconds, then = "6", "Now call no further tool, and end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
 	}
 	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	over := func() bool { return len(r.daemon.ends()) > before }
 	ask := fmt.Sprintf(tc.job.ask+"Do not wait for it, and do not ask for its output. When its output reaches you later, "+
-		"write exactly that output into the file %s with one shell command, and then end your turn. ", command, file)
+		"write exactly that output into the file %s with %s, and then end your turn. ", command, file, program.writes)
 	stop := func(turn string) launcherwire.StopAnswer {
 		return send(r, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
 	}
