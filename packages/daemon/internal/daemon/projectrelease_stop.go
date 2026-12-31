@@ -505,7 +505,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	}
 	slices.Sort(keys)
 	rootArchitects := map[claim.Token]record.Issue{}
-	nativeArchitects := map[claim.Token]bool{}
+	routes := map[claim.Token]releasedArchitectRoute{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, r.records, r.dispatchProject, keys)
 		if err != nil {
@@ -529,22 +529,16 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			case !ok:
 				forecast.leaves[c.Token] = true
 			case record.InWorkflow(issue) && claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-				// The boot restarts a released root architect by workflow.BootRestartsReleasedArchitect, unless native
-				// task custody holds it; then the task roster starts it, as nativeArchitectBootStarts reads.
-				released := releasedAsTheReleaseLeavesIt(held[c.Token])
-				if !workflow.ReleasedArchitectMayStart(issue, runs, released) {
-					forecast.leaves[c.Token] = true
-					continue
-				}
-				native, err := store.TaskClaimHeldTx(ctx, tx, c.Token)
+				// The decision the message wait makes too (releasedArchitectStartComes).
+				route, err := releasedArchitectRouteTx(ctx, tx, issue, runs, c.Token, releasedAsTheReleaseLeavesIt(held[c.Token]), false)
 				if err != nil {
 					return err
 				}
-				if !native && !workflow.BootRestartsReleasedArchitect(issue, runs, released) {
+				if route == releasedArchitectLeft {
 					forecast.leaves[c.Token] = true
 					continue
 				}
-				nativeArchitects[c.Token] = native
+				routes[c.Token] = route
 				rootArchitects[c.Token] = issue
 			case record.InWorkflow(issue):
 				if !runs {
@@ -569,21 +563,14 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
 	for token, issue := range rootArchitects {
-		active, err := releasedArchitectInWorkflow(ctx, r.dispatch, issue)
+		starts, unknown, err := r.releasedArchitectStarts(ctx, issue, token, routes[token])
 		if err != nil {
 			return bootForecast{}, err
 		}
-		if active && nativeArchitects[token] {
-			var unknown string
-			active, unknown, err = r.nativeArchitectBootStarts(ctx, issue, token)
-			if err != nil {
-				return bootForecast{}, err
-			}
-			if unknown != "" {
-				forecast.unknown[token] = unknown
-			}
+		if unknown != "" {
+			forecast.unknown[token] = unknown
 		}
-		forecast.leaves[token] = !active
+		forecast.leaves[token] = !starts
 	}
 	return forecast, nil
 }

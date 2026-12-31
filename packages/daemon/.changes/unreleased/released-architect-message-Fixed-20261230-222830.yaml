@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
     A notice or role message to a root architect that a project release stopped waits for the architect's start only
-    where the next boot restarts it or native task custody holds it. Before, it waited for ever where the boot leaves
-    the architect stopped (no kept session and no task held at acceptance, a stop of the claim, or a stop of its root),
-    and held every later role message to the role.
+    where the release's forecast says a start comes: the next boot restarts it, or native task custody holds it and the
+    task roster's next launch runs on it. Before, it waited for ever where no start comes (no kept session and no task
+    held at acceptance, a stop of the claim or of its root, or a natively held architect whose plan is settled or whose
+    task's launch runs on another worker), and held every later role message to the role.
 time: 2026-12-30T22:28:30Z
 custom:
     Issue: INFRA-10280
