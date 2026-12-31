@@ -1284,6 +1284,7 @@ go_tagged_test(
     data = _DISPATCH_TEST_DATA,
     deadline = 300,
     env = {
+        "DISPATCH_REFUSE_EMPTY_SELECTION": "1",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     local_tag = True,

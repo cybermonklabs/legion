@@ -1756,6 +1756,8 @@ var twoBuildCLIDir string
 
 const serverTag = "testhooks"
 
+var testMainRefusals []func() error
+
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1781,6 +1783,15 @@ func TestMain(m *testing.M) {
 	}
 	flag.Parse()
 	storetest.LetStoresSitIdle()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(m.Run())
+	}
+	for _, refuse := range testMainRefusals {
+		if err := refuse(); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+	}
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
