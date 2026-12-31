@@ -279,14 +279,20 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 // and holds MeaningGraphBuildsKey, and a step has
 // SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: each
 // background index build has it, and the graph pass's coordinator writes rows (markRepeatRange).
+//
+// The case looks in pg_locks only for a session that has one of these names: PostgreSQL reads that whole
+// list again for each session it looks up.
 var WritingClientBackend = ClientBackend + `
-   and not exists (select from pg_catalog.pg_locks k
-        where k.pid = a.pid and k.locktype = 'advisory' and k.granted
-          and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
-               and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
-               and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
-            or a.application_name = '` + SearchIndexStepApplicationName + `'
-               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))`
+   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `')
+            then not exists (select from pg_catalog.pg_locks k
+                 where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+                   and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
+                        and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
+                        and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
+                     or a.application_name = '` + SearchIndexStepApplicationName + `'
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))
+            else true
+       end`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
