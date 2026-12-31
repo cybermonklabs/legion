@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 _MODEL = "//tests/models:delivery-promise/delivery_promise.qnt"
+
 _QUINT_DEADLINE = 42
 
 genrule(
@@ -63,7 +64,10 @@ filegroup(
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
-    data = [":delivery_promise_typecheck", ":outcome_traces"],  # keep
+    data = [
+        ":delivery_promise_typecheck",
+        ":outcome_traces",
+    ],  # keep
     env = {"LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)"},  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
