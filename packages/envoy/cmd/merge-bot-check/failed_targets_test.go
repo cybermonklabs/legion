@@ -120,10 +120,10 @@ func TestFailedTargetsNamesEveryFileTheFailedTargetReads(t *testing.T) {
 // before any target, so a change to it can end the build with no failed target, as a block in the
 // downloader's configuration ends module resolution with exit 32 (ERROR_ACCESSING_REGISTRY). The
 // writer names each such file the checkout holds, whether the option gives it after = or after a
-// space, with %workspace% or as a label, and the reader reads that exit as an unknown cause for a
-// member that changes the file, while a member that changes another file has no result to give.
-// A label of a target that is no file, an option with no file as its value and a flag name name
-// nothing.
+// space, alone or after a key and =, with %workspace% or as a label, and the reader reads that exit
+// as an unknown cause for a member that changes the file, while a member that changes another file
+// has no result to give. A label of a target that is no file, an option with no file as its value
+// and a flag name name nothing.
 func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 	t.Parallel()
 	w := newLegWorkspace(t)
@@ -132,9 +132,11 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 			"build --run_under //bazel:runner\nbuild:ci --keep_going --jobs=HOST_CPUS\n" +
 			"build --@rules_go//go/config:race\ntry-import %workspace%/user.bazelrc\ntry-import %workspace%/absent.bazelrc\n",
 		".github/actions/setup-bazel/downloader.cfg": "rewrite (.*) mirror/$1\n",
-		"user.bazelrc":    "build --credential_helper %workspace%/tools/helper.sh\nbuild --workspace_status_command=//tools:status.sh\n",
+		"user.bazelrc": "build --credential_helper %workspace%/tools/helper.sh\nbuild --workspace_status_command=//tools:status.sh\n" +
+			"build --credential_helper=*.example.com=%workspace%/tools/cred.sh\n",
 		"tools/helper.sh": "exit 0\n",
 		"tools/status.sh": "echo\n",
+		"tools/cred.sh":   "exit 0\n",
 	} {
 		p := filepath.Join(w.in.workspace, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -152,7 +154,7 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 	if len(file.Targets) != 0 || file.InfrastructureExit != 32 {
 		t.Fatalf("file %+v, want no failed target and exit 32", file)
 	}
-	for _, name := range []string{"downloader.cfg", "user.bazelrc", "helper.sh", "status.sh"} {
+	for _, name := range []string{"downloader.cfg", "user.bazelrc", "helper.sh", "status.sh", "cred.sh"} {
 		if !slices.Contains(file.GlobalNames, name) {
 			t.Errorf("global names %q omit %s", file.GlobalNames, name)
 		}
@@ -173,6 +175,7 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 		{".github/actions/setup-bazel/downloader.cfg", mergebot.CauseSplits},
 		{"tools/helper.sh", mergebot.CauseSplits},
 		{"tools/status.sh", mergebot.CauseSplits},
+		{"tools/cred.sh", mergebot.CauseSplits},
 		{"README.md", mergebot.CauseRunsAgain},
 	} {
 		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}},
