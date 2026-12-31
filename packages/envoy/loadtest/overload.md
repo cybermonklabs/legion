@@ -49,7 +49,8 @@ On a cluster, the pods' events and the readings come from its own records, in th
 - **One table.** Each try of a request carries a `User-Agent` of its own, so the judge joins what the client saw with the server's own request line.
 - **Response times** are the server's own. A try without a request line counts as slower than the limit.
 - **Failures** are counted for each try: a 5xx answer, a refusal, an answer that was cut, or no answer.
-- **A read that a second ask overtook** counts with its whole time, but not as a failure.
+- **A read that a second ask overtook** counts with its whole time.
+  In a family that is judged on failures alone, it counts as a failure.
 - **Successful answers** are counted in the minute in which they arrive.
 - **A void run** is named with its reason, kept beside the others and made again once.
 - **The control** is the overload on the base, with the schedule that the head needed.

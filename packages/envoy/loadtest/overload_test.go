@@ -30,7 +30,15 @@ func TestEachClientRepeatsByItsOwnRule(t *testing.T) {
 	busy := refusedAt(http.StatusServiceUnavailable, codeDatabaseBusy, time.Second)
 	queueFull := refusedAt(http.StatusTooManyRequests, codeEditQueueFull, 0)
 	inFlight := refusedAt(http.StatusConflict, contracts.IdempotencyKeyInFlight, 0)
-	silent := callResult{err: context.DeadlineExceeded}
+	silent := callResult{err: context.DeadlineExceeded, connFailure: responseTimeout}
+	reset := callResult{err: io.ErrUnexpectedEOF, connFailure: connReset}
+	command20 := func(first ...time.Duration) []time.Duration {
+		out := slices.Clone(first)
+		for sum := total(first); sum < 55*time.Second; sum += 3 * time.Second {
+			out = append(out, 3*time.Second)
+		}
+		return out
+	}
 	gone := refusedAt(http.StatusNotFound, "ISSUE_NOT_FOUND", 0)
 	command, commandKeyed := repeatClient{}, repeatClient{write: true, keyed: true}
 	page, pageKeyed := repeatClient{page: true}, repeatClient{page: true, write: true, keyed: true}
@@ -48,7 +56,14 @@ func TestEachClientRepeatsByItsOwnRule(t *testing.T) {
 		{"command keyed write, busy", commandKeyed, http.MethodPost, []callResult{busy, busy, busy, busy, busy}, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}, true},
 		{"command keyed write, asked to wait past its time", commandKeyed, http.MethodPost, []callResult{refusedAt(http.StatusTooManyRequests, codeOverloaded, 31*time.Second)}, nil, true},
 		{"command keyed write, the queue is full", commandKeyed, http.MethodPost, slices.Repeat([]callResult{queueFull}, 9), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second}, true},
-		{"command keyed write, still running", commandKeyed, http.MethodPost, slices.Repeat([]callResult{inFlight}, 7), []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second}, false},
+		{"command keyed write, still running", commandKeyed, http.MethodPost, slices.Repeat([]callResult{inFlight}, 100),
+			append(append(command20(time.Second, 2*time.Second), slices.Repeat([]time.Duration{10 * time.Second}, 60)...), 3*time.Second), true},
+		{"command keyed write, silent", commandKeyed, http.MethodPost, slices.Repeat([]callResult{silent}, 4), []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second}, false},
+		{"command keyed write, refused once a try was silent", commandKeyed, http.MethodPost, append([]callResult{silent}, slices.Repeat([]callResult{busy}, 6)...),
+			[]time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second}, false},
+		{"command keyed write, cut", commandKeyed, http.MethodPost, slices.Repeat([]callResult{reset}, 6), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}, true},
+		{"command call that stores nothing, still running", repeatClient{write: true, keyed: true, storesNothing: true}, http.MethodPost, slices.Repeat([]callResult{inFlight}, 100), command20(time.Second, 2*time.Second)[:19], true},
+		{"command upload, silent", repeatClient{write: true, keyed: true, upload: true}, http.MethodPost, slices.Repeat([]callResult{silent}, 6), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}, true},
 		{"command keyed write, not found", commandKeyed, http.MethodPost, []callResult{gone}, nil, true},
 		{"page read, busy", page, http.MethodGet, []callResult{busy, busy, busy}, []time.Duration{time.Second, time.Second}, true},
 		{"page read, no answer", page, http.MethodGet, []callResult{silent, silent, silent}, []time.Duration{500 * time.Millisecond, 500 * time.Millisecond}, true},
@@ -64,7 +79,7 @@ func TestEachClientRepeatsByItsOwnRule(t *testing.T) {
 			ended := false
 			for _, answer := range row.answers {
 				state.try++
-				wait, again := state.next(now, row.method, answer)
+				wait, again := state.next(now, now, row.method, answer)
 				if !again {
 					ended = true
 					break
@@ -77,6 +92,13 @@ func TestEachClientRepeatsByItsOwnRule(t *testing.T) {
 			}
 		})
 	}
+}
+
+func total(waits []time.Duration) (sum time.Duration) {
+	for _, w := range waits {
+		sum += w
+	}
+	return sum
 }
 
 func TestTheCommandAsksASilentReadASecondTime(t *testing.T) {
@@ -538,7 +560,10 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 			d.events = append(d.events, podEvent{At: d.steps[0].From.Add(time.Second), Pod: "dispatch-1", Event: podNotReady}, podEvent{At: d.steps[0].From.Add(9 * time.Second), Pod: "dispatch-1", Event: podReady})
 		}, nil},
 		{"the worker starts again", right, func(d *overloadData) {
-			d.events = append(d.events, podEvent{At: d.steps[1].From.Add(-time.Second), Pod: "worker", Event: podKilled, Aside: true}, podEvent{At: d.steps[1].From.Add(time.Second), Pod: "worker", Event: podEnded, Aside: true})
+			d.events = append(d.events, podEvent{At: d.steps[2].From.Add(time.Second), Pod: "worker", Event: podKilled, Aside: true}, podEvent{At: d.steps[2].From.Add(3 * time.Second), Pod: "worker", Event: podEnded, Aside: true})
+		}, []string{"f"}},
+		{"the worker is not ready for a while", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[0].From.Add(time.Second), Pod: "worker", Event: podNotReady, Aside: true}, podEvent{At: d.steps[1].To.Add(-time.Second), Pod: "worker", Event: podReady, Aside: true})
 		}, nil},
 		{"answers whose request line is lost", right, each(50, stepReference, func(t *overloadTry) { t.serverMs = -1 }), []string{"a"}},
 		{"reads that hang until a second ask answers", right, each(50, "", func(t *overloadTry) {
@@ -549,6 +574,10 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 		}), nil},
 		{"slow after the overload, with fewer requests in the judged minutes than in the step", in("after", func(w *overloadTraffic) { w.perSecond, w.ms = 70, 1500 }), nil, []string{"e"}},
 		{"slow after the overload, with too few requests in the step", in("after", func(w *overloadTraffic) { w.perSecond, w.ms = 50, 1500 }), nil, nil},
+		{"a few overtaken reads of a family that is judged on failures alone", right, func(d *overloadData) {
+			d.failOnly[string(familyIssueRead)+" read"] = true
+			each(500, "", func(t *overloadTry) { t.status, t.failure, t.serverMs = 0, superseded, 10000 })(d)
+		}, []string{"a", "e"}},
 		{"answers cut in the middle", right, each(50, stepReference, cut), []string{"a"}},
 		{"answers that the server aborted", right, each(50, stepReference, func(t *overloadTry) { t.aborted = true }), []string{"a"}},
 		{"answers cut in the overload are no successes", right, each(4, stepOverload, cut), []string{"c"}},

@@ -33,6 +33,9 @@ const (
 	commandQueueWithin    = 48 * time.Second
 	commandInFlightWithin = 55 * time.Second
 	commandInFlightPause  = 3 * time.Second
+	commandRunPause       = 10 * time.Second
+	commandRunWithin      = 11 * time.Minute
+	commandUploadFrom     = 1 << 20
 
 	pageReadTries     = 3
 	pageReadWait      = 500 * time.Millisecond
@@ -58,6 +61,15 @@ const (
 // features/writes/keyed-write.ts).
 type repeatClient struct {
 	page, write, keyed bool
+	// storesNothing and upload are the two keyed writes for which the command does not wait for a run
+	// that may still go on: a call that stores nothing, and a body of 1 MiB or more.
+	storesNothing, upload bool
+}
+
+// commandStoresNothing are the routes that the command calls with a key although they store nothing
+// (packages/envoy-client/src/dispatch-write-rows.ts, storesNothing).
+var commandStoresNothing = map[string]bool{
+	"/api/v1/markdown/round-trip": true, "/api/v1/markdown/file-round-trip": true, "/api/v1/issues/{key}/results/dry-run": true, "/api/v1/projects/{key}/related": true,
 }
 
 func (c repeatClient) name() string {
@@ -84,8 +96,11 @@ type repeatState struct {
 	started time.Time
 	try     int
 	backoff time.Duration
-	open    bool
 	random  func() float64
+
+	inFlight    bool
+	mayRunSince time.Time
+	runUntil    time.Time
 }
 
 func waitedOut(method string, res callResult) bool {
@@ -102,9 +117,13 @@ func openWrite(res callResult) bool {
 	return res.err != nil || res.status/100 == 5 || res.status == http.StatusTooManyRequests || res.code == contracts.IdempotencyKeyInFlight
 }
 
+func (r callResult) silent() bool {
+	return r.connFailure == responseTimeout || r.connFailure == connectTimeout
+}
+
 // next is how long the client waits before it sends the request again, and false where it ends with
-// the answer it has.
-func (s *repeatState) next(now time.Time, method string, res callResult) (time.Duration, bool) {
+// the answer it has. The try that has just ended was sent at sent.
+func (s *repeatState) next(now, sent time.Time, method string, res callResult) (time.Duration, bool) {
 	asked := res.retryAfter
 	switch {
 	case s.client.page && s.client.keyed:
@@ -131,18 +150,38 @@ func (s *repeatState) next(now time.Time, method string, res callResult) (time.D
 		if !openWrite(res) {
 			return 0, false
 		}
-		s.open = s.open || res.err != nil || res.code == contracts.IdempotencyKeyInFlight
+		runs := res.code == contracts.IdempotencyKeyInFlight
+		if !runs || s.mayRunSince.IsZero() {
+			s.mayRunSince = sent
+		}
+		lastAsk := s.started.Add(commandInFlightWithin)
+		if (runs || res.silent()) && !s.client.upload {
+			if s.client.storesNothing {
+				s.inFlight = true
+			} else if s.runUntil.IsZero() {
+				s.runUntil = s.mayRunSince.Add(commandRunWithin)
+			}
+		}
 		var pause, within time.Duration
 		paced := s.try <= len(commandWritePauses)
 		if paced {
 			pause = commandWritePauses[s.try-1]
 		}
+		inFlightPause := commandInFlightPause
+		if paced {
+			inFlightPause = min(pause, commandInFlightPause)
+		}
 		switch {
-		case s.open:
-			if pause = min(pause, commandInFlightPause); !paced {
-				pause = commandInFlightPause
+		case !s.runUntil.IsZero():
+			if pause = inFlightPause; !now.Before(lastAsk) {
+				pause = commandRunPause
 			}
-			within = commandInFlightWithin
+			if left := s.runUntil.Sub(now); left > 0 {
+				pause = min(pause, left)
+			}
+			within = s.runUntil.Sub(s.started)
+		case s.inFlight:
+			pause, within = inFlightPause, commandInFlightWithin
 		case res.code == codeEditQueueFull:
 			if !paced {
 				pause = commandWritePauses[len(commandWritePauses)-1]
@@ -275,6 +314,7 @@ func (a *api) sendRepeated(ctx context.Context, req mixRequest, path, contentTyp
 		key = cryptorand.Text()
 	}
 	client.keyed = key != ""
+	client.storesNothing, client.upload = commandStoresNothing[req.entry.Route], len(payload) >= commandUploadFrom
 	r := &repeatedRequest{log: l, id: l.ids.Add(1), client: client, method: req.method, route: req.entry.Route,
 		send: func(ctx context.Context, agent string) callResult {
 			own := opts
@@ -288,6 +328,7 @@ func (r *repeatedRequest) run(ctx context.Context, now func() time.Time, sleep f
 	state := &repeatState{client: r.client, started: now(), random: rand.Float64}
 	for {
 		var got sentTry
+		sent := now()
 		if !r.client.page && !r.client.write && r.sent == 0 {
 			got = r.askTwice(ctx, commandReadSilence)
 		} else {
@@ -295,7 +336,7 @@ func (r *repeatedRequest) run(ctx context.Context, now func() time.Time, sleep f
 			got = sentTry{r.once(ctx, r.sent), r.sent}
 		}
 		state.try++
-		wait, again := state.next(now(), r.method, got.res)
+		wait, again := state.next(now(), sent, r.method, got.res)
 		at := now().Add(wait)
 		again = again && ctx.Err() == nil && at.UnixNano() < r.log.until.Load()
 		r.record(got, again)

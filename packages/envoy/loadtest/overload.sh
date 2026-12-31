@@ -256,7 +256,13 @@ prepare_template() {
   pg postgres -c 'alter database dispatch rename to dispatch_seed'
 }
 
+# What the base answers already would make the control prove less.
+base_refusals() {
+  grep -rlE '"(OVERLOADED|DATABASE_BUSY)"' "$OVERLOAD_BASE_SRC/packages/envoy/internal/dispatch" "$OVERLOAD_BASE_SRC/packages/envoy/cmd/dispatch" --include='*.go' --exclude='*_test.go' | grep -v /toolspec/ | sed "s|^$OVERLOAD_BASE_SRC/||" | paste -sd ' ' || true
+}
+
 prepare_record() {
+  state_set --arg f "$(base_refusals)" '.base_refusals = $f'
   count_rows
   "$LOADGEN" replay-plan -source mix -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple 1 -session-multiple 1 -duration 1m >"$OV/plan.json"
   {
@@ -596,7 +602,8 @@ cmd_report() {
   {
     printf '# The overload check\n\n'
     jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(if .control == null then "not run" elif .control.works then "fails as it must" else "DOES NOT FAIL" end) \(.control // "")"' "$STATE"
-    printf '\nProduction runs two workers beside its two servers. This installation has one, on %s CPUs, and each run lists the background work that it did.\n' "${CPU_COUNT[worker]}"
+    printf '\nProduction runs two workers beside its two servers. This installation has one, on %s CPUs where each of production'"'"'s has 9, and each run lists the background work that it did.\n' "${CPU_COUNT[worker]}"
+    jq -r '"\nFiles of the base that name OVERLOADED or DATABASE_BUSY: \(if (.base_refusals // "") == "" then "none, so it gives neither refusal" else .base_refusals end)"' "$STATE"
     printf '\nNamed before the first run as entries that the rig cannot send:\n\n'
     sed 's/.*/- `&`/' "$OV/left-out.txt" 2>/dev/null || true
     printf '\n| Run | Build | Rate | Verdict | Lines that fail |\n| --- | --- | --- | --- | --- |\n'

@@ -312,10 +312,16 @@ type limitGroup struct {
 	failed   int
 	requests int
 	lost     int
+	// overtaken counts the first asks that a second one overtook. Their time counts where the family's
+	// times are judged; where its failures alone are judged, each is a failure.
+	overtaken int
 }
 
 func (g *limitGroup) add(t overloadTry) {
 	g.requests++
+	if t.superseded() {
+		g.overtaken++
+	}
 	if t.failed() {
 		g.failed++
 	}
@@ -330,6 +336,9 @@ func (g *limitGroup) add(t overloadTry) {
 }
 
 func (g *limitGroup) judge(timed bool, share float64) overloadLimit {
+	if !timed {
+		g.failed += g.overtaken
+	}
 	slices.Sort(g.times)
 	out := overloadLimit{Of: g.name, Requests: g.requests, Failed: g.failed, Lost: g.lost, Holds: true}
 	if len(g.times) > 0 {
@@ -376,7 +385,8 @@ const legacyDocumentList = "GET /api/v1/projects/{key}/artifacts"
 
 // limits judges the tries that were sent from from to to: each family, each route with enough
 // requests in the whole step around them, the small ones by their failures together, and all of them.
-// The first ask of a read that a second one overtook counts with its time, but not as a failure.
+// The first ask of a read that a second one overtook counts with its time, and where no time is judged
+// as a failure.
 func (d *overloadData) limits(from, to time.Time, step overloadStep) []overloadLimit {
 	inStep := map[string]int{}
 	families, routes, small := map[string]*limitGroup{}, map[string]*limitGroup{}, map[string]*limitGroup{}
@@ -431,11 +441,16 @@ func (d *overloadData) limits(from, to time.Time, step overloadStep) []overloadL
 				s = &limitGroup{name: key}
 				small[key] = s
 			}
-			s.requests, s.failed, s.lost = s.requests+g.requests, s.failed+g.failed, s.lost+g.lost
+			s.requests, s.failed, s.lost, s.overtaken = s.requests+g.requests, s.failed+g.failed, s.lost+g.lost, s.overtaken+g.overtaken
 		}
 	}
 	for _, key := range sortedKeys(small) {
 		out = append(out, small[key].judge(false, errorShareLimitFamily))
+	}
+	for name, g := range families {
+		if inStep[name] >= overloadFewRequests && !d.failOnly[name] {
+			all.overtaken -= g.overtaken
+		}
 	}
 	total := all.judge(false, errorShareLimitGlobal)
 	if all.requests == 0 {
@@ -747,7 +762,7 @@ func (d *overloadData) servesOn() overloadLine {
 	from, to := d.steps[0].From, d.steps[len(d.steps)-1].To
 	var broke []string
 	for _, e := range d.events {
-		if e.At.Before(from) || e.At.After(to) || e.Event == podReady || e.Aside {
+		if e.At.Before(from) || e.At.After(to) || e.Event == podReady || e.Aside && e.Event == podNotReady {
 			continue
 		}
 		if e.Event == podNotReady && !d.leavesUnderLoad(e) {
@@ -771,7 +786,7 @@ func (d *overloadData) servesOn() overloadLine {
 			}
 		}
 	}
-	out := overloadLine{Line: "f", Step: "the whole run", Pass: len(broke) == 0, Says: "no server ended, started again or left the address where it may not"}
+	out := overloadLine{Line: "f", Step: "the whole run", Pass: len(broke) == 0, Says: "no server and no worker ended or started again, and no server left the address where it may not"}
 	if len(broke) > 0 {
 		out.Says = strings.Join(broke, "; ")
 	}
@@ -970,8 +985,8 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 		out.NotRead = append(out.NotRead, "no line judges the limits of step "+name)
 	}
 	for _, e := range d.events {
-		if e.Aside && e.Event != podReady && !e.At.Before(d.steps[0].From) && e.At.Before(d.steps[len(d.steps)-1].To) {
-			out.NotRead = append(out.NotRead, fmt.Sprintf("line (f) counts the servers alone, and the worker %s was %s in %s at %s (%s)", e.Pod, e.Event, d.stepAt(e.At), e.At.Format(time.TimeOnly), e.Cause))
+		if e.Aside && e.Event == podNotReady && !e.At.Before(d.steps[0].From) && e.At.Before(d.steps[len(d.steps)-1].To) {
+			out.NotRead = append(out.NotRead, fmt.Sprintf("the worker failed its readiness probe in %s at %s (%s), which takes nothing out of the address", d.stepAt(e.At), e.At.Format(time.TimeOnly), e.Cause))
 		}
 	}
 	unread := 0
