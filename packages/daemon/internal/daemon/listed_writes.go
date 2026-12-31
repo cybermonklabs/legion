@@ -72,11 +72,12 @@ type todoProof struct {
 // a stop, so the issue worker applies that todo instead, as its own event (todoProof.held): the
 // listing's own handlers would keep the stop and mark the event taken, and the issue worker would then
 // skip it as a duplicate. This holds also for a listing level with a record that shows todo before
-// that event applied (listingHoldsStoppedTodo, as the task admission's listing does). It holds only
-// while the listing shows the issue at todo, as the task admission's listing reads it
-// (intake.DispatchIssue.AdmissionBound): a later status, a close or a move away, supersedes that todo,
-// the issue worker declines it, and the listing records the later status. The proof also names the
-// sequence of the issue's move back to todo that a re-admission on the listing records
+// that event applied (listingHoldsStoppedTodo, as the task admission's listing does). Only the newest
+// own status move decides a stopped issue, so this holds only while the listing shows the issue at
+// todo, as the task admission's listing reads it (intake.DispatchIssue.AdmissionBound): a later
+// status move, a close or any other, supersedes that todo; the listing records it, and the issue
+// worker's custody write clears no stop on the older todo (record.Issue.SupersedesTodo). The proof
+// also names the sequence of the issue's move back to todo that a re-admission on the listing records
 // (intake.DispatchIssue.TodoMoveSeq), or zero where the event log up to the listing shows no such
 // move.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {

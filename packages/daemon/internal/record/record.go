@@ -249,6 +249,13 @@ func (i Issue) TodoClearsHold(seq int64) bool {
 	return i.StopSeq > 0 && seq > i.StopSeq
 }
 
+// SupersedesTodo says the record holds a status move of the issue newer than its todo at seq: the
+// record is past seq and shows another status, or it holds a later move back to todo. Only the
+// newest own status move decides a stopped issue, so such a todo clears no stop.
+func (i Issue) SupersedesTodo(seq int64) bool {
+	return i.Outdates(EventSeq, seq) && (i.DispatchStatus != "todo" || i.TodoMoveSeq > seq)
+}
+
 func (i Issue) StrandedTodo() bool {
 	return !claim.IsTreeRoot(i.Key, i.Tree) && i.Status == "todo" && i.Phase == phase.Done && i.StoppedBy == ""
 }

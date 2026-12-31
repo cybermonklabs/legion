@@ -1296,10 +1296,10 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				}
 				current.StopSeq = existing.seq
 			}
-			if !current.TodoClearsHold(issue.Seq) {
+			if superseded := current.SupersedesTodo(issue.Seq); superseded || !current.TodoClearsHold(issue.Seq) {
 				held, at := current.StoppedBy, current.StopSeq
 				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at)
+					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at, "superseded", superseded)
 				})
 				return nil
 			}
