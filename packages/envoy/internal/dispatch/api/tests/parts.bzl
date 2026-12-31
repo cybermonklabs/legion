@@ -405,6 +405,15 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     ),
+    "bm25_project_access_test": _part(
+        [
+            "project_access",
+            "bm25_project_access",
+        ],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "bm25_snapshot_grants_test": _part(
         ["snapshot_grants"],
         check = _SKIPS_CHECK,
@@ -428,6 +437,13 @@ _PARTS = {
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),
+    "builtin_project_access_test": _part(
+        ["project_access"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "builtin_snapshot_grants_test": _part(
         ["snapshot_grants"],
         check = _SKIPS_CHECK,
@@ -439,6 +455,7 @@ _PARTS = {
         groups = ["continued_walk"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
+        plain = True,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),
@@ -517,11 +534,8 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
-    "norace_test": _part(
-        [
-            "norace",
-            "issue_list_scale",
-        ],
+    "issue_list_scale_test": _part(
+        ["issue_list_scale"],
         check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
@@ -529,6 +543,11 @@ _PARTS = {
         },
         plain = True,
         tags = _MEMORY + ["cpu:4"],
+    ),
+    "norace_test": _part(
+        ["norace"],
+        check = _SKIPS_CHECK,
+        plain = True,
     ),
     "on_request_test": _part(
         ["on_request"],
@@ -593,12 +612,14 @@ _PARTS = {
 # out, so the package's go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
+    "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
     "norace",
+    "project_access",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",
@@ -634,7 +655,6 @@ def _declare(name, part, pattern, plain, long, capped, groups):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
-    seeds_no_scale = "issue_list_scale" in part.groups and "issue_list_scale" not in groups
     data = part.data
     if own_build and data:
         # A part with its own build replaces the go_test's data.
@@ -652,12 +672,12 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if seeds_no_scale else part.env,
+        env = part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,
         shared_inner = own_build,
-        tags = _MEMORY if seeds_no_scale else part.tags,
+        tags = part.tags,
         tools = part.tools,
     )
 
