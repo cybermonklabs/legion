@@ -3702,11 +3702,11 @@ interface NewServer {
   readonly pids: readonly number[];
 }
 
-/** Kills the server, and gives the time. No server runs when it returns. */
-async function serverDies(host: Host): Promise<number> {
+/** Kills the server, and gives the time. None has run for `awayMs` when it returns, so the plugin's other part looks for one only now and then. */
+async function serverDies(host: Host, awayMs: number): Promise<number> {
   await killServers(host);
   const at = Date.now();
-  await Bun.sleep(SETTLE_MS);
+  await Bun.sleep(awayMs);
   if (serversOf(host).length > 0) throw new Refusal("Claude Code started the server by itself before the session changed");
   return at;
 }
@@ -3736,6 +3736,7 @@ async function terminalThatMoved(
   scenarios: Scenarios,
   dir: string,
   moved: Moved,
+  awayMs: number,
   writes: (session: string) => Promise<void>
 ): Promise<Terminal> {
   const host = scenarios.host(dir, true);
@@ -3748,7 +3749,7 @@ async function terminalThatMoved(
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = serverStandings(host);
   if (moved === "a-clear-without-a-server") {
-    const at = await serverDies(host);
+    const at = await serverDies(host, awayMs);
     const switchedAt = Date.now();
     const came = serverComes(host);
     // The person's message goes out as soon as the new session has a name, so before a new server can speak for it.
@@ -3790,7 +3791,7 @@ async function terminalThatMoved(
     throw new Refusal("The listener still lists the session that the /resume opens");
   if (moved === "a-resume-without-a-server") {
     await writes(host.id);
-    const at = await serverDies(next);
+    const at = await serverDies(next, awayMs);
     const switchedAt = Date.now();
     const came = serverComes(next);
     await next.prompt(`/resume ${host.id}`);
@@ -3863,7 +3864,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
     watched.push(soon(isMet, COMES_AGAIN_MS).then((hasMet) => (partsMet.at = hasMet ? Date.now() : null)));
   };
   const meanwhileRead: { at: number | null } = { at: null };
-  const { host, next, first, tookMailBetween, died } = await terminalThatMoved(scenarios, own, moved, async (session) => {
+  const { host, next, first, tookMailBetween, died } = await terminalThatMoved(scenarios, own, moved, awayMs, async (session) => {
     watchTheMeeting(session);
     watched.push(
       soon(() => hasIt(words.meanwhile), COMES_AGAIN_MS).then((isRead) => (meanwhileRead.at = isRead ? Date.now() : null))
@@ -4285,8 +4286,8 @@ export async function claudeServerAwayAfterAClear(
       ["a-resume", 10_000],
       ["two-clears", 10_000],
       ["a-branch", 10_000],
-      ["a-clear-without-a-server", 10_000],
-      ["a-resume-without-a-server", 10_000],
+      ["a-clear-without-a-server", FIRST_SEARCH_MS],
+      ["a-resume-without-a-server", FIRST_SEARCH_MS],
     ] as const
   ).filter(([moved]) => only === undefined || only === moved);
   if (ways.length === 0) throw new Refusal(`HOST_RECORDS_MOVED names no way of this row: ${only}`);
