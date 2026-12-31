@@ -745,6 +745,7 @@ func (r *goalTimerRig) closeVerified(key string) {
 		LastSeq: r.seq, ResolvedRepo: liveRepo, HandedOver: true}
 	r.runner.dispatch = &outboxDispatch{issue: remote}
 	var receipt dispatch.CloseRecord
+	r.runner.closeState = neverAskedToClose
 	r.runner.requestClose = func(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		if issue != key || request.RequestID == "" || request.ExpectedRevision != remote.LastSeq {
 			return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, request)
@@ -1030,11 +1031,11 @@ func (s *goalTimerSelectors) Gates(ctx context.Context, tx pgx.Tx, keys []string
 	return gates, err
 }
 
-func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string, except int64) (bool, error) {
+func (s *goalTimerSelectors) GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, key, opening string) (bool, error) {
 	if s.ignorePending {
 		return false, nil
 	}
-	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening, except)
+	return s.projectRecords.GoalCheckNoticePending(ctx, tx, key, opening)
 }
 
 func (s *goalTimerSelectors) GoalCheckOf(ctx context.Context, tx pgx.Tx, key string) (*record.GoalCheck, error) {

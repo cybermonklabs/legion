@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1389,9 +1390,11 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	for _, tc := range []struct {
 		status      int
 		body        string
+		cutShort    bool
 		unreachable bool
 	}{
 		{status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`, unreachable: true},
+		{status: http.StatusServiceUnavailable, body: `{"error":"the message bus`, cutShort: true, unreachable: true},
 		{status: http.StatusBadGateway, body: ``, unreachable: true},
 		{status: http.StatusGatewayTimeout, body: `{"error":"upstream timed out"}`, unreachable: true},
 		{status: http.StatusRequestTimeout, body: `<html>408 Request Timeout</html>`, unreachable: true},
@@ -1408,6 +1411,9 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 		{status: http.StatusOK, body: `{"session_id":`},
 	} {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tc.cutShort {
+				w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+1))
+			}
 			w.WriteHeader(tc.status)
 			_, _ = w.Write([]byte(tc.body))
 		}))

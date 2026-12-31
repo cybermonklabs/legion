@@ -319,7 +319,7 @@ note "base $base, the merge base of main and the head, runs $base_image"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
 pass
 
 run_arm base "$base" "$base_image"

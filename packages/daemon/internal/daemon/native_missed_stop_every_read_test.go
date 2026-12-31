@@ -132,7 +132,7 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 		board := nativeParkBoard(map[int64]json.RawMessage{1002: backlog, 1003: nativeParkMove(3, person, "todo", ""), 1004: notice(nativeParkChild, 4)})
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 		queue := nativeStopQueue(t, pool, records, board, engine)
-		if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
+		if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2), queue.work.dispatch.IssueEvent); err != nil {
 			t.Fatal(err)
 		}
 		if got := readIssue(t, pool, nativeParkChild).StoppedBy; got != nativeParkChild {
@@ -159,7 +159,7 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 		board := nativeParkBoard(map[int64]json.RawMessage{1002: backlog, 1003: notice(nativeParkChild, 3), 1004: nativeParkMove(4, person, "todo", "")})
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 		queue := nativeStopQueue(t, pool, records, board, engine)
-		if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
+		if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2), queue.work.dispatch.IssueEvent); err != nil {
 			t.Fatal(err)
 		}
 		snapshot := nativeParkSnapshot("todo", 4)

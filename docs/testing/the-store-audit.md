@@ -40,7 +40,7 @@ Run one target on the build cluster, at a pushed commit:
 The tests of the audit's own rules start no process, so `go test` runs them anywhere:
 
 ```sh
-go -C packages/envoy test ./internal/storeaudit -run '^TestA'
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -run '^TestA'
 ```
 
 ### When a target fails
@@ -92,7 +92,7 @@ On the full hub, production's build must ask for no store that the other build d
    ```sh
    "$LEGION_REMOTE_TEST" --ref "$commit" --class build-nosandbox-spot --shm 4Gi --mem 16Gi --out "$log" \
      --input "nats-server=$object#$generation@$sha256" \
-     --sh 'chmod +x "$RT_INPUTS/nats-server" && STOREAUDIT_NATS_SERVER="$RT_INPUTS/nats-server" go -C packages/envoy test ./internal/storeaudit -tags storerelease -run "^TestReleaseCheckOfDispatchsWorker$" -timeout 900s -count 1 -v'
+     --sh 'chmod +x "$RT_INPUTS/nats-server" && STOREAUDIT_NATS_SERVER="$RT_INPUTS/nats-server" go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease -run "^TestReleaseCheckOfDispatchsWorker$" -timeout 900s -count 1 -v'
    ```
 
 4. Read the three lines that the test prints, each one JSON value after its title.
@@ -145,7 +145,7 @@ A store that the process needs and does not name fails the check, though the tes
 
    ```sh
    mkdir -p "$grants"
-   go -C packages/envoy test ./internal/storeaudit -tags storerelease -run '^TestPrintTheTreesGrants$' -count 1 -v |
+   go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease -run '^TestPrintTheTreesGrants$' -count 1 -v |
      sed -n 's/.*storeaudit grant \([^ ]*\) /\1 /p' |
      while read -r machine grant; do printf '%s\n' "$grant" >"$grants/$machine.json"; done
    ```
