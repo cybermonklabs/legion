@@ -125,6 +125,20 @@ If the shared database statement fails, the whole call returns `503 DATABASE_UNA
 The broker never echoes the tokens or tries refresh-token storage.
 This endpoint adds no NATS credential source and changes no consumer renewal path.
 
+The Envoy listener asks for effective project access with `envoy_projects=current` in the scalar form or the batch URL query.
+Cipher supplies that form only to the configured `listener` account that asks for it.
+Its `issued_projects` preserve the token's verified identity, while `projects` grants access and is an explicit `[]` after the last project is removed.
+An answer Dispatch gives now decides access.
+Where Dispatch gives no answer, a stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal leaves the project uncertain, with no usable check time.
+A project Dispatch cannot answer otherwise keeps its last verdict and original time.
+`projects_checked_at` is the oldest original Dispatch check among all issued projects, including effective refusals, in Unix milliseconds.
+Only a token with no issued project or no person uses the current time without a project check.
+Cached answers and session or role renewal never restart that age.
+Shared listeners give private mail back without acknowledgement when its check is missing or no longer counts (`packages/envoy/ARCHITECTURE.md`, "Invariants"), so a member's waiting messages arrive after a fresh registration.
+An agent whose projects Dispatch has all refused gets no private mail and continues to receive public mail, and it stays hidden with the projects its token names.
+Deploy Cipher and every listener with this contract before enabling private-project switching; a new listener waits on private mail from an older Cipher that supplies no check time.
+Older listeners and other resource servers keep their issued-project answer because they do not opt in.
+
 The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
 Its distinct-live-token peak counts tokens even when the retained cache is full.
 Dispatch and the listener export that peak and capacity without token labels.
@@ -782,7 +796,9 @@ marked with tags or annotations:
   ids of an Azure identity, released with a one-hour token of the secret's own Kubernetes
   ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
   is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
-  broker's own projected Azure token at human tier alone, `google-service-account` for one Google
+  broker's own projected Azure token at human tier alone, `tailscale-federation` for a Tailscale
+  access token that the broker gets for its own projected Kubernetes token
+  ([Requests and grants](#requests-and-grants)), `google-service-account` for one Google
   service account the broker mints a token as, `anthropic-federation` for an Anthropic token
   the broker gets by federation as one Google service account, or `userdata` for a person's own
   prefix of a Cloud Storage bucket ([A person's user data](#a-persons-user-data)). For each of the
@@ -1151,7 +1167,8 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
 `google-login`, `azure-login`, `anthropic-federation` or `slack-login` source with no `proxy` tag and no `proxy`
-string, refused with its source, or a profile whose `github.value` is `app` behind no kind,
+string, refused with its source, a profile with an `allow` on a `tailscale-federation` source,
+which is behind no kind, or a profile whose `github.value` is `app` behind no kind,
 refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
 such as `admin-tier` for an agent-tier profile of an `admin` source.
@@ -1700,9 +1717,14 @@ releasing (`GRANT_NOT_LIVE`) once the group no longer admits the session's perso
 included, and is not revoked. A grant of a secret whose `requesters` names the group ends for good
 once a read of the group, two hours old or newer, no longer lists the session's person, as it does
 once the list drops a person. While the group is stale or was never read, the list cannot say who
-is on it: a new request it decides is denied `requester-group-unread`, a live grant is paused
-(`GRANT_NOT_LIVE`), not revoked, and releases again once a read lists the person, and an approval
-of a pending request is refused and leaves it pending. A grant a member approved rests on that
+is on it: a new request it decides is denied `requester-group-unread`, and an approval of a pending
+request is refused and leaves it pending. A live grant is paused, not revoked: its release, a
+request that would reuse it, and the airlock (at each connection for a secret with a requester
+role, at its next read of the grant's values otherwise) answer `503 ROSTER_UNAVAILABLE`, naming the
+secret and the group; the airlock ends none of the grant's open calls, and the grant releases again
+once a read lists the person. A fresh read that drops the person for another secret of the same
+grant still ends it, and the airlock then ends its open calls at its next read of the grant's
+values. A grant a member approved rests on that
 member, and releases only while the group admits the member who decided it, whoever owns the
 secret now. Where the group is stale or was never read, its release is refused as a lapsed grant
 (`GRANT_NOT_LIVE`); where the group was read in the last 2 hours and does not list that member, its
@@ -1752,7 +1774,8 @@ The broker evaluates every name
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
   `type=google-login`, `type=azure-login`, `type=google-service-account`,
-  `type=anthropic-federation`, `type=slack-login` or `type=userdata`, and a current stored value.
+  `type=anthropic-federation`, `type=tailscale-federation`, `type=slack-login` or `type=userdata`,
+  and a current stored value.
   For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
   The broker stores the rotating pair encrypted with `BROKER_SLACK_CHAIN_KMS_KEY` and releases only the access token.
   If Slack may have accepted a refresh but the broker cannot use the reply, the broker requires a new sign-in instead of sending that refresh token again.
@@ -1973,7 +1996,25 @@ The broker evaluates every name
   The federation rule's `token_lifetime_seconds` must be 3600 or less, since a grant of the secret
   lasts an hour at most; the broker refuses a longer token, naming that setting. The minted value
   expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
-  it, as it does for every minted value; the release's `expires_at` is the grant's end. The broker
+  it, as it does for every minted value; the release's `expires_at` is the grant's end. A Tailscale
+  federation value names the client id of one
+  [Tailscale federated identity](https://tailscale.com/docs/features/workload-identity-federation),
+  `{"client_id": "<client id>"}`, and holds nothing else: a value with another field, and a client
+  id that is a Tailscale key (`tskey-…`), is refused. For each release the broker reads its own
+  projected Kubernetes token from the file `BROKER_TAILSCALE_TOKEN_FILE` names, trades it at
+  Tailscale's `POST /api/v2/oauth/token-exchange`, which it does not send again after a failure, and
+  returns the bare access token. The deployment
+  chooses the client id, not the value: `BROKER_TAILSCALE_FEDERATION_SECRET` binds the one secret of
+  the type to it by the secret's name, and any other secret, or another client id in the bound one,
+  mints nothing. The federated
+  identity at Tailscale decides which tokens it admits and what the access token can do. The type
+  goes behind no kind, so its secret and each profile of it carry no `proxy` and no `allow`.
+  The values answer names, in `value_expires_at`, when each value that the broker minted and handed
+  over stops working, where the broker knows it; the member is absent when no value has such a time.
+  For a `github-installations` secret it names the time from which the broker hands the stored token
+  over no more, 20 minutes before that token ends.
+  `expires_at` beside it is still the grant's end, and either can come first. `agent-secrets` writes
+  one line on stderr for each: `agent-secrets: the value of NAME expires at <time>`. The broker
   reads the stored value for each release, as it reads any secret, and mints from
   it at that release or, behind the airlock, reads it again at the grant's first call and mints
   then. It never returns the stored App key or refresh token. It also reads each type secret's value
@@ -1981,11 +2022,13 @@ The broker evaluates every name
   minter could not mint from leaves the secret out (`value-malformed`) before anyone asks for it.
   `agent-secrets secret` checks a value the same way before it writes one. A token lasts about an
   hour, so a client
-  keeps the release until its `expires_at` rather than asking again for each use. A deleted type
-  secret stops releasing as any deleted secret does. A call to GitHub or Google that answers a
-  5xx or a rate limit, or gets no answer, is attempted up to three times within the release
-  ([the mint retry](/legion/broker/operate/#the-mint-retry)). A release GitHub or Google refuses,
-  such as a Google login that needs a new sign-in, is refused `MINT_FAILED` with the upstream's
+  keeps the release until its `expires_at`, or until the value's `value_expires_at` where that is
+  earlier, rather than asking again for each use. A deleted type
+  secret stops releasing as any deleted secret does. A call to GitHub or Google that
+  answers a 5xx or a rate limit, or gets no answer, is attempted up to three times within the release
+  ([the mint retry](/legion/broker/operate/#the-mint-retry)); a Tailscale exchange is not sent again. A release GitHub, Google or
+  Tailscale refuses, such as a Google login that needs a new sign-in, is refused `MINT_FAILED` with
+  the upstream's
   HTTP status code, Google's `invalid_rapt` or `rapt_required` subtype (any other is named
   `unknown`), or the class of a failed call, never the upstream's own text, and the broker logs it
   for its operator.
@@ -2512,7 +2555,8 @@ way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
 `github-installations`, `google-login`, `google-service-account`, `anthropic-federation`,
 `slack-login` and `userdata` take `mint`; `azure-login`
-takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
+takes `exchange`. `tailscale-federation` takes none, so no kind holds it. A profile is behind its
+source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets
 no `max-grant` or one longer than that (`proxy-max-grant-above-kind`). Tags change at run time,
@@ -2542,22 +2586,23 @@ it stands in for is in place. A profile may name a kind as the string value of i
 `"proxy": "github"`, and is then served behind that kind as if its source carried the tag; a
 string that names another kind than the source's tag is refused (`proxy-kind-conflict`), and one
 that names the same kind is served with one warning line at each full load. The string goes once
-every source it is written for carries its `proxy` tag. And a `proxy` object of kind `dpop` alone
+every source it is written for carries its `proxy` tag. And a `proxy` object of kind `dpop`
 (below) is kept until a `dispatch` kind with the `dpop` way serves the broker's minted Dispatch
-tokens. In a file that declares a kind, every other `proxy` object is refused, naming `kinds`.
+tokens.
 
-A profiles file that declares no kind, as every deployment's file did before the kinds, is read as
-the broker before the kinds read it, so a broker of this release starts against it. Each `proxy`
-object of no kind, of kind `aws` or of kind `azure` serves its profile's name behind the object's
-`hosts`, `headers` and `allow`, in the way its kind took: no kind swaps a stored value or a minted
-token in, `aws` signs with a stored key pair, and `azure` exchanges an `azure-login` token. The
-name is behind a kind of its own, named for the profile (`DEEL_API_KEY`'s is `deelxapixkey`). No
-`proxy` tag can name that kind, so a secret tagged `proxy` under such a file is refused as naming no
-kind (`proxy-kind-unknown`). The name's fingerprint is the one the broker before the kinds gave it,
-the whole object with its source's `judge` seconds, so it does not move at the upgrade, and a change
-of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
-`guidance` in such an object is refused, naming the source's tag that holds it now. This reading is
-transitional: it goes once every deployment's file declares kinds.
+A `proxy` object of no kind, of kind `aws` or of kind `azure`, the form a profile took before the
+kinds, is read in every profiles file, whether or not the file declares kinds. Each such object
+serves its profile's name behind the object's `hosts`, `headers` and `allow`, in the way its kind
+took: no kind swaps a stored value or a minted token in, `aws` signs with a stored key pair, and
+`azure` exchanges an `azure-login` token. The name is behind a kind of its own, named for the
+profile (`DEEL_API_KEY`'s is `deelxapixkey`), after the file's declared kinds, and a file that also
+declares a kind of that name is refused. No `proxy` tag and no profile's `proxy` string can name
+that kind: a secret tagged `proxy` with that name is refused as naming no kind
+(`proxy-kind-unknown`), and a profile with such an object whose source carries a `proxy` tag is
+refused (`proxy-kind-conflict`). A `proxy` object of any other kind but `dpop` is refused. The
+name's fingerprint holds the whole object with its source's `judge` seconds, so a change of the
+object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
+`guidance` in such an object is refused, naming the source's tag that holds it now.
 
 Who decides a request for a value is no part of a kind: that is the secret's own `judge` and
 `guidance` tags ([The model judge](#the-model-judge)), and a profiles file that still sets `judge`
@@ -3042,10 +3087,15 @@ secret's `requesters` tag. If the release checks refuse the grant, the proxy dro
 refuses the request. A call the proxy already carries ends when its next watch check reads the
 refusal. The watch interval is 13 seconds.
 
-The proxy checks the grant's expiry and its cached values again after reading the entire body
-of an AWS request without a payload hash or a Limited Slack post. It refuses the request if
-the grant has expired, a refresh refuses the grant, or the refreshed channel list no longer
-allows the Slack post. AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
+The proxy reads the whole body of some requests before it sends them: an AWS request without a
+payload hash, a Limited Slack post, a post with the Legion Slack bot token, a GitHub GraphQL call,
+the create of a GitHub event subscription, a GitHub call that an operation row checks, and an Azure
+token request. After the body, it reads the grant's values again and sends the request with the
+values of that read. It refuses the request if the grant has expired (`407 GRANT_NOT_LIVE`), a
+refresh refuses the grant, the refresh no longer releases the request's slot
+(`403 NO_VALUE_RELEASED`), the refreshed channel list no longer allows the Slack post, or the
+refreshed values changed type or GitHub value, or added restrictions (`503 GRANT_UNREADABLE`, so the command
+can send the request again). AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
 stream and are checked by the watch.
 
 Minted values without an expiry get the same ten-minute check, except for minted capabilities,
@@ -3508,7 +3558,8 @@ project, and the project check asks with the broker's account token whether a pr
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
 the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old.
+projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
+or 10 seconds from its expiry.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at
@@ -3636,7 +3687,8 @@ Three things the log does not say, which a reviewer has to be told:
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
-  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` or `slack-login` token as long as the upstream answer gave it,
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation`, `tailscale-federation` or
+  `slack-login` token as long as the upstream answer gave it,
   a `userdata` token for no longer than the account token and at most one hour, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.

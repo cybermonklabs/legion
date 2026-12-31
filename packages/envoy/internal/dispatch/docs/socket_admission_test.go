@@ -447,14 +447,14 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	}
 }
 
-func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
+func TestAnUpgradeHeaderReachesThe101AndItsSocketStillServes(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w = WithUpgradeHeader(w, ProcessHeader, "task-a")
+		w = WithUpgradeHeader(w, r, ProcessHeader, "task-a")
 		connection, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return

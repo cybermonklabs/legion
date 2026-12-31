@@ -4,7 +4,7 @@
 # must fail: TestEachSignInNamesTheRecordsBehindIt/a_pane
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -478,7 +478,7 @@
+@@ -473,7 +473,7 @@
  	case session.Instance != "":
  		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
  	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:

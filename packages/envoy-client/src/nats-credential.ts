@@ -166,8 +166,7 @@ export function brokerNatsCredential(
   }
   let held: NatsToken | undefined;
   let generation = 0;
-  let presented: NatsToken | undefined;
-  let presentedAdmitted = false;
+  const presented = presentedTokens<NatsToken>();
   let waitingFor: string | undefined;
   let switched = new AbortController();
   let connecting: Promise<void> | undefined;
@@ -231,9 +230,10 @@ export function brokerNatsCredential(
   const expiresAt = (): Date => held?.token.expiresAt ?? new Date(0);
   const renewsAt = (): Date | undefined =>
     held?.renewsAt === undefined ? undefined : new Date(held.renewsAt);
-  const presentsHeld = (): boolean => presented?.token.accessToken === held?.token.accessToken;
+  const presentsHeld = (): boolean =>
+    presented.last()?.token.accessToken === held?.token.accessToken;
   const needsReconnect = (): boolean =>
-    presented !== undefined && held !== undefined && !presentsHeld();
+    presented.last() !== undefined && held !== undefined && !presentsHeld();
   const drop = (): void => {
     const dropped = held;
     held = undefined;
@@ -243,13 +243,14 @@ export function brokerNatsCredential(
   const tokenSession = (): string | undefined => held?.session;
   const asksAgain = (): boolean => held?.token.pathProblem === PATH_TRY_AGAIN;
   const listDiffers = (): string | undefined => {
-    const admitted = presentedAdmitted && !needsReconnect();
-    return admitted ? undefined : anotherListOf((held ?? presented)?.token);
+    const admitted = presented.isAdmitted() && !needsReconnect();
+    return admitted ? undefined : anotherListOf((held ?? presented.last())?.token);
   };
   const refusedNow = (): boolean => asksAgain() || listDiffers() !== undefined;
   const awaitsAdmission = (): boolean => {
-    if (presented === undefined) return false;
-    if (!presentedAdmitted || presented.session !== held?.session) return true;
+    const last = presented.last();
+    if (last === undefined) return false;
+    if (!presented.isAdmitted() || last.session !== held?.session) return true;
     return needsReconnect() && !refusedNow();
   };
   const refusals = brokerTokenRefusals({
@@ -261,7 +262,6 @@ export function brokerNatsCredential(
     asksAgain,
     listDiffers,
   });
-  let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
   return {
     ready: async (options: ReadyOptions = {}) => {
       if (live() && !asksAgain()) return;
@@ -280,7 +280,7 @@ export function brokerNatsCredential(
     authenticator(nonce?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
       if (tokens.tradeBeforeRedial === true) {
-        if (presentedAdmitted && presentsHeld()) drop();
+        if (presented.isAdmitted() && presentsHeld()) drop();
         if (!adopt()) held = undefined;
       } else if (!live() || refusedNow()) {
         adopt();
@@ -304,8 +304,7 @@ export function brokerNatsCredential(
       } catch {
         return withoutToken();
       }
-      if (presented?.token.accessToken !== accessToken) presentedAdmitted = false;
-      presented = snapshot;
+      presented.present(snapshot);
       return auth;
     },
     expiresAt,
@@ -317,15 +316,35 @@ export function brokerNatsCredential(
     listDiffers,
     awaitsAdmission,
     refused: (error) => {
-      if (presented === undefined) return undefined;
-      if (natsRefusal(error) === REFUSAL_OF_THE_CREDENTIAL) tokens.refused?.(presented);
+      const last = presented.last();
+      if (last === undefined) return undefined;
+      if (natsRefusal(error) === REFUSAL_OF_THE_CREDENTIAL) tokens.refused?.(last);
       return refusals.refused(error);
     },
     admitted: (dialedAt?: number) => {
-      admissions = { count: admissions.count + 1, dialedAt };
-      presentedAdmitted = true;
+      presented.admitted(dialedAt);
       refusals.reset();
-      if (presented !== undefined) tokens.stood?.(presented);
+      const last = presented.last();
+      if (last !== undefined) tokens.stood?.(last);
+    },
+    admissions: presented.admissions,
+  };
+}
+
+function presentedTokens<T extends { readonly token: BrokerToken }>() {
+  let last: T | undefined;
+  let isAdmitted = false;
+  let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  return {
+    last: () => last,
+    isAdmitted: () => isAdmitted,
+    present: (next: T): void => {
+      if (last?.token.accessToken !== next.token.accessToken) isAdmitted = false;
+      last = next;
+    },
+    admitted: (dialedAt?: number): void => {
+      admissions = { count: admissions.count + 1, dialedAt };
+      isAdmitted = true;
     },
     admissions: () => admissions,
   };
@@ -357,11 +376,9 @@ function tokenFileNatsCredential(
   source: string
 ): FileNatsCredential {
   let client: TokenFileClient | undefined;
-  let presented: BrokerToken | undefined;
-  let presentedAdmitted = false;
-  let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  const presented = presentedTokens<{ readonly token: BrokerToken }>();
   const listDiffers = (): string | undefined =>
-    presentedAdmitted ? undefined : anotherListOf(presented);
+    presented.isAdmitted() ? undefined : anotherListOf(presented.last()?.token);
   const ready = async ({ life, boundMs, waitForReady }: ReadyOptions = {}) => {
     const wait = life !== undefined || waitForReady === true;
     const signal =
@@ -422,8 +439,7 @@ function tokenFileNatsCredential(
       try {
         const token = client.tokenSync();
         const proof = client.key.connectionProof({ accessToken: token.accessToken, nonce });
-        if (presented?.accessToken !== token.accessToken) presentedAdmitted = false;
-        presented = token;
+        presented.present({ token });
         return natsConnectAuth(token.accessToken, proof);
       } catch (error) {
         throw new NatsTokenUnavailableError(messageFor(error));
@@ -436,11 +452,8 @@ function tokenFileNatsCredential(
         ? { droppedBefore: false, dropped: false, listDiffers: differs }
         : undefined;
     },
-    admitted: (dialedAt) => {
-      admissions = { count: admissions.count + 1, dialedAt };
-      presentedAdmitted = true;
-    },
-    admissions: () => admissions,
+    admitted: presented.admitted,
+    admissions: presented.admissions,
   };
 }
 
@@ -758,7 +771,12 @@ function owedReconnect(
   return () => isWanted() && (credential.tokenGeneration() === generation || isLeftByRenewal());
 }
 
-const switchesOf = new WeakMap<object, number>();
+interface Switches {
+  newest: number;
+  reconnecting: number;
+}
+
+const switchesOf = new WeakMap<object, Switches>();
 
 export async function followNatsCredential(
   connection: Pick<
@@ -772,9 +790,11 @@ export async function followNatsCredential(
     await credential.ready({ boundMs });
     return;
   }
-  const place = (switchesOf.get(connection) ?? 0) + 1;
-  switchesOf.set(connection, place);
-  const isLeftByRenewal = () => switchesOf.get(connection) === place && credential.refusedNow();
+  const switches = switchesOf.get(connection) ?? { newest: 0, reconnecting: 0 };
+  switchesOf.set(connection, switches);
+  switches.newest += 1;
+  const place = switches.newest;
+  const isLeftByRenewal = () => switches.newest === place && credential.refusedNow();
   const started = performance.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);
@@ -788,12 +808,16 @@ export async function followNatsCredential(
     );
   }
   if (!credential.awaitsAdmission()) return;
+  switches.reconnecting = place;
   const left = bound - (performance.now() - started);
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, left));
   const deadline = AbortSignal.timeout(reconnectMs);
   const reconnect = () => {
     const isOwed = owedReconnect(credential, credential.awaitsAdmission, isLeftByRenewal);
-    return reconnectAfterFlush(connection, () => !connection.isClosed() && isOwed());
+    return reconnectAfterFlush(
+      connection,
+      () => !connection.isClosed() && switches.reconnecting === place && isOwed()
+    );
   };
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {

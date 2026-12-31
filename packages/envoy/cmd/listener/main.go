@@ -54,6 +54,8 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	finishedBodyLimit            bool
+	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
@@ -509,12 +511,14 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 
 const listenerIdleTimeout = 650 * time.Second
 
+// openWebhooks opens each webhook route behind checkRefusalCodes, which judges every 503 the route
+// writes, however it writes it.
 func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) {
-	routes := http.NewServeMux()
+	routes := refusalCheckedRoutes{http.NewServeMux()}
 	for _, hook := range hooks {
 		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, copyOpts...))
 	}
-	gate.open(routes)
+	gate.open(routes.mux)
 }
 
 func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], machineID string, logger *logging.Logger, listeningAt time.Time) {
@@ -745,6 +749,8 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	finishedBodyLimit := os.Getenv("ENVOY_LISTENER_FINISHED_BODY_LIMIT") == "1"
+	logger.Info("listener size limit", slog.Bool("finished_body_limit", finishedBodyLimit))
 	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
 	if err != nil {
 		fatalListener(err)
@@ -870,6 +876,7 @@ func main() {
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	deliverySeries := newListenerDeliverySeries(met)
 	registrationRefusals := deliverySeries.refusals
+	finishedBodyRefused := newFinishedBodyRefusedCounter(met)
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
 	presenceWrites := newPresenceWrites(met)
@@ -918,7 +925,7 @@ func main() {
 	copyStaleAnswers := met.NewCounter(ciCopyStaleEpochMetric, "Reads of the ENVOY_CI_COPIES epoch answered with the epoch of a stream that a newer one had replaced before the read was sent (a server that still holds the deleted stream answered as its leader); see the deploy README, Recreating ENVOY_CI_COPIES")
 	copyStaleAnswers.Declare()
 	for _, hook := range hooks {
-		mux.Handle(hook.path, webhookGate)
+		mux.Handle(hook.path, checkRefusalCodes(webhookGate))
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
 	rolePassStands := newRolePassGauge(met)
@@ -1233,10 +1240,12 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
+	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
+		private:               private,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
@@ -1355,7 +1364,6 @@ func main() {
 		return int64(roleForwards.outstanding())
 	})
 
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
@@ -1374,7 +1382,7 @@ func main() {
 			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1456,6 +1464,8 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		finishedBodyLimit:            finishedBodyLimit,
+		finishedBodyRefused:          finishedBodyRefused,
 		legionKeyPolicy:              legionKeys,
 	}
 	loops := &holderLoops{

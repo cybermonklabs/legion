@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -48,6 +49,7 @@ var containmentHolders = map[string]string{
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
 	"KV_envoy_privacy_answer":     "STORE",
+	"KV_envoy_waiting_items":      "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -274,6 +276,23 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 		"operator-roleleases", "operator-rolesuccession", "operator-presence", "operator-redelivery", "operator-store",
 	}, users)
 	require.ElementsMatch(t, users, OperatorUsers())
+}
+
+// StoreAccountWords names the word of every store account of every step. None is the token under
+// which the role service answers a listener beside its per-account prefixes, or a listener's right
+// to that account's deliveries would reach the role service's answers.
+func TestNoStoreAccountsWordIsTheRoleServicesReplyToken(t *testing.T) {
+	t.Parallel()
+	var words []string
+	for _, step := range declaredSteps {
+		for _, a := range declared(t, step, Inputs{}).StoreAccounts() {
+			if word := AccountWord(a.Name); !slices.Contains(words, word) {
+				words = append(words, word)
+			}
+		}
+	}
+	require.ElementsMatch(t, words, StoreAccountWords())
+	require.NotContains(t, words, native.RoleReplyToken)
 }
 
 func accountsMissingINFO(l Layout) []string {
@@ -846,6 +865,18 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 	}
 }
 
+func TestHolderAtNamesTheAccountOfEachDeclaredStream(t *testing.T) {
+	t.Parallel()
+	for stream, account := range containmentHolders {
+		require.Equal(t, "$G", HolderAt(StepNone, stream), "%s with no layout", stream)
+		require.Equal(t, "JETSTREAM", HolderAt(StepFirstHold, stream), "%s at the first hold", stream)
+		require.Equal(t, account, HolderAt(StepContainment, stream), "%s at the containment cut", stream)
+	}
+	for _, step := range []Step{StepNone, StepFirstHold, StepContainment} {
+		require.Empty(t, HolderAt(step, "KV_undeclared"), "an undeclared stream at step %q", step)
+	}
+}
+
 // The stores a step moves out of the global account are every store at the first hold, each once
 // and named by its stream, and none at the containment cut, whose moves all leave JETSTREAM; with no
 // layout there are none.
@@ -1115,14 +1146,19 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.*.*.*", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
+	{"notifications.envoy.notice.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 }
 
-// Each protected family whose writer sits in FANOUT or ROLE crosses at each step from the account
-// that holds its stream into its writers' accounts alone, the expiry notices into CLIENTS and ROLE
-// both: the holder exports it once, as a same-name service whose one response carries the stored
-// publish's acknowledgement, to exactly those accounts; each of them imports it from the holder
-// under its own name; and no other import or export of any account carries a subject of it. Every
-// fixture input leaves the crossings as the bare declaration has them.
+// Each protected family whose writer sits in FANOUT or ROLE, and the notice lane, crosses at each
+// step from the account that holds its stream into its writers' accounts alone. The expiry notices
+// cross into CLIENTS and ROLE both. The notice lane crosses whole into CLIENTS and by a crossing of
+// its own, of the two tokens of a notice, into ROLE, and not at all into the account of catch-up's
+// storage, the lane's third writer. The holder exports each crossing once, as a same-name service
+// whose one response carries the stored publish's acknowledgement, to exactly those accounts; each
+// of them imports it from the holder under its own name; and no other import or export of any
+// account carries a subject of a family. Every fixture input leaves the crossings as the bare
+// declaration has them.
 func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	t.Parallel()
 	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
@@ -1130,41 +1166,42 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	catchup := fixtureCatchupInputs()
 	fixtures.FanoutReaders, fixtures.CatchupLiveSubjects = fixtureReaders, []string{"envoy.live.session.>"}
 	fixtures.CatchupStorageCalls, fixtures.CatchupStreamSubjects = catchup.CatchupStorageCalls, catchup.CatchupStreamSubjects
+	inNoFamily := func(subject string) bool {
+		for _, row := range writerFamilyRows {
+			if natsgrant.SubjectsOverlap(subject, row.family) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, step := range declaredSteps {
 		for name, in := range map[string]Inputs{"bare": {}, "fixtures": fixtures} {
 			t.Run(string(step)+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				l := declared(t, step, in)
+				imports, exports := map[string][]ServiceImport{}, map[string][]ServiceExport{}
 				for _, row := range writerFamilyRows {
 					holder := containmentHolderAt(step, row.stream)
 					require.Equal(t, holder, holderOf(l, row.stream), "the account that holds %s", row.stream)
-					exports := 0
-					for _, a := range l.Accounts {
-						for _, i := range a.ServiceImports {
-							if natsgrant.SubjectsOverlap(i.Subject, row.family) {
-								require.Contains(t, row.writers, a.Name, "%s imports %s, which carries %s", a.Name, i.Subject, row.family)
-								require.Equal(t, ServiceImport{Subject: row.family, From: holder}, i, "%s's import that carries %s", a.Name, row.family)
-							}
-						}
-						for _, i := range a.StreamImports {
-							require.False(t, natsgrant.SubjectsOverlap(i.Subject, row.family) || natsgrant.SubjectsOverlap(i.LocalSubject(), row.family),
-								"%s imports the stream %s, which carries %s", a.Name, i.Subject, row.family)
-						}
-						for _, e := range a.ServiceExports {
-							if natsgrant.SubjectsOverlap(e.Subject, row.family) {
-								exports++
-								require.Equal(t, ServiceExport{Subject: row.family, To: e.To, Response: Response{}}, e, "%s's export that carries %s", a.Name, row.family)
-								require.Equal(t, holder, a.Name, "%s exports %s", a.Name, row.family)
-								require.ElementsMatch(t, row.writers, e.To, "the accounts %s's export of %s reaches", a.Name, row.family)
-							}
-						}
-						for _, e := range a.StreamExports {
-							require.False(t, natsgrant.SubjectsOverlap(e.Subject, row.family), "%s exports the stream %s, which carries %s", a.Name, e.Subject, row.family)
-						}
-					}
-					require.Equal(t, 1, exports, "the exports that carry %s", row.family)
+					exports[holder] = append(exports[holder], ServiceExport{Subject: row.family, To: row.writers, Response: Response{}})
 					for _, writer := range row.writers {
-						require.Contains(t, mustAccount(t, l, writer).ServiceImports, ServiceImport{Subject: row.family, From: holder}, "%s's imports", writer)
+						mustAccount(t, l, writer)
+						imports[writer] = append(imports[writer], ServiceImport{Subject: row.family, From: holder})
+					}
+				}
+				for _, a := range l.Accounts {
+					imported := slices.DeleteFunc(slices.Clone(a.ServiceImports), func(i ServiceImport) bool { return inNoFamily(i.Subject) })
+					require.ElementsMatch(t, imports[a.Name], imported, "%s's imports that carry a family", a.Name)
+					exported := slices.DeleteFunc(slices.Clone(a.ServiceExports), func(e ServiceExport) bool { return inNoFamily(e.Subject) })
+					for i := range exported {
+						exported[i].To = slices.Sorted(slices.Values(exported[i].To))
+					}
+					require.ElementsMatch(t, exports[a.Name], exported, "%s's exports that carry a family", a.Name)
+					for _, i := range a.StreamImports {
+						require.True(t, inNoFamily(i.Subject) && inNoFamily(i.LocalSubject()), "%s imports the stream %s, which carries a family", a.Name, i.Subject)
+					}
+					for _, e := range a.StreamExports {
+						require.True(t, inNoFamily(e.Subject), "%s exports the stream %s, which carries a family", a.Name, e.Subject)
 					}
 				}
 			})

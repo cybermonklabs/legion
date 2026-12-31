@@ -163,7 +163,7 @@ func (s *roleSend) settle(outcome sendOutcome) {
 
 func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution, epochOf string) {
 	s.record.holder = s.holder
-	answered := s.item
+	answered := s.sender.authorization.envelope(s.item)
 	if shown.Holder == "" || shown.Holder != epochOf {
 		answered.HolderEpoch = nil
 	}
@@ -275,6 +275,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	retention := s.retention
 	if keeps {
+		if err := s.d.keptForwardTooLarge(s.item); err != nil {
+			s.refused(err)
+			return
+		}
 		retention = keepForDirectController(s.role, s.item, s.sender, retention)
 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, retention.For); refusal != nil {
 			s.keepFailed(refusal)
@@ -395,7 +399,7 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	}
 	s.record.holder = s.holder
 	answer := listenerwire.PublishResponse{
-		Envelope:     s.item,
+		Envelope:     s.sender.authorization.envelope(s.item),
 		ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
 		Holder:       s.shown.Holder,
 		HolderState:  s.shown.HolderState,
@@ -558,9 +562,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
 	if vouched == nil {
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession, contracts.SubjectProjects(item.Topic)...)
 	}
-	if err := d.client.TooLargeToPublish(send.item); err != nil {
+	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return
 	}
@@ -630,6 +634,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				if receiptProject != "" {
 					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
 				}
+			}
+			if err := d.stampedTooLarge(attempt); err != nil {
+				send.refused(err)
+				return
 			}
 			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
 				send.refused(err)

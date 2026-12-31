@@ -131,11 +131,7 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
 		return err
 	}
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key
-		      from unnest($1::text[], $2::bigint[]) p(repo, number) order by key offset 0) locked`,
-		repositories, numbers)
+	return store.ExecLockWait(ctx, tx, store.PullRequestHeadRowsLock, repositories, numbers)
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
@@ -175,14 +171,23 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if observed != nil {
-		if err := delivery.RecordObservedTaskPullHead(ctx, tx, *observed); err != nil {
-			return err
-		}
-	}
 	current, err := workflowstore.ReadTaskPullHead(ctx, tx, repository, task.PullRequest)
 	if err != nil {
 		return err
+	}
+	if current.Issue != "" && current.Issue != issue {
+		return anotherIssuesTaskPull(repository, task.PullRequest)
+	}
+	if observed != nil {
+		if err := delivery.RecordObservedTaskPullHead(ctx, tx, broker, *observed); err != nil {
+			return err
+		}
+		if current, err = workflowstore.ReadTaskPullHead(ctx, tx, repository, task.PullRequest); err != nil {
+			return err
+		}
+		if current.Issue != "" && current.Issue != issue {
+			return anotherIssuesTaskPull(repository, task.PullRequest)
+		}
 	}
 	if !commitid.Valid(current.Head) || current.Branch == "" || current.InRepository == nil {
 		return unknownTaskPull(task, repository)
@@ -199,9 +204,6 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		return err
 	} else if !held {
 		return unverifiedTaskPull(task, repository, reason)
-	}
-	if current.Issue != "" && current.Issue != issue {
-		return anotherIssuesTaskPull(repository, task.PullRequest)
 	}
 	if observed != nil {
 		// PostgreSQL stores EventAt with microsecond precision.

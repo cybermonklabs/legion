@@ -11,6 +11,7 @@ import {
   LIVE_SCROLL_FLOOR,
   type LiveFollowControl,
   restoreKeyboardLiveEnd,
+  ScrollBeforeRows,
   useLiveFollow,
 } from "./use-live-follow";
 
@@ -32,6 +33,8 @@ interface Geometry {
 interface Props {
   contentIds: string[];
   front: boolean;
+  heights: Readonly<Record<string, number>>;
+  historyPages: number;
   initialPlace: LivePlace | null;
   places: (LivePlace | null)[];
   ownSendCount: number;
@@ -176,6 +179,8 @@ function Harness({
   control,
   front,
   geometry,
+  heights,
+  historyPages,
   initialPlace,
   ownSendCount,
   places,
@@ -198,9 +203,10 @@ function Harness({
     },
     [geometry]
   );
-  control.current = useLiveFollow({
+  const follow = useLiveFollow({
     contentIds,
     front,
+    historyPages,
     initialPlace,
     onPlace: useCallback(
       (place: LivePlace | null) => {
@@ -214,15 +220,22 @@ function Harness({
     storedPending,
     viewport,
   });
+  control.current = follow;
   return (
     <div data-testid={VIEWPORT_TESTID} key={viewportKey} ref={attach}>
       {}
       <div>
-        {(renderedIds ?? contentIds).map((id) => (
-          <div data-message-id={id} key={id} />
-        ))}
+        {(renderedIds ?? contentIds).map((id) => {
+          const height = heights[id];
+          return (
+            <div data-message-id={id} key={id}>
+              {height === undefined ? null : <div data-height={height} />}
+            </div>
+          );
+        })}
       </div>
       <div data-floor-spacer="" ref={spacer} />
+      <ScrollBeforeRows pages={historyPages} replays={replayCount} see={follow.seeScroll} />
     </div>
   );
 }
@@ -263,6 +276,8 @@ function startHarness(
   let props: Props = {
     contentIds,
     front: true,
+    heights: {},
+    historyPages: 0,
     initialPlace,
     ownSendCount: 0,
     places,
@@ -1405,6 +1420,61 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
     live.stop();
   }
 });
+
+test.each([
+  ["a history page", { historyPages: 1 }],
+  ["a replay", { replayCount: 1 }],
+])(
+  "%s keeps the reader's turn where their last scroll put it, though the browser had not reported that scroll and a row above it changed before the new turns were drawn",
+  async (_, change) => {
+    jest.useFakeTimers();
+    const live = startHarness([...SIX]);
+    const filled = ["a", "b", "x", "y", "c", "d", "e", "f"];
+
+    try {
+      live.scroll({ scrollTop: 100 });
+      live.layout({ scrollTop: 250 });
+      expect(offsetOf(live, "c")).toBe(-50);
+
+      live.update({ contentIds: filled, heights: { b: 24 }, renderedIds: [...SIX], ...change });
+      await live.updateRendered(filled);
+
+      expect(offsetOf(live, "c")).toBe(-50);
+      expect(live.position()).toBe(374);
+    } finally {
+      realClock();
+      live.stop();
+    }
+  }
+);
+
+test.each([
+  ["rows above shrink", { grown: { a: -60, b: -60 } }, 180, ["x", ...SIX]],
+  ["the view grows to the reader's place", { viewportHeight: 350 }, 250, [...SIX, "g"]],
+  ["the view grows past the reader's place", { viewportHeight: 400 }, 200, [...SIX, "g"]],
+])(
+  "a history page or a replay keeps the reader's turn and does not follow the end when %s and so puts a reader who did not scroll at the end",
+  (_cause, geometry, cut, contentIds) => {
+    for (const change of [{ historyPages: 1 }, { replayCount: 1 }]) {
+      const live = startHarness([...SIX]);
+
+      try {
+        live.scroll({ scrollTop: 250 });
+        expect(offsetOf(live, "c")).toBe(-50);
+
+        live.layout(geometry);
+        expect(live.position()).toBe(cut);
+
+        live.update({ contentIds, ...change });
+
+        expect(offsetOf(live, "c")).toBe(-50);
+        expect(live.atEnd()).toBe(false);
+      } finally {
+        live.stop();
+      }
+    }
+  }
+);
 
 test("a view that wakes at a stored place reports the reader placed, and offers a line to hold, only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
