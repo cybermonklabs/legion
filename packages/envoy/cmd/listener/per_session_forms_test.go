@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -191,6 +192,172 @@ func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 	}
 	for _, each := range stored {
 		requireOrigin(t, "the copy of "+each.eventID+" handed over to "+successor, originsOf(t, rig.harness.client, handed, each.eventID), each.subject)
+	}
+}
+
+// TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody stores Dispatch copies with no delivery
+// class on the replaced session's form, as releases before the class wrote them. Each goes to
+// Dispatch's custody and not to the successor, and the pass finishes. While custody answers with an
+// error, the pass keeps its place before the copy, hands it to no one and tries again. Proven
+// deliberate Dispatch copies beside them, one with the deliberate class and one historical
+// issue-less aside, go to the successor and never to custody.
+func TestTheTakeoverPassRecordsClasslessDispatchFormsInCustody(t *testing.T) {
+	t.Parallel()
+	for _, failsFirst := range []bool{false, true} {
+		name := "custody records each copy"
+		if failsFirst {
+			name = "custody answers with an error until it recovers"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCopiesRig(t)
+			ctx := testwait.Context(t)
+			client := rig.harness.client
+			const role, replaced, successor = "forms-custody", "ses_forms_custody_replaced", "ses_forms_custody_successor"
+			db := migratedDispatchDatabase(t)
+			gate := dispatchstore.NewControllerDeliveryGate(db.Pool)
+			var mu sync.Mutex
+			failing, asked := failsFirst, map[uint64]int{}
+			askedFor := func(seq uint64) int {
+				mu.Lock()
+				defer mu.Unlock()
+				return asked[seq]
+			}
+			custody, err := bus.SubscribeControllerDeliveryOperation(ctx, client.Conn, bus.ControllerHistoricalMailOperation,
+				func(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
+					return keptDeliveryTestReply(data, func(req bus.ControllerHistoricalMailRequest) (any, error) {
+						mu.Lock()
+						asked[req.Sequence]++
+						fail := failing
+						mu.Unlock()
+						if fail {
+							return nil, errors.New("custody is unavailable")
+						}
+						return gate.RecordHistoricalDispatchMail(ctx, client, req)
+					})
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = custody.Unsubscribe() })
+			if err := client.Conn.FlushWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			old := rig.startHolder(t, replaced)
+			rig.claim(t, replaced, role, false)
+			rig.crash(t, replaced, old)
+
+			agent, form := contracts.LegacyAgentSubject(replaced), formSubject(t, "INFRA", replaced)
+			var handed, classless, deliberate []string
+			var sequences, deliberateAt []uint64
+			for range 2 {
+				for _, kind := range []string{"agent", "classless", "deliberate"} {
+					subject, topic, source := agent, agent, "agent"
+					if kind != "agent" {
+						subject, topic, source = form, contracts.AgentSubject("INFRA", replaced), "dispatch"
+					}
+					item := listenerTestEnvelope(topic, contracts.AgentSendDedupeKey(replaced, id.New()))
+					item.Source = source
+					if kind == "deliberate" {
+						item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+						item = item.ForBroker()
+					}
+					ack, err := client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+					if err != nil {
+						t.Fatalf("store a copy for %s on %s: %v", replaced, subject, err)
+					}
+					switch kind {
+					case "agent":
+						handed = append(handed, item.EventID)
+					case "classless":
+						classless, sequences = append(classless, item.EventID), append(sequences, ack.Sequence)
+					default:
+						deliberate, deliberateAt = append(deliberate, item.EventID), append(deliberateAt, ack.Sequence)
+					}
+				}
+			}
+			payload, key := servingDispatchAside(t, replaced, "")
+			aside := contracts.AgentSendEnvelope(replaced, key, contracts.Message{Source: "dispatch", Text: "Please take this manuscript.", Payload: payload})
+			ack, err := storeServingDispatchSend(t, client, aside)
+			if err != nil {
+				t.Fatalf("store the historical deliberate aside for %s: %v", replaced, err)
+			}
+			deliberate, deliberateAt = append(deliberate, aside.EventID), append(deliberateAt, ack.Sequence)
+			last := ack.Sequence
+			custodyRows := func(seq uint64) int {
+				t.Helper()
+				var rows int
+				if err := db.Pool.QueryRow(ctx, `select count(*) from public.historical_dispatch_mail where stream_sequence = $1`, int64(seq)).Scan(&rows); err != nil {
+					t.Fatalf("read custody at %d: %v", seq, err)
+				}
+				return rows
+			}
+			takeover := func() bus.TakeoverRecord {
+				t.Helper()
+				read, _, err := client.ReadHistoricalTakeover(ctx, bus.HandoverSubject(role, replaced, successor))
+				if err != nil {
+					t.Fatalf("read the handover record: %v", err)
+				}
+				return read.Record
+			}
+			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
+			taker := rig.startTaker(t, successor)
+			rig.claimReplacing(t, successor, role, replaced, "")
+
+			if failsFirst {
+				testwait.Eventually(t, "the takeover to ask custody for the first classless copy three times", func() bool {
+					rig.sweepPass()
+					return askedFor(sequences[0]) >= 3
+				})
+				if record := takeover(); record.Finished || record.Next > sequences[0] {
+					t.Fatalf("while custody fails the handover record is finished %t at %d, want it unfinished at or before %d", record.Finished, record.Next, sequences[0])
+				}
+				if rows := custodyRows(sequences[0]); rows != 0 {
+					t.Fatalf("custody holds %d rows for the first classless copy while it answers with an error, want none", rows)
+				}
+				if askedFor(sequences[1]) != 0 {
+					t.Errorf("the takeover asked custody for the second classless copy past the first, unrecorded one")
+				}
+				for _, eventID := range slices.Concat([]string{handed[1]}, classless, deliberate) {
+					if copies := rig.handedOverCopies(t, successor, eventID); copies != 0 {
+						t.Errorf("while custody fails the successor received %d copies of %s, stored after the unrecorded copy, want none", copies, eventID)
+					}
+				}
+				mu.Lock()
+				failing = false
+				mu.Unlock()
+				testwait.Eventually(t, "the takeover to pass the classless copies once custody records them", func() bool {
+					rig.sweepPass()
+					read, _, err := client.ReadHistoricalTakeover(ctx, bus.HandoverSubject(role, replaced, successor))
+					return err == nil && (read.Record.Finished || read.Record.Next > last)
+				})
+			}
+
+			rig.watch(t, taker, successor, role, slices.Concat(handed, deliberate)...)
+			if record := takeover(); !record.Finished && record.Next <= last {
+				t.Errorf("the handover record stopped at %d, before the last copy at %d", record.Next, last)
+			}
+			for i, eventID := range deliberate {
+				if copies := rig.handedOverCopies(t, successor, eventID); copies != 1 {
+					t.Errorf("the successor holds %d copies of the deliberate Dispatch copy %s, want one", copies, eventID)
+				}
+				if asks := askedFor(deliberateAt[i]); asks != 0 {
+					t.Errorf("the takeover asked custody %d times for the deliberate Dispatch copy %s, want never", asks, eventID)
+				}
+				if rows := custodyRows(deliberateAt[i]); rows != 0 {
+					t.Errorf("custody holds %d rows for the deliberate Dispatch copy %s, want none", rows, eventID)
+				}
+			}
+			for i, eventID := range classless {
+				if copies := rig.handedOverCopies(t, successor, eventID); copies != 0 {
+					t.Errorf("the successor received %d copies of the classless Dispatch copy %s, want none", copies, eventID)
+				}
+				var recorded string
+				if err := db.Pool.QueryRow(ctx, `select event_id from public.historical_dispatch_mail where stream_sequence = $1`, int64(sequences[i])).Scan(&recorded); err != nil || recorded != eventID {
+					t.Errorf("custody at %d holds event %q (%v), want the classless copy %s", sequences[i], recorded, err, eventID)
+				}
+			}
+		})
 	}
 }
 
