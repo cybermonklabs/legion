@@ -305,7 +305,7 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role))
+	endKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role))
 }
 
 func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
@@ -611,7 +611,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			keep := takenFrameKeep(message.Keep, item, message.Time)
 			_, err := keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role(), item, message.Sequence, keep)
 			if copyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role(), origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
+				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role(), origin: keep.Origin, subject: message.Subject, sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -627,7 +627,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenDirectCopy:
 			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
 			if copyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, addressed: addressedSubject(message), sequence: message.Sequence, item: frame.Envelope(), refusal: err}
+				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, subject: message.Subject, addressed: addressedSubject(message), sequence: message.Sequence, item: frame.Envelope(), refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -958,7 +958,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		stored, err = relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, keep)
 		uncopied = originCopyTooLarge(err)
 		if uncopied {
-			err = endedOriginCopy{path: originCopyRelay, role: role, origin: keep.Origin, sequence: msg.StreamSeq, item: item, refusal: err}.end(ctx, m.cfg)
+			err = endedOriginCopy{path: originCopyRelay, role: role, origin: keep.Origin, subject: msg.Subject, sequence: msg.StreamSeq, delivered: msg.Delivered, item: item, refusal: err}.end(ctx, m.cfg)
 		}
 		if err != nil {
 			return giveBack("its copy to the role's kept lane did not store", err)

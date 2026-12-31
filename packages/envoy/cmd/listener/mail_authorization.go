@@ -130,11 +130,15 @@ func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *list
 	return registrationCleanupAuthority(ctx, r, d, sessionID, proof)
 }
 
+type sessionEntryUnread struct{ error }
+
+func (e sessionEntryUnread) Unwrap() error { return e.error }
+
 func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions *session.SessionRegistry, sessionID string) error {
 	if _, bound := brokerCaller(r); !bound {
 		entry, found, err := sessions.StoredByWriter(ctx, sessionID)
 		if err != nil {
-			return err
+			return sessionEntryUnread{err}
 		}
 		if found && entry.BrokerToken {
 			return errRegistrationContinuity
@@ -172,8 +176,11 @@ func admittedWithoutKnownSessions(ctx context.Context, d *listenerDeps, hold *pr
 
 func registrationAdmittedWithoutKnownSessions(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string) error {
 	entry, found, err := d.sessions.StoredByWriter(ctx, sessionID)
-	if err != nil || !found || d.clk().Now().Sub(time.UnixMilli(entry.UpdatedAt)) >= d.sessions.TTL() {
-		return err
+	if err != nil {
+		return sessionEntryUnread{err}
+	}
+	if !found || d.clk().Now().Sub(time.UnixMilli(entry.UpdatedAt)) >= d.sessions.TTL() {
+		return nil
 	}
 	return entryAdmittedWithoutKnownSessions(hold, entry)
 }

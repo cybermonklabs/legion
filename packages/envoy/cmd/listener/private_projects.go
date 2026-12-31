@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -70,7 +71,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
 		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
-			registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
+			registrationRepairRefusal().writeRegistration(w, r, refusals, refusal.RegistrationRepairFailed)
 		}
 	}
 	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
@@ -106,7 +107,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
 		if err != nil {
 			return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
-				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
 			}
 		}
 		if len(refused) > 0 {
@@ -191,15 +192,13 @@ func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-const registrationRepairFailed = listenerwire.CodeRegistrationRepairFailed
-
 // registrationRepairRefusal is that 503, with Retry-After: 1: the client's next registration
 // repairs what this one could not. It names no cause, which the listener logs.
 func registrationRepairRefusal() *edgeRefusal {
-	refusal := refuseEdge(http.StatusServiceUnavailable, registrationRepairFailed,
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.RegistrationRepairFailed.String(),
 		"this listener could not hold the session to the projects the access token names; register again")
-	refusal.retryAfter = 1
-	return refusal
+	answer.retryAfter = 1
+	return answer
 }
 
 const privateProjectsRefresh = 2 * time.Second
@@ -207,8 +206,6 @@ const privateProjectsRefresh = 2 * time.Second
 const privateProjectsStale = 30 * time.Second
 
 const privateProjectsRefusalBackoff = bus.PrivateProjectsNoGrantBackoff
-
-const privateProjectsUnknown = listenerwire.CodePrivateProjectsUnknown
 
 const privateProjectsUnknownLogEvery = 30 * time.Second
 
@@ -601,7 +598,7 @@ func (h *privateHold) publishRefusal(topic string) *edgeRefusal {
 	if !refused {
 		return nil
 	}
-	return refuseEdge(http.StatusForbidden, edgeTopicNotInProject,
+	return refuseEdge(http.StatusForbidden, refusal.TopicNotInProject.String(),
 		fmt.Sprintf("%s is not published here: it is a subject of a private project the access token does not name", topic), "topic")
 }
 
@@ -633,7 +630,7 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 			refused = append(refused, topic)
 		}
 	}
-	return refused, edgeTopicNotInProject, nil
+	return refused, refusal.TopicNotInProject.String(), nil
 }
 
 func (h *privateHold) hides(projects []string) (bool, error) {
@@ -944,8 +941,8 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 }
 
 func privateProjectsUnknownRefusal() *edgeRefusal {
-	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
-		"this listener has not read the list of private projects yet, or its last read is too old, so it acts for no project the access token does not name; try again shortly")
-	refusal.retryAfter = 1
-	return refusal
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.PrivateProjectsUnknown.String(),
+		"this listener holds no list of private projects it may act on, so it acts for no project the access token does not name; try again shortly")
+	answer.retryAfter = 1
+	return answer
 }

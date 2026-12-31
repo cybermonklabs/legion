@@ -305,13 +305,18 @@ func (r expiryReach) receiptStands(streamID string, receipt bus.StoredMessage) b
 }
 
 func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {
-	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: next.StreamID}
 		}
 		record.Expiry.Pass(next)
 		return nil
-	}); err != nil {
+	})
+	if bus.LeaderReturnedNoMessage(err) {
+		m.logSkippedRecord(sessionID, err)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("record that %s is owed the message at %d: %w", sessionID, next.Sequence, err)
 	}
 	return nil
@@ -439,11 +444,15 @@ func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, chan
 		err = again
 	}
 	if errors.Is(err, kvchunk.ErrDamaged) {
-		m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		m.logSkippedRecord(sessionID, err)
 		return nil
 	}
 	return err
+}
+
+func (m *sessionRelays) logSkippedRecord(sessionID string, err error) {
+	m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
+		slog.String("session_id", sessionID), slog.String("error", err.Error()))
 }
 
 // sessionsWaitingOnGone lists the sessions whose relay here waits for the answer to a message that has left the stream.
@@ -585,6 +594,15 @@ type answerWrite struct {
 	answers []owedAnswer
 	ended   chan struct{}
 	err     error
+}
+
+func (w *answerWrite) over() bool {
+	select {
+	case <-w.ended:
+		return true
+	default:
+		return false
+	}
 }
 
 // owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the
