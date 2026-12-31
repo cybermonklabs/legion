@@ -6,6 +6,7 @@ import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-wo
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
+import { keptRoute } from "./replay-moved-reads";
 import {
   GhRoute,
   positive,
@@ -225,7 +226,7 @@ export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined 
 
 const OLD_PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
 
-function refineNamedPlans(
+function refineNamedReads(
   kase: { dispatchReads: readonly string[]; world: CaseWorld },
   context: z.RefinementCtx
 ): void {
@@ -242,6 +243,13 @@ function refineNamedPlans(
         message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
       });
   }
+  const moved = overrides.find((read) => keptRoute(read) !== read);
+  if (moved !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["world", "dispatch"],
+      message: `the case answers GET ${moved} itself, and a case keeps that read as GET ${keptRoute(moved)}: name that route, with a body in its form`,
+    });
 }
 
 function refineCaseBase(
@@ -318,7 +326,7 @@ export const RebuildCase = z
     patch: nonEmpty.optional(),
     at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
     session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1).optional() }),
-    dispatchReads: z.array(ReadPath).default([]),
+    dispatchReads: z.array(ReadPath.transform(keptRoute)).default([]),
     world: CaseWorld,
   })
   .refine(({ issue, world }) => world.plans === undefined || world.plans.includes(issue.key), {
@@ -342,7 +350,7 @@ export const RebuildCase = z
   .superRefine(refineCaseBase)
   .superRefine(refineActs)
   .superRefine(refineSessionEntry)
-  .superRefine(refineNamedPlans)
+  .superRefine(refineNamedReads)
   .superRefine(refineCatchUpPatch);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
