@@ -202,7 +202,6 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 			"anchor.artifact_id": rig.Spec, "anchor.mark_id": ask.Anchor.MarkID,
 			"anchor.version": ask.Anchor.Version, "anchor.quote": ask.Anchor.Quote,
 			"anchor_artifact": asked.AnchorArtifact, "opened_event_id": asked.OpenedEventID, "created_at": asked.CreatedAt,
-			"referenced_by_count": asked.ReferencedByCount, "revision": asked.Revision,
 			"asked_of": asked.AskedOf, "asked_of_by": asked.AskedOfBy, "asked_of_at": asked.AskedOfAt,
 			"scope_artifact_id": rig.Spec, "cleared_block_id": *ask.Anchor.BlockID,
 		})
