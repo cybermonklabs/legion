@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -24,9 +25,6 @@ const (
 	passkeyCeremonyFormat         = "p1"
 	passkeyCeremonyPurpose        = "dispatch passkey ceremony v1"
 	maxPasskeyBody                = 64 << 10
-	codePasskeyRefused            = "PASSKEY_REFUSED"
-	codeCeremonyExpired           = "CEREMONY_EXPIRED"
-	codePasskeyError              = "PASSKEY_ERROR"
 )
 
 var passkeyCeremonies = [...]struct {
@@ -68,7 +66,7 @@ func isPasskeyCeremony(req *http.Request) bool {
 func (r *router) passkeyHere(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if r.ctx.Passkeys == nil {
-			writeCodeError(w, http.StatusServiceUnavailable, "passkey sign-in is not configured on this server", "SIGNIN_UNCONFIGURED")
+			apirefusal.Write(w, req, apirefusal.V1, apicode.SigninUnconfigured, "passkey sign-in is not configured on this server")
 			return
 		}
 		if r.ctx.hosts.atFormer(req) {
@@ -76,7 +74,7 @@ func (r *router) passkeyHere(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if !r.sameBrowserOrigin(req) {
-			writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
 			return
 		}
 		next(w, req)
@@ -88,15 +86,15 @@ func (r *router) passkeyRegisterBegin(w http.ResponseWriter, req *http.Request) 
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxPasskeyBody)).Decode(&body); err != nil {
-		writeCodeError(w, http.StatusBadRequest, "the body is {\"token\": the link's fragment}", codePasskeyRefused)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.PasskeyRefused, "the body is {\"token\": the link's fragment}")
 		return
 	}
 	options, ceremony, err := r.ctx.Passkeys.BeginEnrollment(req.Context(), r.ctx.hosts.publicOrigin(req), body.Token)
 	if err != nil {
-		writePasskeyRefusal(w, err, true)
+		writePasskeyRefusal(w, req, err, true)
 		return
 	}
-	if !r.setPasskeyCeremony(w, ceremony) {
+	if !r.setPasskeyCeremony(w, req, ceremony) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, options)
@@ -109,7 +107,7 @@ func (r *router) passkeyRegisterFinish(w http.ResponseWriter, req *http.Request)
 	}
 	email, generation, err := r.ctx.Passkeys.FinishEnrollment(req.Context(), r.ctx.hosts.publicOrigin(req), ceremony, http.MaxBytesReader(w, req.Body, maxPasskeyBody))
 	if err != nil {
-		writePasskeyRefusal(w, err, true)
+		writePasskeyRefusal(w, req, err, true)
 		return
 	}
 	r.passkeySignedIn(w, req, email, generation)
@@ -118,10 +116,10 @@ func (r *router) passkeyRegisterFinish(w http.ResponseWriter, req *http.Request)
 func (r *router) passkeyLoginBegin(w http.ResponseWriter, req *http.Request) {
 	assertion, ceremony, err := r.ctx.Passkeys.BeginSignIn(r.ctx.hosts.publicOrigin(req))
 	if err != nil {
-		writePasskeyRefusal(w, err, false)
+		writePasskeyRefusal(w, req, err, false)
 		return
 	}
-	if !r.setPasskeyCeremony(w, ceremony) {
+	if !r.setPasskeyCeremony(w, req, ceremony) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, assertion)
@@ -134,7 +132,7 @@ func (r *router) passkeyLoginFinish(w http.ResponseWriter, req *http.Request) {
 	}
 	email, generation, err := r.ctx.Passkeys.FinishSignIn(req.Context(), r.ctx.hosts.publicOrigin(req), ceremony, http.MaxBytesReader(w, req.Body, maxPasskeyBody))
 	if err != nil {
-		writePasskeyRefusal(w, err, false)
+		writePasskeyRefusal(w, req, err, false)
 		return
 	}
 	r.passkeySignedIn(w, req, email, generation)
@@ -144,11 +142,11 @@ func (r *router) passkeySignedIn(w http.ResponseWriter, req *http.Request, email
 	stands, err := r.ctx.Passkeys.SessionStands(req.Context(), email, generation)
 	if err != nil {
 		slog.Error("dispatch: read the passkey session's confirmation failed", "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "read the passkey session's confirmation", codeSessionFailed)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "read the passkey session's confirmation")
 		return
 	}
 	if !stands {
-		writeCodeError(w, http.StatusConflict, "the passkey sign-in ended meanwhile; start again", "SIGNIN_SUPERSEDED")
+		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "the passkey sign-in ended meanwhile; start again")
 		return
 	}
 	w.Header().Add("Set-Cookie", auth.IssuePasskeySessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
@@ -157,11 +155,11 @@ func (r *router) passkeySignedIn(w http.ResponseWriter, req *http.Request, email
 	core.WriteJSON(w, http.StatusOK, map[string]string{"login": email})
 }
 
-func (r *router) setPasskeyCeremony(w http.ResponseWriter, ceremony identity.PasskeyCeremony) bool {
+func (r *router) setPasskeyCeremony(w http.ResponseWriter, req *http.Request, ceremony identity.PasskeyCeremony) bool {
 	value, err := signPasskeyCeremony(r.ctx.SigningKey, ceremony)
 	if err != nil {
 		slog.Error("dispatch: the passkey ceremony could not be signed", "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "the passkey ceremony could not be started", codePasskeyError)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.PasskeyError, "the passkey ceremony could not be started")
 		return false
 	}
 	http.SetCookie(w, passkeyCeremonyCookieFor(value, passkeyCeremonyMaxAge, !r.ctx.InsecureCookie))
@@ -172,12 +170,12 @@ func (r *router) takePasskeyCeremony(w http.ResponseWriter, req *http.Request) (
 	http.SetCookie(w, passkeyCeremonyCookieFor("", -1, !r.ctx.InsecureCookie))
 	cookie, err := req.Cookie(passkeyCeremonyCookieName(!r.ctx.InsecureCookie))
 	if err != nil {
-		writePasskeyRefusal(w, identity.ErrPasskeyCeremonyExpired, false)
+		writePasskeyRefusal(w, req, identity.ErrPasskeyCeremonyExpired, false)
 		return identity.PasskeyCeremony{}, false
 	}
 	ceremony, ok := verifyPasskeyCeremony(r.ctx.SigningKey, cookie.Value, r.now())
 	if !ok {
-		writePasskeyRefusal(w, identity.ErrPasskeyCeremonyExpired, false)
+		writePasskeyRefusal(w, req, identity.ErrPasskeyCeremonyExpired, false)
 		return identity.PasskeyCeremony{}, false
 	}
 	return ceremony, true
@@ -210,40 +208,39 @@ func verifyPasskeyCeremony(keys auth.SigningKeys, value string, now time.Time) (
 }
 
 var passkeyRefusals = []struct {
-	match  error
-	code   string
-	status int
+	match error
+	code  apicode.Code
 }{
-	{store.ErrInvitationUnknown, "INVITATION_UNKNOWN", http.StatusNotFound},
-	{store.ErrInvitationUsed, "INVITATION_USED", http.StatusGone},
-	{store.ErrInvitationExpired, "INVITATION_EXPIRED", http.StatusGone},
-	{store.ErrInvitationWithdrawn, "INVITATION_NOT_LISTED", http.StatusForbidden},
-	{store.ErrEnrollmentSuperseded, codeCeremonyExpired, http.StatusBadRequest},
-	{identity.ErrWorkspaceAddress, "WORKSPACE_ADDRESS", http.StatusForbidden},
-	{identity.ErrInvitationsUnreadable, apicode.MembershipUnreadable.V1Name(), apicode.MembershipUnreadable.V1Status()},
-	{identity.ErrPasskeyMemberOwns, "PASSKEY_MEMBER_OWNS", http.StatusConflict},
-	{store.ErrPasskeyUnknown, "PASSKEY_UNKNOWN", http.StatusUnauthorized},
-	{store.ErrPasskeySignCount, "PASSKEY_SIGN_COUNT", http.StatusUnauthorized},
-	{identity.ErrPasskeyCeremonyExpired, codeCeremonyExpired, http.StatusBadRequest},
-	{store.ErrPasskeyCeremonyUsed, codeCeremonyExpired, http.StatusBadRequest},
-	{identity.ErrPasskeyRefused, codePasskeyRefused, http.StatusBadRequest},
+	{store.ErrInvitationUnknown, apicode.InvitationUnknown},
+	{store.ErrInvitationUsed, apicode.InvitationUsed},
+	{store.ErrInvitationExpired, apicode.InvitationExpired},
+	{store.ErrInvitationWithdrawn, apicode.InvitationNotListed},
+	{store.ErrEnrollmentSuperseded, apicode.PasskeyCeremonyExpired},
+	{identity.ErrWorkspaceAddress, apicode.WorkspaceAddress},
+	{identity.ErrInvitationsUnreadable, apicode.MembershipUnreadable},
+	{identity.ErrPasskeyMemberOwns, apicode.PasskeyMemberOwns},
+	{store.ErrPasskeyUnknown, apicode.PasskeyUnknown},
+	{store.ErrPasskeySignCount, apicode.PasskeySignCount},
+	{identity.ErrPasskeyCeremonyExpired, apicode.PasskeyCeremonyExpired},
+	{store.ErrPasskeyCeremonyUsed, apicode.PasskeyCeremonyExpired},
+	{identity.ErrPasskeyRefused, apicode.PasskeyRefused},
 }
 
-func writePasskeyRefusal(w http.ResponseWriter, err error, enrollment bool) {
+func writePasskeyRefusal(w http.ResponseWriter, req *http.Request, err error, enrollment bool) {
 	if errors.Is(err, identity.ErrNotInvited) {
-		code := "NOT_LISTED"
+		code := apicode.NotListed
 		if enrollment {
-			code = "INVITATION_NOT_LISTED"
+			code = apicode.InvitationNotListed
 		}
-		writeCodeError(w, http.StatusForbidden, identity.ErrNotInvited.Error(), code)
+		apirefusal.Write(w, req, apirefusal.V1, code, identity.ErrNotInvited.Error())
 		return
 	}
 	for _, refusal := range passkeyRefusals {
 		if errors.Is(err, refusal.match) {
-			writeCodeError(w, refusal.status, refusal.match.Error(), refusal.code)
+			apirefusal.Write(w, req, apirefusal.V1, refusal.code, refusal.match.Error())
 			return
 		}
 	}
 	slog.Error("dispatch: a passkey ceremony failed", "error", err)
-	writeCodeError(w, http.StatusInternalServerError, "the passkey ceremony could not be completed", codePasskeyError)
+	apirefusal.Write(w, req, apirefusal.V1, apicode.PasskeyError, "the passkey ceremony could not be completed")
 }

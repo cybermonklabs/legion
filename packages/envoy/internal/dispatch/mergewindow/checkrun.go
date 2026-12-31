@@ -101,23 +101,13 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	return ""
 }
 
-// waitFact is the unread fact of v that its title names: its first fact of its own, by the number
-// its writer kept with it (PullRequestVerdict.pulls), else its first fact.
 func waitFact(v PullRequestVerdict) string {
-	k := slices.IndexFunc(v.Unread, func(f string) bool { return v.pulls[f] == v.Number })
-	if k < 0 {
-		k = slices.IndexFunc(v.Unread, func(f string) bool { return f != "" })
+	if k := slices.IndexFunc(v.Unread, func(f string) bool { return v.pulls[f] == v.Number }); k >= 0 {
+		return v.Unread[k]
 	}
-	if k < 0 {
-		return "an unread fact"
-	}
-	return v.Unread[k]
+	return v.Unread[0]
 }
 
-// holderWords names the pull request whose hold fact decides, where a judgement recorded one
-// (PullRequestVerdict.Asked): "whether #N holds it; " where v's own judgement did, and "whether #N
-// holds #K; " where the judgement of #K, another pull request at the head, did, since the fact came
-// to v from #K's run. It is "" where no judgement recorded one.
 func holderWords(verdicts []PullRequestVerdict, v PullRequestVerdict, fact string) string {
 	if n, asked := v.Asked[fact]; asked {
 		return fmt.Sprintf("whether #%d holds it; ", n)
@@ -132,8 +122,8 @@ func holderWords(verdicts []PullRequestVerdict, v PullRequestVerdict, fact strin
 
 func pullAt(fact string, n int) int {
 	ref := "#" + strconv.Itoa(n)
-	if strings.HasPrefix(fact, "the owners of ") && strings.Contains(fact, " in #") {
-		if strings.HasSuffix(fact, " in "+ref) {
+	if _, owner, owners := ownersPath(fact); owners {
+		if owner == ref {
 			return len(fact) - len(ref)
 		}
 		return -1
@@ -174,7 +164,7 @@ func factAbout(fact string, n int) string {
 
 func fitTitle(lead, fact string) string {
 	if path, ref, owners := ownersPath(fact); owners {
-		head, tail := lead+ownersOf+`"`, " in "+ref
+		head, tail := lead+ownersOf+`"`, ownersIn+ref
 		if whole, fits := keepShown(path, maxTitleBytes-len(head)-len(`"`)-len(tail), quotedSegment, false); fits {
 			return head + whole + `"` + tail
 		}
@@ -185,22 +175,25 @@ func fitTitle(lead, fact string) string {
 		return lead + whole
 	}
 	cut, _ := keepShown(fact, maxTitleBytes-len(lead)-len("…"), titleSegment, false)
-	clipped := strings.TrimRight(lead+cut, " ")
-	if w := strings.LastIndexByte(clipped, ' '); strings.Contains(clipped[w+1:], "#") {
-		clipped = strings.TrimRight(clipped[:w], " ")
-	}
-	return clipped + "…"
+	return strings.TrimRight(lead+cut, " ") + "…"
 }
 
-const ownersOf = "the owners of "
+const (
+	ownersOf = "the owners of "
+	ownersIn = " in "
+)
+
+func ownersFact(path string, n int) string {
+	return ownersOf + path + ownersIn + "#" + strconv.Itoa(n)
+}
 
 func ownersPath(fact string) (path, ref string, owners bool) {
 	rest, owners := strings.CutPrefix(fact, ownersOf)
-	at := strings.LastIndex(rest, " in ")
+	at := strings.LastIndex(rest, ownersIn)
 	if !owners || at < 0 {
 		return "", "", false
 	}
-	return rest[:at], rest[at+len(" in "):], true
+	return rest[:at], rest[at+len(ownersIn):], true
 }
 
 func keepShown(s string, budget int, show func(string) string, stopAtHash bool) (string, bool) {

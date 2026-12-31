@@ -311,10 +311,10 @@ note "all live arms use worker image $image and the same checkout driver and two
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/head.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -overlay "$overlay" -o "$work/base.test" ./internal/daemon
 if [ "$base_mode" = positive ]; then
-  CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$work/cache-refresh-disabled-overlay.json" \
+  CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -overlay "$work/cache-refresh-disabled-overlay.json" \
     -o "$work/cache-refresh-disabled.test" ./internal/daemon
 fi
 pass

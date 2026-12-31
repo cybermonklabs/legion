@@ -74,7 +74,7 @@ note "worker image $image"
 pass
 
 begin drivers
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
 mkdir "$work/reverted"
 go -C "$root" work edit -json go.work >"$work/workspace.json"
 jq -r '.Use[].DiskPath' "$work/workspace.json" >"$work/modules"
@@ -85,7 +85,7 @@ sed -i '/^func (r \*Runtime) controllerOwned(/a\	return false, nil // the negati
 [ "$(sed -n '/^func (r \*Runtime) controllerOwned(/{n;p;}' "$swept")" = $'\treturn false, nil // the negative control: the sweep before the fix reads no claim' ] ||
   fail "the scratch copy's sandbox.go has no controllerOwned to revert"
 note "reverted: $(diff "$root/packages/daemon/internal/runtime/sandbox/sandbox.go" "$swept" | tr '\n' ' ')"
-CGO_ENABLED=0 go -C "$work/reverted/packages/daemon" test -c -tags e2e -o "$work/controller-sweep-reverted.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$work/reverted/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/controller-sweep-reverted.test" ./internal/daemon
 pass
 
 begin cluster

@@ -8,6 +8,8 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -80,7 +82,7 @@ func (r *router) limitPasskeyRequests(limiter *passkeyLimiter, next http.Handler
 		// connection vouches for: a direct caller cannot move it with X-Forwarded-For.
 		if !limiter.allow(auth.ConnectionAddress(req, r.ctx.trustedProxies), r.now()) {
 			w.Header().Set("Retry-After", "1")
-			writeCodeError(w, http.StatusTooManyRequests, "too many passkey requests: try again in a moment", "PASSKEY_RATE_LIMITED")
+			apirefusal.Write(w, req, apirefusal.V1, apicode.PasskeyRateLimited, "too many passkey requests: try again in a moment")
 			return
 		}
 		next(w, req)
