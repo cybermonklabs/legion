@@ -218,6 +218,15 @@ func (r *homeRig) processesOf(who string) (pids []int) {
 	return pids
 }
 
+func (r *homeRig) parentOfTheCommand() int {
+	r.Helper()
+	_, parent, _, _, ok, err := readStat("/proc", r.processesOf("command")[0])
+	if !ok || err != nil {
+		r.Fatalf("the command has no parent to be read: %v", err)
+	}
+	return parent
+}
+
 type homeRun struct {
 	cancel context.CancelFunc
 	heard  *heardOutput
@@ -325,9 +334,9 @@ if readlink /proc/$PPID/fd/3 >/dev/null; then echo open; else echo hidden; fi
 until [ -e "$RIG/looked" ]; do sleep 0.02; done`)
 		r.grow("agent-read")
 		testwait.Eventually(t, "the command to look at itself", func() bool { return strings.Count(run.heard.String(), "\n") == 2 })
-		_, parent, _, _, ok, err := readStat("/proc", r.processesOf("command")[0])
-		if line, failed := os.Readlink(filepath.Join("/proc", strconv.Itoa(parent), "fd/3")); !ok || err != nil || failed != nil || !strings.HasPrefix(line, "socket:") {
-			t.Errorf("the parent of the command, %d, holds %q (%v, %v), want its line to the launcher", parent, line, err, failed)
+		parent := r.parentOfTheCommand()
+		if line, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(parent), "fd/3")); err != nil || !strings.HasPrefix(line, "socket:") {
+			t.Errorf("the parent of the command, %d, holds %q (%v), want its line to the launcher", parent, line, err)
 		}
 		r.touch("looked")
 		if got := endedWith(r.ends(run)); got != "exit 0" || run.heard.String() != "agent\nhidden\n" {
@@ -409,8 +418,12 @@ func TestACommandOfAClientEndsWithItsLauncher(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.untilManyRun()
+		parent := r.parentOfTheCommand()
 		_, _ = line.Close(), r.process.status.Close()
-		testwait.Eventually(t, "the processes of the command to end", func() bool { return len(r.processesOf("command")) == 0 })
+		testwait.Eventually(t, "the parent of the command to end", func() bool {
+			_, _, _, _, runs, err := readStat("/proc", parent)
+			return err == nil && !runs
+		})
 		r.nothingLeft(filesOfManyProcesses...)
 		r.grow("agent", "agent-orphan")
 	})

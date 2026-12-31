@@ -585,7 +585,7 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 func (p *roleProcess) start() error {
 	err := p.cmd.Start()
 	_ = p.write.Close()
-	if err != nil {
+	if err != nil && p.status != nil {
 		_ = p.status.Close()
 	}
 	return err

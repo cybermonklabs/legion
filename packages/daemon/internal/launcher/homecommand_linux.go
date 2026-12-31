@@ -176,7 +176,7 @@ func (p *homeParent) wait() error {
 	return p.cmd.Wait()
 }
 
-func (p *homeParent) endRest() error {
+func (p *homeParent) endRest(program int) error {
 	defer p.close()
 	var space unix.Stat_t
 	if err := unix.Fstat(int(p.user.Fd()), &space); err != nil {
@@ -187,6 +187,11 @@ func (p *homeParent) endRest() error {
 		var left []descendant
 		for _, pid := range pids {
 			process, in, _ := inUserNamespaces(pid, []unix.Stat_t{space})
+			if !in && process.parent == os.Getpid() && pid != program {
+				state, _, _, _, there, _ := readStat("/proc", pid)
+				task, _ := readLiveTask("/proc", pid, state)
+				in, process.live = there && task == 0, task != 0
+			}
 			if !in {
 				continue
 			}

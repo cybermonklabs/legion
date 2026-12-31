@@ -628,7 +628,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 				roleLogf(cfg, "role-init: %v", err)
 			}
 		case parent := <-broken:
-			if err := parent.endRest(); err != nil {
+			if err := parent.endRest(cmd.Process.Pid); err != nil {
 				roleLogf(cfg, "role-init: a command in the role's home lost its parent: %v", err)
 			}
 		case sig := <-dropped:
