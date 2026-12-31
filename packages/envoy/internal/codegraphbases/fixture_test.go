@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"cloud.google.com/go/storage"
 )
 
 const fixtureTestRegion = "example"
@@ -302,6 +304,67 @@ func TestPublishFixtureReportsCancellationBeforeDatabaseRead(t *testing.T) {
 	if requests := fake.history(); len(requests) != 0 {
 		t.Errorf("unreadable fixture performed object requests: %v", requests)
 	}
+}
+
+// Ruling 104: an index lost after a fixture seeded the chain in a bucket stays lost. A later fixture
+// publication refuses that bucket as UNKNOWN, names the bucket and nothing from the repository, and
+// writes nothing there. A bucket with neither an index nor a seed receipt still gets its first index.
+func TestPublishFixtureRefusesLostIndexBesideSeedReceipt(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	serveFixtureObjectList(fake)
+	engine := objectTestEngine()
+	consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+	engineStore := t.TempDir()
+	sealFixtureGeneration(t, engineStore, objectTestGeneration, objectTestCommit)
+	sealFixtureGeneration(t, engineStore, objectTestOtherGeneration, strings.Repeat("c", 40))
+
+	first, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, &engine)
+	if err != nil || first.Buckets[fixtureTestRegion] != "ok" {
+		t.Fatalf("control: first fixture into a bucket with no index and no seed receipt = %+v, %v", first, err)
+	}
+	receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+	if err != nil || len(receipts) != 1 {
+		t.Fatalf("seed receipts after the first fixture = %v, %v, want one", receipts, err)
+	}
+	fake.mu.Lock()
+	delete(fake.live, objectTestIndexName())
+	fake.mu.Unlock()
+
+	start := len(fake.history())
+	second, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestOtherGeneration, &engine)
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), objectTestBucket) ||
+		strings.Contains(err.Error(), objectTestRepo) || strings.Contains(err.Error(), objectTestGeneration) ||
+		second.Buckets[fixtureTestRegion] == "ok" {
+		t.Fatalf("fixture after the index was lost beside a seed receipt = %+v, %v; want an UNKNOWN refusal naming %s and neither %s nor %s",
+			second, err, objectTestBucket, objectTestRepo, objectTestGeneration)
+	}
+	for _, request := range fake.history()[start:] {
+		if request.kind == "upload" {
+			t.Errorf("refused fixture wrote %s", request.name)
+		}
+	}
+	if _, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash); !errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("index after the refused fixture: %v, want it still missing", err)
+	}
+}
+
+// sealFixtureGeneration writes the golden manifest, renamed to generation at commit, and a database
+// into engineStore.
+func sealFixtureGeneration(t *testing.T, engineStore, generation, commit string) {
+	t.Helper()
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(readObjectGolden(t, "manifest"), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest["generation"] = json.RawMessage(strconv.Quote(generation))
+	manifest["commit"] = json.RawMessage(strconv.Quote(commit))
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := filepath.Join(engineStore, objectTestRepo, "bases", generation)
+	lifecycleWrite(t, filepath.Join(sealed, "manifest.json"), string(body))
+	lifecycleWrite(t, filepath.Join(sealed, "codegraph.db"), "sealed database of "+generation)
 }
 
 func TestWithdrawFixtureMarksRequestedGeneration(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -228,6 +229,57 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 			t.Fatalf("fetch of withdrawn generation left %s: %v", dir, err)
 		}
 	}
+	// Ruling 104: a west index lost after the fixture seeded west stays lost. The next fixture refuses
+	// west as UNKNOWN and writes nothing there, and it still publishes into central.
+	t.Run("refuses_bucket_whose_index_was_lost_beside_a_seed_receipt", func(t *testing.T) {
+		next := manifest
+		next.Generation, next.Commit = "00000000-0000-4000-8000-000000000002", strings.Repeat("c", 40)
+		nextBytes, err := json.MarshalIndent(next, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextSealed := filepath.Join(engineStore, repo, "bases", next.Generation)
+		if err := os.MkdirAll(nextSealed, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string][]byte{"manifest.json": append(nextBytes, '\n'), "codegraph.db": []byte(database)} {
+			if err := os.WriteFile(filepath.Join(nextSealed, name), body, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		westObjects := func() map[string]string {
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			versions := make(map[string]string)
+			for key, object := range fake.objects {
+				if name, ok := strings.CutPrefix(key, fixtureWest+"/"); ok {
+					versions[name] = object.version
+				}
+			}
+			return versions
+		}
+		fake.mu.Lock()
+		delete(fake.objects, fixtureWest+"/"+indexName)
+		fake.mu.Unlock()
+		before := westObjects()
+		output, err := command(t, "publish", "--repo", repo, "--engine-store", engineStore, "--generation", next.Generation)
+		var publication codegraphbases.FixturePublication
+		if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), fixtureWest) ||
+			strings.Contains(err.Error(), fixtureCentral) || strings.Contains(err.Error(), repo) ||
+			json.Unmarshal([]byte(output), &publication) != nil ||
+			publication.Buckets["us-west1"] == "ok" || publication.Buckets["us-central1"] != "ok" {
+			t.Fatalf("publication after the west index was lost = %v\n%s\nwant an UNKNOWN refusal naming %s alone, not %s, and ok in us-central1",
+				err, output, fixtureWest, repo)
+		}
+		if after := westObjects(); !maps.Equal(after, before) {
+			t.Fatalf("refused publication changed %s objects from %v to %v", fixtureWest, before, after)
+		}
+		var central codegraphbases.Index
+		fake.read(t, fixtureCentral, indexName, &central)
+		if len(central.Entries) != 2 || central.Entries[1].Generation != next.Generation {
+			t.Fatalf("central index after the publication = %+v, want %s appended", central.Entries, next.Generation)
+		}
+	})
 }
 
 func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
@@ -378,6 +430,10 @@ func (f *commandStorage) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	if r.Method == http.MethodGet && name == "" {
+		f.list(w, bucket, query.Get("prefix"))
+		return
+	}
 	var object commandObject
 	switch r.Method {
 	case http.MethodGet:
@@ -416,13 +472,29 @@ func (f *commandStorage) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown operation", http.StatusBadRequest)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(commandAttrs(bucket, name, object))
+}
+
+// list answers an object listing with the objects of bucket whose names start with prefix, in name order.
+func (f *commandStorage) list(w http.ResponseWriter, bucket, prefix string) {
+	items := make([]map[string]string, 0)
+	for _, key := range slices.Sorted(maps.Keys(f.objects)) {
+		if name, ok := strings.CutPrefix(key, bucket+"/"); ok && strings.HasPrefix(name, prefix) {
+			items = append(items, commandAttrs(bucket, name, f.objects[key]))
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+}
+
+func commandAttrs(bucket, name string, object commandObject) map[string]string {
 	var checksum [4]byte
 	binary.BigEndian.PutUint32(checksum[:], crc32.Checksum(object.body, crc32.MakeTable(crc32.Castagnoli)))
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{
+	return map[string]string{
 		"bucket": bucket, "name": name, "generation": object.version,
 		"size": strconv.Itoa(len(object.body)), "crc32c": base64.StdEncoding.EncodeToString(checksum[:]),
-	})
+	}
 }
 
 func commandUpload(r *http.Request) (string, []byte, error) {
