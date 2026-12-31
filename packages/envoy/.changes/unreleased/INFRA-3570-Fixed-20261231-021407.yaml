@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch workers with an event bus and database store pull request webhooks without a GitHub App or broker read grant. Reports can use the stored pull request IDs. Name the issue in the branch or with a `Dispatch: KEY` line in the pull request body. If attribution depends on commit messages, the row stays incomplete until a later event or GitHub read can complete it. The pull request intake uses its own NATS durable so a worker with a GitHub reader can resume processing the shared delivery queue.
+  Dispatch workers reserve 52 lease connections to cover the pull request intake and the separate CI record watch. An explicit worker lease pool must provide at least 52 connections.
+  Login level 3 prevents other logins from operating the pull request durable. Deploy the infrastructure release that holds level 3 and auth services that offer it before raising the hub. An older hub can run the intake with the current Dispatch grant, and can still admit an auth service whose grants lack these protections.
+time: 2026-12-31T02:14:07Z
+custom:
+  Issue: INFRA-3570
