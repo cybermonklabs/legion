@@ -95,6 +95,9 @@ NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items(
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+
 KNOWN_FAILURES = {
 }
 
@@ -312,6 +315,8 @@ def related_targets(changed, definitions, script_tests):
                  'guards them.')
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
     if changed & {'', 'bazel/tools'}:
