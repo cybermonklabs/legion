@@ -507,6 +507,8 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     if (!switchInHostInput && control !== "lost-ack") {
       expect(recipient.turns.some((turn) => toolResultsIn(turn.request).some((result) => result.text.includes(routine))),
         "the solicited Inbox output names the routine body").toBe(true);
+      // Control: the task settles later than the first back-off rung, so the relay sends the copy again.
+      await Bun.sleep(1_500);
       expect(ordinaryReplies.size, "ordinary copy sends before the task settles").toBe(1);
     }
 
