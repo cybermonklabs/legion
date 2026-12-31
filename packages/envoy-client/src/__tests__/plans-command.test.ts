@@ -794,6 +794,8 @@ describe("dispatch plans on the command line", () => {
       [["--since", since, "--until", until], [`GET ${plansPath("INFRA")}?${from}${to}${PAGE}`]],
       [["--since", ` ${since}\n`], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
       [["--until", ` ${until}\n`], defaultReads("INFRA", to)],
+      [["--until", `\u0085${until}\u0085`], defaultReads("INFRA", to)],
+      [["--until", "\uFEFF"], defaultReads("INFRA", "to=%EF%BB%BF&")],
       [["--until", ""], defaultReads()],
       [["--since", since, "--until", "\n"], [`GET ${plansPath("INFRA")}?${from}${PAGE}`]],
     ];

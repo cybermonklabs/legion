@@ -4,7 +4,7 @@ import { z } from "zod";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
-import { caseKeys, filedPlans, PLANS_ROUTE } from "./planning-capture";
+import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import {
   GhRoute,
@@ -223,6 +223,27 @@ export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined 
   return world.moment === "planning" ? world.roles : undefined;
 }
 
+const OLD_PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
+
+function refineNamedPlans(
+  kase: { dispatchReads: readonly string[]; world: CaseWorld },
+  context: z.RefinementCtx
+): void {
+  const overrides = kase.world.dispatch?.map((read) => read.path) ?? [];
+  for (const [path, reads] of [
+    [["dispatchReads"], kase.dispatchReads],
+    [["world", "dispatch"], overrides],
+  ] as const) {
+    const old = reads.find((read) => OLD_PLANS_ROUTE.test(read));
+    if (old !== undefined)
+      context.addIssue({
+        code: "custom",
+        path: [...path],
+        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
+      });
+  }
+}
+
 function refineCaseBase(
   kase: { id: string; issue: { key: string }; world: CaseWorld },
   context: z.RefinementCtx
@@ -321,6 +342,7 @@ export const RebuildCase = z
   .superRefine(refineCaseBase)
   .superRefine(refineActs)
   .superRefine(refineSessionEntry)
+  .superRefine(refineNamedPlans)
   .superRefine(refineCatchUpPatch);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
@@ -472,9 +494,7 @@ function refineCapturedPlans(
   kase: { dispatch: readonly CapturedRead[] },
   context: z.RefinementCtx
 ): void {
-  const old = kase.dispatch.find(
-    (read) => PLANS_ROUTE.test(read.path) && read.path.startsWith("/api/v1/")
-  );
+  const old = kase.dispatch.find((read) => OLD_PLANS_ROUTE.test(read.path));
   if (old !== undefined)
     context.addIssue({
       code: "custom",

@@ -418,6 +418,29 @@ test("rebuild stages the block schema of the commit Dispatch served where the wo
   );
 });
 
+test.each([
+  ["dispatchReads", (old: string) => ({ dispatchReads: [old] })],
+  [
+    "world.dispatch",
+    (old: string) => ({ world: { ...planningKase.world, dispatch: [{ path: old, body: "{}" }] } }),
+  ],
+])(
+  "a case whose %s names the old address of the plans is refused before it is staged",
+  (member, change) => {
+    const old = "/api/v1/projects/DEMO/plans?limit=20";
+    const problems = (route: string) =>
+      RebuildCase.safeParse({ ...planningKase, ...change(route) }).error?.issues;
+
+    expect(problems(old)).toMatchObject([
+      {
+        path: member.split("."),
+        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
+      },
+    ]);
+    expect(problems(old.replace("/v1/", "/v2/"))).toBeUndefined();
+  }
+);
+
 // If this test fails because it is brittle, delete it.
 test("rebuild reads Dispatch as of the case's time", async () => {
   const { dir, deps, objects, fetches } = fixture();

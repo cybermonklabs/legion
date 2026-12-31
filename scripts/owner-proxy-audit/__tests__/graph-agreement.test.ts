@@ -138,7 +138,7 @@ test("the backtest is UNKNOWN when Dispatch's projects are no list", async () =>
 
   expect(run.code).toBe(2);
   expect(run.said).toEqual(["graph_items backtest: UNKNOWN: Dispatch returned an invalid list."]);
-}, 30_000);
+});
 
 const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";

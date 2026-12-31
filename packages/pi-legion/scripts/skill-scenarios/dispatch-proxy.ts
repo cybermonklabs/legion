@@ -68,8 +68,9 @@ function recordedPlans(answerFile: string, project: string): (asked: URL) => str
   const old = mapKeys(raw.toString("utf8"), source.keyMap);
   return ({ pathname, searchParams }) => {
     if (pathname === oldPlansRoute(encoded)) return old;
-    if (pathname !== plansRoute(encoded) || searchParams.get("limit") === "0") return undefined;
-    return mapKeys(JSON.stringify(recordedPlansPage(held.answer, searchParams)), source.keyMap);
+    if (pathname !== plansRoute(encoded)) return undefined;
+    const page = recordedPlansPage(held.answer, searchParams);
+    return page && mapKeys(JSON.stringify(page), source.keyMap);
   };
 }
 

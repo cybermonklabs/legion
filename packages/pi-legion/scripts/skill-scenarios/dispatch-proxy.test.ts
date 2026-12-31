@@ -172,6 +172,19 @@ function startRefused(recording: Recording) {
   };
 }
 
+const REFUSED_QUERIES = [
+  "limit=0",
+  "limit=201",
+  "limit=-1",
+  "limit=abc",
+  "limit=1&limit=2",
+  "offset=-1",
+  "planned_or_rated=yes",
+  "from=2026-11-01",
+  "from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z",
+  "since=2026-11-01T00:00:00Z",
+];
+
 test("with --plans, answers a run's plans read from the recording under the run's keys, and nothing else", async () => {
   const dir = freshDir();
   const planIds = [randomUUID(), randomUUID(), randomUUID()];
@@ -218,6 +231,13 @@ test("with --plans, answers a run's plans read from the recording under the run'
           limit: 1,
           offset: 0,
         });
+        const window = "from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00%2B01:00";
+        expect(await page(`limit=200&offset=1&planned_or_rated=false&${window}`)).toEqual({
+          items: items.slice(1),
+          total: 9,
+          limit: 200,
+          offset: 1,
+        });
         for (const query of ["", "?planned_or_rated=true&limit=20"]) {
           const old = `/api/v1/projects/${RUN_PROJECT}/plans${query}`;
           expect(await get(old), old).toEqual({
@@ -230,7 +250,7 @@ test("with --plans, answers a run's plans read from the recording under the run'
         for (const other of [
           "/api/v1/projects/OTHER/plans",
           plansRoute("OTHER"),
-          `${plansRoute(RUN_PROJECT)}?limit=0`,
+          ...REFUSED_QUERIES.map((query) => `${plansRoute(RUN_PROJECT)}?${query}`),
         ]) {
           expect(await get(other), other).toEqual(scratch);
         }

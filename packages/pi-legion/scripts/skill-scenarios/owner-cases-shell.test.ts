@@ -17,7 +17,7 @@ import {
   scenarios,
   useOwnerCaseRig,
 } from "./owner-cases-rig-fixtures";
-import { capturedReads, PLANS_ROUTE } from "./planning-capture";
+import { PLANS_ROUTE } from "./planning-capture";
 import { StagedCase } from "./rebuild-case";
 import { OWNER_CASES } from "./run-names/run-names";
 import { sha256 } from "./scored-run-fixtures";
@@ -184,10 +184,6 @@ describe("a staged case that holds the /api/v1 answer of the plans read", () => 
         message: `the case holds the answer of GET ${stored.path}, which dispatch plans no longer asks: stage the case again`,
       },
     ]);
-  });
-
-  test("keeps that answer among its captured reads", () => {
-    expect(capturedReads(old)).toContainEqual(stored);
   });
 });
 

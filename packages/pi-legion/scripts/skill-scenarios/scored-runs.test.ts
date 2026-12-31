@@ -356,7 +356,11 @@ describe("the read of earlier plans before the plan's first write", () => {
     const count = { method: "GET", path: plansRoute(WORLD_PROJECT.key), query: "limit=1" };
     const listed = { ...count, query: "planned_or_rated=true&limit=20" };
     expect(read([listed, count, write])).toMatchObject({ pass: true, counts: { reads: 1 } });
-    expect(read([count, write])).toMatchObject({ pass: false, counts: { reads: 0 } });
+    for (const query of [count.query, "limit=1&planned_or_rated=false"])
+      expect(read([{ ...count, query }, write]), query).toMatchObject({
+        pass: false,
+        counts: { reads: 0 },
+      });
   });
 });
 

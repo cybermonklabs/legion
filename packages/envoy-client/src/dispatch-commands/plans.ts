@@ -5,6 +5,7 @@ import type {
   PlanRecord,
   SetModelSteps,
 } from "@legion/contracts/dispatch-api-v2";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { leftOutWords, orLeftOut } from "./as-of";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { optionalString, stringArg } from "./context";
@@ -61,7 +62,7 @@ function issueLine(issue: FinishedIssue): string {
 }
 
 function givenTime(args: CommandContext["args"], name: string): string | undefined {
-  const given = optionalString(args, name)?.trim();
+  const given = goTrimSpace(optionalString(args, name) ?? "");
   return given === "" ? undefined : given;
 }
 
