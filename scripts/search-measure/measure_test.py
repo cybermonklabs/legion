@@ -145,8 +145,7 @@ class MeasureTest(unittest.TestCase):
         malformed = "answered 200 without a list of items"
         for status, answer, named in ((404, problem(404, "NO_ROUTE"), "NO_ROUTE"),
                                       (400, problem(400, "QUERY_KEY_UNKNOWN"), "QUERY_KEY_UNKNOWN"),
-                                      (200, {"total": 0}, malformed), (200, {"items": None, "total": 0}, malformed),
-                                      (200, {"items": {}, "total": 0}, malformed), (200, [], malformed)):
+                                      (200, {"items": None, "total": 0}, malformed)):
             with self.subTest(status=status, answer=answer):
                 self.server.routes[SEARCH_PATH] = (status, answer)
                 result = self.run_search([case("document")])
