@@ -413,31 +413,15 @@ func (r *CrossRankRig) HoldRankKey(project string) pgx.Tx {
 
 func (r *CrossRankRig) HoldOwners(keys ...string) pgx.Tx {
 	r.T.Helper()
-	owners := make([]store.Owner, len(keys))
-	for i, key := range keys {
-		owners[i] = store.IssueOwner(key)
-	}
-	return r.holdOwnerLocks(owners)
-}
-
-// HoldProjectOwners takes the owner locks of projects in a transaction of its own, as a create
-// takes the owner lock of its project before anything else of the project.
-func (r *CrossRankRig) HoldProjectOwners(projects ...string) pgx.Tx {
-	r.T.Helper()
-	owners := make([]store.Owner, len(projects))
-	for i, project := range projects {
-		owners[i] = store.ProjectOwner(project)
-	}
-	return r.holdOwnerLocks(owners)
-}
-
-func (r *CrossRankRig) holdOwnerLocks(owners []store.Owner) pgx.Tx {
-	r.T.Helper()
 	tx, err := r.Db.Pool.Begin(context.Background())
 	if err != nil {
 		r.T.Fatal(err)
 	}
 	testcleanup.Add(r.T, func() { _ = tx.Rollback(context.Background()) })
+	owners := make([]store.Owner, len(keys))
+	for i, key := range keys {
+		owners[i] = store.IssueOwner(key)
+	}
 	if err := store.LockOwners(context.Background(), tx, owners...); err != nil {
 		r.T.Fatal(err)
 	}

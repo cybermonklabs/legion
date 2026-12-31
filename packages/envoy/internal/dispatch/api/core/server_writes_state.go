@@ -25,5 +25,4 @@ type ServerWriteState struct {
 	DeleteLeavesSettlement                                 bool                                  `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
 	TreeLocks                                              TreeLockSeries                        `json:"-" dispatch:"private"`
-	LockBackOffs                                           LockBackOffSeries                     `json:"-" dispatch:"private"`
 }

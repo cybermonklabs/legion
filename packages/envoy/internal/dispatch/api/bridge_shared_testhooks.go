@@ -320,6 +320,8 @@ func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutSta
 
 func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
 
+func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
+
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
 func ServerDeploysRefusalForTest(v *server) *string { return &v.DeploysRefusal }
