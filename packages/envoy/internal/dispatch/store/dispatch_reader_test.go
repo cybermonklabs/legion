@@ -646,6 +646,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx = readerTx(t, st)
+			readerSQL(t, tx, "revoke select (chunk) on public.issue_continuation_keys from dispatch_reader")
 			wantUnread := slices.DeleteFunc(unreadBefore, func(name string) bool {
 				return slices.Contains(readerIssueListColumns, name)
 			})
