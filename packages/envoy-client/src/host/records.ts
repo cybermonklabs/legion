@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { DeliveryReplyArgs } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
@@ -638,15 +637,13 @@ const DebtSchema = z.discriminatedUnion("kind", [
     .passthrough(),
   z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
 ]);
-const RemovalPayloadSchema = /* @__PURE__ */ lazySchema("RemovalPayloadSchema", () =>
-  z
-    .object({
-      eventId: text,
-      topics: z.array(text),
-      state: z.enum(["taken-out", "refused", "committed", "reported"]),
-    })
-    .passthrough()
-);
+const RemovalPayloadSchema = z
+  .object({
+    eventId: text,
+    topics: z.array(text),
+    state: z.enum(["taken-out", "refused", "committed", "reported"]),
+  })
+  .passthrough();
 const envelope = {
   format: z.literal(1),
   required: z.boolean(),

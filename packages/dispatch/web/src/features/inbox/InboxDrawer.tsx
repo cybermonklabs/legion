@@ -28,7 +28,7 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
         aria-label="Inbox"
         aria-modal="true"
         // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-        className={`fixed inset-y-0 right-0 z-40 flex w-full flex-col overflow-y-auto border-l p-4 shadow-2xl md:max-w-md ${card} ${borderDefault}`}
+        className={`fixed inset-y-0 right-0 z-40 flex w-full flex-col overflow-y-auto border-l p-4 shadow-2xl md:max-w-lg ${card} ${borderDefault}`}
         data-testid="inbox-drawer"
         ref={dialog.containerRef}
         role="dialog"
