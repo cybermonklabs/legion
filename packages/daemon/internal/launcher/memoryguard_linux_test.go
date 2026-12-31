@@ -799,7 +799,7 @@ func classesOfARealAgentRun(t *testing.T, m *manager, classify func(*memoryguard
 	ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 	defer cancel()
 	active := &child{generation: 5, unproven: make(chan struct{}), done: make(chan struct{}),
-		agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
+		agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 	host := &agentHost{m: m, generation: 5, active: active}
 	process, err := host.Start(ctx, agentrun.Command{Environment: os.Environ(), Argv: []string{"/bin/sh", "-c",
 		"(setsid sleep " + slept(orphan) + " &); /bin/sh -c 'sleep " + slept(build) + " & wait' claude & wait", "adapter"}})

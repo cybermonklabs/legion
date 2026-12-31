@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	_ "embed"
 	"fmt"
 	"io/fs"
 	"strings"

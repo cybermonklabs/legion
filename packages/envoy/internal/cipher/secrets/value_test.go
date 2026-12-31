@@ -59,6 +59,13 @@ func refusedValues(t *testing.T) []refusedValue {
 		{"azure-login", "not a JSON object", leak, "Azure login secret must name tenant_id and client_id"},
 		{"azure-login", "no client_id", `{"tenant_id":"` + leak + `"}`, "Azure login secret must name tenant_id and client_id"},
 		{"azure-login", "a tenant_id of white space", `{"tenant_id":" ","client_id":"` + leak + `"}`, "Azure login secret must name tenant_id and client_id"},
+		{"tailscale-federation", "not a JSON object", leak, ""},
+		{"tailscale-federation", "no client_id", `{}`, ""},
+		{"tailscale-federation", "a client_id that is no id", `{"client_id":"` + leak + ` "}`, ""},
+		{"tailscale-federation", "an OAuth client's secret as client_id", `{"client_id":"tskey-client-` + leak + `"}`, ""},
+		{"tailscale-federation", "a secret beside client_id", `{"client_id":"exampleCNTRL","client_secret":"` + leak + `"}`, ""},
+		{"tailscale-federation", "a field of another case", `{"Client_ID":"exampleCNTRL"}`, ""},
+		{"tailscale-federation", "a key twice", `{"client_id":"` + leak + `","client_id":"exampleCNTRL"}`, ""},
 	}
 }
 
@@ -77,6 +84,8 @@ func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 		return (&secrets.GoogleServiceAccount{}).Mint, secrets.MintRequest{Name: "ACCOUNT_KEY", Source: "ACCOUNT_KEY"}
 	case "azure-login":
 		return secrets.AzureLogin{SecretName: "AZURE_LOGIN"}.Mint, secrets.MintRequest{Name: "AZURE_LOGIN", Source: "AZURE_LOGIN", HumanTier: true}
+	case "tailscale-federation":
+		return secrets.TailscaleFederation{TokenFile: "/absent/token"}.Mint, secrets.MintRequest{Name: "TAILNET_ADMIN"}
 	}
 	t.Fatalf("no minter for type %q", secretType)
 	return nil, secrets.MintRequest{}
@@ -128,6 +137,9 @@ func TestParseValueDecodesEachTypesFields(t *testing.T) {
 		}},
 		{"azure-login", azureLoginValue, func(v secrets.Value) bool {
 			return v.AzureLogin == secrets.AzureLoginValue{TenantID: "tenant-id", ClientID: "client-id"} && v.GoogleServiceAccount == (secrets.GoogleServiceAccountValue{})
+		}},
+		{"tailscale-federation", tailscaleValue(), func(v secrets.Value) bool {
+			return v.TailscaleFederation == secrets.TailscaleFederationValue{ClientID: tailscaleClient} && v.AzureLogin == (secrets.AzureLoginValue{})
 		}},
 	} {
 		got, err := secrets.ParseValue(row.secretType, row.value)

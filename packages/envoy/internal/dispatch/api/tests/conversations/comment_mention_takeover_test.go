@@ -16,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -52,7 +53,7 @@ func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, ht
 	}))
 	testcleanup.Add(t, front.Close)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: front.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
+		EnvoyURL: front.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	return listener, tries, handler, database
 }

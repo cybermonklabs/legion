@@ -1,0 +1,12 @@
+--- a/server/filestore.go
++++ b/server/filestore.go
+@@ -9,7 +9,8 @@
+ }
+ 
+ func (fs *fileStore) lastSeqLocked(subj string) (uint64, error) {
+-	return fs.last[subj], nil
++	seq := fs.last[subj]
++	return seq, nil
+ }
+ 
+ // LoadLastSeq answers subject's last sequence.

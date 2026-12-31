@@ -6,8 +6,6 @@ import (
 	"container/list"
 
 	"sync"
-
-	"time"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -17,39 +15,17 @@ var AllowedProjectLoginForTest = AllowedProjectLogin
 
 const AskReadersForTest = askReaders
 
-const AuthBrokerTokenForTest = authBrokerToken
-
-const AuthCookieForTest = authCookie
-
-type AuthCredentialForTest = authCredential
-
 const AuthHeaderForTest = authHeader
-
-const AuthIAPForTest = authIAP
-
-const AuthNoneForTest = authNone
-
-const AuthPersonalTokenForTest = authPersonalToken
-
-const AuthServiceTokenForTest = authServiceToken
-
-const AuthSharedTokenForTest = authSharedToken
 
 func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
 
-type AuthTimeForTest = AuthTime
-
 type AuthTimeKeyForTest = AuthTimeKey
-
-func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
 var AuthTimeObserveForTest = (*AuthTime).Observe
 
-func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
-
-func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
+var AuthTimeSpanForTest = (*AuthTime).Span
 
 var AuthTimeStartForTest = (*AuthTime).Start
 
@@ -63,7 +39,11 @@ var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
 
 type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
+var BrokerUnconfiguredRefusalForTest = BrokerUnconfiguredRefusal
+
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
+
+const CredentialBrokerTokenForTest = CredentialBrokerToken
 
 const CredentialPersonalTokenForTest = credentialPersonalToken
 
@@ -100,10 +80,6 @@ type LiveStreamFrameFieldsForTest struct {
 	From  *LiveSubscriptionStream
 }
 
-type MountFieldsForTest struct {
-	Route *ApiRoute
-}
-
 type MountKeyForTest = MountKey
 
 func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput {
@@ -112,10 +88,6 @@ func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput 
 
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
-func NewMountForTest(f MountFieldsForTest) *Mount {
-	return &Mount{Route: f.Route}
 }
 
 func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *ParentStatusConflict {
@@ -161,6 +133,8 @@ type RefusedBatchFieldsForTest struct {
 
 const RelationParentForTest = relationParent
 
+var ReplayedBodyForTest = ReplayedBody
+
 type RouteAnswerForTest = RouteAnswer
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
@@ -180,6 +154,14 @@ var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 
 const SessionRecordsLimitForTest = sessionRecordsLimit
+
+var SessionRecordsMissForTest = (*sessionRecords).miss
+
+const SessionUseTimeoutForTest = sessionUseTimeout
+
+var MissedRecordReasonForTest = missedRecordReason
+
+var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
 
 func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
 
@@ -211,6 +193,13 @@ var ValidateIssueParentForTest = validateIssueParent
 
 var VerifyServiceTokenForTest = verifyServiceToken
 
+var WithoutAuthTimeForTest = WithoutAuthTime
+
 var WriteBlockedByForTest = writeBlockedBy
 
 type WriteScopeForTest = writeScope
+
+// What the tests of access alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type DefineInputForTest = DefineInput

@@ -1,6 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7180
 package outbox
 
 import (
@@ -386,10 +383,7 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		return stale
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
-	placed, err := deps.SessionCopyForm.Place(f.project, f.holder)
-	if err != nil {
-		warnNoForm(item.EventID, placed.Subject, err)
-	}
+	placed, unnamed := deps.SessionCopyForm.Place(f.project, f.holder)
 	refusal, stored := refusedAtOnce(sender.Request(placed.Subject, item, bus.RequestOptions{
 		MsgID:     bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(f.holder)),
 		Timeout:   roleForwardAckTimeout,
@@ -404,6 +398,9 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		now := deps.now()
 		if err == nil {
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
+			if unnamed != nil {
+				warnNoForm(item.EventID, placed.Subject, unnamed)
+			}
 		}
 		if err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
@@ -414,42 +411,11 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	return answer
 }
 
-// keep stores item on the role's kept lane (bus.KeptRoleSubject) with one JetStream publish,
-// under the id every writer of that lane keeps this message under (bus.KeptMsgID, the dedupe key
-// and the role) for its first keep, or that id with the keep's attempt for a keep the expiry pass
-// makes again (bus.KeptAttemptMsgID, keepAttempt), so the stream holds one copy of each keep
-// however often the outbox retries it and whether the listener kept a copy of it too. The
-// listener reads the attempt back from that id when the copy's hour ends and names it in the
-// expiry notice it sends (cmd/listener/role_keep.go, keptCopyExpiry). The envelope is stored with
-// its topic the role's and its dedupe key the original's, which is what the listener's own keep
-// stores and what the drain's
-// forward to the next holder reads (keepRoleMessage, walkKeptRole), and with the comment's
-// settled mentions by session on it (contracts.Envelope.MentionDedupeKeys, settledKeys), which
-// the holder that claims the role next is keyed by wherever the copy reaches it from: that
-// holder is unknown here, and one stored key would show the comment a second time to every
-// mentioned session but the one it names - a session whose mention was delivered among them,
-// whose host claimed that mention's key and no other. The stream's acknowledgement is the
-// answer: acknowledged, the route is reached; anything else leaves the item pending for the
-// outbox's own retry, which the MsgId makes idempotent at the stream.
-//
-// The map names the mentions of the comment that had settled when the keep was decided
-// (decideRoleIntentCopy), which may be a part of them or none at all.
-//
-// Acknowledged, the copy is handed to a holder that claimed the role while the keep was in
-// flight, before that answer is given (handOverKept), so the route's own answer stays the keep's
-// and the handover is behind it; the handover is given the time of this publish, which is the
-// copy's own age and what its forward carries (contracts.Envelope.KeptAt). The answer is the
-// stream's acknowledgement, or the error of a handover that failed on a connection that no
-// longer answers a probe (handOverKept), which wraps errHandoverProbeFailed and
-// bus.ErrUnavailable, or of one that was cut short, by ctx's end among others (handOverKept). The
-// publish is made on the batch's own goroutine, which issues every send of a window without waiting
-// for any of them (sendChains), so the wait for the acknowledgement and the handover behind it run
-// on a goroutine of their own, and the record of what those handovers delivered is shared between
-// them (handed, keptHandovers).
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	identity := &bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: f.keptFor, Attempt: max(1, f.keepAttempt)}
+	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, identity.LogicalID(), identity))
 	if refusal != nil {
 		return failedAnswer(refusal)
 	}
@@ -617,8 +583,9 @@ const keptHandoverBound = 5 * time.Second
 // handOverKeptCopy is the handover's reads and its forward, whose failure handOverKept judges:
 // one judgement for all of them, since what each costs the copy is the same and the batch's own
 // stop quiets them alike (lostToContextEnd). Nothing to hand over is no failure: a role no live
-// holder can take, a lane another copy leads and a Deps with no lane reader each come back nil
-// with nothing sent.
+// holder can take, a lane another copy leads, a Deps with no lane reader and a role with no reading
+// time left in this batch each come back nil with nothing sent. The last is logged at Warn, once for
+// each role of the batch.
 //
 // The holder is resolved before the lane is read, because what this batch has already handed over
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
@@ -631,6 +598,10 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, kept *r
 	}
 	left, searched := handed.left(role)
 	if left <= 0 {
+		if handed.firstLate(role) {
+			slog.Warn("dispatch outbox: the batch's time to read this role's kept lane is used up, so its copies are left to the listener's sweep",
+				"role", role, "event_id", item.EventID, "bound", keptHandoverBound)
+		}
 		return nil
 	}
 	reads, cancel := context.WithTimeout(ctx, left)
@@ -690,19 +661,22 @@ func leadingKeptCopy(ctx context.Context, deps Deps, project, role string, item 
 // cursor alone that says what leads the lane, which is what the lane said before this record
 // existed.
 //
-// It is the batch's own, made in sendChains and dropped with it, because what it records is what
-// this batch delivered with no cursor behind it: the batch after this one resolves the role's
-// holder live and forwards to it with no keep at all, and a drain's cursor is the
-// authority again for whatever is left on the lane.
+// It is made in sendChains for a batch, and in the expiry pass for its own keeps, and dropped with
+// the batch or pass that made it, because what it records is what this batch delivered with no
+// cursor behind it: the batch after this one resolves the role's holder live and forwards to it
+// with no keep at all, and a drain's cursor is the authority again for whatever is left on the
+// lane.
 //
 // It also holds how long this batch's reads of a role's lane took and how far they got: all of a
 // role's handovers in one batch share keptHandoverBound, and each goes on where the one before
-// stopped. A keep past that bound is left to the listener in silence, since the keep that used the
-// time up has already warned.
+// stopped. Each role has that time for itself, so that one role's slow reads leave no other role's
+// copy behind, and only reads count, so that a forward that waits for its acknowledgement leaves the
+// role's next copy its time. A keep past that bound is left to the listener. The keeps before it can
+// have used the time up with no failure, so the first such keep of a role says so (firstLate).
 //
-// Keeps of one role sit on one chain and are sent in turn, but the handover behind each keep runs
-// on a goroutine of its own (roleForward.keep) and the handovers of different roles run side by
-// side, so every read and write of the map takes the mutex.
+// In a batch the keeps of one role sit on one chain and are sent in turn. The expiry pass starts its
+// own side by side. The handover behind each keep runs on a goroutine of its own (roleForward.keep),
+// so every read and write of the map takes the mutex.
 type keptHandovers struct {
 	mu    sync.Mutex
 	after map[string]keptHandover
@@ -713,6 +687,7 @@ type keptHandover struct {
 	sequence uint64
 	reading  time.Duration
 	searched bus.KeptSearch
+	late     bool
 }
 
 func newKeptHandovers() *keptHandovers {
@@ -733,6 +708,16 @@ func (h *keptHandovers) read(role string, took time.Duration, searched bus.KeptS
 	record.reading += took
 	record.searched = searched
 	h.after[role] = record
+}
+
+func (h *keptHandovers) firstLate(role string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	record := h.after[role]
+	first := !record.late
+	record.late = true
+	h.after[role] = record
+	return first
 }
 
 // handedTo is the lane sequence of the last copy of role this batch handed to holder itself, 0
@@ -787,6 +772,7 @@ type KeptLaneReader interface {
 	// stream that carries none (bus.Client.StreamID): what tells the expiry notices' cursor to
 	// start again in a stream created again since it was written (keptExpiryStart).
 	StreamID(ctx context.Context) (string, error)
+	StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
 }
 
 // boundedKeptLanes is the outbox's kept-lane reader: New puts it in front of Deps.KeptLanes, so
@@ -828,6 +814,12 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 	return b.reader.StreamID(ctx)
 }
 
+func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
+	defer cancel()
+	return b.reader.StoredMessageAt(ctx, subject, seq)
+}
+
 // keptCopyLeadsTheLane reports whether the copy of item just kept on role's kept lane is the one
 // a drain of that lane would hand over next, and the stream sequence it was found at, which the
 // caller records once that copy has reached the holder (handOverKept, keptHandovers.handed).
@@ -837,12 +829,11 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // moves no cursor, so the copies this batch has already delivered to that holder are still on
 // the lane in front of this one and would otherwise hold it back. The cursor is read first - a
 // lane no walk has written one for has none, and its first copy is the first past it
-// (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// which is this one when the lane holds nothing else unreached. The copies carry no header of
-// their own here, so the one found is this copy when its bus.MsgIDKey is item's, which a caller's
-// copy under the same raw key is not: every writer of the lane stores the envelope as its sender
-// sent it, under that key (keep, keepRoleMessage). A copy no read can decode is not this one
-// either - the lane takes the raw role publishes the listener kept as well, and this copy was
+// (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two
+// is compared with this copy by its envelope's bus.MsgIDKey, so a caller's copy under the same
+// raw key cannot stand in for this publisher's copy, regardless of its physical storage ID. A copy no
+// read can decode is not this one either - the lane takes the raw role publishes the listener
+// kept as well, and this copy was
 // decoded to be sent - so it is a lane this copy does not lead rather than a failure, and it is
 // the drain that passes such a copy over and logs it, once (walkKeptRole).
 //

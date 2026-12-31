@@ -231,7 +231,9 @@ func (s *Server) QueueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.Deps.SpecForm.ApprovalDocuments(ctx, tx, request, document, state)
+	documents, err := docs.UnderWriteSchema(ctx, func() ([]model.AskApprovalDocument, error) {
+		return s.Deps.SpecForm.ApprovalDocuments(ctx, tx, HoldTerms(tx), request, document, state)
+	})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -264,7 +264,7 @@ A resume is held to the table, and to nothing on a disk.
 A role's launcher looks the recorded session up in the table before it starts the child (`internal/launcher`, `resumable`, `sessionWritten`)
 — under `postgres` through the same URL file the child will read, and under `cloudsql-iam` through its own pgx client over the socket its proxy has just bound and proven, which is that generation's own (`Endpoint.ClientURL`)
 — and refuses the start when the table holds no such session (`resume session <path>: the session table holds no such session`).
-The daemon reads that refusal as `runtime.ErrSessionFileMissing` (`startRefusal`, `internal/runtime/sandbox/launcher.go`), forgets the session and starts a fresh agent in the same try, charged nothing (`startFresh` and `SessionLossGone`, `internal/supervise/machine.go`);
+The daemon reads that refusal as `runtime.ErrSessionFileMissing` (`StartRefusal`, `internal/launcherconn/launchers.go`), forgets the session and starts a fresh agent in the same try, charged nothing (`startFresh` and `SessionLossGone`, `internal/supervise/machine.go`);
 the loss is posted on the issue and told to its architect and to the new agent, as [Cutting over an instance from tmux to pods](kubernetes-runtime-typescript-daemon.md#cutting-over-an-instance-from-tmux-to-pods) says.
 A database it cannot reach is asked again with a backoff (half a second, doubling to four seconds) for up to 30 seconds
 — under `postgres` the URL file read afresh each time, since that file is a projection something else may replace — and only then refuses the start.
@@ -307,7 +307,6 @@ The transcript, claude-envoy's list of source sessions, the phase reminder's rec
 The pod's launcher keeps all four in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go` and `claude_save.go`).
 The agent's state home is visible at the same path in the container and the role's namespaces, so the launcher reads and restores the files where Claude Code and the plugin write them.
 This part of the launcher is the keeper.
-No plugin writes the handled-message record yet, and none asks for a save, so that record's row holds an empty line.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path:
 
@@ -339,7 +338,9 @@ An unfenced transcript write invalidates completeness too.
 A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
 These decisions survive a retry or a later takeover.
 The keeper then captures the transcript's and handled-message record's missing whole lines, up to the first line that is not valid UTF-8 or holds a zero byte.
-Unfinished or unstorable bytes and every line after the first unstorable line stay in the local file; later saves do not skip that line to save its suffix.
+The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
+A record's last line without its newline stays there too.
+A transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
 Acquisition and fresh transcript binding reserve the source row before the transcript row in the same transaction.
 
 Each new opening adds an empty line to its rows, or creates a missing row, to invalidate older length-only writes.
@@ -390,8 +391,8 @@ The plugin then handles no messages until the saved prefix is back, which the ne
 Where the table holds no record, the launcher leaves an empty line and the plugin reconstructs the record from the transcript and older state files.
 
 A resume takes ownership before reading the transcript's write time for the recreated-workspace notice.
-It restores the saved transcript and matching local suffix, including unfinished or unstorable bytes.
-An exactly matching file keeps the row's `mtime_ms`.
+It restores the saved transcript and the whole lines of the matching local suffix, including those that the table cannot take.
+The row keeps its `mtime_ms` where the file begins with exactly its bytes and holds no further line that the table can take.
 Comparison ignores empty fencing lines wherever they stand.
 A local transcript that ends inside the saved conversation gets the missing bytes back.
 If the saved and local transcripts diverge, the newer one wins by file mtime and row `mtime_ms`; equal times keep the local file.

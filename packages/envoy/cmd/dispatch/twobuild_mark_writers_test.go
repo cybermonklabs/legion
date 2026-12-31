@@ -96,7 +96,7 @@ func TestThePreviousBuildReadsAnAgentsMarkAsOneOfAnUnknownWriter(t *testing.T) {
 			}
 			listed = append(listed, versionAnswer(answer))
 		}
-		if difference, _ := answerDifference("GET /api/v1/issues/{key}/comments", listed[0], listed[1], acrossBuilds); difference != "" {
+		if difference, _ := answerDifference(versionRead{route: "GET /api/v1/issues/{key}/comments"}, listed[0], listed[1], acrossBuilds); difference != "" {
 			t.Errorf("%s, the two builds list the comments and their places differently: %s", when, difference)
 		}
 	}

@@ -39,6 +39,7 @@ const (
 	SessionTopicReasonLimitedMember        = "limited_member"
 	SessionTopicReasonRawCi                = "raw_ci"
 	SessionTopicReasonCiNotYet             = "ci_not_yet"
+	SessionTopicReasonNotTakenOver         = "not_taken_over"
 	SessionTopicReasonNoRight              = "no_right"
 	SessionTopicReasonListFull             = "list_full"
 )

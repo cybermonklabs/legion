@@ -116,15 +116,30 @@ for (const input of [{ isComposing: true }, { keyCode: 229 }]) {
   });
 }
 
-for (const [press, arms] of [
-  [{ altKey: false, ctrlKey: true, key: "m", metaKey: false, shiftKey: false }, true],
-  [{ altKey: false, ctrlKey: true, key: "M", metaKey: false, shiftKey: false }, true],
-  [{ altKey: false, ctrlKey: false, key: "m", metaKey: false, shiftKey: false }, false],
-  [{ altKey: true, ctrlKey: true, key: "m", metaKey: false, shiftKey: false }, false],
-  [{ altKey: false, ctrlKey: true, key: "m", metaKey: true, shiftKey: false }, false],
-  [{ altKey: false, ctrlKey: true, key: "M", metaKey: false, shiftKey: true }, false],
+const CONTROL_M = {
+  altKey: false,
+  code: "KeyM",
+  ctrlKey: true,
+  key: "m",
+  metaKey: false,
+  shiftKey: false,
+};
+for (const [other, arms] of [
+  [{}, true],
+  [{ key: "M" }, true],
+  [{ ctrlKey: false }, false],
+  [{ altKey: true }, false],
+  [{ metaKey: true }, false],
+  [{ key: "M", shiftKey: true }, false],
+  [{ key: "\u044c" }, true],
+  [{ key: "\u03bc" }, true],
+  [{ ctrlKey: false, key: "\u044c" }, false],
+  [{ code: "KeyN", key: "\u0442" }, false],
+  [{ code: "Semicolon" }, true],
+  [{ code: "KeyM", key: "w" }, false],
+  [{ code: "KeyM", key: "," }, false],
 ] as const) {
-  test(`only Control+M arms the exit: ${JSON.stringify(press)}`, () => {
-    expect(armsListTabExit(press)).toBe(arms);
+  test(`only Control+M arms the exit, by its place where the layout has no Latin letters: ${JSON.stringify(other)}`, () => {
+    expect(armsListTabExit({ ...CONTROL_M, ...other })).toBe(arms);
   });
 }

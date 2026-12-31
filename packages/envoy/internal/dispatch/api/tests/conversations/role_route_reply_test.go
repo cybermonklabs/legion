@@ -213,7 +213,7 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	}
 	root := apitest.DecodeBody[model.Message](t, rootResponse)
 	listener.Replace("original", "successor")
-	response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+	response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+root.ID+"/replies", map[string]any{
 		"body": "The next release.", "attempt": 1, "actor": map[string]any{"kind": "session", "id": "successor"},
 	})
 	if response.Code != http.StatusCreated {
@@ -234,6 +234,16 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	row := apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", "?kind=agent&state=inbox"), root.ID)
 	if row.Reply.ID != written.ID || !row.Unread {
 		t.Errorf("Inbox row = %#v, want unread successor reply %s", row, written.ID)
+	}
+}
+
+func unreadSuccessorsNamingNoRecipient(t *testing.T, what string, response *httptest.ResponseRecorder, recipient string) {
+	t.Helper()
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
+		t.Fatalf("%s: status=%d body=%s, want 503 ENVOY_UNAVAILABLE, never a refusal", what, response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), recipient) {
+		t.Errorf("%s names the delivery's recipient to a session that nothing has placed in its thread: %s", what, response.Body.String())
 	}
 }
 
@@ -315,12 +325,12 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		rig.Listener.Silence()
 
 		for what, response := range map[string]*httptest.ResponseRecorder{
-			"the direct message": rig.ReplyMessage(t, message, successor, map[string]any{"body": "Warm."}, false),
-			"the mention":        rig.ReplyComment(t, mention, successor, map[string]any{"body": "Drained."}),
+			"the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Warm."}, false),
+			"the mention":                  rig.ReplyComment(t, mention, successor, map[string]any{"body": "Drained."}),
+			"the direct message on api/v2": rig.ReplyMessageV2(t, message, successor, map[string]any{"body": "Warm."}),
+			"the mention on api/v2":        rig.ReplyCommentV2(t, mention, successor, map[string]any{"body": "Drained."}),
 		} {
-			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
-				t.Fatalf("the successor's reply to %s with the read unanswered: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", what, response.Code, response.Body.String())
-			}
+			unreadSuccessorsNamingNoRecipient(t, "the successor's reply to "+what+" with the read unanswered", response, replaced)
 		}
 		if answered := rig.ReplyMessage(t, message, replaced, map[string]any{"body": "Warm, says A."}, false); answered.Code != http.StatusCreated {
 			t.Fatalf("the attempt's own session's reply with the read unanswered: status=%d body=%s, want 201", answered.Code, answered.Body.String())
@@ -330,19 +340,23 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 	t.Run("(d) a successor read the listener answers as pending is asked again", func(t *testing.T) {
 		rig := testserver.NewRoleRouteReplies(t)
 		message := rig.Direct(t, replaced, "Is the index rebuilt?")
+		mention := rig.MentionOf(t, "session:"+replaced, replaced, "Is the backfill done?")
 		rig.Listener.Replace(replaced, successor)
 		rig.Listener.Hold()
 
 		read := func() *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+message.ID+"?session="+successor, nil)
+			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v2/messages/"+message.ID+"?session="+successor, nil)
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
-			"the successor's reply to the direct message": rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
-			"the successor's read of the direct thread":   read(),
+			"the successor's reply to the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
+			"the successor's reply to the mention":                  rig.ReplyComment(t, mention, successor, map[string]any{"body": "Done."}),
+			"the successor's reply to the direct message on api/v2": rig.ReplyMessageV2(t, message, successor, map[string]any{"body": "Rebuilt."}),
+			"the successor's reply to the mention on api/v2":        rig.ReplyCommentV2(t, mention, successor, map[string]any{"body": "Done."}),
+			"the successor's read of the direct thread":             read(),
+			"the successor's read of the direct thread on api/v2": apitest.BearerRequest(t, rig.Handler, http.MethodGet,
+				"/api/v2/messages/"+message.ID+"?session="+successor, nil),
 		} {
-			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
-				t.Fatalf("%s with the successor read pending: status=%d body=%s, want 503 ENVOY_UNAVAILABLE, never a refusal", what, response.Code, response.Body.String())
-			}
+			unreadSuccessorsNamingNoRecipient(t, what+" with the successor read pending", response, replaced)
 		}
 		if _, state, replyID := rig.MessageAttempt(t, message); state != "sent" || replyID != nil {
 			t.Fatalf("the attempt while the read is pending = %s with reply %v, want sent and unanswered", state, replyID)
@@ -416,7 +430,7 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			message := rig.Direct(t, replaced, "Which release carries the fix?")
 			listener.ReplaceAs(replaced, successor, row.named)
 			body := map[string]any{"actor": map[string]any{"kind": "session", "id": successor}, "attempt": 1, "body": "Release 4 carries it."}
-			path := "/api/v1/messages/" + message.ID + "/reply"
+			path := "/api/v2/messages/" + message.ID + "/replies"
 			var reply *httptest.ResponseRecorder
 			if row.shared {
 				reply = apitest.BearerRequest(t, rig.Handler, http.MethodPost, path, body)

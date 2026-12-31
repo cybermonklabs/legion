@@ -21,23 +21,29 @@ import {
 import {
   acceptAgentDelivery,
   createAgentMessage,
+  createComment,
   createIssue,
+  createMessage,
   createProject,
   disconnectLiveSockets,
+  getAgentStates,
+  getMessage,
   listAgentMessages,
   publishAgentStreamFrame,
   rebuildThroughResubscribe,
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
+import { agentRowId, asSession, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { conversationTurn } from "./reference-surfaces";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -479,7 +485,7 @@ test("the conversation view replays what the session held, streams its next turn
       "There are two."
     );
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     await page.getByTestId("agent-composer").locator("textarea").fill("try the other branch");
     await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
     await page.getByRole("button", { name: "Send" }).click();
@@ -496,6 +502,186 @@ test("the conversation view replays what the session held, streams its next turn
       });
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): two signed-in contexts each open and replay the same live transcript
+test("agent UTC timestamps in prose display in the reader's time zone", async ({ browser }) => {
+  const opensAt = "2026-03-08T06:30:00Z";
+  const closesAt = "2026-03-08T07:30:00Z";
+  const writtenOpen = `${opensAt} (UTC)`;
+  const writtenClose = "2026-03-08 07:30:00Z UTC";
+  const humanWords = `Keep the schedule at ${opensAt}.`;
+  const shortUtc = "07:33:00Z";
+  const writtenSchedule = `The window opens at ${writtenOpen} and closes at ${writtenClose}, then checks until ${shortUtc}.`;
+  const withoutZone = "The date is 2026-03-08, or 2026-03-08T06:30:00 without a time zone.";
+  const url = `https://example.com/log/${opensAt}`;
+  const body = [
+    writtenSchedule,
+    withoutZone,
+    `Inline log: \`${opensAt}\`.`,
+    `\`\`\`\n${closesAt}\n\`\`\``,
+    `See [${opensAt}](${url}) and [Operator handoff](dispatch-time:${opensAt}).`,
+  ].join("\n\n");
+  const toolWords = `The log was written at ${closesAt}.`;
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "The deployment window" });
+  const stored = await createMessage(issue.key, { body: writtenSchedule }, asSession(planner));
+  const under = `dispatch://${issue.key}`;
+  const treeAgent = await createComment(
+    issue.key,
+    { body: writtenSchedule, under },
+    asSession(planner)
+  );
+  const treeHuman = await createComment(issue.key, { body: humanWords, under });
+  await publishAgentStreamFrame(
+    planner.session_id,
+    {
+      ...replay,
+      frames: [
+        {
+          kind: "message",
+          message: {
+            at: 1_000,
+            id: "u1000",
+            parts: [{ text: humanWords, type: "text" }],
+            role: "user",
+            streaming: false,
+          },
+          seq: 1,
+          v: 1,
+        },
+        {
+          kind: "message",
+          message: {
+            at: 2_000,
+            id: "a2000",
+            parts: [
+              { text: body, type: "text" },
+              {
+                argsText: '{"path":"deploy.log"}',
+                toolCallId: TOOL_CALL_ID,
+                toolName: "read",
+                type: "tool-call",
+              },
+            ],
+            role: "assistant",
+            streaming: false,
+          },
+          seq: 2,
+          v: 1,
+        },
+        {
+          kind: "tool-result",
+          result: {
+            at: 2_500,
+            isError: false,
+            output: toolWords,
+            toolCallId: TOOL_CALL_ID,
+            toolName: "read",
+          },
+          seq: 3,
+          v: 1,
+        },
+      ],
+    },
+    "replay"
+  );
+
+  const readers = [
+    {
+      local: ["3/8/2026, 1:30:00 AM EST", "3/8/2026, 3:30:00 AM EDT"],
+      legacyTitle: "3/8/2026, 1:30:00 AM",
+      timezoneId: "America/New_York",
+    },
+    {
+      local: ["3/7/2026, 10:30:00 PM PST", "3/7/2026, 11:30:00 PM PST"],
+      legacyTitle: "3/7/2026, 10:30:00 PM",
+      timezoneId: "America/Los_Angeles",
+    },
+  ] as const;
+  for (const { legacyTitle, local, timezoneId } of readers) {
+    const context = await asUser(browser, "alice", { locale: "en-US", timezoneId });
+    try {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      const page = await context.newPage();
+      await page.goto(`/agents/${planner.session_id}/live`);
+      const human = page.getByTestId("agent-message-user").locator(".dispatch-markdown");
+      const assistant = page.getByTestId("agent-message-assistant").locator(".dispatch-markdown");
+      const prose = assistant.locator("p").filter({ hasText: "The window opens at" });
+      await expect(prose).toBeVisible();
+      await expect(human).toHaveText(humanWords);
+      await expect(human.locator("time")).toHaveCount(0);
+      await expect(assistant.getByText(withoutZone, { exact: true })).toBeVisible();
+      await expect(assistant.locator("p code")).toHaveText(opensAt);
+      await expect(assistant.locator("pre code")).toHaveText(closesAt);
+      await expect(assistant.getByRole("link", { exact: true, name: opensAt })).toHaveAttribute(
+        "href",
+        url
+      );
+      const labelled = assistant.locator("time").filter({ hasText: /^Operator handoff$/u });
+      await expect(labelled).toHaveAttribute("datetime", opensAt);
+      await expect(labelled).toHaveAttribute("title", legacyTitle);
+      await page.getByTestId("agent-tool-call").getByRole("button").click();
+      const tool = page.getByTestId("agent-tool-result");
+      await expect(tool).toContainText(toolWords);
+      await expect(tool.locator("time")).toHaveCount(0);
+
+      const instants = prose.locator("time");
+      await expect(instants, `localized agent UTC timestamps in ${timezoneId}`).toHaveText([
+        ...local,
+      ]);
+      await expect(instants.nth(0)).toHaveAttribute("datetime", opensAt);
+      await expect(instants.nth(1)).toHaveAttribute("datetime", closesAt);
+      await expect(assistant.locator("time")).toHaveCount(3);
+      const localSchedule = `The window opens at ${local[0]} and closes at ${local[1]}, then checks until ${shortUtc}.`;
+      await expect(prose).toHaveText(localSchedule, { useInnerText: true });
+
+      const selected = await prose.evaluate((paragraph) => {
+        const selection = document.getSelection();
+        if (selection === null) throw new Error("The transcript has no selection.");
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return selection.toString();
+      });
+      expect(selected).toBe(localSchedule);
+      await page.keyboard.press("ControlOrMeta+C");
+      const copied = await page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        if (item === undefined) throw new Error("The clipboard holds nothing.");
+        const html = await (await item.getType("text/html")).text();
+        const document = new DOMParser().parseFromString(html, "text/html");
+        const instants = Array.from(document.querySelectorAll("time"), (time) => [
+          time.dateTime,
+          time.textContent,
+        ]);
+        return { instants, text: await (await item.getType("text/plain")).text() };
+      });
+      expect(copied).toEqual({
+        instants: [
+          [opensAt, writtenOpen],
+          [closesAt, writtenClose],
+        ],
+        text: writtenSchedule,
+      });
+
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const saved = conversationTurn(page, "message", stored.id).locator(".dispatch-markdown");
+      await expect(saved).toHaveText(localSchedule, { useInnerText: true });
+      expect((await getMessage(issue.key, stored.id)).message.body).toBe(writtenSchedule);
+
+      await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+      const treePost = (id: string) =>
+        page.locator(`[data-tree-row="comment/${id}"] [data-tree-words] .dispatch-markdown`);
+      await expect(treePost(treeAgent.id)).toHaveText(localSchedule, { useInnerText: true });
+      await expect(treePost(treeAgent.id).locator("time")).toHaveText([...local]);
+      await expect(treePost(treeHuman.id)).toHaveText(humanWords);
+      await expect(treePost(treeHuman.id).locator("time")).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
   }
 });
 
@@ -579,7 +765,7 @@ test("Send stays pressable while the session is mid-turn: a click sends as Send 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     const composer = page.getByTestId("agent-composer");
     await composer.locator("textarea").fill("stop after this file");
     const send = composer.getByRole("button", { exact: true, name: "Send" });
@@ -624,7 +810,7 @@ test("Enter sends mid-turn in the delivery mode the person picked", async ({ bro
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("aside");
+    await pickFromList(page.getByRole("combobox", { name: "Delivery mode" }), "Aside");
     const field = page.getByTestId("agent-composer").locator("textarea");
     await field.fill("note the flaky test for later");
     await field.press("Enter");
@@ -907,6 +1093,14 @@ test("mid-turn, an empty box refuses Send, says why on screen once it is pressed
   }
 });
 
+async function expectRepliesRead(): Promise<void> {
+  await expect
+    .poll(async () => (await getAgentStates())[planner.session_id]?.unread_replies, {
+      message: "the planner's replies that the server still counts as unread",
+    })
+    .toBe(0);
+}
+
 test("a session's replies to a direct message are unread until the live view shows them", async ({
   browser,
 }) => {
@@ -931,10 +1125,9 @@ test("a session's replies to a direct message are unread until the live view sho
     await expect(replies).toHaveCount(2);
     await expect(replies.first()).toContainText("Switching to it now.");
     await expect(replies.last()).toContainText("Done: it is at /dash.");
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    await expectRepliesRead();
     await page.reload();
     await expect(page.getByTestId("agent-dispatch-reply")).toHaveCount(2);
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -978,7 +1171,7 @@ test("the live view shows an unread reply from outside the fifty most active con
     await navigateInApp(page, `/agents/${planner.session_id}/live`);
     await expect(page.getByTestId("agent-thread")).toContainText("Did the migration land?");
     await expect(page.getByText("No - it rolled back, here is why.")).toBeVisible();
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    await expectRepliesRead();
   } finally {
     await context.close();
   }
@@ -1073,7 +1266,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     const composer = page.getByTestId("agent-composer");
     const input = composer.locator("textarea");
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await expect(mode).toHaveValue("steer");
+    await expect(mode).toHaveText("Send");
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -1088,7 +1281,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await input.press("Enter");
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
     await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Every mode/);
 
     expect(await getSentMessages()).toEqual([]);
@@ -1679,8 +1872,8 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(box).toHaveValue("");
-    await mode.selectOption("aside");
-    await expect(mode).toHaveValue("aside");
+    await pickFromList(mode, "Aside");
+    await expect(mode).toHaveText("Aside");
     await expect(footer).toBeVisible();
 
     const hint = box.locator("..").locator('span[aria-hidden="true"]');

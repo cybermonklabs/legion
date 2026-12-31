@@ -4,13 +4,9 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/fileerr"
 )
-
-const AccountTokenCacheTTL = 30 * time.Second
 
 type Account interface {
 	Read() (string, error)
@@ -19,15 +15,12 @@ type Account interface {
 type AccountToken struct {
 	Setting string
 	Path    string
-	TTL     time.Duration
 
-	mu     sync.Mutex
-	cached string
-	readAt time.Time
+	heldToken
 }
 
 func NewAccountToken(setting, path string) *AccountToken {
-	return &AccountToken{Setting: setting, Path: path, TTL: AccountTokenCacheTTL}
+	return &AccountToken{Setting: setting, Path: path}
 }
 
 type AccountTokenError struct {
@@ -41,7 +34,8 @@ func (e *AccountTokenError) Error() string {
 	if e.Setting != "" {
 		head += " " + e.Setting + " names"
 	}
-	if errors.Is(e.Err, errEmptyAccountToken) {
+	var expiry tokenExpiryError
+	if errors.Is(e.Err, errEmptyAccountToken) || errors.As(e.Err, &expiry) {
 		return head + ": " + e.Err.Error()
 	}
 	return head + ": its file cannot be read: " + fileerr.Class(e.Err)
@@ -54,8 +48,8 @@ var errEmptyAccountToken = errors.New("the file is empty")
 func (a *AccountToken) Read() (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.cached != "" && time.Since(a.readAt) < a.TTL {
-		return a.cached, nil
+	if token, held := a.currentLocked(); held {
+		return token, nil
 	}
 	data, err := os.ReadFile(a.Path)
 	if err != nil {
@@ -65,6 +59,8 @@ func (a *AccountToken) Read() (string, error) {
 	if token == "" {
 		return "", &AccountTokenError{Setting: a.Setting, Path: a.Path, Err: errEmptyAccountToken}
 	}
-	a.cached, a.readAt = token, time.Now()
+	if err := a.keepLocked(token); err != nil {
+		return "", &AccountTokenError{Setting: a.Setting, Path: a.Path, Err: err}
+	}
 	return token, nil
 }

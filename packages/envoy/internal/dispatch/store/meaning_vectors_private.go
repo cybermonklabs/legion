@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -154,13 +155,34 @@ func readMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (par
 	err = tx.QueryRow(ctx, `select named.partition,
 			coalesce((select `+HiddenProjectSQL+` from public.projects p where p.key = $1), true),
 			c.oid is not null, h.inhrelid is not null,
-			to_regclass('public.' || named.partition || '_hnsw') is not null,
+			exists (`+meaningVectorGraphsOf("c.oid")+`),
 			to_regclass('public.' || named.partition || '`+meaningVectorUncheckedSuffix+`') is not null
 		from (select public.meaning_vectors_partition_name($1) as partition) named
 		left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = named.partition
 		left join pg_inherits h on h.inhrelid = c.oid and h.inhparent = 'public.meaning_vectors'::regclass`, key).
 		Scan(&part.table, &part.hidden, &part.stands, &part.attached, &part.graph, &part.unchecked)
 	return part, err
+}
+
+func meaningVectorGraphsOf(partition string) string {
+	return `select x.relname::text from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am a on a.oid = x.relam
+				where i.indrelid = ` + partition + ` and a.amname = 'hnsw' order by 1`
+}
+
+func dropMeaningVectorGraphs(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
+	rows, err := tx.Query(ctx, meaningVectorGraphsOf("to_regclass($1)"), part.sql())
+	if err != nil {
+		return err
+	}
+	graphs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(graphs) == 0 {
+		return err
+	}
+	for i, graph := range graphs {
+		graphs[i] = pgx.Identifier{"public", graph}.Sanitize()
+	}
+	_, err = tx.Exec(ctx, `drop index `+strings.Join(graphs, ", "))
+	return err
 }
 
 func dropMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, batch int, walk *meaningVectorWalk) (dropped bool, err error) {
@@ -208,15 +230,15 @@ func moveMeaningVectorsOut(ctx context.Context, tx pgx.Tx, part meaningVectorPar
 	}
 	_, err = tx.Exec(ctx, `with v as (
 			delete from `+part.sql()+` where ctid = any($1::text::tid[])
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), moved as materialized (
 			select v.*, `+meaningVectorHasSource+` as sourced, `+meaningVectorInItsProject+` as placed from v
 		), queued as (
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 			select distinct v.kind, `+meaningVectorRepairOwner+` from moved v where not (v.sourced and v.placed)
 		)
-		insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select project_key, kind, id, owner_id, author_kind, model, embedding from moved where sourced
+		insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
+		select project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat from moved where sourced
 		on conflict (project_key, kind, id) do nothing`, free)
 	return true, err
 }
@@ -240,13 +262,4 @@ func tryMeaningVectorOwners(ctx context.Context, tx pgx.Tx, part meaningVectorPa
 		return "", "", fmt.Errorf("try the keys of the vectors' owners: %w", err)
 	}
 	return free, held, nil
-}
-
-func queueMeaningVectorRepairs(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, rows, held string) error {
-	if _, err := tx.Exec(ctx, `insert into public.meaning_vectors_owner_repairs (kind, owner_id)
-		select distinct v.kind, `+meaningVectorRepairOwner+`
-		from `+part.sql()+` v where v.ctid = any($1::text::tid[]) and (v.ctid = any($2::text::tid[]) or not (`+meaningVectorHasSource+` and `+meaningVectorInItsProject+`))`, rows, held); err != nil {
-		return fmt.Errorf("queue the repairs of the vectors' owners: %w", err)
-	}
-	return nil
 }

@@ -302,7 +302,6 @@ function UnassignedRow({
           {}
           <MentionField
             body={reason}
-            className="min-h-11! text-sm"
             held={write.pending}
             issueKey={issue.key}
             label={`Why ${issue.key} is not architectural`}
@@ -310,7 +309,7 @@ function UnassignedRow({
             onChange={(change) => setReason(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={project}
-            rows={2}
+            start="twoLines"
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
           <Button
@@ -339,7 +338,7 @@ function NotArchitecturalRow({
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
   return (
-    <div className="space-y-1">
+    <div className="space-y-1 xl:any-pointer-coarse:space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {issue.inherited_from !== null ? (

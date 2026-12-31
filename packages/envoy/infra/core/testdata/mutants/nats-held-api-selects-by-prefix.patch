@@ -11,8 +11,8 @@
 +	"strings"
  
  	"github.com/sjawhar/envoy/natsgrant"
- )
-@@ -62,7 +63,7 @@
+ 	"github.com/sjawhar/envoy/natslayout"
+@@ -77,7 +78,7 @@
  }
  
  func overlapsJetStream(entry string) bool {

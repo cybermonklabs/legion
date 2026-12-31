@@ -38,13 +38,13 @@ import (
 
 const accessCaseLedger = "../../testdata/access_cases.tsv"
 
-type accessCaseVerdict string
-
 const (
 	accessCaseLeaks    accessCaseVerdict = "leaks"
 	accessCaseHidden   accessCaseVerdict = "hidden"
 	accessCaseResidual accessCaseVerdict = "residual"
 )
+
+type accessCaseVerdict string
 
 const accessCaseDefinition = `{"definitions":[{"words":"way","meaning":"The course the project takes.","links":[]}]}`
 
@@ -555,7 +555,7 @@ func accessCaseAskRows() []accessCaseRow {
 		accessCaseNamesRow("5", "GET /api/v1/inbox (an open ask on the private project's document)", bob, accessCaseBob,
 			http.MethodGet, "/api/v1/inbox", "", "{document_ask}"),
 		accessCaseNamesRow("5", "GET /api/v1/agents/{session_id}/answers", bob, accessCaseBob, http.MethodGet,
-			"/api/v1/agents/"+apitest.BrokerTestSession+"/answers", "", "{list_ask}"),
+			"/api/v1/agents/{list_session}/answers", "", "{list_ask}"),
 		accessCaseCountRow("5", "GET /api/v2/projects/{key}/asks/waiting-count", bob, accessCaseBob,
 			"/api/v2/projects/{project}/asks/waiting-count"),
 		accessCaseAskedOfRow(),

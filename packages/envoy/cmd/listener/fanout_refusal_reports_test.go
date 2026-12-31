@@ -215,7 +215,7 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 		{
 			name:          "a self-subscribed session on the core path does not advertise the mode",
 			entry:         &session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"},
-			payload:       `{"delivery":{"mode":"btw"}}`,
+			payload:       `{"delivery":{"mode":"btw"},"text":"` + logTextWords + `"}`,
 			wantException: true,
 			wantLog:       "listener subscriber does not advertise delivery mode",
 			wantAttempt:   true,

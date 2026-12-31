@@ -22,6 +22,24 @@ export function isLiveSocket(url: URL): boolean {
   return url.pathname.startsWith("/ws/");
 }
 
+export function issueAskReads(key: string) {
+  const path = `/api/v1/issues/${encodeURIComponent(key)}/asks`;
+  const any = (url: URL) => url.pathname === path;
+  const isList = (url: URL) =>
+    any(url) &&
+    (url.searchParams.get("state") ?? "all") === "all" &&
+    !url.searchParams.has("thread");
+  return {
+    any,
+    document: (id: string | null | undefined) => (url: URL) =>
+      id != null &&
+      isList(url) &&
+      url.searchParams.get("document") === id &&
+      url.searchParams.get("include_issue_open") === "1",
+    whole: (url: URL) => isList(url) && !url.searchParams.has("document"),
+  };
+}
+
 export function loadsDocument(page: Page, request: Request): boolean {
   return request.isNavigationRequest() && request.frame() === page.mainFrame();
 }

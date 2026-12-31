@@ -4,16 +4,22 @@ package rest_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type safeDeleteHookRequest struct {
@@ -119,5 +125,161 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			t.Fatalf("PUT of a misspelled switch answered %d %s and left the capability check on %t; want 400 INVALID_JSON naming the member, and the check still off",
 				misspelled.Code, misspelled.Body.String(), deps.TestHooks.SafeDelete.CapabilityCheckOn())
 		}
+	}
+}
+
+// A switch that names a document takes its id, in any spelling the API reads a document's id in,
+// and refuses 400 INVALID_BODY, by its name, anything else but "" (none): the refused PUT changes
+// no switch. Otherwise a slug or a misspelled id would leave every document held, or every append
+// stored, while the test that sent it took the switch to be set.
+func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	const path = "/api/v1/artifacts/_test/safe-delete"
+	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
+	set := map[string]any{
+		"store_delay_ms": 5, "hold_off_artifact": document, "fail_next_append": document,
+		"settlement_commit_pause": document, "parked_append_pause": document,
+	}
+	switches := deps.TestHooks.SafeDelete
+	pausedAt := func(await func(*safedeletehooks.Switches, context.Context, string)) func() bool {
+		return func() bool {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			awaiting, returned := make(chan uint64, 1), make(chan struct{})
+			go func() {
+				defer close(returned)
+				awaiting <- goroutinetest.ID()
+				await(switches, ctx, document)
+			}()
+			waiter := <-awaiting
+			return testwait.Until(t, "the pause of the document to hold its waiter or to let it go", func() (bool, bool) {
+				select {
+				case <-returned:
+					return false, true
+				default:
+				}
+				trace, _ := goroutinetest.Trace(waiter)
+				header, calls, _ := strings.Cut(trace, "\n")
+				held := strings.Contains(header, " [select") && strings.Contains(calls, "(*Switches).awaitUnnamed(")
+				return held, held
+			})
+		}
+	}
+	paused := pausedAt((*safedeletehooks.Switches).AwaitSettlementCommit)
+	appendPaused := pausedAt((*safedeletehooks.Switches).AwaitParkedAppend)
+	for member, took := range map[string]func() bool{
+		"hold_off_artifact":       func() bool { return !switches.HoldOn(document) },
+		"fail_next_append":        func() bool { return switches.FailNextAppend(document) },
+		"settlement_commit_pause": paused,
+		"parked_append_pause":     appendPaused,
+	} {
+		t.Run(member, func(t *testing.T) {
+			for _, value := range []string{"notes.md", document[:35]} {
+				if answer := apitest.DispatchRequest(t, handler, http.MethodPut, path, set, "alice"); answer.Code != http.StatusNoContent {
+					t.Fatalf("PUT %v answered %d %s, want 204", set, answer.Code, answer.Body.String())
+				}
+				refused := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: value}, "alice")
+				if refused.Code != http.StatusBadRequest {
+					t.Fatalf("PUT of %s %q answered %d %s, want 400 INVALID_BODY naming %s", member, value, refused.Code, refused.Body.String(), member)
+				}
+				if code, text := testserver.RefusalOf(t, refused); code != "INVALID_BODY" || !strings.Contains(text, member) {
+					t.Errorf("PUT of %s %q was refused %s %q, want INVALID_BODY naming %s", member, value, code, text, member)
+				}
+				if switches.StoreDelay() != 5*time.Millisecond || switches.HoldOn(document) || !paused() || !appendPaused() || !switches.FailNextAppend(document) {
+					t.Errorf("after the refused PUT of %s %q the switches read store delay %v, hold on %t, settlement paused %t, parked append paused %t; want the PUT before it kept: 5ms, false, true, true, the next append failing",
+						member, value, switches.StoreDelay(), switches.HoldOn(document), paused(), appendPaused())
+				}
+			}
+			upper := strings.ToUpper(document)
+			if answer := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{member: upper}, "alice"); answer.Code != http.StatusNoContent || !took() {
+				t.Errorf("PUT of %s %q answered %d %s and the switch did not name the document %s; want 204 and the switch set for it",
+					member, upper, answer.Code, answer.Body.String(), document)
+			}
+		})
+	}
+}
+
+// The events hook appends a removal and a restore as the caller and the issue's events read their
+// payloads back. A missing issue or a missing or unknown type is refused without appending.
+func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	issue := apitest.CreateArtifactIssue(t, handler)
+	before := safeDeleteHookEventCount(t, database, issue.Key)
+	v1 := "/api/v1/issues/" + issue.Key + "/_test/events"
+	v2Pattern := core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events")
+	v2 := strings.Replace(v2Pattern, "{key}", issue.Key, 1)
+	contract, err := testserver.TourContractOf("https://dispatch.test/test-hooks.json", testserver.CommittedOpenAPIAt(t, api.OpenAPITestHooksDocumentPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Route := core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: v2Pattern}, Version: core.ApiV2ForTest}
+	for _, call := range []struct {
+		path, eventType string
+	}{
+		{v1, "artifact.removed"},
+		{v2, "artifact.restored"},
+	} {
+		appended := apitest.DispatchRequest(t, handler, http.MethodPost, call.path,
+			map[string]any{"type": call.eventType, "payload": map[string]any{"artifact": map[string]any{"name": "gone.md"}}}, "alice")
+		if appended.Code != http.StatusCreated {
+			t.Fatalf("append %s at %s answered %d %s, want 201", call.eventType, call.path, appended.Code, appended.Body.String())
+		}
+		if call.path == v2 {
+			contract.Hold(t, v2Route, appended)
+		}
+		event := apitest.DecodeBody[model.Event](t, appended)
+		if event.Type != call.eventType || event.IssueKey == nil || *event.IssueKey != issue.Key || event.Actor.ID != "alice" || event.ID == 0 {
+			t.Fatalf("append answered %+v, want a %s event of %s by alice with its id", event, call.eventType, issue.Key)
+		}
+	}
+	seen := make(map[string]int)
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	apitest.RequireTaken(t, "read the issue's events", listed, http.StatusOK)
+	for _, read := range apitest.DecodeBody[[]core.ScopedEvent](t, listed) {
+		if read.Type != "artifact.removed" && read.Type != "artifact.restored" {
+			continue
+		}
+		served, err := json.Marshal(read.Payload)
+		if err != nil {
+			t.Fatalf("encode the served %s payload: %v", read.Type, err)
+		}
+		var payload model.ArtifactRemovalEventPayload
+		if err := json.Unmarshal(served, &payload); err != nil || payload.Artifact.Name != "gone.md" {
+			t.Fatalf("the issue's event %s holds %s, want the artifact gone.md", read.Type, served)
+		}
+		seen[read.Type]++
+	}
+	if seen["artifact.removed"] != 1 || seen["artifact.restored"] != 1 {
+		t.Fatalf("the issue's events hold %v, want one removal and one restore", seen)
+	}
+	for _, refused := range []struct {
+		what, path, eventType, code string
+		status                      int
+		payload                     any
+	}{
+		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", "artifact.removed", "ISSUE_NOT_FOUND", http.StatusNotFound, nil},
+		{"a body with no type", v1, "", "INVALID_BODY", http.StatusBadRequest, nil},
+		{"an unknown type", v2, "test.unknown_type", "INVALID_BODY", http.StatusBadRequest, nil},
+		{"a payload that is not the type's", v1, "artifact.removed", "INVALID_BODY", http.StatusBadRequest, map[string]any{"artifact": "gone.md"}},
+	} {
+		body := map[string]any{}
+		if refused.eventType != "" {
+			body["type"] = refused.eventType
+		}
+		if refused.payload != nil {
+			body["payload"] = refused.payload
+		}
+		answer := apitest.DispatchRequest(t, handler, http.MethodPost, refused.path, body, "alice")
+		if refused.path == v2 {
+			contract.HoldStatusOrDefault(t, v2Route, answer)
+		}
+		if code := apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code; answer.Code != refused.status || code != refused.code {
+			t.Fatalf("%s answered %d %s, want %d %s", refused.what, answer.Code, answer.Body.String(), refused.status, refused.code)
+		}
+	}
+	if count := safeDeleteHookEventCount(t, database, issue.Key); count != before+2 {
+		t.Fatalf("the issue holds %d events, want the original %d plus 2 appended", count, before)
 	}
 }

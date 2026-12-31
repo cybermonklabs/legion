@@ -12,9 +12,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -45,11 +45,11 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	relayRegistry := metrics.New()
 	relayDeps.Events.Count(relayRegistry)
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(relayDeps), t.Context())
-	subscription, err := core.EventStreamRelaySubscribeForTest(relay, t.Context(), api.LiveEventsBufferForTest)
+	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err != nil {
 		t.Fatalf("subscribe to the second server's relay: %v", err)
 	}
-	defer core.RelaySubscriptionCancelForTest(&subscription)()
+	defer subscription.Cancel()
 	if _, err := database.Pool.Exec(ctx, `
 		create function refuse_marked_comment() returns trigger language plpgsql as $$
 		begin
@@ -100,10 +100,10 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 		t.Fatalf("read the last event: %v", err)
 	}
 	testwait.Until(t, "the second server's relay to carry the last event", func() (int64, bool) {
-		core.RelaySubscriptionWakeForTest(&subscription)()
+		subscription.Wake()
 		for {
 			select {
-			case relayed, open := <-core.RelaySubscriptionEventsForTest(&subscription):
+			case relayed, open := <-subscription.Events:
 				if !open {
 					t.Fatal("the second server's relay ended its subscription")
 				}

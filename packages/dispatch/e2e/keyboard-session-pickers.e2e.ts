@@ -1,7 +1,8 @@
 /** @stack real the switch is sent to the live session and its answer read */
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import { listAgentMessages, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
-import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
+import { listOf, pickFromList } from "./filters";
+import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const MODELS = ["anthropic/model-a", "anthropic/model-b", "openai/model-c"];
@@ -80,11 +81,24 @@ function header(page: Page) {
 async function expectPicked(page: Page, model: string, level: string): Promise<void> {
   const { model: modelPicker, shownModel, shownThinking, thinking } = header(page);
   await expect(modelPicker).toBeVisible();
-  await expect(modelPicker).toHaveValue(model);
   await expect(shownModel).toHaveText(model);
   await expect(thinking).toBeVisible();
-  await expect(thinking).toHaveValue(level);
   await expect(shownThinking).toHaveText(level);
+}
+
+async function expectStep(trigger: Locator, row: string): Promise<void> {
+  await expect(listOf(trigger).getByRole("option", { exact: true, name: row })).toBeFocused();
+}
+
+async function openWithArrow(page: Page, trigger: Locator, from: string): Promise<void> {
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  await expectStep(trigger, from);
+}
+
+async function step(page: Page, trigger: Locator, to: string): Promise<void> {
+  await page.keyboard.press("ArrowDown");
+  await expectStep(trigger, to);
 }
 
 async function storedSwitch(
@@ -150,14 +164,14 @@ test("the arrows move a header picker's choice without switching the session, an
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, status, thinking } = header(page);
 
-    await model.focus();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    await openWithArrow(page, model, "anthropic/model-a");
+    await step(page, model, "anthropic/model-b");
+    await step(page, model, "openai/model-c");
     await expect(model).toBeEnabled();
-    await expect(model).toBeFocused();
     await expect(status).toHaveCount(0);
     expect(await sentSwitches()).toEqual([]);
     await page.keyboard.press("Enter");
+    await expect(model).toBeFocused();
     await expect(status).toHaveText("Switching model to openai/model-c…");
     await expect
       .poll(async () => (await sentSwitches()).map((sent) => sent.message), PROBE)
@@ -168,9 +182,9 @@ test("the arrows move a header picker's choice without switching the session, an
     await publishAgentStreamFrame(id, reported(3, "openai/model-c", "auto"));
     await expectPicked(page, "openai/model-c", "auto");
 
-    await thinking.focus();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
+    await openWithArrow(page, thinking, "auto");
+    await step(page, thinking, "low");
+    await step(page, thinking, "medium");
     await expect(thinking).toBeEnabled();
     expect((await sentSwitches()).map((sent) => sent.message)).toEqual(["/model openai/model-c"]);
     await page.keyboard.press("Enter");
@@ -183,12 +197,17 @@ test("the arrows move a header picker's choice without switching the session, an
   }
 });
 
-for (const [row, way, leave] of [
-  [12, "Tab", (page: Page) => page.keyboard.press("Tab")],
+for (const [row, way, focused, leave] of [
+  [12, "Tab", "Thinking level", (page: Page) => page.keyboard.press("Tab")],
   [
     13,
     "a click elsewhere on the page",
-    (page: Page) => page.getByTestId("agent-thread-empty").click(),
+    "Model",
+    async (page: Page) => {
+      const elsewhere = await page.getByTestId("agent-thread-empty").boundingBox();
+      if (elsewhere === null) throw new Error("the page draws no empty thread to click");
+      await page.mouse.click(elsewhere.x + 5, elsewhere.y + 5);
+    },
   ],
 ] as const) {
   test(`a header picker's step left by ${way} sends nothing and puts the picker back on the reported model @webkit @firefox`, async ({
@@ -204,20 +223,18 @@ for (const [row, way, leave] of [
       await expectPicked(page, "anthropic/model-a", "auto");
       const { model, shownModel, status } = header(page);
 
-      await model.focus();
-      await page.keyboard.press("ArrowDown");
-      await expect(model).toHaveValue("anthropic/model-b");
-      await expect(model).toBeFocused();
+      await openWithArrow(page, model, "anthropic/model-a");
+      await step(page, model, "anthropic/model-b");
       await leave(page);
-      await expect(model).not.toBeFocused();
-      await expect(model).toHaveValue("anthropic/model-a");
+      await expect(page.getByRole("listbox")).toHaveCount(0);
+      await expect(page.getByRole("combobox", { name: focused })).toBeFocused();
       await expect(shownModel).toHaveText("anthropic/model-a");
       await expect(status).toHaveCount(0);
       expect(await sentSwitches()).toEqual([]);
 
-      await model.focus();
-      await page.keyboard.press("ArrowDown");
-      await page.keyboard.press("ArrowDown");
+      await openWithArrow(page, model, "anthropic/model-a");
+      await step(page, model, "anthropic/model-b");
+      await step(page, model, "openai/model-c");
       await page.keyboard.press("Enter");
       await expect(status).toHaveText("Switching model to openai/model-c…");
       await expect.poll(sentSwitches, PROBE).toEqual([
@@ -248,9 +265,8 @@ test("type-ahead on a header picker moves its choice without switching the sessi
     const { model, status } = header(page);
 
     await model.focus();
-    await page.keyboard.press("o");
-    await expect(model).toHaveValue("openai/model-c");
-    await expect(model).toBeFocused();
+    await page.keyboard.type("openai");
+    await expectStep(model, "openai/model-c");
     await expect(status).toHaveCount(0);
     expect(await sentSwitches()).toEqual([]);
 
@@ -283,19 +299,17 @@ test("a held header picker keeps focus and steps its choice but Enter sends noth
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, shownModel, status, thinking } = header(page);
 
-    await model.selectOption("anthropic/model-b");
+    await pickFromList(model, "anthropic/model-b");
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(1);
     const stored = await storedSwitch(id, "/model anthropic/model-b");
 
-    await thinking.focus();
     await expect(thinking).toHaveAttribute("aria-disabled", "true");
-    await page.keyboard.press("ArrowDown");
-    await expect(thinking).toHaveValue("low");
+    await openWithArrow(page, thinking, "auto");
+    await step(page, thinking, "low");
     await page.keyboard.press("Enter");
-    await expect(thinking).toBeFocused();
     await expect(thinking).toHaveAttribute("aria-disabled", "true");
-    await expect(thinking).toHaveValue("low");
+    await expectStep(thinking, "low");
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     expect((await sentSwitches()).map((sent) => sent.message)).toEqual([
       "/model anthropic/model-b",
@@ -304,11 +318,9 @@ test("a held header picker keeps focus and steps its choice but Enter sends noth
     await answer(id, stored.id, "Model set to anthropic/model-b.");
     await publishAgentStreamFrame(id, reported(3, "anthropic/model-b", "auto"));
     await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
-    await expect(model).toHaveValue("anthropic/model-b");
     await expect(shownModel).toHaveText("anthropic/model-b");
     await expect(thinking).not.toHaveAttribute("aria-disabled", "true");
-    await expect(thinking).toBeFocused();
-    await expect(thinking).toHaveValue("low");
+    await expectStep(thinking, "low");
 
     await page.keyboard.press("Enter");
     await expect(status).toHaveText("Switching thinking level to low…");

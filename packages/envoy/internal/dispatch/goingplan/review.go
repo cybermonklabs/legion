@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"reflect"
+	"slices"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -33,6 +34,53 @@ func SameValue(a, b json.RawMessage) bool {
 func SameBefore(a, b Observation) bool {
 	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted &&
 		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(a.Before, b.Before)
+}
+
+// SameSinceShown says whether a row's item still holds what its person approved. What the plan's
+// own earlier rows wrote is no change to it.
+func SameSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+	shown := row.Observation
+	if SameBefore(shown, now) {
+		return true
+	}
+	var before, live map[string]json.RawMessage
+	_ = json.Unmarshal(shown.Before, &before)
+	_ = json.Unmarshal(now.Before, &live)
+	for _, landing := range landings {
+		effect := landing.Effect
+		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil {
+			continue
+		}
+		if slices.Contains(effect.Fields, "priority") || slices.Contains(effect.Fields, "parent") {
+			for _, derived := range []string{"resolved_priority", "priority_from"} {
+				if _, holds := before[derived]; holds {
+					before[derived] = live[derived]
+				}
+			}
+		}
+		if effect.Item != row.Item {
+			continue
+		}
+		for _, field := range effect.Fields {
+			if _, holds := before[field]; holds {
+				before[field] = effect.After[field]
+			}
+			switch {
+			case field == "claim":
+				shown.Claim = nil
+				_ = json.Unmarshal(effect.After[field], &shown.Claim)
+			case field == "status" && now.Claim == nil:
+				shown.Claim = nil
+			}
+		}
+	}
+	if row.Class == goingtools.Claim {
+		shown.Before, _ = json.Marshal(shown.Claim)
+	}
+	if row.Class == goingtools.Field && before != nil {
+		shown.Before, _ = json.Marshal(before)
+	}
+	return SameBefore(shown, now)
 }
 
 func (r Row) Change() agentwire.PlanChange {
@@ -188,7 +236,7 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 	if err != nil {
 		return Row{}, err
 	}
-	err = args.rewriteIssueRefs(row.Tool, func(create int) (string, error) {
+	err = rewriteIssueRefs(args, row.Tool, func(create int) (string, error) {
 		if key := created[create]; key != "" {
 			return key, nil
 		}

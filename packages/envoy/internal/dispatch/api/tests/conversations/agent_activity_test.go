@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,18 +38,25 @@ func newAgentActivityFixture(t *testing.T) *store.Store {
 	return database
 }
 
+func TestTheAgentsOpenAsksAreReadThroughTheirAuthorsIndex(t *testing.T) {
+	t.Parallel()
+	database := newAgentActivityFixture(t)
+	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentOpenAsksQueryForTest, agentActivitySessions)
+	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "asks_session_author_created_at_id_idx", "the open asks", explaintest.CondRequired)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, database, api.AgentLastActivityQueryForTest, agentActivitySessions)
+	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
 	const index = "events_session_actor_created_at_idx"
 	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, "the last activity", explaintest.CondRequired)
 
-	root, raw := apitest.AnalyzePlan(t, database, api.AgentLastActivityQueryForTest, agentActivitySessions)
+	root, raw := apitest.AnalyzePlan(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
 	read := 0
 	for _, node := range root.EveryNode() {
 		if node.IndexName != index {
