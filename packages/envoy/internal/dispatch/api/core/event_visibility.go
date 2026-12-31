@@ -270,14 +270,18 @@ func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
 }
 
 func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
-	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
+	return workflowActorOf(&actor).HiddenFrom(source, sees)
+}
+
+func workflowActorOf(actor *model.Actor) contracts.DispatchWorkflowActor {
+	named := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
 	if actor.Project != nil {
-		attribution.Project = *actor.Project
+		named.Project = *actor.Project
 	}
 	if actor.Act != nil {
-		attribution.ActingSession = actor.Act.Session
+		named.ActingSession = actor.Act.Session
 	}
-	return attribution.HiddenFrom(source, sees)
+	return named
 }
 
 // VisibleActor is actor as the request's caller may see it in a row of the project source: an agent of a

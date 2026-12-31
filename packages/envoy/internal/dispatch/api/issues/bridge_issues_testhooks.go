@@ -3,11 +3,13 @@
 package issues
 
 import (
+	"context"
 	"net/http"
 
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -20,6 +22,12 @@ const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
 const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
+
+func EncodeIssuesForTest(ctx context.Context, origins *core.StreamOrigins, issues []displaymodel.IssueSummary) ([]byte, error) {
+	stream := &IssueStream{origins: origins}
+	err := stream.encode(ctx, nil, issues, true)
+	return stream.encoder.out, err
+}
 
 type DecisionReadingForTest = decisionReading
 

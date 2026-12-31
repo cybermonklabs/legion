@@ -297,6 +297,10 @@ func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSub
 	return &serviceSubjectList{entries: f.Entries}
 }
 
+func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamOrigins {
+	return &StreamOrigins{viewer: viewer, seen: seen}
+}
+
 var NormalizeLabelsForTest = NormalizeLabels
 
 func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
