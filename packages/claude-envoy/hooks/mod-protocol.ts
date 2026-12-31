@@ -274,6 +274,7 @@ export type ModEvent =
       readonly kind: "rows-given-back"
       readonly uuids: readonly string[]
       readonly messageIds: readonly string[]
+      readonly tokens?: readonly string[]
     }
   | {
       readonly kind: "append"

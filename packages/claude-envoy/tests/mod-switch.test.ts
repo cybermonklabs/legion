@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type {
   EngineInterface,
+  PromptSubmitResult,
   SessionAppendHook,
   SessionAppendInput,
   SessionAppendResult,
@@ -12,6 +13,7 @@ import {
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_URL_BASE,
+  type ModEvent,
   type ModRowAttributionAnswer,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
@@ -550,6 +552,207 @@ test("a message that the mod had not answered when its server went away enters t
 })
 
 const COMPOSER = { kind: "composer" } as const
+
+const LOOK_MS = 5_000
+const LOOKS_OF_A_MINUTE = 24
+const NEXT_SESSION = "after-the-switch"
+const ANSWERED = { answer: "", durationMs: 1, isAborted: false, reason: "answer" } as const
+
+async function startWatched() {
+  const { clock, passes, waiting } = heldClock()
+  const answer = Promise.withResolvers<PromptSubmitResult>()
+  let session = STARTED_SESSION
+  const mod = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+    clock,
+    sessionId: () => session,
+    submit: () => answer.promise,
+  })
+  const { directory, engine, events, run, server, startServer } = mod
+  const { sleep } = clock
+  const { fetch } = engine.http
+  const acts = { looks: 0, waits: 0 }
+  clock.sleep = (ms, options) => {
+    acts.waits += 1
+    return sleep(ms, options)
+  }
+  engine.http.fetch = (url, init) => {
+    if (url.endsWith(MOD_ROUTE_HEALTH)) acts.looks += 1
+    return fetch(url, init)
+  }
+  const isBack = (event: ModEvent) => event.kind === "turn-start" && event.turnId === "back"
+  return {
+    ...mod,
+    acts,
+    passes,
+    waiting,
+    drops: () => answer.resolve({ drop: "Another plugin dropped it." }),
+    starts: () => run("session.start", { cwd: directory, isInteractive: true }),
+    async switches(reason: "clear" | "resume") {
+      session = NEXT_SESSION
+      await run("session.end", { reason })
+    },
+    async minuteWithoutServer() {
+      await server.close()
+      const { looks } = acts
+      await until("a minute of looks for a server", () => {
+        passes(LOOK_MS)
+        return acts.looks - looks > LOOKS_OF_A_MINUTE
+      })
+      await until("the wait before the next look", () => waiting() > 0)
+    },
+    async nextServer() {
+      const first = events.length
+      const next = await startServer()
+      await until("the mod to take the server", () => {
+        passes(LOOK_MS)
+        return next.connected()
+      })
+      await run("turn.start", { text: "now", turnId: "back" })
+      await until("the first turn at the next server", () => events.some(isBack))
+      return events.slice(first, events.findIndex(isBack))
+    },
+  }
+}
+
+type WatchedMod = Awaited<ReturnType<typeof startWatched>>
+
+interface Meanwhile {
+  readonly before?: (mod: WatchedMod) => Promise<unknown>
+  readonly happens: (mod: WatchedMod) => Promise<unknown>
+  readonly heard: readonly { readonly kind: ModEvent["kind"]; readonly [field: string]: unknown }[]
+}
+
+const switched = (reason: "clear" | "resume"): Meanwhile => ({
+  happens: ({ switches }) => switches(reason),
+  heard: [
+    { kind: "session-end", reason },
+    { kind: "session-id", sessionId: NEXT_SESSION },
+  ],
+})
+
+const MEANWHILE: readonly (readonly [string, Meanwhile])[] = [
+  ["a /clear", switched("clear")],
+  ["a resume", switched("resume")],
+  [
+    "a whole turn",
+    {
+      async happens({ run }) {
+        await run("turn.start", { text: "go", turnId: "turn" })
+        await run("turn.complete", { ...ANSWERED, turnId: "turn" })
+      },
+      heard: [
+        { kind: "turn-start", turnId: "turn" },
+        { kind: "turn-complete", turnId: "turn", stopReason: "answer" },
+      ],
+    },
+  ],
+  [
+    "a typed line",
+    {
+      happens: ({ enters }) => enters({ origin: COMPOSER, text: "Go on.", uuid: "typed" }),
+      heard: [{ kind: "append", uuid: "typed" }],
+    },
+  ],
+  [
+    "a request that carries a card",
+    {
+      async before({ request, run, server }) {
+        await run("turn.start", { text: "go", turnId: "turn" })
+        await request("turn")
+        await server.request("session.message", {
+          content: [{ type: "text", text: WORDS }],
+          message: { kind: "card", text: WORDS },
+        })
+      },
+      happens: ({ request }) => request("turn"),
+      heard: [{ kind: "rows-read", uuids: ["row-1"] }],
+    },
+  ],
+  [
+    "a message that another plugin drops",
+    {
+      async before({ run, server }) {
+        await run("turn.start", { text: "go", turnId: "turn" })
+        await server.request("session.message", PERSON)
+      },
+      async happens({ drops, run }) {
+        await run("turn.complete", { ...ANSWERED, turnId: "turn" })
+        drops()
+      },
+      heard: [{ kind: "rows-given-back", messageIds: ["m1"], tokens: ["owned"] }],
+    },
+  ],
+]
+
+test.each(MEANWHILE)(
+  "the next server hears of %s that came after over a minute without a server",
+  async (_, { before, happens, heard }) => {
+    const mod = await startWatched()
+    await mod.starts()
+    await before?.(mod)
+    await mod.minuteWithoutServer()
+    await happens(mod)
+    await loopTurns()
+    const events = await mod.nextServer()
+    const isAwaited = ({ kind }: ModEvent) => heard.some((each) => each.kind === kind)
+    expect(events.filter(isAwaited)).toMatchObject(heard)
+  },
+)
+
+test("a session that opens without a server and then writes for minutes tells the next server its start and its whole answer", async () => {
+  const { minuteWithoutServer, nextServer, passes, request, run, server, starts } =
+    await startWatched()
+  await server.close()
+  await starts()
+  await minuteWithoutServer()
+  const answer = "word ".repeat(600)
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    for (const letter of answer) {
+      passes(100)
+      yield { kind: "text", index: 0, text: letter }
+    }
+  })
+  await run("turn.complete", { ...ANSWERED, turnId: "turn" })
+  const events = await nextServer()
+  const kinds = events.map(({ kind }) => kind)
+  expect(kinds.filter((kind) => kind !== "step" && kind !== "model")).toEqual([
+    "hello",
+    "turn-start",
+    "turn-complete",
+  ])
+  const steps = events.flatMap((event) => (event.kind === "step" ? [event.parts] : []))
+  expect(steps).toEqual([[{ type: "text", text: answer }]])
+})
+
+test.each([
+  ["prompt_input_exit", false],
+  ["logout", false],
+  ["other", false],
+  ["clear", true],
+  ["resume", true],
+] as const)(
+  "a session that ends (%s) while the mod looks for its server goes on with looks and waits: %p",
+  async (reason, goesOn) => {
+    const { acts, minuteWithoutServer, passes, run, starts, waiting } = await startWatched()
+    await starts()
+    await minuteWithoutServer()
+    const { looks, waits } = acts
+    await run("session.end", { reason })
+    const held = waiting()
+    passes(A_MINUTE_MS)
+    await loopTurns()
+    expect({
+      held: held > 0,
+      looks: acts.looks > looks,
+      waits: acts.waits > waits,
+    }).toEqual({ held: goesOn, looks: goesOn, waits: goesOn })
+  },
+)
 
 interface SendOptions {
   readonly hasRecord?: boolean
