@@ -36,7 +36,7 @@ var markTexts = ` from search_upkeep_marks m
 	) body(text)`
 
 var issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
-	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'),
+	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'), body.text,
 	coalesce(octet_length(md.markdown), 0)` + markTexts + `
 	where m.source = any($1) and m.source in ('issue_text', 'issue_item') and (m.source = 'issue_text' or $3)
 	  and m.key = any($2) order by m.id`
@@ -68,7 +68,7 @@ func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts Iss
 	var key, source string
 	var mark IssueTextMark
 	var markedWorkerKeys []string
-	_, err = pgx.ForEachRow(rows, []any{&key, &source, &mark.ID, &mark.XID, &mark.WrittenAt, &mark.Hash, &mark.MarkdownBytes}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&key, &source, &mark.ID, &mark.XID, &mark.WrittenAt, &mark.Hash, new(*string), &mark.MarkdownBytes}, func() error {
 		state := states[key]
 		if opts.includeItemMarks {
 			state.markIDs = append(state.markIDs, mark.ID)
