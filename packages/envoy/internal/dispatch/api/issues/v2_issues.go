@@ -369,7 +369,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 			ids = append(ids, link.Node.ID)
 		}
 	}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
@@ -531,13 +531,11 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), key, trees)
+	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), key, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees.Resolve()
 	core.WriteJSON(w, http.StatusOK, coverage)
 }
 

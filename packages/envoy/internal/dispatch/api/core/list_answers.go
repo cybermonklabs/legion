@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const listAnswerEntryBytes = 256
@@ -34,23 +35,57 @@ type ListAnswerKey struct {
 
 type ListAnswerBytes []byte
 
+type PreparedListAnswer struct {
+	key         ListAnswerKey
+	Etag        string          `json:"-" dispatch:"private"`
+	Body        ListAnswerBytes `json:"-" dispatch:"private"`
+	NotModified bool            `json:"-" dispatch:"private"`
+	cached      bool
+	Keep        bool `json:"-" dispatch:"private"`
+	Private     bool `json:"-" dispatch:"private"`
+}
+
+func (s *Server) PrepareListAnswer(r *http.Request, key ListAnswerKey) (PreparedListAnswer, bool) {
+	answer := PreparedListAnswer{key: key, Etag: SightedTag(r.Context(), key.Etag)}
+	if RequestETagMatches(r, answer.Etag) {
+		answer.NotModified = true
+		return answer, true
+	}
+	if s.ListAnswers != nil {
+		if body, held := s.ListAnswers.Get(key); held {
+			answer.Body, answer.cached = body, true
+			return answer, true
+		}
+	}
+	return answer, false
+}
+
+func (s *Server) WritePreparedListAnswer(w http.ResponseWriter, answer PreparedListAnswer) {
+	if answer.Private {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	if answer.Etag != "" {
+		w.Header().Set("ETag", answer.Etag)
+	}
+	switch {
+	case answer.NotModified:
+		w.WriteHeader(http.StatusNotModified)
+	case answer.cached:
+		s.ListAnswers.writeKept(w, answer.key.gzip, answer.Body)
+	default:
+		s.writeListAnswer(w, answer.key, answer.Body, answer.Keep)
+	}
+}
+
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
 
 	listAnswersTestHooks
 }
 
-func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
-	if c == nil {
-		return false
-	}
-	kept, held := c.Get(key)
-	if !held {
-		return false
-	}
-	writeListAnswerBytes(w, key.gzip, kept)
+func (c *ListAnswerCache) writeKept(w http.ResponseWriter, gzipped bool, kept ListAnswerBytes) {
+	writeListAnswerBytes(w, gzipped, kept)
 	c.afterKeptAnswer()
-	return true
 }
 
 func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
@@ -76,33 +111,50 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBy
 	}
 }
 
-// AnswerCommentListV2 answers a list of comments that etag names: with 304 to a request that holds it,
-// else with the answer kept for it, else with the list that read gives, which is kept where basis
-// allows it. route and owner are the kept answer's. read reads for the request's own viewer, whose
-// sight etag names: a list for a later one would be kept under a sight that is not its own.
-func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, route, owner, etag string, basis CommentListBasis, read func() (any, error)) {
-	if AnswerNotModified(w, r, etag) {
-		return
-	}
-	kept := ListAnswerKeyFor(r, route, owner, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
-	}
-	list, err := read()
-	if err != nil {
-		w.Header().Del("ETag")
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	encoded, err := EncodeListAnswer(list)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+// CommentListV2 is a list of comments read under one block schema: the tag that names it, the basis
+// that says whether its answer may be kept, and the read of its rows. Read reads for the request's
+// own viewer, whose sight Etag names: a list for a later one would be kept under a sight that is not
+// its own.
+type CommentListV2 struct {
+	Etag  string              `json:"-" dispatch:"private"`
+	Basis CommentListBasis    `json:"-" dispatch:"private"`
+	Read  func() (any, error) `json:"-" dispatch:"private"`
 }
 
-func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
+// AnswerCommentListV2 answers the list that list names: with 304 to a request that holds it, else with
+// the answer kept for it, else with the rows it reads, which are kept where its basis allows it. route
+// and owner are the kept answer's. list and its read run again for each block schema that is installed
+// while they draw the rows' trees.
+func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, route, owner string, list func(r *http.Request, schema pmdoc.Schema) (CommentListV2, error)) {
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (PreparedListAnswer, error) {
+		r := r.WithContext(ctx)
+		named, err := list(r, schema)
+		if err != nil {
+			return PreparedListAnswer{}, err
+		}
+		answer, held := s.PrepareListAnswer(r, ListAnswerKeyFor(r, route, owner, named.Etag))
+		if held {
+			return answer, nil
+		}
+		rows, err := named.Read()
+		if err != nil {
+			return PreparedListAnswer{}, err
+		}
+		if err := texttrees.DisplayError(ctx); err != nil {
+			return PreparedListAnswer{}, err
+		}
+		answer.Body, err = EncodeListAnswer(rows)
+		answer.Keep = named.Basis.Keeps()
+		return answer, err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WritePreparedListAnswer(w, answer)
+}
+
+func (s *Server) writeListAnswer(w http.ResponseWriter, key ListAnswerKey, encoded ListAnswerBytes, ownerHeld bool) {
 	body, gzipped := encoded, false
 	if key.gzip && len(encoded) >= CompressibleMinimum {
 		compressed, err := gzipListAnswer(encoded)
@@ -117,19 +169,16 @@ func (s *Server) WriteListAnswer(w http.ResponseWriter, key ListAnswerKey, encod
 
 func (s *Server) writeKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, body ListAnswerBytes, gzipped, ownerHeld bool) {
 	if ownerHeld && gzipped == key.gzip {
-		s.ListAnswers.keep(key, body)
+		keepDisplayResponse(w, func() { s.ListAnswers.keep(key, body) })
 	}
 	writeListAnswerBytes(w, gzipped, body)
 }
 
-func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, encoded ListAnswerBytes, trees bool) {
+func (s *Server) PastListETag(cut asof.Cut, encoded ListAnswerBytes, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
 	_, _ = hash.Write(encoded)
-	if AnswerNotModified(w, r, s.ListETag(hash, trees)) {
-		return
-	}
-	writeListAnswerBytes(w, false, encoded)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 func EncodeListAnswer(body any) (ListAnswerBytes, error) {
@@ -195,8 +244,12 @@ func SightedTag(ctx context.Context, etag string) string {
 }
 
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {
+	return s.ListETagUnder(hash, trees, pmdoc.ServedSchema())
+}
+
+func (s *Server) ListETagUnder(hash hash.Hash, trees bool, schema pmdoc.Schema) string {
 	_, _ = fmt.Fprintf(hash, "trees=%t\nparser=%d\nschema=%q\nbuild=%q\n",
-		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Digest(), s.Deps.BuildCommit)
+		trees, pmdoc.DisplayTreeVersionNow(), schema.Digest(), s.Deps.BuildCommit)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
@@ -208,15 +261,16 @@ func AnswerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool
 // each reader is sent the tag itself.
 func AnswerTagNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
-	var matches bool
-	if RequestAPIVersion(r) == ApiV1 {
-		matches = r.Header.Get("If-None-Match") == etag
-	} else {
-		matches = IfNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
-	}
-	if !matches {
+	if !RequestETagMatches(r, etag) {
 		return false
 	}
 	w.WriteHeader(http.StatusNotModified)
 	return true
+}
+
+func RequestETagMatches(r *http.Request, etag string) bool {
+	if RequestAPIVersion(r) == ApiV1 {
+		return r.Header.Get("If-None-Match") == etag
+	}
+	return IfNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
 }

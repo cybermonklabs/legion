@@ -93,7 +93,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 		return displaymodel.SearchResponse{}, false, err
 	}
 	defer rows.Close()
-	response, err = scanSearchRows(rows, parameters.Text, parameters.Limit, parameters.Offset, parameters.Trees)
+	response, err = scanSearchRows(ctx, rows, parameters)
 	if err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}

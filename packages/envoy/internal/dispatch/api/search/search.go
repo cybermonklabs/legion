@@ -228,7 +228,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	parameters.Engine, parameters.Display = &engine, true
+	parameters.Engine, parameters.Display = &engine, &core.SearchDisplayCapture{}
 	response, err := s.RunSearch(ctx, origin, parameters)
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)

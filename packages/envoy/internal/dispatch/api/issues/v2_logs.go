@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"crypto/sha256"
 
 	"fmt"
@@ -13,12 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read core.OwnerEventsRead, sight string, trees bool) string {
+func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read core.OwnerEventsRead, sight string, trees bool, schema pmdoc.Schema) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -38,7 +40,7 @@ func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read cor
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
 	writeReaderScopes(hash, who, basis.scopes)
-	return s.ListETag(hash, trees)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
@@ -46,59 +48,59 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+		return s.readIssueEventsV2Response(r.WithContext(ctx), who, schema)
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WritePreparedListAnswer(w, answer)
+}
+
+func (s *Server) readIssueEventsV2Response(r *http.Request, who model.Actor, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
 	key := r.PathValue("key")
 	query := core.V2Query[core.OwnerEventsV2Query](r)
 	selection, arguments := "", []any{key}
 	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil {
 		if selection, _, arguments, _, err = core.OwnerEventsPage(r.Context(), core.IssueOwner(key), chosen); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return core.PreparedListAnswer{}, err
 		}
 	}
 	basis, err := s.IssueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.PreparedListAnswer{}, err
 	}
 	if !basis.held {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		return core.PreparedListAnswer{}, core.Errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	read, err := core.OwnerEventsReadOf(r, query, int64(basis.lastSeq))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.PreparedListAnswer{}, err
 	}
 	trees := texttrees.Wanted(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
-	var kept core.ListAnswerKey
+	answer := core.PreparedListAnswer{Private: limited}
 	if !limited {
-		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
-		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
-		if core.AnswerNotModified(w, r, kept.Etag) {
-			return
+		kept := core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees, schema)
+		var held bool
+		answer, held = s.PrepareListAnswer(r, kept)
+		if held {
+			return answer, nil
 		}
-		if s.ListAnswers.Answer(w, kept) {
-			return
-		}
+		answer.Keep = true
 	}
 	events, err := s.ReadOwnerEventsV2(r.Context(), s.RequestReader(r), core.IssueOwner(key), read)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.PreparedListAnswer{}, err
 	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
-	if limited {
-		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
-		return
+	if err := texttrees.DisplayError(r.Context()); err != nil {
+		return core.PreparedListAnswer{}, err
 	}
-	encoded, err := core.EncodeListAnswer(core.ScopedEventPage(events))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, true)
+	answer.Body, err = core.EncodeListAnswer(core.ScopedEventPage(events))
+	return answer, err
 }

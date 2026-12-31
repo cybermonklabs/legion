@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -43,46 +44,53 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "view must be given once, as spec-marks")
 		return
 	}
+	prepare := s.prepareIssueDecisions
 	if len(view) == 1 {
-		s.readSpecMarkDecisions(w, r, who, key)
-		return
+		prepare = s.prepareSpecMarkDecisions
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	answer := issueDecisions{OpenQuestions: []displaymodel.IssueAskRow{}}
-	var err error
-	if answer.Entries, answer.Decisions, err = s.DecisionEntries(r.Context(), who, key, reader); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	spec, specFound, err := s.IssueSpecDocument(r.Context(), key)
+	trees := texttrees.Wanted(r)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (issueDecisions, error) {
+		return prepare(ctx, who, key, trees)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if specFound {
-		if answer.OpenQuestions, err = s.specOpenQuestions(r.Context(), who, key, spec.ID, reader); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	// kept for one release: compat-objects
-	if answer.Document, err = s.StandingDecisionsDocument(r.Context(), key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	entries, _, err := s.SpecMarkDecisions(r.Context(), who, key, reader)
+func (s *Server) prepareIssueDecisions(ctx context.Context, who model.Actor, key string, trees bool) (issueDecisions, error) {
+	reader := s.ReadDisplayTrees(ctx, trees)
+	answer := issueDecisions{OpenQuestions: []displaymodel.IssueAskRow{}}
+	var err error
+	if answer.Entries, answer.Decisions, err = s.DecisionEntries(ctx, who, key, reader); err != nil {
+		return issueDecisions{}, err
+	}
+	spec, specFound, err := s.IssueSpecDocument(ctx, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return issueDecisions{}, err
+	}
+	if specFound {
+		if answer.OpenQuestions, err = s.specOpenQuestions(ctx, who, key, spec.ID, reader); err != nil {
+			return issueDecisions{}, err
+		}
+	}
+	// kept for one release: compat-objects
+	if answer.Document, err = s.StandingDecisionsDocument(ctx, key); err != nil {
+		return issueDecisions{}, err
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}})
+	return answer, nil
+}
+
+func (s *Server) prepareSpecMarkDecisions(ctx context.Context, who model.Actor, key string, trees bool) (issueDecisions, error) {
+	reader := s.ReadDisplayTrees(ctx, trees)
+	entries, _, err := s.SpecMarkDecisions(ctx, who, key, reader)
+	if err != nil {
+		return issueDecisions{}, err
+	}
+	reader.Resolve()
+	return issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}}, nil
 }
 
 func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {

@@ -104,6 +104,8 @@ var AskRewriteBoundForTest = AskRewriteBound
 
 type AsksWaitingCountForTest = AsksWaitingCount
 
+var AttachEventTreesForTest = AttachEventTrees
+
 const AuthBrokerTokenForTest = authBrokerToken
 
 const AuthCookieForTest = authCookie
@@ -308,6 +310,17 @@ var CollectDeclaredMembersForTest = collectDeclaredMembers
 
 type CommentInputForTest = CommentInput
 
+var CommentListCacheGetForTest = (*CommentListCache).get
+
+type CommentListKeyFieldsForTest struct {
+	Filter string
+	Owner  string
+	Schema string
+	Trees  bool
+}
+
+var CommentListPlainForTest = (*commentList).plain
+
 type CommentReadForTest = CommentRead
 
 const CommentRowQueryForTest = CommentRowQuery
@@ -509,8 +522,6 @@ type ErrorBodyForTest = ErrorBody
 
 var ErrorfForTest = Errorf
 
-var EventDisplayTreesForTest = eventDisplayTrees
-
 const EventSelectForTest = EventSelect
 
 var EveryReaderForTest = EveryReader
@@ -519,6 +530,8 @@ var ExternalURLForTest = externalURL
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
+type FootnoteParseForTest = footnoteParse
+
 func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ranged bool) footnoteParse {
 	parse, err := footnoteParseOf(ctx, markdown, artifactID, ranged)
 	if err != nil {
@@ -526,8 +539,6 @@ func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ra
 	}
 	return parse
 }
-
-var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -814,6 +825,10 @@ func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckSta
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
 }
 
+func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
+	return &CommentListKey{filter: f.Filter, owner: f.Owner, schema: f.Schema, trees: f.Trees}
+}
+
 func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {
 	return &deliveryLiveSpec{at: f.At, from: f.From, issue: f.Issue, kind: f.Kind, preset: f.Preset, project: f.Project, query: f.Query, to: f.To}
 }
@@ -1079,6 +1094,8 @@ var ReadBM25ForTest = readBM25
 
 type ReadEntryForTest = ReadEntry
 
+var ReadFootnoteParseForTest = footnoteParseOf
+
 var ReadIssueActorRoleForTest = ReadIssueActorRole
 
 var ReadSearchEngineForTest = ReadSearchEngine
@@ -1284,7 +1301,9 @@ var ScanCommentDeliveryForTest = ScanCommentDelivery
 
 var ScanMessageDeliveryForTest = ScanMessageDelivery
 
-var ScanSearchRowsForTest = scanSearchRows
+func ScanSearchRowsForTest(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	return scanSearchRows(context.Background(), rows, SearchParameters{Text: q, Limit: limit, Offset: offset, Trees: trees})
+}
 
 const ScopeDeploymentForTest = ScopeDeploymentForAPI
 

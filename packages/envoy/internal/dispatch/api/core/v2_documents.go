@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -174,6 +174,13 @@ func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact mo
 // ArtifactRowsV2 reads artifacts as /api/v2 shows them. A read at a past time names what it leaves
 // out of a row by the row's JSON pointer in the answer, which at gives.
 func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include, at func(index int) string) ([]ArtifactV2, error) {
+	rows, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]ArtifactV2, error) {
+		return s.artifactRowsV2Under(ctx, r.WithContext(ctx), artifacts, heads, include, at)
+	})
+	return rows, err
+}
+
+func (s *Server) artifactRowsV2Under(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include, at func(index int) string) ([]ArtifactV2, error) {
 	rows := make([]ArtifactV2, len(artifacts))
 	var textRows []int
 	var ids, places []string

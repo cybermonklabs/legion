@@ -84,47 +84,72 @@ func (s *Server) readReferences(
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
 	}
+	var horizon referencesHorizon
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (core.GraphReferencesRead, error) {
+		return s.prepareReferences(r.WithContext(ctx), who, query, ref, unknownKinds, nodeOnly, &horizon)
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.GraphReferencesRead{}, false
+	}
+	return answer, true
+}
+
+type referencesHorizon struct {
+	observed bool
+	safe     int64
+	err      error
+}
+
+func (h *referencesHorizon) through(ctx context.Context, s *Server) (int64, error) {
+	if !h.observed {
+		h.safe, h.err = s.SinceHorizon(ctx, core.ReferencesSinceWait)
+		h.observed = true
+	}
+	return h.safe, h.err
+}
+
+func (s *Server) prepareReferences(
+	r *http.Request, who model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, nodeOnly bool, horizon *referencesHorizon,
+) (core.GraphReferencesRead, error) {
+	ctx := r.Context()
+	trees := texttrees.Wanted(r)
 	var node model.GraphNode
+	var err error
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
 		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.itemBlockReferenceNode(ctx, who, query, ref)
 		} else {
-			node, err = s.BlockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.BlockReferenceNode(ctx, who, query, ref)
 		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return core.GraphReferencesRead{}, err
 		}
 	} else {
 		var found bool
 		if query.Direction == "out" && ref.Kind == "artifact" {
 			address := query.ID
-			if node, found, err = core.DocumentAtAddress(r.Context(), s.Deps.Store.Pool, who, address); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+			if node, found, err = core.DocumentAtAddress(ctx, s.Deps.Store.Pool, who, address); err != nil {
+				return core.GraphReferencesRead{}, err
 			}
 			if !found {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no document at %s", address))
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, core.Errorf(apicode.NotFound, "no document at %s", address)
 			}
 			query.ID = node.ID
 		} else {
-			nodeCtx := r.Context()
+			nodeCtx := ctx
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
 			if node, found, err = refs.Node(nodeCtx, s.Deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, err
 			}
 			if !found {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-				return core.GraphReferencesRead{}, false
+				return core.GraphReferencesRead{}, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
 			}
 			if query.Direction == "in" && ref.Kind == "artifact" {
-				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
-					s.WriteHandlerError(w, r, err)
-					return core.GraphReferencesRead{}, false
+				if node, err = s.movedDocumentNode(ctx, who, query.ID, node); err != nil {
+					return core.GraphReferencesRead{}, err
 				}
 			}
 		}
@@ -132,27 +157,23 @@ func (s *Server) readReferences(
 	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
 	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+		safe, err := horizon.through(ctx, s)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return core.GraphReferencesRead{}, err
 		}
 		query.Through = &safe
 	}
-	trees := texttrees.Wanted(r)
 	listed := graphEdgeList{edges: []refs.Edge{}}
 	if readEdges {
-		if listed, err = s.inReferencesListRead(r.Context(), who, query, trees); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+		if listed, err = s.inReferencesListRead(ctx, who, query, trees); err != nil {
+			return core.GraphReferencesRead{}, err
 		}
 	}
-	read, edges, err := s.shapeGraphReads(r.Context(), node, listed, listed.edges, trees)
+	read, edges, err := s.shapeGraphReads(ctx, node, listed, listed.edges, trees)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return core.GraphReferencesRead{}, false
+		return core.GraphReferencesRead{}, err
 	}
-	return core.GraphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, true
+	return core.GraphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, nil
 }
 
 func (s *Server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (core.GraphNodeRead, []core.GraphEdgeRead, error) {
@@ -168,7 +189,7 @@ func (s *Server) shapeGraphReads(ctx context.Context, node model.GraphNode, list
 		return core.GraphNodeRead{}, nil, err
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
-	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
+	edges := graphEdgeReads(ctx, list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
 	read := core.GraphNodeRead{GraphNode: node}
 	read.Shape(reader, footnotes, prefixes)
 	reader.Resolve()

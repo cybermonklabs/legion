@@ -1,18 +1,20 @@
 package graph
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTreeSource, hidden map[int][]int) []core.GraphEdgeRead {
+func graphEdgeReads(ctx context.Context, edges []refs.Edge, trees bool, excerpts map[int]core.BlockTreeSource, hidden map[int][]int) []core.GraphEdgeRead {
 	if edges == nil {
 		return nil
 	}
 	reads := make([]core.GraphEdgeRead, len(edges))
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = core.GraphEdgeRead{

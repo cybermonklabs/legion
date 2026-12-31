@@ -33,14 +33,6 @@ func AttachEventTrees(events []model.Event, reader *texttrees.Reader) {
 	}
 }
 
-func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
-	reader := texttrees.Built(true)
-	events := []model.Event{event}
-	AttachEventTrees(events, reader)
-	reader.Resolve()
-	return events[0].Trees
-}
-
 func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmdoc.DisplayMode)) {
 	ask := strings.HasPrefix(event.Type, "ask.")
 	if !ask && !eventTypeHoldsBody(event.Type) {

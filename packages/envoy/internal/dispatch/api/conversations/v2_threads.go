@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -51,6 +52,7 @@ var (
 var correctionPosition = core.PositionFieldForAPI{Field: "edited_at,id", Type: core.PositionTimeAndID}
 
 var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
+
 	"each bound <RFC3339 time>,<id>, the edited_at and id of an item a page answered, the id breaking a tie "+
 	"between two corrections written at one time. before keeps the items written before that item and after "+
 	"those written after it, both together a window; the items come newest first, and oldest first from an "+
@@ -448,7 +450,7 @@ func (s *Server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if unchanged {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
-		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
+		shaped := texttrees.NewShapedComment(r.Context(), comment, texttrees.Wanted(r))
 		if sent.State == "accepted" {
 			core.WriteJSON(w, http.StatusOK, core.AcceptedComment{ShapedComment: shaped})
 			return
@@ -507,7 +509,7 @@ func CommentStateRefusal(comment model.Comment, state string) error {
 	return nil
 }
 
-func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, page string, trees bool) string {
+func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, page string, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n%s\n",
 		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, page)
@@ -515,7 +517,7 @@ func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string
 	if basis.Sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
 	}
-	return s.ListETag(hash, trees)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
@@ -526,28 +528,32 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
+	s.AnswerCommentListV2(w, r, commentListV2Route, key, func(r *http.Request, schema pmdoc.Schema) (core.CommentListV2, error) {
+		return s.issueCommentListV2(r, who, key, artifact, query.PageQuery, schema)
+	})
+}
+
+func (s *Server) issueCommentListV2(r *http.Request, who model.Actor, key, artifact string, query core.PageQuery, schema pmdoc.Schema) (core.CommentListV2, error) {
 	owner := core.IssueOwner(key)
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.CommentListV2{}, err
 	}
 	if !basis.OwnerHeld {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		return core.CommentListV2{}, core.Errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
-	s.AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
-		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees, schema)
+	return core.CommentListV2{Etag: etag, Basis: basis, Read: func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query)
 		if err != nil {
 			return nil, err
 		}
 		reader := s.ReadDisplayTrees(r.Context(), trees)
 		reads := texttrees.ShapedComments(listed.Items, reader)
 		reader.Resolve()
-		return core.NewPage(reads, listed.Total, query.PageQuery), nil
-	})
+		return core.NewPage(reads, listed.Total, query), nil
+	}}, nil
 }
 
 func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {

@@ -894,7 +894,9 @@ func (s *Server) RelatedSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	response, err := scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	response, err := scanSearchRows(ctx, rows, SearchParameters{
+		Text: relatedSearchQuery(picked.Terms), Limit: suggestionSearchDepth, Trees: trees,
+	})
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}

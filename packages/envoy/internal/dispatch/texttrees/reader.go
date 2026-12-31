@@ -84,8 +84,8 @@ func buildEach(count int, build func(index int)) {
 	wait.Wait()
 }
 
-func ShapeBuilt(trees bool, shape func(reader *Reader)) {
-	reader := Built(trees)
+func ShapeBuilt(ctx context.Context, trees bool, shape func(reader *Reader)) {
+	reader := Built(ctx, trees)
 	shape(reader)
 	reader.Resolve()
 }
@@ -103,6 +103,7 @@ type Reader struct {
 	primed     bool
 	schema     pmdoc.Schema
 	readSchema pmdoc.Schema
+	err        error
 	reads      store.Queryer
 }
 
@@ -145,11 +146,11 @@ func NewReader(ctx context.Context, mode pmdoc.DisplayMode, trees bool, st *stor
 	return &Reader{store: st, later: later, ctx: ctx, mode: mode}
 }
 
-func Built(trees bool) *Reader {
+func Built(ctx context.Context, trees bool) *Reader {
 	if !trees {
 		return nil
 	}
-	return &Reader{ctx: context.Background(), mode: pmdoc.DisplayLatest}
+	return &Reader{ctx: ctx, mode: pmdoc.DisplayLatest}
 }
 
 func (r *Reader) Text(field *displaymodel.DisplayTree, markdown string) {
@@ -256,8 +257,9 @@ func (r *Reader) resolve(readStored func([]Key) map[Key]json.RawMessage) {
 	if r == nil || len(r.Texts) == 0 {
 		return
 	}
-	missing, schema, err := pmdoc.UnderOneSchema(r.ctx, func(schema pmdoc.Schema) ([]int, error) {
-		r.schema = schema
+	ctx := r.ctx
+	_, _, err := PrepareDisplayResponse(ctx, func(ctx context.Context, schema pmdoc.Schema) (struct{}, error) {
+		r.schema, r.ctx = schema, ctx
 		for index := range r.Texts {
 			r.Texts[index].tree = nil
 		}
@@ -269,19 +271,24 @@ func (r *Reader) resolve(readStored func([]Key) map[Key]json.RawMessage) {
 				projected.tree = projected.build(schema, slot.tree)
 			}
 		}
-		return missing, nil
+		KeepDisplayAnswer(ctx, func() {
+			for index := range r.Texts {
+				slot := &r.Texts[index]
+				pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
+				if len(slot.exact) > 0 {
+					pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
+				}
+			}
+		})
+		r.storeOf(missing)
+		return struct{}{}, nil
 	})
+	r.ctx = ctx
 	if err != nil {
+		r.err = err
+		DisplayFailure(r.ctx, err)
 		return
 	}
-	for index := range r.Texts {
-		slot := &r.Texts[index]
-		pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
-		if len(slot.exact) > 0 {
-			pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
-		}
-	}
-	r.storeOf(missing)
 	for index := range r.Texts {
 		slot := &r.Texts[index]
 		if slot.tree == nil {
@@ -351,6 +358,17 @@ func (r *Reader) resolveUnder(schema pmdoc.Schema, readStored func([]Key) map[Ke
 		slot.verdict = judgedExactUnder(schema, slot.key.Sum, slot.text)
 	})
 	return missing
+}
+
+// Context is the context that r reads in.
+func (r *Reader) Context() context.Context { return r.ctx }
+
+// Err is why the last Resolve wrote no tree, or nil.
+func (r *Reader) Err() error {
+	if r == nil {
+		return nil
+	}
+	return r.err
 }
 
 func (r *Reader) storedTrees(keys []Key) map[Key]json.RawMessage {

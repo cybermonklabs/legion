@@ -105,6 +105,7 @@ go_library(
         "deploys_token.go",
         "design_gate_changes.go",
         "direct_messages.go",
+        "display_trees.go",
         "display_trees_routes.go",
         "display_trees_routes_seed.go",
         "document_precondition.go",

@@ -13,13 +13,11 @@ import (
 
 // HeldAnswer is the answer a handler wrote before its caller decided to send it.
 type HeldAnswer struct {
-	HeldRefusal `dispatch:"private"`
-	outer       http.ResponseWriter
-	header      http.Header
-	status      int
-	body        bytes.Buffer
-	code        apicode.Code
-	callStatus  int
+	heldCodedRefusal `dispatch:"private"`
+	outer            http.ResponseWriter
+	header           http.Header
+	status           int
+	body             bytes.Buffer
 }
 
 // HoldAnswer starts an answer to w's request with the headers that w has.
@@ -31,12 +29,6 @@ func (answer *HeldAnswer) Header() http.Header { return answer.header }
 
 // Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the request's own writer.
 func (answer *HeldAnswer) Unwrap() http.ResponseWriter { return answer.outer }
-
-// RecordRefusalCode keeps the code of the refusal the handler wrote, so that it implements
-// apirefusal.CodeRecorder: only the answer that goes out hands its code to the request's writer.
-func (answer *HeldAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
-	answer.code, answer.callStatus = code, callStatus
-}
 
 func (answer *HeldAnswer) WriteHeader(status int) {
 	if answer.status == 0 {
@@ -75,8 +67,24 @@ func (answer *HeldAnswer) Send() {
 func (answer *HeldAnswer) sendHead() {
 	clear(answer.outer.Header())
 	maps.Copy(answer.outer.Header(), answer.header)
-	answer.NoteRefusal(answer.outer)
-	if !answer.code.IsZero() {
-		apirefusal.RecordCode(answer.outer, answer.code, answer.callStatus)
+	answer.passOn(answer.outer)
+}
+
+type heldCodedRefusal struct {
+	HeldRefusal `dispatch:"private"`
+	code        apicode.Code
+	callStatus  int
+}
+
+// RecordRefusalCode keeps the code of the refusal the handler wrote, so that it implements
+// apirefusal.CodeRecorder: only the answer that goes out hands its code to the request's writer.
+func (held *heldCodedRefusal) RecordRefusalCode(code apicode.Code, callStatus int) {
+	held.code, held.callStatus = code, callStatus
+}
+
+func (held *heldCodedRefusal) passOn(w http.ResponseWriter) {
+	held.NoteRefusal(w)
+	if !held.code.IsZero() {
+		apirefusal.RecordCode(w, held.code, held.callStatus)
 	}
 }

@@ -26,6 +26,8 @@ var DecisionEntriesReadForTest = decisionEntriesRead
 
 type DecisionEntryForTest = decisionEntry
 
+type DecisionReadingForTest = decisionReading
+
 type DeliveryRankDecisionForTest = deliveryRankDecision
 
 type DeliveryRankOrderRequestForTest = deliveryRankOrderRequest

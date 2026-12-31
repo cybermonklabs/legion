@@ -1,6 +1,8 @@
 package documents
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,9 +21,9 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *texttrees.Reade
 	return reads
 }
 
-func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
+func newArtifactApprovalRead(ctx context.Context, approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
 	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		reader.TextOf(&read.ReasonTree, approval.Reason)
 	})
 	return read

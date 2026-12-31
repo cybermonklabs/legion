@@ -319,6 +319,12 @@ The four share one module, which pins their dependency versions, and one image; 
   The refs package receives the owner's transaction opener, and the outbox receives the API's boundary for its holder transaction that queues an undelivered comment, so neither depends on a document-service package or can move the check ahead of its commit.
   Decision migration work snapshots and zero-work counts name the effective schema; an install invalidates them even if no document edit was needed.
 
+- A display response takes one effective schema before selecting its schema-dependent inputs.
+  Its complete preparation includes contextual block spelling, tree fields, page bounds and conditional validators.
+  Each install that overtakes the preparation repeats it, so the answer that is sent was prepared under one schema.
+  Nested document, footnote-parse and tree reads share the preparation's captured schema.
+  Only the accepted attempt publishes response fields, cache entries and detached display-tree stores; a committed write is never repeated to prepare its response.
+
 - A release moves the block schema without closing a document connection of the release that still runs: its migration leaves alone each number that a running release serves and runs without announcing the change (`store/quiet_types.go`), and each build holds back by its own manifest what it may not create yet (`pmdoc.Install`).
   The rule and its reason stand in [`processes.md`](../../docs/site/src/content/docs/dispatch/server/processes.md), under "Stored documents: the block schema".
 

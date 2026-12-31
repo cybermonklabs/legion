@@ -8,6 +8,7 @@ go_library(
         "ask_texts.go",
         "asks.go",
         "comments.go",
+        "display_schema.go",
         "reader.go",
         "texttrees.go",
     ],
@@ -16,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",

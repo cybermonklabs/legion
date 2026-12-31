@@ -82,15 +82,15 @@ var runtimeControls = map[string]runtimeControl{
 		"CiSelectRecorded(recorded, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
 	"results-gap-read-failed-at-head": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
 		"at.undecided = ciCaseRecordUndecided\n\t\tif note := CiRecordNote(", "at.undecided = CiCaseReadFailed\n\t\tif note := CiRecordNote("}}},
-	"results-record-twice": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
-		"_, _ = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\treads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
+	"results-record-twice": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = reader.readCIRecords(ctx, owner, repo, pulls.numbers, head.HeadSHA)",
+		"_, _ = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\treads, recordErr = reader.readCIRecords(ctx, owner, repo, pulls.numbers, head.HeadSHA)"}}},
 	"results-lists-github": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "gate.noteRecords(owner, repo, numbers, head.HeadSHA)",
 		"gate.noteRecords(owner, repo, numbers, head.HeadSHA)\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, repo); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, head.HeadSHA, 1, nil)\n\t\t\t}"}}},
 	"results-no-undecided-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {",
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {\n\t\treturn"}}},
-	"results-listing-uncounted": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
-		"_, _ = ReadCIRecords(context.Background(), s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\treads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
+	"results-listing-uncounted": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = reader.readCIRecords(ctx, owner, repo, pulls.numbers, head.HeadSHA)",
+		"_, _ = ReadCIRecords(context.Background(), s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\treads, recordErr = reader.readCIRecords(ctx, owner, repo, pulls.numbers, head.HeadSHA)"}}},
 	"results-no-attempts-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
 		"case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true",
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true"}}},
@@ -220,8 +220,8 @@ func runtimeGroupResultsFault(subtest, scenario string, later bool) runtimeContr
 }
 
 func runtimeListingControl(condition string) runtimeControl {
-	return runtimeControl{"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded := records[0]",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && " + condition + " {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded := records[0]"}}}
+	return runtimeControl{"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := reader.ciEvidence[key].head, reader.ciEvidence[key].err",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && " + condition + " {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := reader.ciEvidence[key].head, reader.ciEvidence[key].err"}}}
 }
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {

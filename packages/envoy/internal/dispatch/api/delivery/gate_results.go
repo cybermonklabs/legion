@@ -102,7 +102,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := g.S.ReadIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, _, err := g.S.ReadIssueChecks(counted, issueKey, head, false, gate)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -256,7 +256,7 @@ func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, h
 			continue
 		}
 		delete(observed, prior)
-		previous, _, err := g.S.ReadIssueChecks(ctx, issue, prior, false, &core.CiGate{}, nil)
+		previous, _, err := g.S.ReadIssueChecks(ctx, issue, prior, false, &core.CiGate{})
 		if err != nil {
 			return err
 		}

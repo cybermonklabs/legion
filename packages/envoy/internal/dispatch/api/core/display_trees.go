@@ -28,9 +28,9 @@ func (m *ShapedMessage) Shape(reader *texttrees.Reader) {
 	reader.Body(&m.BodyTree, m.Message.Body)
 }
 
-func NewShapedMessage(message model.Message, trees bool) ShapedMessage {
+func NewShapedMessage(ctx context.Context, message model.Message, trees bool) ShapedMessage {
 	read := ShapedMessage{Message: message}
-	texttrees.ShapeBuilt(trees, read.Shape)
+	texttrees.ShapeBuilt(ctx, trees, read.Shape)
 	return read
 }
 
