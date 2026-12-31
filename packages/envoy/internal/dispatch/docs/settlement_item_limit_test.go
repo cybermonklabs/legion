@@ -77,8 +77,8 @@ func TestASettlementKeepsADocumentWithinItsItemLimit(t *testing.T) {
 }
 
 // A settlement whose repairs pass the item limit stores its block ids alone and still holds the room
-// open for them. A delete that waited for it takes the owner's lock next, and the room's close waits
-// for the settlement, so the settlement asks for no owner lock after its commit.
+// open for them. A delete that waited for it takes the owner's lock next, and the close of the
+// deleted document's room waits for the settlement: both have to go on.
 func TestASettlementThatStoresItsBlockIDsAloneLetsTheCloseOfItsDeletedDocumentGoOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

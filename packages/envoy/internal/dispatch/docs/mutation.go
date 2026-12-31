@@ -616,6 +616,7 @@ func (s *Service) runMargin(op *liveOperation, markID string, plain any) (render
 	rendered, reused := s.reuseRendering(op.write, op.fork, "margin")
 	var outsideSchema error
 	if !reused {
+		rendered.schema = pmdoc.ServedSchema()
 		valid, readErr := s.readForkTree(op.fork)
 		if readErr == nil {
 			rendered.tree = valid.Node()
