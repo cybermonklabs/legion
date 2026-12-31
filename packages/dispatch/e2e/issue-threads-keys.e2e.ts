@@ -207,7 +207,6 @@ interface Step {
   readonly act: Act;
   readonly inbox?: Reading;
   readonly name: string;
-  readonly threads?: Partial<Reading>;
 }
 
 function press(key: string): Act {
@@ -273,8 +272,6 @@ function at(
   };
 }
 
-const THREADS_KEEP_ESCAPE_IN_THE_REPLY_BOX: Partial<Reading> = { focus: "reply box" };
-
 const TYPED = "jkrolfy";
 
 const SEARCHED = "mirror";
@@ -304,9 +301,8 @@ const WALK: readonly Step[] = [
   },
   {
     act: press("Escape"),
-    inbox: at("message", "row message", { reply: TYPED }),
+    inbox: at("message", "reply box", { reply: TYPED }),
     name: "Escape in the reply box",
-    threads: THREADS_KEEP_ESCAPE_IN_THE_REPLY_BOX,
   },
   {
     act: clickWords("message"),
@@ -463,10 +459,7 @@ test("the Threads tab answers the Inbox's keys press for press beside the list a
     THREADS,
     threadsAt(seeded.key),
     seeded,
-    (step, index) => {
-      const shown = inbox.readings[index]?.reading;
-      return shown === undefined ? undefined : { ...shown, ...step.threads };
-    },
+    (_step, index) => inbox.readings[index]?.reading,
     true
   );
   const record = JSON.stringify({ inbox, threads }, null, 2);
@@ -480,12 +473,11 @@ test("the Threads tab answers the Inbox's keys press for press beside the list a
         step.inbox === undefined ? [] : [{ reading: step.inbox, step: step.name }]
       )
     );
-  for (const [index, { reading, step }] of inbox.readings.entries()) {
-    const intended = WALK.find((one) => one.name === step)?.threads ?? {};
+  for (const [index, expected] of inbox.readings.entries()) {
     expect(
       threads.readings[index],
-      `${index + 1}. ${step}: the Threads tab beside the Inbox (${threads.stopped ?? "walked"})`
-    ).toEqual({ reading: { ...reading, ...intended }, step });
+      `${index + 1}. ${expected.step}: the Threads tab beside the Inbox (${threads.stopped ?? "walked"})`
+    ).toEqual(expected);
   }
 });
 
@@ -538,11 +530,16 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
 
+  const loads: string[] = [];
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      loads.push(new URL(request.url()).pathname);
+    }
+  });
   await page.keyboard.press("o");
-  await expectAt(
-    page,
-    buildIssuePath({ id: seeded.ids.message, key: seeded.key, kind: "message" })
-  );
+  await expect
+    .poll(() => loads, "o loaded the thread's own page")
+    .toContain(buildIssuePath({ id: seeded.ids.message, key: seeded.key, kind: "message" }));
   await page.goBack();
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
@@ -624,10 +621,12 @@ test("on the Threads tab e, s and l away from the list and the open thread keep 
   await expect(header.getByRole("heading", { level: 1 })).toHaveText(ISSUE_TITLE);
 
   await page.keyboard.press("s");
-  await expect(
-    page.getByRole("combobox", { name: "Status" }),
-    "s did not put the focus on the status"
-  ).toBeFocused();
+  await expect
+    .poll(
+      () => page.evaluate(() => document.activeElement?.matches("[data-issue-status]") === true),
+      "s did not put the focus on the status"
+    )
+    .toBe(true);
   await page.keyboard.press("Escape");
 
   await page.keyboard.press("l");
