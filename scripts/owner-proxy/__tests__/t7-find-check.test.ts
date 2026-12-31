@@ -5,7 +5,7 @@ const moduleUrl = new URL(
   import.meta.url
 );
 
-test("daily check starts a second model process with validated native citations", async () => {
+async function exerciseDailyCheck(verify: string) {
   const program = `
     import assert from 'node:assert/strict';
     import { findAndCheckDailyEdits } from ${JSON.stringify(moduleUrl.href)};
@@ -73,6 +73,7 @@ test("daily check starts a second model process with validated native citations"
         if (failure === 'fields') {
           return '[{"source":"' + outside + '",' + JSON.stringify(good).slice(1) + ']';
         }
+        if (failure === 'malformed') return JSON.stringify([good]).slice(0, -1);
         return JSON.stringify(proposals);
       });
       return {
@@ -94,6 +95,19 @@ test("daily check starts a second model process with validated native citations"
       if (failure === 'source') throw new Error('cited record unavailable');
       return workerContext;
     });
+    ${verify}
+  `;
+  const child = Bun.spawn([process.execPath, "-e", program], { stdout: "pipe", stderr: "pipe" });
+  const [status, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(status, stdout + stderr).toBe(0);
+}
+
+test("daily check starts a second model process with validated native citations", () =>
+  exerciseDailyCheck(`
     assert.deepEqual(await run(), [good]);
     assert.deepEqual(calls.splice(0), ['find', 'load', 'load', 'check']);
     failure = 'source';
@@ -105,12 +119,11 @@ test("daily check starts a second model process with validated native citations"
     failure = 'check';
     await assert.rejects(run, /daily learning check/i);
     assert.deepEqual(calls, ['find', 'load', 'load', 'check']);
-  `;
-  const child = Bun.spawn([process.execPath, "-e", program], { stdout: "pipe", stderr: "pipe" });
-  const [status, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  expect(status, stdout + stderr).toBe(0);
-});
+  `));
+
+test("daily check rejects malformed JSON from the second verifier", () =>
+  exerciseDailyCheck(`
+    failure = 'malformed';
+    await assert.rejects(run, { message: 'The daily learning check returned invalid JSON' });
+    assert.deepEqual(calls, ['find', 'load', 'load', 'check']);
+  `));

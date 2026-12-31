@@ -259,7 +259,10 @@ _SHARDS = {
         ],
     },
     "daily_find_check": {
-        "t7-find-check": ["daily check starts a second model process with validated native citations"],
+        "t7-find-check": [
+            "daily check starts a second model process with validated native citations",
+            "daily check rejects malformed JSON from the second verifier",
+        ],
     },
     "daily_source_store": {
         "t7-daily-source-store": [

@@ -118,15 +118,13 @@ export function dailyCitedContext(
       (text, point) => (text.length + point.length <= 1000 ? text + point : text),
       ""
     );
-    const search = asObject(
-      await getLearning(
-        `/api/v1/search?${new URLSearchParams({
-          q,
-          kind: "comment,ask",
-          limit: "20",
-        })}`
-      )
-    );
+    const query = new URLSearchParams([
+      ["q", q],
+      ["kind", "comment"],
+      ["kind", "ask"],
+      ["limit", "20"],
+    ]);
+    const search = asObject(await getLearning(`/api/v1/search/results?${query}`));
     if (!Array.isArray(search?.results))
       throw new Error("Dispatch returned no related owner records");
     const earlier: OwnerWords[] = [];

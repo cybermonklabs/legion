@@ -408,7 +408,10 @@ if (args.includes('--method')) {
     },
   }));
   respond({ items, total: null, limit, offset: 0 });
-} else if (route === '/api/v1/search') {
+} else if (route === '/api/v1/search' || route === '/api/v1/search/results') {
+  assert.deepEqual(url.searchParams.getAll('kind'), ['comment', 'ask']);
+  assert(url.searchParams.get('q')?.trim());
+  assert.equal(url.searchParams.get('limit'), '20');
   respond({ results: [] });
 } else if (route.startsWith('/api/v1/issues/') && route.includes('/messages/')) {
   const reply = state.events?.find(({ id }) => route.endsWith('/' + sourceId(id)));
