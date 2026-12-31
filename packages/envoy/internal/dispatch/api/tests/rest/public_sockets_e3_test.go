@@ -227,7 +227,7 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 
 func (*socketReplayResetGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestQueuedChildEventsAreRereadAfterAccessRevocation(t *testing.T) {
+func TestARevocationEndsTheViewBeforeItsQueuedChildEvents(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	apitest.SeedPeople(t, database, "alice@example.com", "bob@example.com")
@@ -293,6 +293,19 @@ func TestQueuedChildEventsAreRereadAfterAccessRevocation(t *testing.T) {
 	if got := testserver.NextEventID(t, client, "events"); got != first {
 		t.Fatalf("first public marker = %d, want %d", got, first)
 	}
+	arrived := testserver.EventFeedFrame(t, client, "the end of the view of the reader who lost CLOSE")
+	if ended, over := arrived.(api.LiveEnded); !over || ended.Sub != "events" || ended.Reason != api.LiveEndedBehindForTest {
+		t.Fatalf("after the first marker the queued socket sent %+v, want the view ended %q before any queued child event of CLOSE",
+			arrived, api.LiveEndedBehindForTest)
+	}
+	select {
+	case reader := <-intercepted:
+		t.Fatalf("the queued child events were read again for %q, want the view ended before that read", reader.ID)
+	default:
+	}
+	if start := testserver.SubscribeEventsStart(t, client, "events", &first); start.ReplayComplete {
+		t.Fatalf("the resume from the first marker began with %+v, want an incomplete replay that tells the reader to read again", start)
+	}
 	for {
 		frame, event := testserver.NextEvent(t, client, "events")
 		if event.ID >= last {
@@ -302,11 +315,7 @@ func TestQueuedChildEventsAreRereadAfterAccessRevocation(t *testing.T) {
 			break
 		}
 		if slices.Contains(ids, event.ID) {
-			t.Errorf("queued socket delivered %s event %d after revocation: %s", event.Type, event.ID, frame.Event)
+			t.Errorf("the resume delivered the queued %s event %d of CLOSE after revocation: %s", event.Type, event.ID, frame.Event)
 		}
-	}
-	reader := testwait.Receive(t, "the queued child IDs intercepted in the live event reread", intercepted)
-	if reader.ID != "bob@example.com" || reader.Viewer == nil || reader.Viewer.Person != reader.ID {
-		t.Fatalf("queued reread used %q without the signed socket's viewer", reader.ID)
 	}
 }

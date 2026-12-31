@@ -303,8 +303,9 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 		header := rig.Caller.Presenting(t, http.MethodGet, "/ws/live", apitest.ScopedToken, nil).Header
 		client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
 			ServedBy(rig.Database).Read()
-		if start := testserver.SubscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
-			t.Fatalf("resume skipped the removal: %+v", start)
+		if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete {
+			t.Fatalf("a resume from before the reader lost %s began with %+v, want an incomplete replay that tells it to read again",
+				apitest.PrivateTestProject, start)
 		}
 		frame, _ := testserver.EventOfType(t, client, "events", "child.removed")
 		check(t, frame)
