@@ -546,7 +546,7 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	var invalidated bool
 	var invalidationErr error
 	if branch, moved := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e, branch)
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushMoveUncertain(e.p))
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
@@ -573,6 +573,10 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	return branch, isBranch && branch != "" && moved
 }
 
+func windowPushMoveUncertain(p map[string]string) bool {
+	return p[contracts.GithubPushForcedField] == "" && !commitid.Zero(p["before"]) && !commitid.Zero(p["after"])
+}
+
 func windowBaseLockKey(repo string) string {
 	return "merge_window_base:" + repo
 }
@@ -581,20 +585,26 @@ func lockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
 }
 
-func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, e windowEnvelope, branch string) (bool, error) {
-	if err := lockWindowBase(ctx, tx, e.repo); err != nil {
+func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string, pushedAt *time.Time, uncertain bool) (bool, error) {
+	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
+	const fresh = `($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at)`
 	var wrote bool
 	err := appliedOnce(ctx, tx, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
-		with marked as (
-			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)
-			values ($1, $2, coalesce($3::timestamptz, '-infinity'), clock_timestamp(), $4)
+		with clock as (select clock_timestamp() as marked_at), marked as (
+			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain, rewritten_at)
+			select $1, $2, coalesce($3::timestamptz, '-infinity'), marked_at, $4, case when not $4 then marked_at end from clock
 			on conflict (repo, base_ref) do update
 			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
-				invalidated_at = greatest(kept.invalidated_at, clock_timestamp()), uncertain = excluded.uncertain
-			where $3::timestamptz is null or excluded.pushed_at >= kept.pushed_at
+				invalidated_at = case when `+fresh+` then greatest(kept.invalidated_at, excluded.invalidated_at) else kept.invalidated_at end,
+				uncertain = case when `+fresh+` then excluded.uncertain else kept.uncertain end,
+				rewritten_at = case when not `+fresh+` then greatest(kept.rewritten_at, least(kept.invalidated_at, excluded.pushed_at))
+					when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
+					when kept.uncertain or kept.invalidated_at <= kept.bootstrap_at then kept.rewritten_at
+					else kept.invalidated_at end
+			where `+fresh+` or not excluded.uncertain
 			returning repo, base_ref
 		)
 		select true, case when exists (
@@ -603,7 +613,7 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, e windowEnvelope, b
 		) or exists (
 			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
 		) then pg_notify($5, m.repo) end from marked m`,
-			e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
