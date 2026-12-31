@@ -376,17 +376,16 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 }
 
 // An agents list whose request ends while it waits on the shared fetch answers 503
-// ENVOY_UNAVAILABLE at once, in Dispatch's own words, and the request's end reaches the API's own
-// log as the conversion's line, with the code, the operation, the error's structured fields and
-// the context.Canceled sentinel, and not the answer; the fetch runs on, and the next list is its
-// answer.
+// ENVOY_UNAVAILABLE at once, in Dispatch's own words, and the API's log holds one debug line that
+// the client closed the request, and no warning that the listener did not answer; the fetch runs
+// on, and the next list is its answer.
 func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
 	var logs logtest.Buffer
 	_, calls, release := heldRosterMux(t, mux, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database),
-		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -405,8 +404,9 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
 		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", response.Code, body)
 	}
-	apitest.RequireConversionLog(t, &logs, "", "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"},
-		"context.Canceled")
+	if closed := logs.Lines(apitest.ClosedByClientLine); strings.Count(closed, "msg=") != 1 || logs.Lines("the Envoy listener did not answer") != "" {
+		t.Fatalf("the log of an agents list whose client closed it, want one line %s and no warning about the listener:\n%s", apitest.ClosedByClientLine, logs.String())
+	}
 
 	release()
 	if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-sre"}) {
