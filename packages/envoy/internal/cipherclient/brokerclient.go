@@ -916,7 +916,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		if person, ok := c.subject.(*PersonIdentity); ok {
 			sent.person = person.Person
 		}
-		refused := tradeRefusedError(refusedIdentity(c.subject), resp.StatusCode, code, answer.ErrorDescription, sent,
+		refused := tradeRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription, sent,
 			form.Get("subject_token"), form.Get("actor_token"), answer.AccessToken, answer.RefreshToken)
 		return nil, shown, c.brokerURL.Error(refused)
 	}
