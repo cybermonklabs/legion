@@ -297,7 +297,7 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	start := func(at time.Time, roles string, shared int) {
 		fmt.Fprintf(&log, "time=%s level=INFO msg=\"dispatch: roles\" roles=%s shared=%d rooms=4 connections=139 process=a-process\n", lineTime(at), roles, shared)
 	}
-	start(from.Add(-time.Minute), "api,rooms", 51)
+	fmt.Fprintf(&log, `{"time":%q,"severity":"INFO","message":"dispatch: roles","roles":"api,rooms","shared":51,"rooms":4,"connections":139,"process":"a-process"}`+"\n", lineTime(from.Add(-time.Minute)))
 	start(from.Add(-2*time.Minute), "all", 48)
 	start(from.Add(-30*time.Second), "worker", 12)
 	start(from.Add(time.Hour), "api", 60)

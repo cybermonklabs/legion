@@ -582,28 +582,10 @@ var DispatchEventTypes = []string{
 	"workflow.wait.declared",
 }
 
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-	"artifact.version",
-	"ask.answered",
-	"ask.edited",
-	"ask.opened",
-	"comment.answered",
-	"comment.created",
-	"comment.deleted",
-	"comment.edited",
-	"issue.closed",
-	"issue.created",
-	"issue.updated",
-	"message.answered",
-	"message.created",
-	"message.deleted",
-	"message.edited",
-}
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = "event.withheld"
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
@@ -1056,11 +1038,12 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 // HistoryIdentityRule is the rule every projection-only identity of a stored version's block
 // follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
 // for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
-// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
-// first two, and no store address of a block matches the third. Generated from
-// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
-// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
-// identities the server builds and the ones a client reads are spelled once.
+// whole projection-only identity. docs.BuildLegacySourceView, which only a build with the tag
+// testhooks holds, builds every such identity from the first two, and no store address of a block
+// matches the third. Generated from HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and
+// HISTORY_PROJECTION_ID_PATTERN in packages/contracts, whose schema of the issue tree at a stored
+// version reads them, so the identities that function builds and the ones a client reads are
+// spelled once.
 const HistoryIdentityRule = "history:v1"
 const HistoryBlockIDPrefix = "history-v1-p"
 const HistoryProjectionIDPattern = "^history:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*:p(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*$"
@@ -1106,12 +1089,6 @@ const (
 // that arrangement, so the pane's refresh and the listener's window cannot drift apart.
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
-
-// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
-// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
-// freshness uses the session registry's live/gone windows instead. Generated from
-// SESSION_CLAIM_STALE_MS in packages/contracts.
-const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
 // ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
@@ -1275,6 +1252,12 @@ func RoleTopic(token string) string {
 	return "notifications.role." + token
 }
 
+// KeptRoleSubject names the lane where a role's messages wait until the role has a holder. The role
+// keeps its spelling, as RoleTopic writes it.
+func KeptRoleSubject(role string) string {
+	return "notifications.envoy.kept.role." + role
+}
+
 func LegionWakeSubject(token string) string {
 	return "notifications.legion." + token + ".wake"
 }
@@ -1314,6 +1297,22 @@ func GithubRepositoryPrefix(owner, repo string) string {
 
 func GithubSubject(owner string, repo string, kind string) string {
 	return GithubRepositoryPrefix(owner, repo) + "." + kind
+}
+
+// GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
+// sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
+// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
+// other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
+// is also published as job.<run_id>.completed.
+const GithubCIKind = "ci"
+
+// GithubCIRepair is the last token of GithubCIRepairSubject.
+const GithubCIRepair = "repair"
+
+// GithubCIRepairSubject names the lane of the repair messages of one repository's CI events.
+func GithubCIRepairSubject(owner, repo string) string {
+	return "notifications.github." + SanitizeSubjectSegment(owner) + "." + SanitizeSubjectSegment(repo) + ".ci.repair"
 }
 
 func SlackSubject(team string, channel string, kind string) string {
