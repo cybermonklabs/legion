@@ -39,7 +39,6 @@ import {
   COMMAND_START_LIMIT_MS,
   type CompletionFacts,
   createDeliveryCoordinator,
-  InvalidRecordError,
   StartRefusedError,
   type StoreHold,
   savesOnce,
@@ -56,6 +55,7 @@ import {
   type HostRecordPayloads,
   hostRecord,
   type ImportedOutcome,
+  InvalidRecordError,
   type OwedPayload,
   projectRecords,
   type RecordView,
@@ -470,9 +470,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const writes = new Set<Promise<unknown>>();
-  const write: ConfirmedHostRecords["append"] = async (requested, batch) => {
+  const write = async <Answer>(save: () => Promise<Answer>): Promise<Answer | Unavailable> => {
     if (closing.signal.aborted) return { kind: "unavailable", reason: CLOSED };
-    const writing = setup.records.append(requested, batch);
+    const writing = save();
     writes.add(writing);
     try {
       return await writing;
@@ -487,7 +487,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     read: (requested) => setup.records.read(requested),
     findRow: (requested, identity) => setup.records.findRow(requested, identity),
     confirmRow: (requested, row) => setup.records.confirmRow(requested, row),
-    append: write,
+    append: (requested, batch) => write(() => setup.records.append(requested, batch)),
+    appendIf: (...start) => write(() => setup.records.appendIf(...start)),
     async findRepeat(requested, identity, at) {
       if ([...sentAgain].some((held) => isSameMessage(held, identity))) return { kind: "absent" };
       const row = await setup.records.findRepeat(requested, identity, at);
