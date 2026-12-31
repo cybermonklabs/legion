@@ -89,6 +89,7 @@ type IssueWriteCall struct {
 	Key            string            `json:"-" dispatch:"private"`
 	Fields         UpdateIssueInput  `json:"-" dispatch:"private"`
 	Gates          []IssueDesignGate `json:"-" dispatch:"private"`
+	GatesOpen      *GatesOpen        `json:"-" dispatch:"private"`
 	CloseRead      *CloseCheckRead   `json:"-" dispatch:"private"`
 	closeRetry     *closeLockRetry
 	Outliving      context.Context     `json:"-" dispatch:"private"`
@@ -647,15 +648,21 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	if dependencyWrite || setsTreeFields {
+		if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
+			return IssueWriteResult{}, err
+		}
 		write := issueTreesOf(key, read, changesGraph || setsTreeFields)
 		write.TreesAlone = !dependencyWrite
-		if trees, err = scope.lockDependencies(ctx, tx, key, callerProject, targets, parentKey, write); err != nil {
+		if trees, err = scope.lockDependencies(ctx, tx, key, write); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
 	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
 	authorityChain := checkStatusRights || provenSessions || fold != nil
-	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+	// A write that holds a board rank key takes the owners of the projects whose order it publishes
+	// only by a try (tryRankOrders).
+	holdsRankKey := restoreRank || (input.Rank != nil && !rankPlan.Equal)
+	if holdsRankKey {
 		if err := boardrank.Lock(ctx, tx, project); err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -762,6 +769,7 @@ func (s *Server) PrepareIssueWrite(
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
 			return IssueWriteResult{}, err
 		}
+		holdsRankKey = true
 	}
 	if step != nil && step.Fence != nil {
 		if err := step.Fence.RefuseForeignEvents(ctx, tx, step.Named); err != nil {
@@ -1050,7 +1058,7 @@ func (s *Server) PrepareIssueWrite(
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor); err != nil {
+		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor, holdsRankKey); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1133,7 +1141,11 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if call.Gates != nil {
-			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, DesignGatePublication{By: actor}); err != nil {
+			publication := DesignGatePublication{By: actor}
+			if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
+				publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
+			}
+			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, publication); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
