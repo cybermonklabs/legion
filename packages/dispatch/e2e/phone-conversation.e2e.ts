@@ -42,16 +42,14 @@ async function pauseClock(page: Page): Promise<void> {
   await page.clock.pauseAt(Date.now() + 1000);
 }
 
-async function drawn(locator: Locator, count: number, step = 1): Promise<void> {
+async function drawn(locator: Locator, count: number): Promise<void> {
   await expect
     .poll(async () => {
-      await locator.page().clock.runFor(step);
+      await locator.page().clock.runFor(1);
       return locator.count();
     }, PROBE)
     .toBe(count);
 }
-
-const LAZY_ROUTE_REVEAL_MS = 300;
 
 function commentTurn(page: Page, commentId: string): Locator {
   return page.locator(`[data-turn="comment:${commentId}"]`);
@@ -1014,7 +1012,7 @@ test("on a phone, a comment link to the newest conversation marks the issue read
     const issueLink = page
       .getByRole("table", { name: "Project issues table" })
       .getByRole("link", { name: issue.key, exact: true });
-    await drawn(issueLink, 1, LAZY_ROUTE_REVEAL_MS);
+    await drawn(issueLink, 1);
     await expect(issueLink).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/comments/${newest.id}`);
