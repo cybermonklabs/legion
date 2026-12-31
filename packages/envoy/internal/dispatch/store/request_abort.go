@@ -157,32 +157,10 @@ type sentCancel struct {
 type cancelDeliveryKey struct{}
 
 func (a *requestAbort) HandleCancel(ctx context.Context) {
-	conn := a.pgConn.Conn()
-	if !accesslog.ClientEnded(ctx) {
-		_ = conn.SetDeadline(time.Now())
-		return
+	if accesslog.ClientEnded(ctx) {
+		accesslog.MarkClientEnded(ctx)
 	}
-	accesslog.MarkClientEnded(ctx)
-	a.socket.metDeadline.Store(false)
-	deadline := time.Now().Add(AbortedStatementBound)
-	_ = conn.SetDeadline(deadline)
-	cancel := &sentCancel{answered: make(chan struct{})}
-	a.mu.Lock()
-	a.cancel = cancel
-	a.mu.Unlock()
-	go func() {
-		defer close(cancel.answered)
-		cancelCtx, stop := context.WithDeadline(context.WithValue(context.Background(), cancelDeliveryKey{}, cancel), deadline)
-		defer stop()
-		if err := a.pgConn.CancelRequest(cancelCtx); err != nil {
-			if now := time.Now(); now.Before(deadline) {
-				cancel.refused = true
-				_ = conn.SetDeadline(now)
-			}
-			return
-		}
-		cancel.sent = true
-	}()
+	_ = a.pgConn.Conn().SetDeadline(time.Now())
 }
 
 func (a *requestAbort) HandleUnwatchAfterCancel() {
