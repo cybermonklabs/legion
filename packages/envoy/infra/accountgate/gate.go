@@ -110,7 +110,8 @@ type gate struct {
 // passes without a comparison where r.RollPartition or an entry of topology.LackingServers holds each of
 // the others, and names them. The Job that makes stores then has to ask for the key itself. Only where a
 // comparison is due does a server lack the template that has no pod and comes back with it, or that has it
-// and would come back without it.
+// and would come back without it. Where each server has the template and a comparison is due, it waits as
+// long until the StatefulSet counts no more pods than it declares servers.
 //
 // On a hub without accounts it takes the proofs away where they still stand, and compares nothing.
 func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now clock.Clock, say func(line string)) (Passed, error) {
@@ -175,7 +176,8 @@ func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
 			return g.passed(hub), nil
 		}
 	}
-	if !last.sees(hub) || len(lacking) > 0 {
+	waits := len(lacking) > 0 || statusGap(hub) != ""
+	if !last.sees(hub) || waits {
 		if !last.sees(hub) && last.UID != "" && held.HoldsProof() {
 			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
 		}
@@ -183,7 +185,7 @@ func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
 			return Passed{}, err
 		}
 	}
-	if len(lacking) > 0 {
+	if waits {
 		var held bool
 		if hub, held, err = g.rolled(ctx); err != nil || held {
 			return Passed{}, err

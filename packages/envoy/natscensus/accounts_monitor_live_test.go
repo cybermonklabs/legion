@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,28 +21,51 @@ import (
 	"github.com/sjawhar/envoy/natscensus"
 )
 
+type question struct {
+	path string
+	nth  int
+}
+
 type monitorPorts struct {
 	servers []natscensus.MonitoredServer
 	before  map[string]func(request int, out http.ResponseWriter) bool
+	unready map[string]int
+	after   map[string]map[question]func()
+	mu      sync.Mutex
 	routes  map[string]string
 }
 
 func monitor(t *testing.T, c *censusCluster) *monitorPorts {
 	t.Helper()
-	p := &monitorPorts{before: map[string]func(int, http.ResponseWriter) bool{}, routes: map[string]string{}}
+	p := &monitorPorts{before: map[string]func(int, http.ResponseWriter) bool{}, unready: map[string]int{}, after: map[string]map[question]func(){}, routes: map[string]string{}}
 	for _, name := range names {
-		m, requests := c.member(name), atomic.Int64{}
+		m := c.member(name)
+		var mu sync.Mutex
+		requests, asked := 0, map[string]int{}
 		port := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-			if act := p.before[name]; act != nil && act(int(requests.Add(1)), out) {
+			mu.Lock()
+			defer mu.Unlock()
+			requests++
+			asked[r.URL.Path]++
+			now := question{r.URL.Path, asked[r.URL.Path]}
+			if act := p.before[name]; act != nil && act(requests, out) {
 				return
 			}
 			switch r.URL.Path {
 			case "/varz":
 				m.srv.HandleVarz(out, r)
+			case "/healthz":
+				if p.unready[name] == now.nth {
+					http.Error(out, "example-reason", http.StatusServiceUnavailable)
+				} else {
+					m.srv.HandleHealthz(out, r)
+				}
 			case "/accountz":
 				m.srv.HandleAccountz(out, r)
 			case "/routez":
+				p.mu.Lock()
 				text, given := p.routes[name]
+				p.mu.Unlock()
 				if !given {
 					m.srv.HandleRoutez(out, r)
 				} else if _, err := io.WriteString(out, text); err != nil {
@@ -50,6 +73,9 @@ func monitor(t *testing.T, c *censusCluster) *monitorPorts {
 				}
 			default:
 				t.Errorf("a request to %s", r.URL)
+			}
+			if act := p.after[name][now]; act != nil {
+				act()
 			}
 		}))
 		t.Cleanup(port.Close)
@@ -73,8 +99,8 @@ func (p *monitorPorts) read(t *testing.T) (map[string]natscensus.ServerAccounts,
 
 // The monitoring port gives each server's accounts and what it says of itself as the system account
 // gives them. A server that starts anew or takes another file while it is read says so in After, also
-// where another one still has its route to it from before. One that loaded a file and is back on the first
-// is read again.
+// where it does so just after it said that it is ready, or before its routes are read, and where another
+// one still has its route to it from before. One that loaded a file and is back on the first is read again.
 func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 	t.Parallel()
 	config := func(name, file string) string {
@@ -104,29 +130,25 @@ func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 
 	second := c.member("n-2")
 	take := func(file string) { c.reload(t, second, config(second.name, file)) }
-	last := len(read[second.name].Accounts) + 3
+	anew := func() { c.restart(t, second, "") }
+	ready, list, accounts, readyStill := question{"/healthz", 1}, question{"/accountz", 1}, question{"/accountz", len(read[second.name].Accounts) + 1}, question{"/healthz", 2}
 	for _, row := range []struct {
 		name string
-		acts map[int]func()
+		acts map[question]func()
 		file string
 		same bool
 	}{
-		{"another file", map[int]func(){3: func() { take("second") }}, "second", false},
-		{"another file after the accounts", map[int]func(){last: func() { take("second") }}, "second", false},
-		{"a new start", map[int]func(){3: func() { c.restart(t, second, "") }}, "first", false},
-		{"another file and back", map[int]func(){3: func() { take("second") }, last: func() { take("first") }}, "first", true},
+		{"another file", map[question]func(){list: func() { take("second") }}, "second", false},
+		{"another file after the accounts", map[question]func(){readyStill: func() { take("second") }}, "second", false},
+		{"a new start once it is ready", map[question]func(){ready: anew}, "first", false},
+		{"a new start", map[question]func(){list: anew}, "first", false},
+		{"a new start before the routes", map[question]func(){accounts: anew}, "first", false},
+		{"another file and back", map[question]func(){list: func() { take("second") }, readyStill: func() { take("first") }}, "first", true},
 	} {
-		before, start := first(second.name), 0
+		before := first(second.name)
+		port := monitor(t, c)
 		port.routes["n-1"] = fmt.Sprintf(`{"routes":[{"remote_name":%q,"remote_id":%q}]}`, second.name, before.ID)
-		port.before[second.name] = func(request int, _ http.ResponseWriter) bool {
-			if start == 0 {
-				start = request
-			}
-			if act := row.acts[request-start+1]; act != nil {
-				act()
-			}
-			return false
-		}
+		port.after[second.name] = row.acts
 		read, err := port.read(t)
 		require.NoError(t, err, row.name)
 		require.Equal(t, before, read[second.name].Before, row.name)
@@ -142,7 +164,8 @@ func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 
 // A server of the cluster that nobody asked for is found by the routes of those that were, also where one of
 // them alone has a route to it, as the system account finds it by its answer. An answer that does not list
-// the routes is refused.
+// the routes is refused. The routes count that a server had while it gave its accounts, also where a new
+// start has lost them just after.
 func TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
@@ -167,6 +190,16 @@ func TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor(t *test
 	_, err = readAccounts(t, c, names[:2], natscensus.Seam{})
 	requirePartial(t, err, "n-10")
 	require.ErrorContains(t, err, "is no declared server")
+
+	port = monitor(t, c)
+	port.routes["n-2"] = `{"routes":[{"remote_name":"n-4","remote_id":"example"}]}`
+	port.after["n-2"] = map[question]func(){{"/varz", 2}: func() {
+		port.mu.Lock()
+		defer port.mu.Unlock()
+		delete(port.routes, "n-2")
+	}}
+	_, err = port.read(t)
+	requirePartial(t, err, "n-4")
 }
 
 // A second server that runs under the name of a declared one is found by the routes to it, as the system
@@ -200,6 +233,33 @@ func TestLiveAccountsOfTheMonitoringPortsRefuseASecondServerOfOneName(t *testing
 	testwait.Eventually(t, "the routes to the second n-2 to end", func() bool { return !routed("n-1") && !routed("n-10") })
 	_, err = port.read(t)
 	require.NoError(t, err)
+}
+
+// A server that is not ready gives no accounts: where it still starts or ends as they are read, and where
+// it is so only in the round after a reload. The refusal names it, and gives what each server said of
+// itself before.
+func TestLiveAccountsOfAServerThatIsNotReadyAreRefused(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	ids, second := c.ids(), c.member("n-2")
+	for _, row := range []struct {
+		name    string
+		unready int
+		after   map[question]func()
+	}{
+		{"before its accounts", 1, nil},
+		{"after its accounts", 2, nil},
+		{"after a reload", 3, map[question]func(){{"/healthz", 2}: func() { c.reload(t, second, second.config) }}},
+		{"it ends", 0, map[question]func(){{"/healthz", 1}: second.stop}},
+	} {
+		port := monitor(t, c)
+		port.unready[second.name], port.after[second.name] = row.unready, row.after
+		read, err := port.read(t)
+		requirePartial(t, err, second.name)
+		require.ErrorContains(t, err, "/healthz", row.name)
+		require.NotContains(t, err.Error(), "example-reason", row.name)
+		requireHeard(t, ids, read, names...)
+	}
 }
 
 // A read from the monitoring port returns no accounts where a server has no address, does not answer,
@@ -241,7 +301,7 @@ func TestLiveAccountsOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 	requireHeard(t, ids, read, names...)
 
 	port = monitor(t, c)
-	port.before = failing(3, func(out http.ResponseWriter) { http.Error(out, "example-reason", http.StatusBadRequest) })
+	port.before = failing(4, func(out http.ResponseWriter) { http.Error(out, "example-reason", http.StatusBadRequest) })
 	read, err = port.read(t)
 	requirePartial(t, err, "n-2")
 	require.ErrorContains(t, err, strconv.Quote("$G"))

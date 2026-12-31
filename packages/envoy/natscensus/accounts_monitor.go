@@ -29,13 +29,16 @@ type MonitoredServer struct{ Name, URL string }
 // waits wait, bus.RequestTimeout where it is 0.
 //
 // It refuses a server that has no address or does not answer, a URL at which another server answers, an
-// answer that is an error, and a server to which one of servers has a route and that is none of them: one
-// of another name, or a second one of the same name. Beside a refusal, and beside the end of ctx, it gives
-// what ReadAccounts gives there.
+// answer that is an error, a server that is not ready, and a server to which one of servers has a route and
+// that is none of them: one of another name, or a second one of the same name. Beside a refusal, and beside
+// the end of ctx, it gives what ReadAccounts gives there.
 //
-// On the monitoring port only /varz names the file, and it says when the server last loaded one. So it is
-// asked first and last, and a server that loaded a file between the two is read again, unless it names
-// another file or has started anew: then After says so.
+// The monitoring port answers before nats-server has restored its stores and until its end, and an account
+// lacks JetStream and its imports then. So each server is asked whether it is ready before its accounts and
+// again after its accounts and its routes. Only /varz names the file, and it says when the server last
+// loaded one. It is asked before and after all of these, so that they are of one start of the server. A
+// server that loaded a file between the two is read again, unless it names another file or has started
+// anew: then After says so.
 func ReadMonitoredAccounts(ctx context.Context, servers []MonitoredServer, wait time.Duration) ([]ServerAccounts, error) {
 	if len(servers) == 0 {
 		return nil, ErrNoServer
@@ -53,10 +56,7 @@ func ReadMonitoredAccounts(ctx context.Context, servers []MonitoredServer, wait 
 	var asks sync.WaitGroup
 	for i, server := range servers {
 		asks.Go(func() {
-			m := monitor{server, client, wait}
-			if read[i], errs[i] = m.accounts(ctx); errs[i] == nil {
-				peers[i], errs[i] = m.peers(ctx)
-			}
+			read[i], peers[i], errs[i] = monitor{server, client, wait}.read(ctx)
 		})
 	}
 	asks.Wait()
@@ -88,26 +88,47 @@ type varz struct {
 	Loaded   string            `json:"config_load_time"`
 }
 
-func (m monitor) accounts(ctx context.Context) (ServerAccounts, error) {
+func (m monitor) read(ctx context.Context) (read ServerAccounts, peers []peer, err error) {
 	first, err := m.varz(ctx)
 	if err != nil {
-		return ServerAccounts{}, err
+		return ServerAccounts{}, nil, err
 	}
 	for {
-		read := ServerAccounts{Name: m.Name, Before: first.identity(), After: first.identity()}
-		if read.Accounts, err = m.details(ctx); err != nil {
-			return read, err
+		read = ServerAccounts{Name: m.Name, Before: first.identity(), After: first.identity()}
+		if read.Accounts, peers, err = m.whileReady(ctx); err != nil {
+			return read, nil, err
 		}
 		last, err := m.varz(ctx)
 		if err != nil {
-			return read, err
+			return read, nil, err
 		}
 		read.After = last.identity()
 		if last.Loaded == first.Loaded || !read.After.Equal(read.Before) {
-			return read, nil
+			return read, peers, nil
 		}
 		first = last
 	}
+}
+
+func (m monitor) whileReady(ctx context.Context) (accounts map[string]json.RawMessage, peers []peer, err error) {
+	if err = m.ready(ctx); err != nil {
+		return nil, nil, err
+	}
+	if accounts, err = m.details(ctx); err != nil {
+		return nil, nil, err
+	}
+	if peers, err = m.peers(ctx); err != nil {
+		return nil, nil, err
+	}
+	return accounts, peers, m.ready(ctx)
+}
+
+func (m monitor) ready(ctx context.Context) error {
+	_, err := m.get(ctx, "/healthz", url.Values{"js-enabled-only": {"true"}})
+	if errors.Is(err, ErrPartial) && !errors.Is(err, ErrServerSilent) {
+		return fmt.Errorf("%w: it still starts, it ends, or its JetStream is off", err)
+	}
+	return err
 }
 
 func (v varz) identity() ServerIdentity {

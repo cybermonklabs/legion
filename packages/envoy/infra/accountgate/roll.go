@@ -25,7 +25,7 @@ const (
 
 var (
 	errSettleBound = errors.New("its controller has not observed its last change within a minute")
-	errRollBound   = errors.New("after ten minutes, servers that nothing holds still lack its pod template, so no accounts were compared. The proofs of them are gone, and the next deploy compares")
+	errRollBound   = errors.New("after ten minutes, its servers are still not those that it declares, each with its pod template, so no accounts were compared. The proofs of them are gone, and the next deploy compares")
 	errAnotherFile = errors.New("has another file than this deploy gave it")
 )
 
@@ -123,10 +123,25 @@ func (g gate) look(ctx context.Context) (l look, err error) {
 }
 
 func (l look) waits() bool {
-	if l.hub.Status.ObservedGeneration != l.hub.Generation {
+	switch {
+	case l.hub.Status.ObservedGeneration != l.hub.Generation:
 		return true
+	case len(l.free) > 0:
+		return len(l.stuck()) == 0
 	}
-	return len(l.free) > 0 && len(l.stuck()) == 0
+	return len(l.lacking) == 0 && statusGap(l.hub) != ""
+}
+
+func (l look) problem() string {
+	gap := statusGap(l.hub)
+	if len(l.free) == 0 {
+		return gap
+	}
+	lack := namesOf(l.free) + " lack its pod template"
+	if gap == "" {
+		return lack
+	}
+	return lack + ", and " + gap
 }
 
 func (l look) stuck() []server {
@@ -143,15 +158,15 @@ func (g gate) rolled(ctx context.Context) (hub *appsv1.StatefulSet, held bool, e
 		if err != nil {
 			return false, err
 		}
-		if now.waits() && len(now.free) > 0 && !said {
+		if problem := now.problem(); problem != "" && now.waits() && !said {
 			said = true
-			g.say(fmt.Sprintf("The deploy waits, ten minutes at most, until these servers have the pod template of %s: %s.", g.name(), namesOf(now.free)))
+			g.say(fmt.Sprintf("The deploy waits, ten minutes at most, for %s: %s.", g.name(), problem))
 		}
 		last = now
 		return !now.waits(), nil
 	})
 	if errors.Is(err, errRollBound) {
-		return nil, false, fmt.Errorf("%s: %w: %s", g.name(), err, namesOf(last.free))
+		return nil, false, fmt.Errorf("%s: %w: %s", g.name(), err, last.problem())
 	}
 	if err != nil {
 		return nil, false, err

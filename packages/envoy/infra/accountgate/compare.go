@@ -2,11 +2,13 @@ package accountgate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
 	"strconv"
 
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -20,13 +22,24 @@ import (
 // server is.
 type Hub struct{ Namespace, StatefulSet, Service string }
 
-func (h Hub) servers(ctx context.Context, client kubernetes.Interface) ([]string, error) {
+func (h Hub) servers(ctx context.Context, client kubernetes.Interface) (names []string, gap string, err error) {
 	held, err := client.AppsV1().StatefulSets(h.Namespace).Get(ctx, h.StatefulSet, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("the StatefulSet %s/%s: %w", h.Namespace, h.StatefulSet, kubeclient.WithoutAddress(err))
+		return nil, "", fmt.Errorf("the StatefulSet %s/%s: %w", h.Namespace, h.StatefulSet, kubeclient.WithoutAddress(err))
 	}
 	first, count := kubeclient.DeclaredRange(held)
-	return kubeclient.DeclaredServers(h.StatefulSet, first, count), nil
+	return kubeclient.DeclaredServers(h.StatefulSet, first, count), statusGap(held), nil
+}
+
+func statusGap(hub *appsv1.StatefulSet) string {
+	_, count := kubeclient.DeclaredRange(hub)
+	switch {
+	case hub.Status.ObservedGeneration != hub.Generation:
+		return "its controller has not observed its last change, so its status does not tell which pods it has"
+	case int(hub.Status.Replicas) <= count:
+		return ""
+	}
+	return fmt.Sprintf("its status counts %d pods and it declares %d servers, so one that it does not declare still has a pod", hub.Status.Replicas, count)
 }
 
 func (h Hub) monitored(ctx context.Context, client kubernetes.Interface, names []string, port int) ([]natscensus.MonitoredServer, error) {
@@ -55,7 +68,7 @@ func (h Hub) monitored(ctx context.Context, client kubernetes.Interface, names [
 }
 
 func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int) (digest string, err error) {
-	names, err := h.servers(ctx, client)
+	names, _, err := h.servers(ctx, client)
 	if err != nil {
 		return "", err
 	}
@@ -66,11 +79,19 @@ func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int)
 			return []byte(file.AuthConf), err
 		},
 		Read: func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+			_, gap, err := h.servers(ctx, client)
+			if err != nil {
+				return nil, err
+			}
 			servers, err := h.monitored(ctx, client, names, port)
 			if err != nil {
 				return nil, err
 			}
-			return natscensus.ReadMonitoredAccounts(ctx, servers, 0)
+			read, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
+			if gap != "" {
+				err = errors.Join(err, fmt.Errorf("%w: the StatefulSet %s/%s: %s", natscensus.ErrPartial, h.Namespace, h.StatefulSet, gap))
+			}
+			return read, err
 		},
 	})
 }

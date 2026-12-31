@@ -2582,6 +2582,20 @@ It reads each server's monitoring port, 8222, and signs in to no server.
 A server that still runs and that the StatefulSet does not declare fails it.
 So does a second server under the name of a declared one, such as one that still runs on a lost node after its pod was deleted by force.
 The Job finds them at the addresses of `serviceName` and among the peers that each declared server names.
+
+**It judges only a complete reading,** and reads again, for five minutes at most, until it has one:
+
+- Each declared server answers, and `/healthz?js-enabled-only=true` gives 200 before its accounts are read and again after them.
+  nats-server answers on this port before it has restored its stores, and an account lacks JetStream until then.
+
+- Each server is of one start and on one file from its first answer to its last.
+
+- The status of the StatefulSet is of its last change, and counts no more pods than it declares servers.
+
+A server stays unseen that the StatefulSet does not count, that the Service leaves out and to which no declared server has a route.
+Only a list of the hub's pods would show it, and no account of the comparison has that right.
+For about a second after all servers of a hub have started at one time, `AccountGate` can also miss a server that nobody declares and that the Service leaves out.
+
 After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
@@ -2591,7 +2605,8 @@ The error names the refresh that comes first ("After a deploy that was cancelled
 
 **It waits for the servers that start.**
 While the StatefulSet still gives its pod template to a server that nothing holds, the update waits for that server, ten minutes at most, and names it in one line.
-Then it compares, and the comparison asks a server that does not answer yet again, for five minutes.
+It waits as long for the end of a pod that the StatefulSet still counts and no longer declares.
+Then it compares, and the comparison asks a server that does not answer yet, or still restores its stores, again, for five minutes.
 If the ten minutes end first, the update fails, both keys are gone, and the next deploy compares.
 So a hub whose StatefulSet has the annotation `pulumi.com/skipAwait` still gets its comparison in the same deploy.
 
@@ -2602,7 +2617,7 @@ The hook asks the cluster with the kubeconfig of the component's own providers.
 So on every hub that gives `kubeconfig`, that input has to hold the text of the file, and not its path.
 On a hub that gives `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`, as they do.
 A Pulumi CLI without resource hooks fails the update before the write.
-So does an account that may not `get` the ConfigMap, on a hub without accounts too, and one that may not `update` it while a key stands.
+So does an account that may not `get` the ConfigMap, on a hub without accounts too, and one that may not `update` it while a key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
 
 **A transform of your stack that touches the StatefulSet passes `args.Opts` on.**
 It may change properties, and options in a copy of `args.Opts`.

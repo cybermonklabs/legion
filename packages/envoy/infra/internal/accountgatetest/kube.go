@@ -2,7 +2,9 @@ package accountgatetest
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -38,12 +40,13 @@ type object interface {
 
 // Kube is a Kubernetes API over the objects of one hub. It tells the deploy from the comparison's Job by
 // their tokens, and lets the Job do no more than its Role: get the StatefulSet, its ConfigMaps and its
-// Endpoints.
+// Endpoints. It speaks TLS, because client-go sends a kubeconfig's token to no other server.
 type Kube struct {
 	Kubeconfig string
 
 	t       testing.TB
 	url     string
+	ca      []byte
 	kubelet func(ctx context.Context, job *batchv1.Job, output io.Writer) (code int)
 
 	mu       sync.Mutex
@@ -51,6 +54,7 @@ type Kube struct {
 	logs     map[types.UID]string
 	version  int
 	requests []string
+	byJob    []string
 	refused  map[string]int
 	early    int
 	raced    int
@@ -60,15 +64,15 @@ type Kube struct {
 func NewKube(t testing.TB) *Kube {
 	t.Helper()
 	k := &Kube{t: t, objects: map[string]object{}, logs: map[types.UID]string{}, refused: map[string]int{}}
-	server := httptest.NewServer(k)
+	server := httptest.NewTLSServer(k)
 	t.Cleanup(server.Close)
-	k.url = server.URL
+	k.url, k.ca = server.URL, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	k.Kubeconfig = k.kubeconfig(deployToken)
 	return k
 }
 
 func (k *Kube) kubeconfig(token string) string {
-	return fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: %q}\n", k.url, token)
+	return fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q, certificate-authority-data: %q}\nusers:\n- name: example\n  user: {token: %q}\n", k.url, base64.StdEncoding.EncodeToString(k.ca), token)
 }
 
 func pathOf(resource, namespace, name string) string {
@@ -113,13 +117,20 @@ func (k *Kube) Has(resource, namespace, name string) bool {
 	return k.objects[pathOf(resource, namespace, name)] != nil
 }
 
-// Requests are the requests since the last call, each as its method and path.
+// Requests are the deploy's requests since the last call, each as its method and path.
 func (k *Kube) Requests() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	requests := k.requests
 	k.requests = nil
 	return requests
+}
+
+// JobRequests are all requests of the comparison's Job so far, each as its method and path.
+func (k *Kube) JobRequests() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.byJob)
 }
 
 // Refuse answers each request of method for an object with code, and with the object again where code
@@ -179,7 +190,9 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	defer k.mu.Unlock()
 	at := r.Method + " " + r.URL.Path
 	job := r.Header.Get("Authorization") == "Bearer "+jobToken
-	if !job {
+	if job {
+		k.byJob = append(k.byJob, at)
+	} else {
 		k.requests = append(k.requests, at)
 	}
 	resource := path.Base(path.Dir(r.URL.Path))

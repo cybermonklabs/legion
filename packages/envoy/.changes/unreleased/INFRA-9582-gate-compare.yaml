@@ -9,7 +9,9 @@ body: |-
   passed, or where the stores' Job has not succeeded, and starts none in a preview or where nothing
   changed. While `rollPartition` or an entry in `envoy-lacking-servers` holds the roll half way, it
   passes, compares nothing and names the servers that wait. The Job that makes the stores still runs
-  then. `AccountGate` waits, ten minutes at most, for servers that still restart and that nothing holds.
+  then. `AccountGate` waits, ten minutes at most, for servers that still restart and that nothing holds,
+  and for the end of a pod that the StatefulSet still counts and no longer declares. The comparison asks a
+  server that still restores its stores again, for five minutes at most.
   It fails where the StatefulSet names another file than this deploy gave it, on a hub without accounts
   too: a deploy that did not end can have written it, and a refresh of the StatefulSet brings Pulumi's
   record back in line. The comparison's Job runs the new command `envoy-infra accounts-compare`, which
@@ -23,7 +25,7 @@ body: |-
   `kubeconfig` that a stack gives now holds the text of the file: a path, which Pulumi's Kubernetes
   provider also takes, fails the write. With `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`. A deploy
   stops before the write where its account may not `get` that ConfigMap, also on a hub without accounts,
-  where it may not `update` it while a key stands, and where the Pulumi CLI has no resource hooks. **A
+  where it may not `update` it while a key stands or once a comparison has begun there, and where the Pulumi CLI has no resource hooks. **A
   transform of your stack that returns options for the StatefulSet passes `args.Opts` on,** or it drops
   the hook.
   A hub with `accountLayout` refuses `bucketProvisioning`, whose Job makes buckets inside

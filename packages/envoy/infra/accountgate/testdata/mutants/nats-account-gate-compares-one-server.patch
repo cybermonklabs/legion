@@ -4,16 +4,13 @@
 # must fail: TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere
 --- a/packages/envoy/infra/accountgate/compare.go
 +++ b/packages/envoy/infra/accountgate/compare.go
-@@ -70,7 +70,11 @@ func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int)
- 			if err != nil {
+@@ -88,6 +88,9 @@
  				return nil, err
  			}
--			return natscensus.ReadMonitoredAccounts(ctx, servers, 0)
-+			readings, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
-+			for i := range readings {
-+				readings[i].Accounts = readings[0].Accounts
+ 			read, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
++			for i := range read {
++				read[i].Accounts = read[0].Accounts
 +			}
-+			return readings, err
- 		},
- 	})
- }
+ 			if gap != "" {
+ 				err = errors.Join(err, fmt.Errorf("%w: the StatefulSet %s/%s: %s", natscensus.ErrPartial, h.Namespace, h.StatefulSet, gap))
+ 			}

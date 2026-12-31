@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -244,6 +247,45 @@ func (h *Hub) Restart(server int, text string) {
 	h.t.Helper()
 	m := h.members[server]
 	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
+}
+
+// RestartLoading is Restart of a server that takes long to restore the stores of accounts, of which it
+// restores one after another. It returns once the server answers on its monitoring port and waits in the
+// first of them. finish lets the restore go on, and returns once the server has started.
+func (h *Hub) RestartLoading(server int, text string, accounts ...string) (finish func()) {
+	h.t.Helper()
+	streams := make([]string, len(accounts))
+	for i, account := range accounts {
+		dir := filepath.Join(filepath.Dir(h.members[server].config), "store", "jetstream", account, "streams", "example")
+		require.NoError(h.t, os.MkdirAll(dir, 0o750))
+		streams[i] = filepath.Join(dir, natsserver.JetStreamMetaFile)
+		require.NoError(h.t, syscall.Mkfifo(streams[i], 0o600))
+	}
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		h.Restart(server, text)
+	}()
+	finish = sync.OnceFunc(func() {
+		for _, stream := range streams {
+			go func() {
+				if file, err := os.OpenFile(stream, os.O_WRONLY, 0); err == nil {
+					_ = file.Close()
+				}
+			}()
+		}
+		<-started
+	})
+	h.t.Cleanup(finish)
+	at := "http://" + net.JoinHostPort(h.hosts[server], monitorPort) + "/varz"
+	testwait.Eventually(h.t, "the server that starts to answer on its monitoring port", func() bool {
+		answer, err := http.Get(at)
+		if err != nil {
+			return false
+		}
+		return answer.Body.Close() == nil && answer.StatusCode == http.StatusOK
+	})
+	return finish
 }
 
 // Unserve takes the pod of one server out of the Service, as the end of that pod does.

@@ -316,6 +316,96 @@ func TestAccountGateCompareWaitsForAServerThatStillStarts(t *testing.T) {
 	<-started
 }
 
+// A server answers on its monitoring port before it has restored its stores, and an account whose stores
+// wait lacks JetStream and its imports then. The comparison asks that server again until its start has
+// ended, so a right deploy passes that finds it there.
+func TestAccountGateCompareWaitsForAServerThatStillLoadsItsStores(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts + "  EXAMPLE_LATE {jetstream: enabled}\n")
+	s.Roll(text, 0)
+	s.Stop(0)
+	finish := s.RestartLoading(0, text, "EXAMPLE_USERS", "EXAMPLE_LATE")
+	ended := make(chan error, 1)
+	go func() { ended <- s.gate(text, 0) }()
+	looks := func() (looks int) {
+		for _, request := range s.JobRequests() {
+			if strings.HasSuffix(request, "/endpoints/"+accountgatetest.Service) {
+				looks++
+			}
+		}
+		return looks
+	}
+	testwait.Eventually(t, "the Job looks at the servers for the third time, or the gate ends", func() bool { return looks() >= 3 || len(ended) > 0 })
+	finish()
+	require.NoError(t, <-ended)
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, s.Digest(text), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+}
+
+// A pod beyond the declared range that the StatefulSet still counts can run a server of the hub, also where
+// the Service leaves it out and no server has a route to it. A deploy that took it away waits for its end,
+// with the proofs gone, and then compares. After ten minutes it fails. The Job's command alone fails too,
+// also while the count is of before the last change.
+func TestAccountGateCompareWaitsForAServerThatADeployTookAway(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.requireCompared(text)
+	_, end := s.Beside(s.File(moreAccounts), false)
+	defer end()
+	s.Unserve(len(accountgatetest.Members))
+	count := func(pods int32) {
+		s.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.Replicas = pods })
+	}
+	const counts = "counts 4 pods and it declares 3 servers"
+	s.Limit = shortLimit
+
+	count(4)
+	s.requireNothing(text)
+	requireIncomplete := func(why string) {
+		t.Helper()
+		code, _, stderr := s.compareAsJob("--timeout", shortLimit.String())
+		require.Equal(t, 1, code)
+		require.Contains(t, stderr, why)
+		require.NotContains(t, stderr, "did not answer")
+	}
+	requireIncomplete(counts)
+	count(3)
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.ObservedGeneration-- })
+	requireIncomplete("has not observed its last change")
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.ObservedGeneration++ })
+
+	count(4)
+	s.withdraw()
+	now, ended := s.requireWaiting(text, 0)
+	require.Contains(t, s.lines[len(s.lines)-1], counts)
+	now.Advance(9 * time.Minute)
+	s.requireStillWaiting(now, ended)
+	now.Advance(time.Minute)
+	err := <-ended
+	require.ErrorContains(t, err, "ten minutes")
+	require.ErrorContains(t, err, counts)
+	require.Zero(t, s.Jobs())
+
+	now, ended = s.requireWaiting(text, 0)
+	s.Limit = time.Minute
+	count(3)
+	now.Advance(time.Minute)
+	require.NoError(t, <-ended)
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, s.Digest(text), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+
+	s.holdFrom(1)
+	s.Write(s.File(moreAccounts))
+	s.Take(2, s.File(moreAccounts))
+	s.Take(1, s.File(moreAccounts))
+	count(4)
+	s.clock = clock.Real()
+	require.NoError(t, s.gate(s.File(moreAccounts), 1))
+	require.Zero(t, s.Jobs(), "a setting holds the roll, so nothing is compared")
+}
+
 // A deploy that did not end after it had written the StatefulSet can leave a Pulumi record that does not
 // know the file of now. The way back then writes nothing. So the deploy fails where the StatefulSet names
 // another file than its own, also where both files declare the same accounts, where this one declares none

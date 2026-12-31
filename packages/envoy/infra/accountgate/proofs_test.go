@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/clock"
@@ -115,6 +117,25 @@ func TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere(t *testing.T)
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "did not answer")
 	require.Equal(t, before, s.Connections(), "the connections that the servers have taken")
+}
+
+// The API of these tests holds the Job to its Role: it answers what that gives, and refuses any other
+// object and any write. So a comparison that passes here asks for no more.
+func TestAccountGateCompareJobIsHeldToItsRole(t *testing.T) {
+	t.Parallel()
+	s, ctx := newStack(t), testwait.Context(t)
+	client, err := s.OpenAsJob()
+	require.NoError(t, err)
+	set, err := client.AppsV1().StatefulSets(accountgatetest.Namespace).Get(ctx, accountgatetest.StatefulSet, metav1.GetOptions{})
+	require.NoError(t, err)
+	_, err = client.AppsV1().StatefulSets(accountgatetest.Namespace).Update(ctx, set, metav1.UpdateOptions{})
+	require.True(t, apierrors.IsForbidden(err), err)
+	_, err = client.AppsV1().StatefulSets(accountgatetest.Namespace).List(ctx, metav1.ListOptions{})
+	require.True(t, apierrors.IsForbidden(err), err)
+	_, err = client.CoreV1().Pods(accountgatetest.Namespace).Get(ctx, accountgatetest.Members[0], metav1.GetOptions{})
+	require.True(t, apierrors.IsForbidden(err), err)
+	require.Len(t, s.JobRequests(), 4)
+	require.Empty(t, s.Requests(), "requests that count as the deploy's")
 }
 
 // The command compares a hub that has a login level and no accounts, as a repair of it can need. An account

@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsAreReadFromTheMonitoringPort
 --- a/packages/envoy/natscensus/accounts_monitor.go
 +++ b/packages/envoy/natscensus/accounts_monitor.go
-@@ -98,7 +98,7 @@
- 			return read, err
+@@ -103,7 +103,7 @@
+ 			return read, nil, err
  		}
  		read.After = last.identity()
 -		if last.Loaded == first.Loaded || !read.After.Equal(read.Before) {
 +		if last.Loaded != "" {
- 			return read, nil
+ 			return read, peers, nil
  		}
  		first = last
