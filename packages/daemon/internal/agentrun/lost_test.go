@@ -132,14 +132,17 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 	for name, test := range map[string]struct {
 		ends, again bool
 		works       bool
-		compacts    func(r *rig)
+		then        func(r *rig)
 		next        string
 	}{
-		"the stopped turn had ended":              {ends: true, next: "\nGo on."},
-		"the stopped turn was still open":         {next: "\nGo on."},
-		"the program had a turn of its own then":  {ends: true, works: true, next: "\nGo on."},
-		"a compaction came first":                 {ends: true, compacts: func(r *rig) { r.compact() }, next: "\nGo on."},
-		"two compactions came first":              {ends: true, compacts: func(r *rig) { r.compact(); pass(time.Hour); r.compact() }, next: "\nGo on."},
+		"the stopped turn had ended":             {ends: true, next: "\nGo on."},
+		"the stopped turn was still open":        {next: "\nGo on."},
+		"the program had a turn of its own then": {ends: true, works: true, next: "\nGo on."},
+		"the program tells of the job itself": {ends: true, then: func(r *rig) {
+			r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
+		}, next: "\nGo on."},
+		"a compaction came first":                 {ends: true, then: func(r *rig) { r.compact() }, next: "\nGo on."},
+		"two compactions came first":              {ends: true, then: func(r *rig) { r.compact(); pass(time.Hour); r.compact() }, next: "\nGo on."},
 		"a turn after the stop was still at work": {ends: true, again: true, next: "was interrupted"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -174,8 +177,8 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 					if got := r.prompts()[before:]; len(got) != 0 {
 						t.Fatalf("a person stopped the work, and after its restart the launcher sent %q", got)
 					}
-					if test.compacts != nil {
-						test.compacts(r)
+					if test.then != nil {
+						test.then(r)
 						pass(time.Hour)
 						before = len(r.prompts())
 					}

@@ -258,13 +258,25 @@ func (r *liveRun) diesAfterAStop(t *testing.T, program liveProgram, command live
 	eventually(t, 2*time.Minute, "the model did not start both commands", func() bool { return runs(first) && runs(held) })
 	send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
 	eventually(t, time.Minute, "the stopped turn did not end", func() bool { return len(r.daemon.ends()) > before })
-	r.dies(t)
-	time.Sleep(20 * time.Second)
-	if turn := r.daemon.last().Turn; len(r.daemon.ends()) != before+1 || turn != "" {
-		t.Errorf("a person stopped the work, and after the restart %d turns ended, and the turn %q runs", len(r.daemon.ends())-before-1, turn)
+	const word = "These background jobs of yours still ran then."
+	told := func() []string {
+		return slices.DeleteFunc(program.asked(t, r.rig), func(text string) bool { return !strings.Contains(text, word) })
 	}
-	r.liveTurn(t, "Say what became of your background job, in one sentence.")
-	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours still ran then.")
+	earlier := len(told())
+	r.dies(t)
+	time.Sleep(20 * time.Second) // Claude Code writes a note of its own then, in a turn without a request to the model.
+	if turn := r.daemon.last().Turn; len(told()) != earlier || turn != "" {
+		t.Errorf("a person stopped the work, and after the restart the agent was told %q, and the turn %q runs", told()[earlier:], turn)
+	}
+	const next = "Say what became of your background job, in one sentence."
+	ends := len(r.daemon.ends())
+	r.liveTurn(t, next)
+	eventually(t, time.Minute, "the next message got no turn", func() bool { return len(r.daemon.ends()) > ends && r.daemon.last().Turn == "" })
+	time.Sleep(15 * time.Second)
+	if got := told()[earlier:]; len(got) != 1 || !strings.Contains(got[0], next) || len(r.daemon.ends()) != ends+1 {
+		t.Errorf("the agent was told %q in %d turns, want its jobs once, before the next message", got, len(r.daemon.ends())-ends)
+	}
+	wantHeld(t, r.rig)
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the agent went on with the stopped work: %v", err)
 	}
