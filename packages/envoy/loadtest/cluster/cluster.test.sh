@@ -793,6 +793,36 @@ print_json_file() {
 # still reads 750.
 # shellcheck disable=SC2016 # expanded by the runner's sh
 credential_reader='d=$(stat -c %a "$2"); case $d in ????) d=${d#?} ;; esac; for f in "$2"/*; do printf "%s %s %s %s %s\n" "$1" "${f##*/}" "$(stat -c %a "$f")" "$d" "$(cat "$f")"; done >>"$3"'
+# stand_in_served_answer HOST: what the stand-ins at HOST say they served, at one more read of it.
+stand_in_served_answer() {
+  local served_host=$1 served_n served_keys no_abandoned
+  if [[ " ${FAKE_SERVED_DOWN:-} " == *" $served_host "* ]]; then
+    echo "curl: (7) Failed to connect to $served_host" >&2
+    return 7
+  fi
+  served_n=0
+  [ ! -f "$FAKE_DIR/served-$served_host" ] || served_n=$(cat "$FAKE_DIR/served-$served_host")
+  served_n=$((served_n + 1))
+  echo "$served_n" >"$FAKE_DIR/served-$served_host"
+  case $served_host in
+    stub-chat) served_keys='chat model_gateway' ;;
+    stub-merge-window) served_keys=merge_window ;;
+    stub-identity) served_keys=identity ;;
+    stub-broker) served_keys=secrets_broker ;;
+    stub-embed) served_keys='embed embed_documents' ;;
+    stub-legion) served_keys=legion ;;
+    storage) served_keys=file_store ;;
+    session-list) served_keys=session_list ;;
+    *) served_keys=unknown ;;
+  esac
+  no_abandoned=false
+  [[ " ${FAKE_SERVED_NO_ABANDONED:-} " != *" $served_host "* ]] || no_abandoned=true
+  jq -cn --arg keys "$served_keys" --argjson n "$served_n" --argjson r "${FAKE_SERVED_REFUSED:-0}" \
+    --argjson ab "${FAKE_SERVED_ABANDONED:-0}" --argjson fp "${FAKE_SERVED_FAILED_PUBLISHES:-0}" --argjson pb "${FAKE_SERVED_PUBLISHED:-0}" --argjson none "$no_abandoned" \
+    '[$keys | split(" ")[] | {(.): ({alive: true, answered: (10 * $n), refused: (if . == "file_store" then $r * $n else 0 end),
+      abandoned: (if . == "chat" then $ab * $n else 0 end), failed_publishes: (if . == "legion" then $fp * $n else 0 end)}
+      | if $none then del(.abandoned) else . end)}] | add | if .legion and $pb > 0 and $n > 1 then .legion.published = $pb * ($n - 1) else . end'
+}
 # flags_name_dir DIR ARG...: every -token-file, -listener-token-file, -pg-file, -key-file and
 # -client-secret-file or -secret-file of the job's command ARG... names a file in DIR, the
 # directory its start claims, and there is one at least: a job whose flags named another directory
@@ -1697,33 +1727,7 @@ case $verb in
       # abandoned count.
       *"curl -fsS"*"/loadgen/served")
         served_host=${cmd[-1]#*://}
-        served_host=${served_host%%[.:]*}
-        if [[ " ${FAKE_SERVED_DOWN:-} " == *" $served_host "* ]]; then
-          echo "curl: (7) Failed to connect to $served_host" >&2
-          exit 7
-        fi
-        served_n=0
-        [ ! -f "$FAKE_DIR/served-$served_host" ] || served_n=$(cat "$FAKE_DIR/served-$served_host")
-        served_n=$((served_n + 1))
-        echo "$served_n" >"$FAKE_DIR/served-$served_host"
-        case $served_host in
-          stub-chat) served_keys='chat model_gateway' ;;
-          stub-merge-window) served_keys=merge_window ;;
-          stub-identity) served_keys=identity ;;
-          stub-broker) served_keys=secrets_broker ;;
-          stub-embed) served_keys='embed embed_documents' ;;
-          stub-legion) served_keys=legion ;;
-          storage) served_keys=file_store ;;
-          session-list) served_keys=session_list ;;
-          *) served_keys=unknown ;;
-        esac
-        no_abandoned=false
-        [[ " ${FAKE_SERVED_NO_ABANDONED:-} " != *" $served_host "* ]] || no_abandoned=true
-        jq -cn --arg keys "$served_keys" --argjson n "$served_n" --argjson r "${FAKE_SERVED_REFUSED:-0}" \
-          --argjson ab "${FAKE_SERVED_ABANDONED:-0}" --argjson fp "${FAKE_SERVED_FAILED_PUBLISHES:-0}" --argjson pb "${FAKE_SERVED_PUBLISHED:-0}" --argjson none "$no_abandoned" \
-          '[$keys | split(" ")[] | {(.): ({alive: true, answered: (10 * $n), refused: (if . == "file_store" then $r * $n else 0 end),
-            abandoned: (if . == "chat" then $ab * $n else 0 end), failed_publishes: (if . == "legion" then $fp * $n else 0 end)}
-            | if $none then del(.abandoned) else . end)}] | add | if .legion and $pb > 0 and $n > 1 then .legion.published = $pb * ($n - 1) else . end'
+        stand_in_served_answer "${served_host%%[.:]*}" || exit $?
         ;;
       # The Legion daemons' stand-in told what to publish (stub_legion_publishing), from a Dispatch
       # pod: each mode recorded in legion-publishing, with the kubectl.log line it was sent at; the
@@ -2051,7 +2055,7 @@ case $verb in
           [ -z "${FAKE_COPY_VECTORS:-}" ] || printf '%s\n' "$FAKE_COPY_VECTORS"
         fi
         ;;
-      "cat /work/steps/"*"/roster-sessions.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
+      "cat /work/steps/"*"/roster-sessions.json" | "cat /work/steps/"*"/stand-ins-served-start.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
       "cat /work/steps/"*"/summary.json")
         printf '{"mix":{"session_traffic":{"writes":{"registered_sender":17,"added_sender":0,"unknown_sender":0,"daemon_writes":3,"unregistered_addressee":0}}}}\n'
         ;;
@@ -2151,18 +2155,41 @@ case $verb in
         # where the runner holds it as the run starts (ended_by file), else at -warmup (bound), and
         # the step's summary.json records it; a run given no such file records none. Given
         # -window-end-file, the run keeps the file's name (window-end-files/<job>), and its exit
-        # status waits for the file (the cat of its .rc below).
+        # status waits for the file (the cat of its .rc below). Given -stand-ins, it reads what each
+        # had served as the runner pod can: at 127.0.0.1 those that the runner holds, and only the merge
+        # window's, a pod of its own, by its Service; FAKE_SERVED_DOWN_AT_START names hosts that do not
+        # answer it.
         if [ "${cmd[5]:-} ${cmd[6]:-}" = "/work/loadgen run" ]; then
-          end_file="" warm_min="" warm_max="" prev="" window_end=""
+          end_file="" warm_min="" warm_max="" prev="" window_end="" stand_ins="" run_out=""
           for a in "${cmd[@]:7}"; do
             case $prev in
               -warmup-end-file) end_file=$a ;;
               -warmup-min) warm_min=${a%s} ;;
               -warmup) warm_max=${a%s} ;;
               -window-end-file) window_end=$a ;;
+              -stand-ins) stand_ins=$a ;;
+              -out) run_out=$a ;;
             esac
             prev=$a
           done
+          if [ -n "$stand_ins" ]; then
+            mkdir -p "$FAKE_DIR/runner$run_out"
+            tr , '\n' <<<"$stand_ins" | sed 's/^[^=]*=//' | sort -u | while read -r served_url; do
+              case ${served_url#*://} in
+                127.0.0.1:8443) served_host=stub-embed ;;
+                127.0.0.1:8444) served_host=stub-chat ;;
+                127.0.0.1:8445) served_host=stub-identity ;;
+                127.0.0.1:8446) served_host=storage ;;
+                127.0.0.1:8781) served_host=stub-broker ;;
+                127.0.0.1:8782) served_host=stub-legion ;;
+                127.0.0.1:8783) served_host=session-list ;;
+                stub-merge-window.*) served_host=stub-merge-window ;;
+                *) continue ;;
+              esac
+              [[ " ${FAKE_SERVED_DOWN_AT_START:-} " != *" $served_host "* ]] || continue
+              stand_in_served_answer "$served_host" 2>/dev/null || true
+            done | jq -cs 'add // {}' >"$FAKE_DIR/runner$run_out/stand-ins-served-start.json"
+          fi
           if [ -n "$end_file" ]; then
             by=bound ended=2026-12-22T12:00:00Z
             [ ! -e "$FAKE_DIR/runner$end_file" ] || by=file ended=2026-12-22T10:41:00Z
@@ -7761,7 +7788,7 @@ cmp -s "$run_dir/steps/smoke/bus-stream.json" "$fake/runner/work/steps/smoke/bus
 grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream,ci_lane ' || fail "replay-mix's run does not declare the bus_stream part: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
 grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files did not ship bus-stream.json"
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
-for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
+for want in "run -source mix" "-events 0 " "-requests 0 " "-live-resume " "-mix /work/steps/smoke/mix-2026-11-30.json" \
   "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1" "-duration 2m" "-mix-top-up /work/steps/smoke/mix-top-up-${top_up##*/}" \
   "-search-profile /work/steps/smoke/search-profile-${search_profile##*/}" "-search-pools /work/search-pools.json" \
   "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do

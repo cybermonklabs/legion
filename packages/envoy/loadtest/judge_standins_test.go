@@ -45,6 +45,8 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 		{"answers with nothing lost", sampleOf(1440, alive(310)), measurePass, "310 answers"},
 		{"nothing read of what it served", sampleOf(1440, nil), measureUnmeasured, "read nothing it served"},
 		{"not alive at an end of the window", sampleOf(1440, &standInServed{Answered: 5}), measureUnmeasured, "did not answer"},
+		{"no count as the window opened", sampleOf(1440, &standInServed{FromBeforeWarmup: &standInServed{Alive: true, Answered: 310, Abandoned: 2}}), measureUnmeasured,
+			"its count as the window opened is missing; from before the warm-up to the replay's end, the warm-up's calls among them, it holds 310 answers, 0 requests it refused, 2 calls"},
 		{"a refusal", sampleOf(1440, &standInServed{Alive: true, Answered: 9, Refused: 1}), measureUnmeasured, "1 requests it refused"},
 		{"an abandoned call", sampleOf(1440, &standInServed{Alive: true, Answered: 9, Abandoned: 2}), measureUnmeasured, "2 calls whose caller left"},
 		{"a caller that left while the real listener worked", fronting(&standInServed{Alive: true, Answered: 9, Abandoned: 2}), measurePass, "9 answers, no refusal; 2 callers left"},
