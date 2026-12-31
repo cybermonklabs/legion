@@ -22,6 +22,7 @@ import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import {
@@ -38,6 +39,8 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ProjectPage } from "./ProjectPage";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
