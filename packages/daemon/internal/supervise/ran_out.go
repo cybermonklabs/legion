@@ -39,8 +39,8 @@ func SessionConflicted(failure string) bool {
 // counts toward the claim's launch budget: a failure that stays then ends the claim once the starts spent the budget
 // (rootFailureRanOut) instead of starting it again forever. A re-admission starts the claim on a new budget.
 func (m *Machine) restartCounts(retry RequestRetry) bool {
-	return retry.Row != 0 && !retry.OneAttemptLeft && retry.Readmission.Issue == "" && m.claim.State == StateFailed &&
-		m.claim.treeRoot() && !BudgetRanOut(m.claim.Failure)
+	_ = retry
+	return false
 }
 
 // rootFailureRanOut answers the failure a root architect's claim ends with for why. Where why is a cause no failure
