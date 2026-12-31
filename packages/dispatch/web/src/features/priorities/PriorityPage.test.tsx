@@ -468,10 +468,10 @@ test("a reader who may not write reads the description in the same editor, read-
 });
 
 test("a reader who may not write reads the owner, or that there is none, as text and no button", async () => {
-  const { description, writtenElsewhere } = page("legion-first", [], false);
+  const { description, writtenElsewhere } = page("rocq-lean", [], false);
   await description();
-  const owner = screen.getByText("INFRA controller");
-  expect(owner.parentElement?.textContent).toBe("Owner INFRA controller");
+  const owner = screen.getByText("BET and LINUX controllers");
+  expect(owner.parentElement?.textContent).toBe("Owner BET and LINUX controllers");
   expect(owner.closest("button")).toBeNull();
   writtenElsewhere({ owner: "" });
   expect(screen.getByText("No owner").closest("button")).toBeNull();
