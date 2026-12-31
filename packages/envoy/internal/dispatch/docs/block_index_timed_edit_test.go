@@ -42,20 +42,29 @@ func init() {
 func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 	few := paragraphs(paragraphsOfSmallDocument, citing("New"))
 	for _, replaced := range []smallVersion{
-		{"tasks", planTasksCounted() + " and the rest", planTasksAndParagraphs("t", "Old"), few},
-		{"citing", "blocks that each cite an issue of their own", citingParagraphs("Old"), few},
-		{"breaks", "the most blocks", breaks("first"), few},
-		{"links", "1,900 paragraphs full of links", paragraphsFullOfLinks("Old"), paragraphsFullOfLinks("New")},
+		{slug: "tasks", what: planTasksCounted() + " and the rest", before: planTasksAndParagraphs("t", "Old"), after: few},
+		{slug: "citing", what: "blocks that each cite an issue of their own", before: citingParagraphs("Old"), after: few},
+		{slug: "breaks", what: "the most blocks", before: breaks("first"), after: few},
+		{slug: "links", what: "1,900 paragraphs full of links", before: paragraphsFullOfLinks("Old"), after: paragraphsFullOfLinks("New")},
+		{slug: "spec", what: "1,900 paragraphs full of links in the issue's spec", before: paragraphsFullOfLinks("Old"), after: paragraphsFullOfLinks("New"), spec: true},
 	} {
 		h.replacedBySmallVersion(t, "5b", run, replaced)
 	}
 }
 
-type smallVersion struct{ slug, what, before, after string }
+type smallVersion struct {
+	slug, what, before, after string
+	spec                      bool
+}
 
 func (h *lockHolds) replacedBySmallVersion(t *testing.T, row string, run int, replaced smallVersion) {
 	t.Helper()
 	document := h.indexed(t, h.service, fmt.Sprintf("small-%s-%d", replaced.slug, run), replaced.before)
+	if replaced.spec {
+		// An issue has one spec, so the next run needs the place.
+		h.replica(t, `update artifacts set is_primary = true where id = $1::uuid`, document)
+		defer h.replica(t, `update artifacts set is_primary = false where id = $1::uuid`, document)
+	}
 	before := h.newest(t, document)
 	h.changedAsPage(t, h.service, document, replacedBy(parsedBlocks(t, replaced.after)))
 	of := " of 1,900 paragraphs that replace " + replaced.what
