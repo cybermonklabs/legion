@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,7 +49,7 @@ func brokerBoot(rig *ciphertest.AccountSessionRig, mode string) bootConfig {
 		MergeBotModes:      mergebot.Modes{brokerBotRepo: mode},
 		MergeBotGroupSizes: mergebot.GroupSizes{brokerBotRepo: 4},
 		MergeBotBroker: brokertokens.Config{
-			BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+			BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, Account: rig.Account, IAMCredentialsURL: rig.IAMURL,
 		},
 	}
 }
@@ -118,7 +119,7 @@ func (g *brokerGitHub) last() brokerCall {
 }
 
 func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
-	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	github := newBrokerGitHub(rig)
 	boot := brokerBoot(rig, mergebot.ModeLand)
 	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
@@ -357,11 +358,54 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	}
 }
 
+func TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewProcessAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+	_, pem := githubtest.Key(t)
+	github := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(github.Close)
+	for _, account := range []string{"", ciphertest.AccountSessionWriterAccount} {
+		t.Run("service account "+strconv.Quote(account), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			_, natsURL := testnats.Start(t)
+			env := map[string]string{
+				"DISPATCH_APP_CLIENT_ID":           "Iv1.merge-bot-broker-account",
+				"DISPATCH_APP_ID":                  "1",
+				"DISPATCH_APP_PEM_B64":             pem,
+				"DISPATCH_GITHUB_API_BASE":         github.URL,
+				"DISPATCH_MERGE_WINDOW_REPOS":      brokerBotRepo,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + mergebot.ModePrint,
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
+				"DISPATCH_BROKER_URL":              rig.BrokerURL,
+				"DISPATCH_BROKER_PROXY_URL":        rig.ProxyURL,
+				"DISPATCH_BROKER_CA_FILE":          rig.CAFile,
+			}
+			if account != "" {
+				env["DISPATCH_BROKER_SERVICE_ACCOUNT"] = account
+			}
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+			if account != "" {
+				process.waitHealthy(t)
+				if !process.logged(`msg="dispatch: merge window on"`) || process.logged("DISPATCH_BROKER_SERVICE_ACCOUNT") {
+					t.Fatalf("control: the process with the service account did not open the merge window, or named the setting:\n%s", process.Output.String())
+				}
+				return
+			}
+			process.WaitExit(t, "its boot with a broker and no service account")
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: open the session at the secrets broker"`, "DISPATCH_BROKER_SERVICE_ACCOUNT is unset") {
+				t.Fatalf("the process with a broker and no service account exited %d; want 1, naming DISPATCH_BROKER_SERVICE_ACCOUNT:\n%s", code, process.Output.String())
+			}
+		})
+	}
+}
+
 func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 	const stageRepo, landRepo = "cybermonklabs/stage-only", brokerBotRepo
 	for _, deniedOn := range []string{stageRepo, landRepo} {
 		t.Run("denied on "+deniedOn, func(t *testing.T) {
-			rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 			rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 				repo, _ := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -439,7 +483,7 @@ func (p *echoingProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
-	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	proxy := &echoingProxy{seen: map[string]bool{}}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
@@ -516,7 +560,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 		}
 		for _, refused := range brokertokens.Profiles {
 			t.Run(mode+"/"+refused, func(t *testing.T) {
-				rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+				rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 				rig.GitHub(brokerGitHubHost)
 				rig.Refuse(refused, "requester-not-listed")
 				var logged logtest.Buffer
@@ -552,7 +596,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	})
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 		t.Run(mode+" asks nothing", func(t *testing.T) {
-			rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 			boot := brokerBoot(rig, mode)
 			writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
@@ -589,7 +633,7 @@ func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {
 		for _, refused := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, then refused=%t", outage, refused), func(t *testing.T) {
 				// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
-				rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+				rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 				rig.GitHub(brokerGitHubHost)
 				if refused {
 					rig.Refuse(brokertokens.GITHUB_MERGE_BOT_STAGE, "requester-not-listed")
@@ -618,7 +662,7 @@ func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {
 
 func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
 	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
-	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	rig.Refuse(brokertokens.GITHUB_MERGE_BOT_STAGE, "requester-not-listed")
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
@@ -632,7 +676,7 @@ func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
 
 func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
-	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.StopAnswering(brokerOutages["HTTP 503"])
 	var logged logtest.Buffer
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
@@ -654,7 +698,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	rig := ciphertest.NewProcessAccountSessionRig(t, brokertokens.Account)
+	rig := ciphertest.NewProcessAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	resume := rig.StopAnswering(brokerOutages["HTTP 503"])
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
@@ -670,7 +714,8 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 		"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + mergebot.ModeStage,
 		"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
 		"DISPATCH_BROKER_URL":              rig.BrokerURL, "DISPATCH_BROKER_PROXY_URL": rig.ProxyURL, "DISPATCH_BROKER_CA_FILE": rig.CAFile,
-		"DISPATCH_TEST_BROKER_IAM_URL": rig.IAMURL, "GCE_METADATA_HOST": rig.MetadataHost,
+		"DISPATCH_BROKER_SERVICE_ACCOUNT": rig.Account,
+		"DISPATCH_TEST_BROKER_IAM_URL":    rig.IAMURL, "GCE_METADATA_HOST": rig.MetadataHost,
 	})
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitForOutput(t, brokerWaitLine)
@@ -686,7 +731,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 }
 
 func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
-	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	var connects atomic.Int64
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
@@ -709,7 +754,7 @@ func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker, err := brokertokens.New(brokertokens.Config{
-				BrokerURL: rig.BrokerURL, ProxyURL: tc.proxy, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL, Log: slog.New(slog.DiscardHandler),
+				BrokerURL: rig.BrokerURL, ProxyURL: tc.proxy, CAFile: rig.CAFile, Account: rig.Account, IAMCredentialsURL: rig.IAMURL, Log: slog.New(slog.DiscardHandler),
 			})
 			if err != nil {
 				t.Fatal(err)

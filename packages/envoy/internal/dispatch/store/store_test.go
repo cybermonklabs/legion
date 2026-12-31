@@ -61,6 +61,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
+	store.FileSearch = FileSearchAll
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
@@ -402,6 +403,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_block_refs_to",
 		"message_block_refs_from_node",
 		"comments_replies_to_block",
+		"comments_direct_session_created",
+		"comments_broadcast_position",
+		"comments_naming_no_node",
+		"comments_direct_roots",
 		"messages_replies_to_block",
 		"events_person_words_with_declines",
 		"events_post_text_changes",
@@ -551,7 +556,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages_pkey",
 		"messages_in_reply_to_fkey",
 		"comments_artifact_id_fkey",
-		"comments_one_owner",
+		"comments_one_owner_or_session",
 		"messages_issue_key_fkey",
 		"messages_issue_or_target",
 		"message_deliveries_pkey",
@@ -1642,6 +1647,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
+	store.FileSearch = FileSearchAll
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
