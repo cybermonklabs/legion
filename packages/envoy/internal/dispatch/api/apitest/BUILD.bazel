@@ -341,6 +341,7 @@ go_library(
         "no_reach.go",
         "node_facts.go",
         "node_model_display_trees.go",
+        "node_routes.go",
         "node_state.go",
         "node_state_settle.go",
         "node_version_missing.go",

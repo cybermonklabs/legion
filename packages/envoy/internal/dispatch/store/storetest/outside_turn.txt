@@ -43,7 +43,7 @@ internal/dispatch/api/inbox.(*Server).markInboxReadThreads
 internal/dispatch/api/inbox.(*Server).putThreadRead
 internal/dispatch/api/inbox.(*Server).writeMarksIn
 internal/dispatch/api/inbox.(*Server).writeUserIssueState
-internal/dispatch/api/issues.(*Server).addLensFinding
+internal/dispatch/api/issues.(*Server).addLensFindingFrom
 internal/dispatch/api/issues.(*Server).appendTestEvent
 internal/dispatch/api/issues.(*Server).claimWrite
 internal/dispatch/api/issues.(*Server).commitRunReport
@@ -55,11 +55,11 @@ internal/dispatch/api/issues.(*Server).putIssuePlanFrom
 internal/dispatch/api/issues.(*Server).recordHandoff
 internal/dispatch/api/issues.(*Server).recordIssueAttestation
 internal/dispatch/api/issues.(*Server).recordResultUnderOwnerLocks
-internal/dispatch/api/issues.(*Server).writeConstraint
+internal/dispatch/api/issues.(*Server).writeConstraintFrom
 internal/dispatch/api/issues.(*Server).writeIssueStep
 internal/dispatch/api/issues.(*Server).writeNodeStateAs
-internal/dispatch/api/issues.(*Server).writePointer
-internal/dispatch/api/issues.(*Server).writeRisk
+internal/dispatch/api/issues.(*Server).writePointerFrom
+internal/dispatch/api/issues.(*Server).writeRiskFrom
 internal/dispatch/api/issues.(*StatusChangeRun).finish
 internal/dispatch/api/issues.putIssueRoleHoldersFrom[...]
 internal/dispatch/api/legion.(*Server).joinExistingOutage
