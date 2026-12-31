@@ -269,7 +269,7 @@ export function ApprovalRequestReview({
 }): ReactNode {
   const queryClient = useQueryClient();
   const reading = documents.some(({ state }) => state === "pending");
-  const submitGuard = useAskSubmitGuard(ask.id, reading);
+  const submitGuard = useAskSubmitGuard(ask.id, held || reading);
   const refusalSurface = useRefusalSurface();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
