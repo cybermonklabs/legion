@@ -1102,7 +1102,7 @@ prepare_search_build_wait() {
       restore_delete
       die "prepare: reading whether a search index build runs on dispatch (pg_locks and pg_stat_progress_create_index) ended with $rc ('$reading'); $sql_log says why"
     }
-    kube_read logs "deployment/${P}dispatch-fill" -c envoy-dispatch >"$log" 2>&1 || {
+    kube_read exec "deployment/${P}dispatch-fill" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log" 2>&1 || {
       restore_delete
       die "prepare: reading dispatch-fill's log for its search index build failed; $log holds what kubectl said"
     }
@@ -1111,7 +1111,7 @@ prepare_search_build_wait() {
     while ((posted < failures)); do
       posted=$((posted + 1))
       read -r at text < <(awk -v f="$PREPARE_SEARCH_BUILD_FAILED_RE" -v k="$posted" '$0 ~ f && ++n == k { print NR, $0; exit }' "$log")
-      note "prepare: dispatch-fill's search index build failed, failure $posted of $PREPARE_SEARCH_BUILD_FAILURES (line $at of $log): $text"
+      note "prepare: dispatch-fill's search index build failed, failure $posted of $PREPARE_SEARCH_BUILD_FAILURES (line $at of $log in the pod $HOSTNAME): $(server_log_typed <<<"$text")"
     done
     ((failures < PREPARE_SEARCH_BUILD_FAILURES || failed <= end || held > 0 || building > 0)) || break
     why=""
@@ -1128,20 +1128,20 @@ prepare_search_build_wait() {
     sleep "$PREPARE_FILL_POLL_SECONDS"
   done
   if ((failures >= PREPARE_SEARCH_BUILD_FAILURES && failed > end)); then
-    outcome=failed line=$(sed -n "${failed}p" "$log")
+    outcome=failed line=$(sed -n "${failed}p" "$log" | server_log_typed)
     if copy_image_migrated dispatch; then
       restore_delete
-      die "prepare: dispatch-fill's search index build failed for the third time: $line; the image-migrated dump is not ready and nothing was frozen"
+      die "prepare: dispatch-fill's search index build failed for the third time (line $failed of $log in the pod $HOSTNAME): $line; the image-migrated dump is not ready and nothing was frozen"
     fi
-    note "prepare: dispatch-fill's search index build failed for the third time (line $failed of $log: $line) and none runs on dispatch, so dispatch-fill stops; prepare.json records the build failed, and derive and shape refuse to clone the copy without INFRA-7302's fix"
+    note "prepare: dispatch-fill's search index build failed for the third time (line $failed of $log in the pod $HOSTNAME: $line) and none runs on dispatch, so dispatch-fill stops; prepare.json records the build failed, and derive and shape refuse to clone the copy without INFRA-7302's fix"
   elif ((end > 0)); then
-    outcome=built line=$(sed -n "${end}p" "$log")
-    note "prepare: dispatch-fill's search index build has ended (line $end of $log) and none runs on dispatch, so dispatch-fill stops"
+    outcome=built line=$(sed -n "${end}p" "$log" | server_log_typed)
+    note "prepare: dispatch-fill's search index build has ended (line $end of $log in the pod $HOSTNAME) and none runs on dispatch, so dispatch-fill stops"
   else
     note "prepare: dispatch-fill logs no search index build and none runs on dispatch, so dispatch-fill stops"
   fi
   # shellcheck disable=SC2016
-  PREPARE_SEARCH_BUILD=$(awk -v f="$PREPARE_SEARCH_BUILD_FAILED_RE" '$0 ~ f' "$log" |
+  PREPARE_SEARCH_BUILD=$(awk -v f="$PREPARE_SEARCH_BUILD_FAILED_RE" '$0 ~ f' "$log" | server_log_typed |
     jq -cRs --arg o "$outcome" --arg l "$line" '{outcome: $o, line: (if $l == "" then null else $l end), failures: (split("\n") | map(select(. != "")))}') ||
     die "prepare: writing the record of dispatch-fill's search index build failed"
 }
@@ -1474,7 +1474,7 @@ prepare_largest_graph() {
     pods=$(replay_dispatch_pods) || die "prepare: listing the copy's Dispatch pods to read their meaning graphs' build lines failed"
     for pod in $pods; do
       log=$RUN_DIR/logs/graph-builds-$pod.log
-      kube_read logs "$pod" -c envoy-dispatch >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
+      kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
       grep -F -e "$PREPARE_GRAPH_BUILT_LINE" -e "$PREPARE_GRAPH_BUILT_LINE_PER_KIND" "$log.all" >"$log" || :
       rm -f -- "$log.all"
       took=$(awk -v i="index=$index" '{ hit = 0; t = ""; for (f = 1; f <= NF; f++) { if ($f == i) hit = 1; if ($f ~ /^took=/) t = substr($f, 6) } }

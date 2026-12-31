@@ -725,6 +725,17 @@ if [ -n "${FAKE_TERM_ON:-}" ] && [[ $* == *"$FAKE_TERM_ON"* ]] && [ ! -e "$FAKE_
   done
   [ -z "$term_target" ] || kill -TERM "$term_target"
 fi
+if [[ " $* " == *" -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log "* ]]; then
+  server_log_args=()
+  for a in "$@"; do
+    case $a in
+      exec) server_log_args+=(logs) ;;
+      -- | /opt/loadgen/loadgen | server-log-read | -dir | /var/run/server-log) ;;
+      *) server_log_args+=("$a") ;;
+    esac
+  done
+  set -- "${server_log_args[@]}"
+fi
 fake_p=${LOADTEST_RUN_NAME:+$LOADTEST_RUN_NAME-}
 sent=("$@")
 [ -z "$fake_p" ] || set -- "${@//"$fake_p"/}"
@@ -1211,12 +1222,12 @@ case $verb in
         if [[ $sel == job-name=migrate-* ]]; then
           name=${sel#job-name=}
           if [ -z "${FAKE_MIGRATE_POD_GONE:-}" ]; then
-            jq -n --arg n "$name-x2b7q" --arg m "$(migrate_fail_text "$name")" '{items: [{metadata: {name: $n},
+            jq -n --arg n "$name-x2b7q" --arg m "$([ -z "$(migrate_fail_text "$name")" ] || echo 'loadgen server-log: the server ended with status 1')" '{items: [{metadata: {name: $n},
               status: {phase: "Failed", containerStatuses: [{name: "envoy-dispatch", state: {terminated: {exitCode: 1, message: $m}}}]}}]}'
           elif migrate_ended "$name"; then
             echo '{"items": []}'
           else
-            jq -n --arg n "$name-x2b7q" --arg m "$(migrate_fail_text "$name")" '{items: [{metadata: {name: $n},
+            jq -n --arg n "$name-x2b7q" --arg m "$([ -z "$(migrate_fail_text "$name")" ] || echo 'loadgen server-log: the server ended with status 1')" '{items: [{metadata: {name: $n},
               status: {phase: "Running", containerStatuses: [{name: "envoy-dispatch", state: {waiting: {reason: "CrashLoopBackOff"}},
                 lastState: {terminated: {exitCode: 1, message: $m}}}]}}]}'
           fi
@@ -2799,25 +2810,28 @@ case $verb in
         text=$(migrate_fail_text "$name")
         if [ -n "$text" ]; then echo "$text"; else echo 'migrate: completed release build fake'; fi
         ;;
-      # A Dispatch pod's followed log (-f), its last line (--tail=1) or its lines from a second on
-      # (--since-time), each behind the kubelet's time for it under --timestamps. FAKE_DIR/livelog.POD,
-      # where a part writes one, is the pod's whole log with those times, and livelog.POD.follows says
-      # how its next follows go, one a line and each used once: "N stall" gives the log's first N lines
-      # and the start of the next, then nothing until it is killed; "N cut" gives them and ends. A
+      # A Dispatch pod's followed log (-follow), its last line (-tail=1) or its lines from a second on
+      # (-since-time), each behind its position under -positions and its time under -timestamps.
+      # FAKE_DIR/livelog.POD, where a part writes one, is the pod's whole log with those times, and
+      # livelog.POD.follows says how its next follows go, one a line and each used once: "N stall" gives
+      # the log's first N lines and the start of the next, then nothing until it is killed; "N cut" gives
+      # them and fails; "N stop" gives them and ends as the reader does where the server was stopped. A
       # follow with no such line gives the whole log and ends once the listing holds the pod no more.
       # With no livelog the log is FAKE_DIR/followlog.POD, ten of its lines to a second, else the lines
       # of its meaning-vector prewarm, one in each build's words, among its other lines, and a follow
       # ends once it is printed. The call becomes the awk that prints the log wherever nothing follows
       # the print, so that a kill of the call ends its lines, as it does kubectl's.
-      *" -c envoy-dispatch -f "* | *" -c envoy-dispatch --tail=1 --timestamps "* | *" -c envoy-dispatch --since-time="*)
+      *" -c envoy-dispatch -positions -timestamps -"* | *" -c envoy-dispatch -since-time="*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
-        live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false follows=false most=0 how="" per_second=1
+        live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false positions=false from=0 follows=false most=0 how="" per_second=1
         for a in "$@"; do
           case $a in
-            -f) follows=true ;;
-            --timestamps) times=true ;;
-            --tail=1) tail=1 ;;
-            --since-time=*) since=${a#*=} ;;
+            -follow) follows=true ;;
+            -timestamps) times=true ;;
+            -positions) positions=true ;;
+            -tail=1) tail=1 ;;
+            -from=*) from=${a#*=} ;;
+            -since-time=*) since=${a#*=} ;;
           esac
         done
         if "$follows" && [ -s "$live.follows" ]; then
@@ -2835,14 +2849,22 @@ case $verb in
             'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
             'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"')
         fi
-        log_lines=(awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v most="$most" -v per="$per_second" '
+        log_lines=(awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v positions="$positions" -v from="$from" -v how="$how" -v most="$most" -v per="$per_second" '
           !live { second = int(NR / per); $0 = sprintf("2026-12-22T10:%02d:%02d.%09dZ ", second / 60, second % 60, NR % per) $0 }
-          substr($0, 1, 19) < since { next }
-          { line = times == "true" ? $0 : substr($0, index($0, " ") + 1) }
-          most && NR > most { printf "%s", substr(line, 1, 60); exit }
+          { at = total + 0; total += length($0) - index($0, " ") + 1 }
+          at < from || substr($0, 1, 19) < since { next }
+          { line = (positions == "true" ? at " " : "") (times == "true" ? $0 : substr($0, index($0, " ") + 1)) }
+          most && NR > most && how != "stop" { printf "%s", substr(line, 1, 60); exit }
+          most && NR > most { exit }
           !tail { print line }
-          END { if (tail) print line }')
-        if ! "$follows" || [ "$how" = cut ] || [ ! -f "$live" ]; then exec "${log_lines[@]}" <&"$log_fd"; fi
+          END {
+            if (tail) print line
+            if (how == "cut") exit 1
+            if (how != "stop") exit
+            print "loadgen server-log-read: the log could not be written to its file, so the server was stopped\ncommand terminated with exit code 3" >"/dev/stderr"
+            exit 3
+          }')
+        if ! "$follows" || [ "$how" = cut ] || [ "$how" = stop ] || [ ! -f "$live" ]; then exec "${log_lines[@]}" <&"$log_fd"; fi
         "${log_lines[@]}" <&"$log_fd"
         while [ "$how" = stall ] || grep -qF "\"$pod\"" "$FAKE_DIR/pods.role.dispatch.json"; do
           [ -d "$FAKE_DIR" ] || break
@@ -2915,12 +2937,12 @@ case $verb in
         done
         printf 'loadtest-file %s catalog.json end\n' "$name"
         ;;
-      # A Dispatch pod's log with kubectl's timestamps: FAKE_DIR/podlog.POD where a part writes one.
-      *" -c envoy-dispatch --timestamps "*)
+      # A Dispatch pod's log with its lines' times: FAKE_DIR/podlog.POD where a part writes one.
+      *" -c envoy-dispatch -timestamps "*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
         [ ! -f "$FAKE_DIR/podlog.$pod" ] || cat -- "$FAKE_DIR/podlog.$pod"
         ;;
-      *" -c envoy-listener --limit-bytes="*)
+      *" -c envoy-listener -limit-bytes="*)
         [ ! -f "$FAKE_DIR/listener-copies" ] || echo 'level=INFO msg="ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub'"'"'s lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"'
         ;;
       *) echo 'fake log line' ;;
@@ -4132,6 +4154,7 @@ check_arguments_of jq
 export FAKE_DIR=$fake FAKE_NS=$ns FAKE_OPEN_DOCS_EMBEDDED=$here/../open-docs-2026-11-30.json
 export FAKE_REPLAY_MANIFEST=$here/../replay-2026-10-26.json FAKE_REPLAY_RESIDUAL=$here/replay-residual.md
 export LOADTEST_CLUSTER_ROOT=$tmp/root
+export LOADTEST_IMAGE=ghcr.io/example/loadtest@sha256:$(printf '%064d' 5) LOADTEST_LOG_RUN=i0001-7
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$argument_checks:$bin:$PATH"
 unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
@@ -4341,6 +4364,7 @@ embed_args=(--embed-no-record "no record of production's embedding calls holds t
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" --legion-sample "$legion_sample")
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
 readonly billing_label_key=accounting.example/session
+readonly server_ended='loadgen server-log: the server ended with status 1'
 unset LOADTEST_BILLING_LABEL_KEY OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 readonly replay_mix_file=$tmp/mix-2026-11-30.json
 echo '{"schema": 1, "source": {"from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z"}}' >"$replay_mix_file"
@@ -4804,7 +4828,7 @@ done
 for want in "listener	listener-6b8f	envoy-listener" "dispatch-listener	dispatch-listener-7d4c	envoy-listener"; do
   grep -qF -- "$want	" "$run_dir/steps/smoke/containers-after.tsv" || fail "containers-after.tsv holds no restarts of ${want%%	*}: $(cat "$run_dir/steps/smoke/containers-after.tsv")"
 done
-grep -q -- 'logs dispatch-listener-7d4c -c envoy-listener --since-time=' "$fake/kubectl.log" && [ -f "$run_dir/steps/smoke/dispatch-listener.log" ] ||
+grep -q -- 'exec dispatch-listener-7d4c -c envoy-listener -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log -since-time=' "$fake/kubectl.log" && [ -f "$run_dir/steps/smoke/dispatch-listener.log" ] ||
   fail "the step kept no log of dispatch-listener: $(ls "$run_dir/steps/smoke")"
 reset_at=$(awk '/scale deployment dispatch-listener --replicas 0/ { print NR; exit }' "$fake/kubectl.log")
 { [ -n "$reset_at" ] && awk -v r="$reset_at" 'NR > r && /scale deployment dispatch-listener --replicas 1/ { f = 1 } END { exit !f }' "$fake/kubectl.log"; } ||
@@ -5772,7 +5796,8 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   source "$cluster"
   NS=$ns
   digest=sha256:$(printf '%064d' 7)
-  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo DISPATCH_NAME=dispatch DISPATCH_ROLE=dispatch DISPATCH_BUILD= "DISPATCH_COMMAND=[/usr/local/bin/envoy-dispatch]"
+  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo DISPATCH_NAME=dispatch DISPATCH_ROLE=dispatch DISPATCH_BUILD= "DISPATCH_COMMAND=/usr/local/bin/envoy-dispatch"
+    "LOADGEN_IMAGE=ghcr.io/example/loadtest@$digest" LOG_RUN=i0001-7
     "OIDC_ISSUER=http://oidc-issuer.$ns.svc:8080"
     "ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest" "LISTENER_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest"
     "PG_IMAGE=mirror.gcr.io/pgvector/pgvector@$digest" "SOCAT_IMAGE=mirror.gcr.io/alpine/socat@$digest"
@@ -5847,23 +5872,23 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     [ "$setting" != DISPATCH_ROLES ] || value=api,rooms
     out=$(render_manifest "$MANIFESTS/dispatch.yaml" "$setting=$value" "${values[@]}") || fail "dispatch.yaml did not render with $setting=$value"
     grep -qxF "            - {name: $setting, value: \"$value\"}" <<<"$out" || fail "dispatch.yaml renders no env line of $setting, which up sets"
-    out=$(render_manifest "$MANIFESTS/dispatch-migrate.yaml" "$setting=$value" "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") ||
+    out=$(render_manifest "$MANIFESTS/dispatch-migrate.yaml" "$setting=$value" "MIGRATE_COMMAND=/usr/local/bin/envoy-dispatch, migrate" "${values[@]}") ||
       fail "dispatch-migrate.yaml did not render with $setting=$value"
     ! grep -qF "{name: $setting," <<<"$out" || fail "dispatch-migrate.yaml renders the Deployment's $setting into the migrate Job"
     for m in dispatch.yaml dispatch-migrate.yaml; do
-      out=$(render_manifest "$MANIFESTS/$m" "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") || fail "$m did not render"
+      out=$(render_manifest "$MANIFESTS/$m" "MIGRATE_COMMAND=/usr/local/bin/envoy-dispatch, migrate" "${values[@]}") || fail "$m did not render"
       ! grep -qF "{name: $setting," <<<"$out" || fail "$m renders $setting for a run that sets none"
     done
   done
   for m in dispatch.yaml dispatch-migrate.yaml; do
     out=$(render_manifest "$MANIFESTS/$m" "LEGION_STATE_TOKEN_URLS=LGA=http://stub-legion.$ns.svc:8782,LGB=http://stub-legion.$ns.svc:8782" \
-      "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") || fail "$m did not render with the Legion bindings"
+      "MIGRATE_COMMAND=/usr/local/bin/envoy-dispatch, migrate" "${values[@]}") || fail "$m did not render with the Legion bindings"
     grep -qxF "            - {name: DISPATCH_LEGION_STATE_TOKEN_URLS, value: \"LGA=http://stub-legion.$ns.svc:8782,LGB=http://stub-legion.$ns.svc:8782\"}" <<<"$out" ||
       fail "$m renders no binding of each project's bearer to the Legion stand-in"
-    out=$(render_manifest "$MANIFESTS/$m" "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") || fail "$m did not render"
+    out=$(render_manifest "$MANIFESTS/$m" "MIGRATE_COMMAND=/usr/local/bin/envoy-dispatch, migrate" "${values[@]}") || fail "$m did not render"
     ! grep -qF DISPATCH_LEGION_STATE_TOKEN_URLS <<<"$out" || fail "$m renders Legion bindings for a run that binds none"
     ! (render_manifest "$MANIFESTS/$m" "LEGION_STATE_TOKEN_URLS=LGA=http://legion.legion.svc:13370" \
-      "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") >/dev/null 2>&1 || fail "$m rendered a Legion bearer bound to a URL other than the stand-in's"
+      "MIGRATE_COMMAND=/usr/local/bin/envoy-dispatch, migrate" "${values[@]}") >/dev/null 2>&1 || fail "$m rendered a Legion bearer bound to a URL other than the stand-in's"
   done
   local mw_why="the test's worker has no record of the day"
   out=$(render_manifest "$MANIFESTS/stub-merge-window.yaml" "GITHUB_FAKE_IMAGE=ghcr.io/cybermonklabs/legion/loadtest@$digest" \
@@ -6909,7 +6934,7 @@ grep -qF -- '-instance "$DSN_INSTANCE"' "$fake/guard-runs" || fail "the guard ca
 
 grep -qxF '  replicas: 0' <<<"$(doc_of Deployment dispatch)" ||
   fail "up did not apply the Dispatch Deployment at 0 replicas"
-grep -q 'command: \[/bin/sh, -ec\]' "$fake/applied.yaml" || fail "the Dispatch container does not compose DATABASE_URL in its own command"
+grep -qF 'command: [/opt/loadgen/loadgen, server-log, -dir, /var/run/server-log, -run, i0001-7, -limit-bytes=4294967296, --, /bin/sh, -ec]' "$fake/applied.yaml" || fail "the Dispatch container does not compose DATABASE_URL in its own command"
 grep -q 'exec /usr/local/bin/envoy-dispatch' "$fake/applied.yaml" || fail "the Dispatch command does not exec envoy-dispatch after composing the DSN"
 grep -A1 -- '- name: DSN_HOST' "$fake/applied.yaml" | grep -qF "value: \"$cloudsql_host\"" || fail "the Dispatch Deployment does not take the database's host as a value"
 for key in user password; do
@@ -7530,7 +7555,7 @@ run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 
   fail "copy took a --mix that is not a file, or ran its guard first: exit $RC: $(tail -n 3 "$tmp/out")"
 FAKE_MIGRATE_FAIL='migrate: test restore migration refused' run_cluster copy --namespace "$ns" --private-projects none --public-projects "$public_projects" \
   --baseline-documents 130089 --baseline-comments 268870 --baseline-asks 13293
-((RC != 0)) && grep -qF 'migrate: test restore migration refused' "$tmp/out" ||
+((RC != 0)) && grep -qF -- "$server_ended" "$tmp/out" ||
   fail "copy did not run and refuse the restored database's failed migrate step: $(cat "$tmp/out")"
 ! grep -q '^copy-' "$fake/runner-starts" || fail "copy wrote before its restored database's migration succeeded"
 run_cluster copy --namespace "$ns" --private-projects none --public-projects "$public_projects" --baseline-documents 130089 --baseline-comments 268870 \
@@ -7988,7 +8013,8 @@ pass "replay-mix gives a schema 2 --mix and --share to the measured run, its web
 # silent within a second that holds three lines, and within a line; its second is cut within a line;
 # its third ends with the pod. dispatch-quiet logs one line and then nothing, and its follow does not
 # end with the pod. dispatch-anew's container ends, and the one that replaces it logs too.
-# dispatch-last's follow is silent before the last line of a pod that is gone when it is asked about.
+# dispatch-last's follow is silent before the last line of a pod that is gone when it is asked about,
+# so a note names it. dispatch-halted's follow says that the server was stopped, which ends the run.
 # Then the two streams of a shape run, item 2's and the prewarm's, whose first follows fall silent.
 # A nap is so short here that a slow machine starts a sound follow once more, so the note's counts of
 # dispatch-busy and dispatch-late have a least value and no exact one.
@@ -8006,9 +8032,9 @@ followed_logs_check() {
       ! "${@:2}" || return 0
       sleep 0.05
     done
-    fail "$1: $(grep -F ' logs ' "$fake/kubectl.log" | tail -n 20)"
+    fail "$1: $(grep -F ' server-log-read ' "$fake/kubectl.log" | tail -n 20)"
   }
-  followed_calls() { [ "$(grep -cE -- "logs $1 -c envoy-dispatch $2" "$fake/kubectl.log")" -ge "$3" ]; }
+  followed_calls() { [ "$(grep -cE -- "exec $1 -c envoy-dispatch -- .* server-log-read .* $2" "$fake/kubectl.log")" -ge "$3" ]; }
   : >"$fake/kubectl.log"
   followed_line 2026-12-28T10:00:01.000000001 1 >"$fake/livelog.dispatch-busy"
   for ((tries = 2; tries <= 4; tries++)); do followed_line "2026-12-28T10:00:02.00000000$tries" "$tries"; done >>"$fake/livelog.dispatch-busy"
@@ -8035,11 +8061,11 @@ followed_logs_check() {
     followed_line 2026-12-28T10:00:09.000000001 2 >>"$fake/livelog.dispatch-anew"
     : >"$tmp/followed-logs/ask"
     followed_wait "a follow that brings no line while its pod logs on was not started again from its last line, nor one that was cut" \
-      followed_calls dispatch-busy '-f .*--since-time=2026-12-28T10:00:1[0-9]Z' 1
-    followed_wait "a quiet pod's log was not asked for its last line" followed_calls dispatch-quiet '--tail=1 --timestamps' 2
+      followed_calls dispatch-busy '-follow -from=[1-9][0-9]*' 2
+    followed_wait "a quiet pod's log was not asked for its last line" followed_calls dispatch-quiet -tail=1 2
     for tries in 1 2; do followed_line "2026-12-28T10:00:0$tries.000000001" "$tries"; done >"$fake/livelog.dispatch-late"
     followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-late=1
-    followed_wait "a pod whose container was not running yet was not followed once it ran" followed_calls dispatch-late -f 2
+    followed_wait "a pod whose container was not running yet was not followed once it ran" followed_calls dispatch-late -follow 2
     followed_pods
     replay_logs_stop followed
     RUNNER_POD=$runner_pod SHAPE_PREWARM_LOG_PATTERN=n=2
@@ -8054,16 +8080,30 @@ followed_logs_check() {
     followed_wait "the streams of a shape run did not bring the line that came after their first follows fell silent" followed_streams
     after_hour_streams_stop
     replay_prewarm_stream_stop
+    REPLAY_LOG_SEEN=" "
+    printf '1 stop\n' >"$fake/livelog.dispatch-halted.follows"
+    cp -- "$fake/livelog.dispatch-stream" "$fake/livelog.dispatch-halted"
+    followed_pods dispatch-halted=1
+    replay_logs_follow halted "$dir/step"
+    followed_wait "the follow of a server that was stopped left no word of it" server_log_stopped >"$dir/halted-word"
+    kube_read() { return 1; }
+    ! runner_wait replay-mix-halted 600 "$dir/step" >"$dir/halted-wait" 2>&1 || fail "the wait for the load went on after a server's log ended early"
+    (replay_logs_stop halted) >"$dir/halted-stop" 2>&1 && fail "the run went on after a server's log ended early: $(cat "$dir/halted-stop")" || :
   ) >"$dir/said" 2>&1 || fail "following the Dispatch pods' logs failed: $(cat "$dir/said")"
   for pod in busy quiet anew last late; do
     gzip -dc -- "$dir/step/final-metrics-dispatch-$pod.log" >"$dir/$pod" || fail "the kept log of dispatch-$pod is no whole gzip stream after the stop"
   done
-  for pod in busy last late; do
+  for pod in busy late; do
     cut -d' ' -f2- "$fake/livelog.dispatch-$pod" | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod does not hold each line of its pod once: $(cat "$dir/$pod")"
   done
-  for pod in quiet anew; do
+  for pod in halted-wait halted-stop; do
+    grep -qF 'dispatch-halted: loadgen server-log-read: the log could not be written to its file, so the server was stopped' "$dir/$pod" || fail "$pod does not say why the server was stopped: $(cat "$dir/$pod")"
+  done
+  grep -qE "ended before their logs were read to the end, .*: .*dispatch-last" "$dir/said" && ! grep -qE "read to the end, .*: .*dispatch-(busy|late)" "$dir/said" ||
+    fail "the stop does not name the pods whose logs were not read to the end, and those alone: $(cat "$dir/said")"
+  for pod in quiet anew last; do
     head -n1 "$fake/livelog.dispatch-$pod" | cut -d' ' -f2- | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod is not its container's one line: $(cat "$dir/$pod")"
-    calls=$(grep -c "logs dispatch-$pod -c envoy-dispatch -f" "$fake/kubectl.log")
+    calls=$(grep -c "exec dispatch-$pod -c envoy-dispatch -- .* -follow" "$fake/kubectl.log")
     [ "$calls" = 1 ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more"
   done
   grep -qE 'dispatch-busy ([2-9]|[1-9][0-9]+), dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late [1-9]' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
@@ -8375,7 +8415,7 @@ jq -e '.spec.template.metadata.annotations["cluster-autoscaler.kubernetes.io/saf
   fail "run-job's pod is one the cluster autoscaler may evict to scale a node down, which ends the run: $(jq -c .spec.template.metadata <<<"$job")"
 jq -e --arg i "$image" --arg e "$envimg" '.spec.template.spec.containers[0].image == $i
   and .spec.template.spec.containers[0].command == ["/usr/local/bin/cluster.sh"]
-  and .spec.template.spec.containers[0].args == ["up","--database","cloudsql","--dispatch-image",$e,"--db-login-secret","scratch1"]' <<<"$job" >/dev/null ||
+  and .spec.template.spec.containers[0].args == ["up","--database","cloudsql","--dispatch-image",$e,"--db-login-secret","scratch1","--log-run","i0001-7"]' <<<"$job" >/dev/null ||
   fail "run-job's container does not run cluster.sh with the args after -- (including the --dispatch-image by digest): $(jq -c '.spec.template.spec.containers[0]' <<<"$job")"
 jq -e '[.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_CLUSTER_IN_CLUSTER")][0].value == "1"' <<<"$job" >/dev/null ||
   fail "run-job's container does not set LOADTEST_CLUSTER_IN_CLUSTER=1 (in-cluster mode): $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
@@ -8522,6 +8562,8 @@ run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --act
 grep -qF -- '--' "$tmp/out" || fail "run-job's refusal of a missing -- does not name it: $(cat "$tmp/out")"
 run_cluster run-job --name x --namespace dispatch-scratch --image not-a-digest --active-deadline-seconds 10 -- up
 ((RC != 0)) || fail "run-job accepted an --image that is not a digest"
+LOADTEST_LOG_RUN=i42 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up
+{ ((RC != 0)) && grep -qF "LOADTEST_LOG_RUN 'i42' is not i<4 digits>-<number>" "$tmp/out"; } || fail "run-job accepted a LOADTEST_LOG_RUN of another form: $(cat "$tmp/out")"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" -- up
 ((RC != 0)) || fail "run-job accepted a missing --active-deadline-seconds"
 run_cluster status --namespace "$ns"
@@ -8531,6 +8573,11 @@ pass "run-job prints a v1 List in --namespace carrying a batch/v1 Job that runs 
 
 part_incluster_up() {
 
+reset_fake
+LOADTEST_LOG_RUN='' run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+{ ((RC != 0)) && grep -qF "LOADTEST_LOG_RUN '' is not" "$tmp/out" && no_create; } || fail "up went on with no LOADTEST_LOG_RUN: $(cat "$tmp/out")"
+LOADTEST_IMAGE='' run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+{ ((RC != 0)) && grep -qF "LOADTEST_IMAGE '' is not" "$tmp/out" && no_create; } || fail "up went on with no LOADTEST_IMAGE: $(cat "$tmp/out")"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-incluster-up
 local incluster_loadgen=$tmp/incluster-loadgen
@@ -8547,8 +8594,32 @@ rm -f "$fake/gh.log"
 : >"$fake/curl.log"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
   run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" \
-  --dispatch-image "$envimg" --listener-image "$listenerimg" --nats-image "$natsimg" "${cloudsql_args[@]}"
+  --dispatch-image "$envimg" --listener-image "$listenerimg" --nats-image "$natsimg" "${cloudsql_args[@]}" --log-run i0042-3
 ((RC == 0)) || fail "up in in-cluster mode exited $RC: $(cat "$tmp/out")"
+PATH=$real_path python3 - "$fake/applied.yaml" "$LOADTEST_IMAGE" <<'PY' || fail "up applied a server whose log the run's loadgen does not keep"
+import sys, yaml
+
+kept = {}
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if not d or d["kind"] != "Deployment":
+        continue
+    spec = d["spec"]["template"]["spec"]
+    for c in spec["containers"]:
+        if c["name"] not in ("envoy-dispatch", "envoy-listener"):
+            continue
+        copies = [i for i in spec.get("initContainers", []) if i["name"] == "loadgen"]
+        mounts = {m["name"]: m["mountPath"] for m in c["volumeMounts"]}
+        wrapped = c["command"][: c["command"].index("--")]
+        kept[d["metadata"]["name"]] = (
+            wrapped[:4] == ["/opt/loadgen/loadgen", "server-log", "-dir", "/var/run/server-log"]
+            and (wrapped[4:6] == ["-run", "i0042-3"]) == (c["name"] == "envoy-dispatch")
+            and [i["image"] for i in copies] == [sys.argv[2]]
+            and mounts["loadgen"] == "/opt/loadgen" and mounts["server-log"] == "/var/run/server-log"
+            and {"loadgen", "server-log"} <= {v["name"] for v in spec["volumes"] if "emptyDir" in v}
+        )
+print(kept)
+sys.exit(0 if len(kept) == 3 and all(kept.values()) else 1)
+PY
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [ ! -s "$fake/gh.log" ] || fail "up in in-cluster mode called gh: $(cat "$fake/gh.log")"
@@ -9585,16 +9656,18 @@ pass "rollout runs the to-build's probe and migrate Job of its image and sees th
 
 part_migrate_failed() {
 
-local err='migrate: migrate database: 20261219120000_split_roles: column "roles" of relation "server_processes" already exists'
+local err='migrate: migrate database: 20261219120000_split_roles: column "roles" of relation "server_processes" already exists (SQLSTATE 42701)'
+local said="migration=20261219120000_split_roles SQLSTATE 42701 $server_ended The last 1 lines of its log stand in "
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-failed
 export FAKE_MIGRATE=carries
-FAKE_MIGRATE_FAIL=$err run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+FAKE_MIGRATE_POLLS=2 FAKE_MIGRATE_FAIL=$err run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC != 0)) || fail "up went on past a migrate step that failed: $(cat "$tmp/out")"
-{ grep -qF 'the migrate step failed: the Job migrate-dispatch of ' "$tmp/out" && grep -qF -- "$err" "$tmp/out"; } ||
-  fail "up's stop does not name the step's error: $(cat "$tmp/out")"
+{ grep -qF 'the migrate step failed: the Job migrate-dispatch of ' "$tmp/out" && grep -qF -- "$said" "$tmp/out" &&
+  grep -qF "/logs/migrate-dispatch.log of the pod $HOSTNAME" "$tmp/out" && ! grep -qF 'column "roles"' "$tmp/out"; } ||
+  fail "up's stop does not name the step's migration, its SQLSTATE and where its log stands, or prints the log: $(cat "$tmp/out")"
 ! grep -qE -- 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" || fail "up scaled a server of a build whose migrate step failed"
-grep -qF -- "$err" "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log || fail "logs/migrate-dispatch.log does not keep the Job's log"
+[ "$(cat -- "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log)" = "$err" ] || fail "logs/migrate-dispatch.log is not the log that the Job's pod keeps: $(cat -- "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the failed step exited $RC: $(cat "$tmp/out")"
 
@@ -9603,7 +9676,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-pod-gone
 FAKE_MIGRATE_POD_GONE=1 FAKE_MIGRATE_POLLS=2 FAKE_MIGRATE_FAIL=$err run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC != 0)) || fail "up went on past a migrate step whose pod the Job controller deleted: $(cat "$tmp/out")"
 stop=$(grep -F 'the migrate step failed: the Job migrate-dispatch of ' "$tmp/out") || stop=""
-{ grep -qF -- "$err" <<<"$stop" && ! grep -qF 'timed out waiting for the condition' <<<"$stop"; } ||
+{ grep -qF -- "$said" <<<"$stop" && ! grep -qF 'timed out waiting for the condition' <<<"$stop"; } ||
   fail "up's stop does not name the message the deleted pod left while the Job ran: $(cat "$tmp/out")"
 grep -qF -- "$err" "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log ||
   fail "logs/migrate-dispatch.log does not keep the deleted pod's last message: $(cat "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log)"
@@ -9635,7 +9708,7 @@ old=$(jq -r .images.dispatch "$run_dir/state.json")
 FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollout-at 30s --to-commit "$commit_roll"
 ((RC != 0)) || fail "replay-mix went on past the to-build's migrate step that failed: $(cat "$tmp/out")"
-{ grep -qF -- '--rollout-at stopped the run' "$tmp/out" && grep -qF -- "$err" "$tmp/out"; } ||
+{ grep -qF -- '--rollout-at stopped the run' "$tmp/out" && grep -qF -- "$server_ended" "$tmp/out"; } ||
   fail "replay-mix's stop does not name the step's error: $(cat "$tmp/out")"
 { [ "$(jq -r .images.dispatch "$run_dir/state.json")" = "$old" ] && [ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_ok" ]; } ||
   fail "state.json moved to the build whose migrate step failed: $(jq -c '{dispatch_commit, images}' "$run_dir/state.json")"
@@ -9646,7 +9719,7 @@ base=$(wc -l <"$fake/kubectl.log")
 FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf-fleet --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$commit_ok:1,$commit_fleet:1"
 ((RC != 0)) || fail "replay-mix --fleet went on past a build's migrate step that failed: $(cat "$tmp/out")"
-{ grep -qF -- '--fleet stopped the run' "$tmp/out" && grep -qF -- "$err" "$tmp/out"; } ||
+{ grep -qF -- '--fleet stopped the run' "$tmp/out" && grep -qF -- "$server_ended" "$tmp/out"; } ||
   fail "replay-mix --fleet's stop does not name the step's error: $(cat "$tmp/out")"
 [ -n "$(jobs_created migrate-dispatch-aaaaaaaaaaaa "$base")" ] || fail "replay-mix --fleet ran no migrate Job of its first build"
 ! grep -q '^  name: dispatch-[0-9a-f]\{12\}$' "$fake/applied.yaml" || fail "replay-mix --fleet rendered a build Deployment although the first build's migrate step failed"
@@ -9658,7 +9731,7 @@ base=$(wc -l <"$fake/kubectl.log")
 FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf-rb --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl "$commit_roll"
 ((RC != 0)) || fail "replay-mix --rollback-after-ddl went on past the older build's migrate step that failed: $(cat "$tmp/out")"
-{ grep -qF -- '--rollback-after-ddl stopped the run' "$tmp/out" && grep -qF -- "$err" "$tmp/out"; } ||
+{ grep -qF -- '--rollback-after-ddl stopped the run' "$tmp/out" && grep -qF -- "$server_ended" "$tmp/out"; } ||
   fail "replay-mix --rollback-after-ddl's stop does not name the step's error: $(cat "$tmp/out")"
 jobfiles=$(rline 'job-files')
 { [ -n "$jobfiles" ] && [ -n "$(jobs_created migrate-dispatch "$jobfiles")" ]; } ||
@@ -10370,7 +10443,7 @@ for err in "$refusal" "$other"; do
   ((RC != 0)) || fail "replay-prepare went on past the first migrate failure: $(cat "$tmp/out")"
   creates=$(job_creates migrate-dispatch "$mark")
   [ "$(grep -c . <<<"$creates")" = 1 ] || fail "replay-prepare retried a failed migrate Job"
-  grep -qF "$err" "$tmp/out" || fail "replay-prepare lost the migrate error: $(cat "$tmp/out")"
+  grep -qF -- "$server_ended" "$tmp/out" || fail "replay-prepare lost the migrate error: $(cat "$tmp/out")"
   [ -z "$(kube_after "$mark" 'scale deployment dispatch --replicas 1')" ] || fail "replay-prepare scaled Dispatch after a failed migration"
 done
 run_cluster down --namespace "$ns"
@@ -10419,7 +10492,7 @@ mark=$(wc -l <"$fake/kubectl.log")
 rm -f -- "$fake/applied.yaml"
 FAKE_MIGRATE_FAIL=$err run_cluster copy --namespace "$ns" "${copy_args[@]}"
 ((RC != 0)) || fail "copy went on past the ranking copy's migrate step that failed: $(cat "$tmp/out")"
-{ tail -n1 "$tmp/out" | grep -F 'copy: the migrate step failed: the Job migrate-dispatch-rank of ' | grep -qF -- "$err"; } ||
+{ tail -n1 "$tmp/out" | grep -F 'copy: the migrate step failed: the Job migrate-dispatch-rank of ' | grep -qF -- "$server_ended"; } ||
   fail "copy's stop does not name the ranking copy's migrate step and its error: $(tail -n1 "$tmp/out")"
 [ -z "$(kube_after "$mark" 'scale deployment dispatch-rank --replicas 1')" ] || fail "copy scaled dispatch-rank on a ranking copy whose migrate step failed"
 ! grep -qE '^  name: dispatch-rank$' "$fake/applied.yaml" 2>/dev/null || fail "copy applied dispatch-rank on a ranking copy whose migrate step failed"
@@ -11366,12 +11439,12 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "fill-nats-off=$(kline 'set env deployment/dispatch-fill DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE-')" \
   "fill-up=$(kline 'scale deployment dispatch-fill --replicas 1')" \
   "fill-done=$(awk -v end="$(kline 'scale deployment dispatch-fill --replicas 0')" 'NR < end && index($0, "select case when done then") { last = NR } END { print last }' "$fake/kubectl.log")" \
-  "search-build-read=$(kline 'pg_stat_progress_create_index' last)" "search-build-log=$(kline 'logs deployment/dispatch-fill -c envoy-dispatch' last)" \
+  "search-build-read=$(kline 'pg_stat_progress_create_index' last)" "search-build-log=$(kline 'exec deployment/dispatch-fill -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read' last)" \
   "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')" "fill-deleted=$(kline 'delete deployment/dispatch-fill')" \
   "search-items=$(kline '/work/loadgen copy-fills -before-multiply')" "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" \
   "rank-make=$(kline 'copy-rank-make')" "rank-drop=$(kline 'copy-rank-drop')" "multiply=$(kline 'copy-multiply')" \
   "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')" "fills=$(kline 'copy-seed-finish')" "m10=$(kline '-out /work/copy/hnsw-m10.json')" \
-  "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "graph-builds=$(kline 'logs dispatch-5d9c -c envoy-dispatch')" \
+  "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "graph-builds=$(kline 'exec dispatch-5d9c -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read')" \
   "databases=$(kline 'select datname from pg_database order by 1')" "neighbour-seed=$(kline '/work/loadgen neighbour-seed')" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" "checkpoint=$(kline 'CHECKPOINT')" "frozen-at=$(kline "select to_char(now() at time zone 'UTC'")" \
   "mark-ready=$(kline '/work/loadgen copy -mark-ready ')" "job-files=$(kline 'sh -c cd /work/copy ')" \
@@ -11386,7 +11459,7 @@ grep -A12 -- '^copy-multiply ' "$fake/runner-starts" | grep -qE -- ' -title-chec
 in_order "multiply=$(kline '# copy-multiply')" \
   "fill-read=$(kline "select case when done then 'done'" last)" "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')"
 [ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 5 ] &&
-  [ "$(grep -c -- ' logs deployment/dispatch-fill -c envoy-dispatch$' "$fake/kubectl.log")" = 5 ] ||
+  [ "$(grep -c -- ' exec deployment/dispatch-fill -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log$' "$fake/kubectl.log")" = 5 ] ||
   fail "prepare did not read the search index build on dispatch and then dispatch-fill's log each poll until the log's end line, through a build the database held before the log named it and the gap between two builds that the log alone held: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
 in_order "clone=$clone_at" "m1-guard=$(kline "DSN_INSTANCE=$m1inst")" \
   "m1-nats-off=$(kline 'set env deployment/dispatch-m1 DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE-')" \
@@ -11489,11 +11562,10 @@ jq -e '.search_items_search == "CREATE INDEX search_items_search ON public.searc
   fail "prepare.json and prepare's output do not give dispatch's search_items_search as pg_get_indexdef writes it before the freeze: $(jq -c .search_items_search "$prep_json")"
 in_order "search-index=$(kline "pg_get_indexdef(to_regclass('public.search_items_search'))")" "search-left=$(kline "to_regclass('public.search_items_search_next') is not null")" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
-local lock_timeout='error="build the search index search_items_project_kind_author: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"'
-jq -e --arg f1 "time=2026-12-22T09:01:41Z level=ERROR msg=\"dispatch: the background build of the search indexes failed; trying again later\" $lock_timeout built=\"[{search_items_search built}]\" retry=1m0s" \
-  --arg f2 "time=2026-12-22T09:02:42Z level=ERROR msg=\"dispatch: the background build of the search indexes failed; trying again later\" $lock_timeout built=[] retry=1m0s" \
+local typed_failure="index=search_items_project_kind_author SQLSTATE 55P03"
+jq -e --arg f1 "2026-12-22T09:01:41Z $typed_failure" --arg f2 "2026-12-22T09:02:42Z $typed_failure" \
   '.search_items_search_next == false and .search_items_search_old == false
-  and .search_index_build == {outcome: "built", line: "time=2026-12-22T09:03:48Z level=INFO msg=\"dispatch: built the search indexes in the background; a search of the present now reads them\" built=1 took=3m47s", failures: [$f1, $f2]}' "$prep_json" >/dev/null &&
+  and .search_index_build == {outcome: "built", line: "2026-12-22T09:03:48Z", failures: [$f1, $f2]}' "$prep_json" >/dev/null &&
   grep -qF "prepare: database dispatch before the freeze: search_items_search_next none, search_items_search_old none" "$tmp/out" &&
   grep -qF "prepare: dispatch-fill's search index build failed, failure 1 of 3 (line 5 of " "$tmp/out" && grep -qF "prepare: dispatch-fill's search index build failed, failure 2 of 3 (line 6 of " "$tmp/out" ||
   fail "prepare.json and prepare's output do not give, before the freeze, whether search_items_search_next and search_items_search_old are left, and the background build as ended by its end line after two failures, each failure posted: $(jq -c '{search_items_search_next, search_items_search_old, search_index_build}' "$prep_json") $(grep -F 'search index build failed' "$tmp/out")"
@@ -11595,7 +11667,7 @@ set -e
 grep -qF "prepare: dispatch-fill's search index build was not done within 120 s (--graph-build-timeout) of the fill's end" "$tmp/out" ||
   fail "prepare's stop does not name the search index build and its bound: $(cat "$tmp/out")"
 [ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 5 ] &&
-  [ "$(grep -c -- ' logs deployment/dispatch-fill -c envoy-dispatch$' "$fake/kubectl.log")" = 5 ] ||
+  [ "$(grep -c -- ' exec deployment/dispatch-fill -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log$' "$fake/kubectl.log")" = 5 ] ||
   fail "prepare did not read the search index build every 30 s from the fill's end to its bound, 120 s on: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = create ] && ! grep -qF 'drop index public."meaning_vectors_' "$fake/pod-calls" &&
   ! grep -qF 'copy-rank-make' "$fake/kubectl.log" && ! grep -qF 'scale deployment dispatch-fill --replicas 0' "$fake/kubectl.log" ||
@@ -11771,15 +11843,15 @@ jq -e '.largest_graph == null and (.largest_graph_note | test("names index=meani
 [ "$(scratch_verbs | sed -n 2p)" = "set $inst --flag track_io_timing=on" ] && [ "$(scratch_verbs | cut -d' ' -f1 | sed -n 3p)" = clone ] ||
   fail "prepare did not set the instance's track_io_timing flag on through the tool after its create and before up: $(scratch_verbs)"
 [ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 1 ] &&
-  [ "$(grep -c -- ' logs deployment/dispatch-fill -c envoy-dispatch$' "$fake/kubectl.log")" = 1 ] ||
+  [ "$(grep -c -- ' exec deployment/dispatch-fill -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log$' "$fake/kubectl.log")" = 1 ] ||
   fail "prepare whose dispatch-fill logs its search index build's failure with no build on dispatch did not stop dispatch-fill at that reading, its first: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
 # The copy's own dispatch has the fill read once more after it starts, so dispatch-fill's last reading is sought before that.
 in_order "fill-done=$(awk -v up="$(kline 'scale deployment dispatch --replicas 1')" 'NR < up + 0 && index($0, "from public.meaning_vectors_fill where singleton") { n = NR } END { print n }' "$fake/kubectl.log")" \
   "search-build-read=$(kline 'pg_stat_progress_create_index')" \
-  "search-build-log=$(kline 'logs deployment/dispatch-fill -c envoy-dispatch')" "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')"
-local failed_tail=' error="build the search index search_items_search_next: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)" built=[] retry=1m0s'
-local failed_msg='level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later"'
-jq -e --arg f1 "time=2026-12-22T09:01:40Z $failed_msg$failed_tail" --arg f2 "time=2026-12-22T09:03:20Z $failed_msg$failed_tail" --arg f3 "time=2026-12-22T09:05:00Z $failed_msg$failed_tail" \
+  "search-build-log=$(kline 'exec deployment/dispatch-fill -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read')" "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')"
+local typed_failure="index=search_items_search_next SQLSTATE 55P03"
+! grep -qF 'canceling statement due to lock timeout' "$tmp/out" || fail "prepare printed the text of a failed build: $(grep -F 'canceling statement' "$tmp/out")"
+jq -e --arg f1 "2026-12-22T09:01:40Z $typed_failure" --arg f2 "2026-12-22T09:03:20Z $typed_failure" --arg f3 "2026-12-22T09:05:00Z $typed_failure" \
   '.search_index_build == {outcome: "failed", line: $f3, failures: [$f1, $f2, $f3]}' "$fake/runner/work/copy/prepare.json" >/dev/null &&
   grep -qF "prepare: dispatch-fill's search index build failed, failure 1 of 3 (line 4 of " "$tmp/out" &&
   grep -qF "prepare: dispatch-fill's search index build failed for the third time (line 8 of " "$tmp/out" && ! grep -qF 'was not done within' "$tmp/out" ||
@@ -13360,7 +13432,8 @@ FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster shape "${up_args[@]}" --dispatch
   --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
 ((RC == 0)) || fail "shape with the swap exited $RC: $(cat "$tmp/out")"
 rec=$fake/runner/work/steps/shape/swap-index.json
-jq -e --arg s "$swap_start_line" --arg f "$swap_failed_line" --arg r "$swap_main_read" '.mode == "swap" and .ended == "build_failed" and .cut and .build_end == null
+! grep -qF 'canceling statement due to' "$rec" "$tmp/out" || fail "the swap printed the text of the failed build: $(grep -hF 'canceling statement' "$rec" "$tmp/out")"
+jq -e --arg s "2026-12-22T10:20:00Z index=search_items_search_next" --arg f "2026-12-22T10:30:00Z index=search_items_search_next SQLSTATE 55P03" --arg r "$swap_main_read" '.mode == "swap" and .ended == "build_failed" and .cut and .build_end == null
   and .build_start.line == $s and .build_failure.line == $f and .index_back.ok and .index_back.read == $r and (.index_back.psql_times | length) == 3
   and (.search_items_search | endswith("USING gin (search) WITH (fastupdate=off)")) and .search_items_search_next == false and .search_items_search_old == false
   and (.scale_up_at | fromdateiso8601) <= (.index_back.started_at | fromdateiso8601)
@@ -14183,8 +14256,9 @@ pass "a refused guard and a failed trial each stop calibrate, deleting the insta
 
 part_embed_query_delays() {
 
-local delays=$tmp/query-delays.json name=eqd stop cp judge
+local delays=$tmp/query-delays.json answers=$tmp/answers.json name=eqd stop cp judge
 printf '{"schema": 1, "delays": []}\n' >"$delays"
+printf '[]\n' >"$answers"
 replay_mix_setup "$tmp/root-embed-query-delays"
 run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$tmp/no-such-delays.json"
@@ -14192,7 +14266,7 @@ run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${emb
   fail "replay-mix took a missing --embed-query-delays: $(cat "$tmp/out")"
 [ ! -d "$run_dir/steps/$name" ] || fail "a refused replay-mix made its step directory"
 run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" \
-  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$delays"
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$delays" --production-answers "$answers"
 ((RC == 0)) || fail "replay-mix --embed-query-delays exited $RC: $(cat "$tmp/out")"
 cmp -s "$delays" "$fake/runner/work/stub-embed/$name/query-delays" || fail "the delays were not staged in the runner"
 grep -qE "^stub-embed-$name .* -query-delays /work/stub-embed/$name/query-delays " "$fake/runner-starts" ||
@@ -14201,6 +14275,8 @@ stop=$(rline2 "stub-embed-$name" 'kill -TERM') cp=$(rline "cp /work/logs/stub-em
 in_order "embed-stop=$stop" "embed-log=$cp" "judge-input=$judge"
 grep -qF -- "-mix /work/steps/$name/mix-2026-11-30.json -embed-query-delays /work/stub-embed/$name/query-delays" "$fake/judge-input-runs" ||
   fail "judge-input was not given -embed-query-delays: $(cat "$fake/judge-input-runs")"
+grep -qF -- "-production-answers /work/steps/$name/production-answers.json" "$fake/judge-input-runs" && cmp -s "$answers" "$fake/runner/work/steps/$name/production-answers.json" ||
+  fail "judge-input was not given the file of production's answers: $(cat "$fake/judge-input-runs")"
 ! grep -F 'job-files' "$fake/kubectl.log" | grep -q 'stub-embed.log\|query-delays' || fail "job-files shipped the stub embedder's log or the delays"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
@@ -14211,7 +14287,7 @@ part_run_job_shape() {
 
 local image doc cm job mountdir flag args=() before1=$tmp/rj-before-1.sql before2=$tmp/rj-before-2.sql
 local -A files=([hot-set-relations]=$tmp/rj-hot.txt [graph-kinds]=$tmp/rj-kinds.json [reuse-copy]=$tmp/rj-copy.json [mix]=$tmp/rj-mix.json
-  [embed-query-delays]=$tmp/rj-delays.json [neighbour-profile]=$tmp/rj-neighbour.json [production-flags]=$tmp/rj-production.json)
+  [embed-query-delays]=$tmp/rj-delays.json [production-answers]=$tmp/rj-answers.json [neighbour-profile]=$tmp/rj-neighbour.json [production-flags]=$tmp/rj-production.json)
 run_job_doc() {
   doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
   cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")

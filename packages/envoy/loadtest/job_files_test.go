@@ -33,7 +33,7 @@ func jobFilesFetchLines(t *testing.T, lines []string, maxPage int) (string, erro
 	defer srv.Close()
 	out := t.TempDir()
 	args := []string{
-		"-project", "example-project", "-namespace", "dispatch-scratch", "-job", "tenfold", "-run", "run-7",
+		"-project", "example-project", "-view", mixTestView, "-namespace", "dispatch-scratch", "-job", "tenfold", "-run", "run-7",
 		"-from", winStart.Format(time.RFC3339), "-to", winStart.Add(time.Hour).Format(time.RFC3339),
 		"-out", out, "-logging-api", srv.URL,
 	}
@@ -215,7 +215,7 @@ esac`
 					defer srv.Close()
 					out := t.TempDir()
 					args := []string{
-						"-project", "example-project", "-namespace", "dispatch-scratch", "-job", "campaign-shape", "-run", run,
+						"-project", "example-project", "-view", mixTestView, "-namespace", "dispatch-scratch", "-job", "campaign-shape", "-run", run,
 						"-from", winStart.Format(time.RFC3339), "-to", winStart.Add(time.Hour).Format(time.RFC3339),
 						"-out", out, "-logging-api", srv.URL,
 					}

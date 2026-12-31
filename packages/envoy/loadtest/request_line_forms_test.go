@@ -17,6 +17,10 @@ import (
 func cloudLog(t *testing.T, entries []loggingEntry) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, "{}")
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/query_range") {
 			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[[%d,"0.25"]]}]}}`, winStart.Unix())
 			return
@@ -66,7 +70,7 @@ func searchTimesOf(t *testing.T, entries []loggingEntry) (string, error) {
 	writeJudgeStepJSON(t, step, reportFile, report{Run: reportRun{Window: reportWindow{From: winStart, To: winStart.Add(time.Hour)}}})
 	writeJudgeStepJSON(t, step, judgeInputFile, judgeInputJSON{Void: &voidReadings{SearchDegraded: &searchDegradedReading{Answers: 1}}})
 	var out strings.Builder
-	err := searchTimesCommand(t.Context(), []string{"-step", step, "-project", "example-project", "-namespace", "example", "-pod-prefix", "example-run-",
+	err := searchTimesCommand(t.Context(), []string{"-step", step, "-project", "example-project", "-view", mixTestView, "-namespace", "example", "-pod-prefix", "example-run-",
 		"-logging-api", cloudLog(t, entries)}, &out, cloudsqlTestTokens, loggingPacing{})
 	b, readErr := os.ReadFile(filepath.Join(step, searchTimesFile))
 	if readErr != nil {

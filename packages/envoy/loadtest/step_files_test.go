@@ -15,7 +15,7 @@ import (
 )
 
 var sourcesOfNoStep = []string{"campaign", "codepaths", "copy_", "curve", "failover", "loopseed", "mix_credentials", "mix_fetch", "neighbour_", "opendocs",
-	"recall", "replay_", "restartreport", "restore", "routecensus", "server_step", "shapes_", "tables"}
+	"recall", "replay_", "restartreport", "restore", "routecensus", "server_log", "server_step", "shapes_", "tables"}
 
 func lastName(e ast.Expr) string {
 	switch e := e.(type) {
