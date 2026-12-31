@@ -169,7 +169,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &GroupOwner:
 		return LockGroupOwner(in["owner"])
 	case &AgentArtifacts:
-		return LockAgentArtifacts(in["session"])
+		return TakeOf(&AgentArtifacts, Exclusive, Transaction, in["session"])
 	case &ProjectIssueDependencies:
 		return LockProjectIssueDependencies(in["project"])
 	case &DeploymentIssueDependencies:
@@ -217,7 +217,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DecisionRestore:
 		return LockDecisionRestore(mode)
 	case &ProjectArtifacts:
-		return LockProjectArtifacts(in["project"])
+		return TakeOf(&ProjectArtifacts, Exclusive, Transaction, in["project"])
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
@@ -289,7 +289,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
-		return LockGoingPlanWrites(in["run"])
+		return TakeOf(&GoingPlanWrites, Exclusive, Transaction, in["run"])
 	case &ExternalLink:
 		return LockExternalLink(in["link"])
 	case &ProvenSessions:

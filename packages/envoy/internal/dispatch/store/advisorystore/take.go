@@ -226,10 +226,6 @@ func LockGroupOwner(owner string) Take {
 	return take(&GroupOwner, Exclusive, Transaction, owner, owner)
 }
 
-func LockAgentArtifacts(session string) Take {
-	return take(&AgentArtifacts, Exclusive, Transaction, session, session)
-}
-
 func LockProjectIssueDependencies(project string) Take {
 	return take(&ProjectIssueDependencies, Exclusive, Transaction, project, project)
 }
@@ -343,10 +339,6 @@ func LockDecisionStep(mode Mode) Take {
 
 func LockDecisionRestore(mode Mode) Take {
 	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
-}
-
-func LockProjectArtifacts(project string) Take {
-	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
 }
 
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
@@ -488,11 +480,6 @@ func LockGoingRuns(login string) Take {
 // TryGoingRuns tries the lock of login's command-bar runs.
 func TryGoingRuns(login string) Take {
 	return take(&GoingRuns, Tried, Transaction, login, login)
-}
-
-// LockGoingPlanWrites takes the lock of run's reviewed command calls and reversals.
-func LockGoingPlanWrites(run string) Take {
-	return take(&GoingPlanWrites, Exclusive, Transaction, run, run)
 }
 
 // LockExternalLink takes the link lock of one GitHub issue, named by link: its repository in
