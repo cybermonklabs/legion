@@ -393,7 +393,6 @@ func TestARunIsOfTheCheckoutThatHoldsTheWorkingDirectory(t *testing.T) {
 
 func TestACheckoutThatCannotBeReadIsRefused(t *testing.T) {
 	t.Parallel()
-	three := recordsIn(t, recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000))
 	for _, row := range []struct {
 		name  string
 		state func(c *baselinedCheckout)
@@ -526,7 +525,7 @@ func TestEachCallOfGitThatFailsStopsTheRun(t *testing.T) {
 	}{
 		{"a calibrated cut with its changelog entry", func(c *baselinedCheckout) {
 			c.calibratedCut()
-			c.hold(entriesPath+"/EXAMPLE-1-Changed-20261210-000000.yaml", "kind: Changed\nbody: 'A newer baseline.'\n")
+			c.hold(entriesPath+"/EXAMPLE-1-Changed-20261210-000000.yaml", "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
 			c.committed()
 			c.mainGets(crafted{newer: "select 3;\n"})
 		}},

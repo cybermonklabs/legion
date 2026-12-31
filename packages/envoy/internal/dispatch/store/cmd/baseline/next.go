@@ -655,7 +655,7 @@ func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Mi
 		if err != nil {
 			return done, err
 		}
-		if strings.Contains(text, "baseline") {
+		if strings.Contains(text, newerBaseline) {
 			done.entry = entry
 		}
 	}

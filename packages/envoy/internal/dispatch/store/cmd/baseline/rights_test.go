@@ -400,22 +400,19 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 
 func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 	t.Parallel()
-	const (
-		databaseGuard = "20261130131125_pull_request_texts.up.sql"
-		rightsJudge   = "20261229060001_check_scope_trigger_owners.up.sql"
-	)
-	files := []string{
+	const databaseGuard = "20261130131125_pull_request_texts.up.sql"
+	judgesOfRights := []string{"20261229060001_check_scope_trigger_owners.up.sql", "20261230112931_search_upkeep_function_owners.up.sql"}
+	files := append([]string{
 		databaseGuard,
 		"20261224031500_role_statement_timeout.up.sql",
 		"20261224052013_dispatch_reader_columns.up.sql",
 		"20261225163000_request_roles.up.sql",
 		"20261228210345_dispatch_reader_task_workflow_columns.up.sql",
-		rightsJudge,
 		"20261229080210_content_row_security_functions.up.sql",
 		"20261229080223_retained_document_revisions.up.sql",
 		"20261230101500_dispatch_reader_replay_key_copies.up.sql",
 		"20261230125920_one_process_maintenance.up.sql",
-	}
+	}, judgesOfRights...)
 	set, err := store.EmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
@@ -435,8 +432,10 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, last, roles := byPlace(held, math.MaxInt, guards)
-	if !slices.ContainsFunc(last, func(g guard) bool { return g.file == rightsJudge }) {
-		t.Errorf("no baseline repeats the block of %s after its rights", rightsJudge)
+	for _, judge := range judgesOfRights {
+		if !slices.ContainsFunc(last, func(g guard) bool { return g.file == judge }) {
+			t.Errorf("no baseline repeats the block of %s after its rights", judge)
+		}
 	}
 	if err := refuseUnknownKinds(held, math.MaxInt, statements, roles); err != nil {
 		t.Errorf("the cut refuses a file whose statements are declared: %v", err)

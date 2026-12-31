@@ -236,6 +236,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{readScratchLine, pushScratchLine, calibration.CutCommand + " --calibrate"}, []string{makeBranchLine, commitCutLine, runTestsLine}, "--calibrate")
 	const entry = entriesPath + "/EXAMPLE-1-Changed-20261210-000000.yaml"
 	c.hold(entriesPath+"/EXAMPLE-1-Fixed-20261210-000000.yaml", "kind: Fixed\nbody: 'Another change.'\n")
+	c.hold(entriesPath+"/EXAMPLE-2-Changed-20261210-000000.yaml", "kind: Changed\nbody: '`baseline cut` takes another statement into a baseline.'\n")
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "another entry")
 	c.goesOn([]string{addEntryLine}, nil)

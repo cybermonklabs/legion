@@ -304,6 +304,7 @@ var guards = []guard{
 	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261229080210_content_row_security_functions.up.sql", statements: []string{"do $reader$"}},
 	{file: "20261230101500_dispatch_reader_replay_key_copies.up.sql", statements: []string{"do $$"}},
+	{file: "20261230112931_search_upkeep_function_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
 	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
 }
 

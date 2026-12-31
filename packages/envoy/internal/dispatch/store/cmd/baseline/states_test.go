@@ -459,6 +459,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			}
 			if row.mergeFirst {
 				requireWords(t, stdout, "A merge is not complete")
+				requireNoWords(t, stdout, "undo", "git rm")
 			}
 			if first := firstStepLeft(stdout + stderr); !strings.HasPrefix(first, row.then) || row.then == "" && first != "" {
 				t.Errorf("after the printed lines, the first step is %q; want %q", first, row.then)

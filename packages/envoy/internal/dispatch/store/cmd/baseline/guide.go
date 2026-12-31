@@ -27,6 +27,7 @@ const (
 	serverDir      = `"${TMPDIR:-/tmp}/next-baseline-server"`
 	rowsDir        = `"${TMPDIR:-/tmp}/next-baseline-rows"`
 	readsFile      = `"${TMPDIR:-/tmp}/next-baseline-rows/reads.txt"`
+	newerBaseline  = "starts from a newer baseline"
 	runAgain       = `You do not have to commit your change now. Step 1 of the list that follows the cut commits it together with the new baseline.
 Run this command again.`
 	needsRepo            = "--repo" + holdsLogin + ". Give the checkout to make the cut in."
@@ -404,7 +405,7 @@ After the commit of step 1, nothing uses the PostgreSQL server or the files of t
 
 3. Read the state and the conclusion of the run:
      gh run list --branch {{.scratch}}
-   The three jobs take about 7 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. You can also stop here. This command prints these steps again:
+   The three jobs take 7 to 12 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. You can also stop here. This command prints these steps again:
      {{.again}}
    When the run is "completed" with the conclusion "success", go to step 4.
    When it is "completed" with another conclusion, a job made no record. Find the cause:
@@ -542,7 +543,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
      mkdir -p {{.entries}}
      entry="{{.entries}}/$issue-Changed-$(echo "$now" | tr -d ':Z-' | tr T -).yaml"
-     printf '%s\n' "kind: Changed" "body: 'A new, empty Dispatch database starts from a newer baseline, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'" "time: $now" "custom:" "  Issue: $issue" > "$entry"
+     printf '%s\n' "kind: Changed" "body: 'A new, empty Dispatch database ` + newerBaseline + `, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'" "time: $now" "custom:" "  Issue: $issue" > "$entry"
      git add "$entry"
      git commit -m "docs(dispatch): the changelog entry of {{.name}}" -- "$entry"
 {{- end}}
