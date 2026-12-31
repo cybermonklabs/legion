@@ -462,7 +462,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // connection-cut login, which is refused while the row reads held and admitted while it cannot be
 // read (decideConnectionCut). Each reads the row once, and these two logins' decisions once more after
 // a row older than one already read, all after the credential verified, so a client refused for its
-// credential costs the broker's Postgres nothing. A session's answer is held to its deadline
+// credential costs no read of that row. A session's answer is held to its deadline
 // after each later step of its decision that can wait: that read, the question for its person's
 // kind (memberFound), the read of its path, and on sessionpath.Native the store of its list
 // (answerDeadline). An answer that ran out in one of them admits nobody, since the decision's 1.5 s

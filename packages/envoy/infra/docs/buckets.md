@@ -2,7 +2,7 @@
 
 [Envoy infrastructure](../README.md)
 
-`envoy-infra buckets` creates the key-value buckets a listener copies, recreates one, restores one from a backup, and backs them up.
+`envoy-infra buckets` creates the operator-managed key-value buckets (`bus.CopiedBuckets`), recreates one, restores one from a backup, and backs them up.
 A write such a bucket acknowledged is lost when the bucket is deleted and created again, so `recreate`, `restore` and `backup` run only inside the writer hold on the clustered hub (`envoy-infra hold`), each command its workflow's one command.
 `create` makes only a bucket that is absent, which holds no write to lose, so it takes no hold and no writer proof, and runs while the listeners run:
 
@@ -16,7 +16,7 @@ envoy-infra buckets backup   (--workflow recreate|restore | --hold ID) --reason 
 See [first deployment, replacement and restore](#first-deployment-replacement-and-restore) for
 the operator steps and [missing buckets](#missing-buckets-and-replica-counts) for listener symptoms.
 
-`create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
+`create` makes every absent operator-managed bucket (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
 configuration the listeners' bus declares for it - file storage, one value a key, and the session
@@ -97,13 +97,13 @@ A listener's user subscribes `_INBOX.>` and not that prefix, so a run as it pass
 Without that flag the hub refuses the run's reply subscription, the first read gets no answer, and the run exits 1 with nothing made.
 The bucket operator is granted exactly what `create` sends (`buckets.Grant`):
 
-- publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create), `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it), and, for each copied bucket `<B>`, `$JS.API.STREAM.INFO.KV_<B>` and `$JS.API.STREAM.CREATE.KV_<B>`;
+- publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create), `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it), and, for each operator-managed bucket `<B>`, `$JS.API.STREAM.INFO.KV_<B>` and `$JS.API.STREAM.CREATE.KV_<B>`;
 
 - subscribe `_INBOX_envoy_buckets.>` alone, since a user that subscribes `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
 
 Another user needs the same publishes for each bucket that its run names, and the subscribe of its run's reply prefix.
 `create` sends no stream update and no stream delete.
-Since `create` refuses a platform token, it makes a missing copied bucket outside a hold only as a static user or a `--nats` URL user the hub admits, so it cannot run on a hub whose only static user is the auth service's own, as `hold set` requires, nor once the hub's `streamsOperatorMade` input and the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` are both on; there only `buckets restore`, inside its hold, makes such a bucket again, from a backup, and the change that turns `BROKER_NATS_STREAMS_OPERATOR_MADE` on must make the missing copied buckets itself, as part of that same change.
+Since `create` refuses a platform token, it makes a missing operator-managed bucket outside a hold only as a static user or a `--nats` URL user the hub admits, so it cannot run on a hub whose only static user is the auth service's own, as `hold set` requires, nor once the hub's `streamsOperatorMade` input and the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` are both on; there only `buckets restore`, inside its hold, makes such a bucket again, from a backup, and the change that turns `BROKER_NATS_STREAMS_OPERATOR_MADE` on must make the missing copied buckets itself, as part of that same change.
 Read a listener's seed from its secret, `<listener-seed-secret>`, for that run alone, through a pipe, and never write it to disk.
 Use that hub's address for `<hub>` below:
 
@@ -117,7 +117,7 @@ With the bucket operator's seed, leave `--inbox-prefix` out.
 
 `create` is refused with exit 1, before it connects, when it would present a service's credential: when its environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), or when the `--nats` URL's user info names a service's user, such as `service` or `stepdown` (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the environment's credential (`bus.ServiceCredentialSources` reads both).
 The refusal names the variable, or says the URL's user info names a service user and prints the URL without its user info.
-Under a hold the auth service answers the operator's token with the held grant, which holds the copied buckets' create, so a run with it would make a bucket outside the hold's journal and postcheck.
+Under a hold the auth service answers the operator's token with the held grant, which holds the operator-managed buckets' create, so a run with it would make a bucket outside the hold's journal and postcheck.
 A run with a seed finds no user on a held hub: `hold set` refuses a hub with any static user but the auth service's, and the hold's next proof or report stops it on a reload that adds one; and a URL user that is no service's goes to the auth service, which refuses it as no credential.
 The bucket operator is such a user: [`hold set`'s steps](../writerhold/README.md#hold-sets-steps) say how to take it out before a hold.
 
@@ -166,11 +166,12 @@ More than 1 needs a clustered NATS: a single server, which is what `aws:NatsServ
 `gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
 `start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
 
-A separate provisioning task creates the key-value buckets the listener copies: `envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`.
-Deleting one of these buckets loses the writes it acknowledged.
-A listener that finds a required bucket missing fails closed.
-It can serve without `envoy_known_sessions`:
+The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state`.
+Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
+For other deployments, run the command as described under [first deployment](#first-deployment-replacement-and-restore).
+Deleting a bucket loses the writes it acknowledged.
+A listener can serve without `envoy_known_sessions`.
+Missing required buckets affect startup, writes, and health checks.
 
 - a start waits for each missing required bucket with every route answering 503.
   A read the grant refuses waits out the shared backoff before the listener asks again.
@@ -212,15 +213,15 @@ It can serve without `envoy_known_sessions`:
   Never delete one with `nats kv rm` or `nats stream rm`.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
   see [Updating a hub](nats-hub.md#updating-a-hub)) comes up with no bucket.
-  Run `envoy-infra buckets create` against it as a NATS user of that same hub whose grant holds the copied buckets' create, such as the bucket operator's, or a listener's with `--inbox-prefix _INBOX.`.
+  Run `envoy-infra buckets create` against it as a NATS user of that same hub whose grant holds the operator-managed buckets' create, such as the bucket operator's, or a listener's with `--inbox-prefix _INBOX.`.
   It needs no listener stopped: listeners wait for the required buckets and serve once they exist.
   A deployment that has moved its clients to a clustered hub does not run it against its former VM.
-- **A bucket from a backup, while no copied bucket is missing:** first `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a buckets-restore hold and, as its first command, backs the buckets up as they are now; then `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in the same hold.
+- **A bucket from a backup, while no operator-managed bucket is missing:** first `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a buckets-restore hold and, as its first command, backs the buckets up as they are now; then `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in the same hold.
   `<backup-dir>` is the earlier backup to restore, and `<new-dir>` a new directory, since a backup refuses one that already holds a manifest.
   Never restore one with `nats stream restore`, which nothing holds.
 - **A bucket that is gone, from a backup:** `envoy-infra buckets restore --reason <why> --from <backup-dir> --bucket <name>`, with every missing bucket named in the one run.
   It sets its hold itself.
-  Make no backup first: a backup stops while a copied bucket is missing, and its hold then stands at `prepare` and refuses every new hold.
+  Make no backup first: a backup stops while an operator-managed bucket is missing, and its hold then stands at `prepare` and refuses every new hold.
   If a backup with `--workflow restore` has already stopped so, give the restore that hold with `--hold <id>`, or end the hold with `envoy-infra hold abort`.
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,

@@ -146,7 +146,7 @@ const usage = `usage: envoy-infra buckets create --nats URL [--inbox-prefix P] [
        envoy-infra buckets restore [--hold ID] --reason R --from DIR --bucket NAME... [options]
        envoy-infra buckets backup (--workflow recreate|restore | --hold ID) --reason R --to DIR [options]
 
-  create     make every copied bucket (or each --bucket) that is absent, at --replicas copies
+  create     make every absent operator-managed bucket (or each --bucket), at --replicas copies
              with its own configuration, with no writer proof and no hold: an absent bucket holds
              no write to lose. A bucket there at those copies with that configuration is present
              and left as it is (exit 0); one there with other copies or another configuration
@@ -167,7 +167,7 @@ create's flags:
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the bucket operator's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
-  --bucket NAME        a copied bucket to make, repeatable (default: every one)
+  --bucket NAME        an operator-managed bucket to make, repeatable (default: every one)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
 
 create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
@@ -180,7 +180,7 @@ envoy-infra hold release --hold ID --reason R --nats URL... ends it.
 
   --hold ID            the hold to run in
   --reason R           why, as the hold records it
-  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for backup)
+  --bucket NAME        an operator-managed bucket to act on, repeatable (default: every one, for backup)
   --replicas N         the copies recreate makes a bucket with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
   --from DIR           restore's backup directory
   --to DIR             backup's directory; one that already holds a manifest.json is refused
@@ -259,7 +259,7 @@ func parse(args []string, env func(string) (string, bool), stderr io.Writer) (op
 		flags.StringVar(&o.to, "to", "", "backup's directory")
 		flags.StringVar(&o.workflow, "workflow", "", "backup's hold, with no --hold: recreate or restore")
 	}
-	flags.Var(&o.buckets, "bucket", "a copied bucket")
+	flags.Var(&o.buckets, "bucket", "an operator-managed bucket")
 	flags.IntVar(&o.replicas, "replicas", 0, "the copies a bucket is created with")
 	if code := flagerr.Parse(flags, args[1:], "buckets", usage, stderr); code >= 0 {
 		return o, code
@@ -272,7 +272,7 @@ func parse(args []string, env func(string) (string, bool), stderr io.Writer) (op
 	})
 	for _, bucket := range o.buckets {
 		if _, ok := bus.CopiedBucketConfig(bucket, 1); !ok {
-			fmt.Fprintf(stderr, "envoy-infra buckets: %s is no bucket a listener copies (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
+			fmt.Fprintf(stderr, "envoy-infra buckets: --bucket %q is outside the operator-managed set (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
 			return o, 2
 		}
 	}
@@ -694,7 +694,7 @@ func judgeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadlin
 func compareBucketConfig(have jetstream.StreamConfig, version, bucket string, replicas int) ([]string, error) {
 	stream, ok := bus.CopiedBucketStreamConfig(bucket, replicas, version)
 	if !ok {
-		return nil, fmt.Errorf("compare %s: no copied bucket's stream", bucket)
+		return nil, fmt.Errorf("compare %s: no operator-managed bucket's stream", bucket)
 	}
 	want, err := asServed(stream)
 	if err != nil {

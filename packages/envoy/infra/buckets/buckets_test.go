@@ -102,6 +102,26 @@ func bucketFlags(buckets ...string) []string {
 	return flags
 }
 
+func TestCreateRefusesABucketOutsideTheOperatorManagedSet(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	uri, js := server(t)
+	const outside = "legion_agents"
+	code, stdout, stderr := runCommand(t, noHold(t), append([]string{"create", "--nats", uri}, bucketFlags(bus.SessionBucket, outside)...)...)
+	if code != 2 || stdout != "" || !strings.Contains(stderr, fmt.Sprintf("--bucket %q", outside)) {
+		t.Fatalf("create --bucket %s = %d, want the usage error naming it and nothing made\n%s%s", outside, code, stdout, stderr)
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if !strings.Contains(stderr, bucket) {
+			t.Errorf("the refusal of %s does not offer %s:\n%s", outside, bucket, stderr)
+		}
+	}
+	for _, bucket := range []string{bus.SessionBucket, outside} {
+		if _, err := js.StreamInfo("KV_" + bucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Errorf("KV_%s after the refused create: %v, want %v", bucket, err, natsgo.ErrStreamNotFound)
+		}
+	}
+}
+
 func listenerUsers(t *testing.T) (config, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
