@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/relay_ci_copy.go
++++ b/packages/envoy/cmd/listener/relay_ci_copy.go
+@@ -107,7 +107,7 @@
+ 		return false
+ 	}
+ 	record, held := m.cfg.known.Get(run.sessionID)
+-	return held && expiryReachOf(record).receiptStands(streamID, receipt)
++	return !held || expiryReachOf(record).receiptStands(streamID, receipt)
+ }
+ 
+ // receiptComes is receiptStands for a copy whose body is gone. A follow that was added after run began is in the

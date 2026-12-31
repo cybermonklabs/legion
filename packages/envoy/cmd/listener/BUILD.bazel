@@ -2341,6 +2341,8 @@ _FANOUT_CONTROLS = [
     ("no_kept_comparison", "TestStoredFrameDoorKeptReaders/agent_names_role", "kept-reader stored-frame door: step"),
     ("no_ci_copy_door", "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject/configured_alias", "resolved=false err=<nil>, want resolved=true"),
     ("no_expiry_comparison", "TestTheExpiryWalkOwesNoForgedStoredFrame", "expiry stored-frame door keeps only the genuine frame:"),
+    ("no_record_receipt_stands", "TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference/the_body_is_gone_and_the_records_are_not_open", "the host was sent the messages at"),
+    ("no_left_answer_write", "TestAnAnswerThatCameWhileTheRecordsWereNotOpenIsWrittenOnceTheyAre", "after the answered message left the stream: the answer tells a gap, want none"),
     ("no_stored_copy_comparison", "TestAStoredDuplicateRefusesForgedFrames/agent_names_role", "stored duplicate door: got"),
     ("loose_envelope_read", "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress/publisher_names_team", "doubled topic: a message stored on"),
 ]

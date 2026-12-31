@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/listener/expiry_owed.go
++++ b/packages/envoy/cmd/listener/expiry_owed.go
+@@ -383,12 +383,6 @@
+ 			writes[m.queueAnswerLocked(record.sessionID, owedAnswer{key: shown.Key(), shown: &shown})] = struct{}{}
+ 		}
+ 	}
+-	for sessionID, left := range m.leftAnswers {
+-		record, _ := m.cfg.known.Get(sessionID)
+-		for _, key := range answeredOwed(record.Expiry, func(owed session.ExpiryCandidate) bool { return left[owed.StreamID].contains(owed.Sequence) }) {
+-			writes[m.queueAnswerLocked(sessionID, owedAnswer{key: key, left: true})] = struct{}{}
+-		}
+-	}
+ 	m.framesMu.Unlock()
+ 	for write := range writes {
+ 		if !closedWithin(ctx, write.ended) {
