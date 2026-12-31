@@ -4,16 +4,20 @@ package copywrite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -29,11 +33,12 @@ func TestLowerNumberHoldsOnlyItsSession(t *testing.T) {
 	}
 	w.Known("held", 2, time.Now().UnixNano())
 	c.MessageID, m.Seq = fmt.Sprintf("%064x", 2), 2
-	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+	if got := send(t, w, c, m); got.Answer != (Answer{Outcome: Unknown, Seq: 1}) || got.Cause != LowerNumber || got.Err == nil {
 		t.Fatalf("lower number did not hold session: %+v", got)
 	}
-	waiting := make(chan Result, 1)
-	w.Send(c, m, func(r Result) { waiting <- r })
+	if got := send(t, w, c, m); got.Answer.Outcome != Unknown || !errors.Is(got.Err, errHeld) {
+		t.Fatalf("a held session's copy: %+v, want it to end unwritten", got)
+	}
 	c.Session = "passing"
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored {
 		t.Fatalf("recovery hold blocked another session: %+v", got)
@@ -42,8 +47,11 @@ func TestLowerNumberHoldsOnlyItsSession(t *testing.T) {
 	if err != nil || info.State.Msgs != 3 {
 		t.Fatalf("held session wrote again: %+v, %v", info, err)
 	}
-	w.Known("held", 1, time.Now().UnixNano())
-	if got := result(t, waiting); got.Answer.Outcome != Stored || got.Before != 1 {
+	if !w.Known("held", 1, time.Now().UnixNano()) {
+		t.Fatal("Known did not end the hold of an idle session")
+	}
+	c.Session = "held"
+	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Before != 1 {
 		t.Fatalf("recovered session did not resume: %+v", got)
 	}
 	closeWriter(t, w)
@@ -165,7 +173,7 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	}
 	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	done := make(chan Result, 5)
+	done := make(chan Result, 4)
 	enqueue := func(seq uint64) {
 		c, m := copyFor("session", contextID, seq)
 		w.Send(c, m, func(r Result) { done <- r })
@@ -176,7 +184,6 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first publish did not start")
 	}
-	enqueue(15)
 	gap, gapMessage := copyFor("session", contextID, 15)
 	gap.Kind = native.SessionLiveGap
 	var err error
@@ -188,15 +195,15 @@ func TestRefusalDropsEveryCoveredWaitingCopy(t *testing.T) {
 	enqueue(20)
 	enqueue(30)
 	close(release)
-	for i := range 5 {
+	for i := range 4 {
 		got := result(t, done)
 		if got.Answer.Outcome != Stored || got.Err != nil {
 			t.Fatalf("covered queue result: %+v", got)
 		}
-		if want, covered := map[int]uint64{0: 10, 1: 20, 3: 20}[i]; covered && (got.Answer.Seq != want/10 || got.Header.LogSeq != want || got.Header.MessageID != fmt.Sprintf("%064x", want)) {
-			t.Fatalf("covered result does not name the nearest standing copy, that of %d: %+v", want, got)
+		if want, covered := map[int]uint64{0: 10, 2: 20}[i]; covered && (got.Answer.Seq != want/10 || got.Header.LogSeq != want || got.Header.MessageID != fmt.Sprintf("%064x", want)) {
+			t.Fatalf("covered result does not name its own standing copy, that of %d: %+v", want, got)
 		}
-		if i == 2 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
+		if i == 1 && (got.Copy.Kind != native.SessionLiveGap || got.Answer.Seq != 3) {
 			t.Fatalf("source watermark suppressed gap: %+v", got)
 		}
 	}
@@ -283,6 +290,178 @@ func TestRefusalFloorCoversCopiesQueuedLater(t *testing.T) {
 	}
 }
 
+func TestAWriteThatIsTriedAgainKeepsNoEntryTwice(t *testing.T) {
+	js, _ := clusterWriter(t)
+	mail := func(seq uint64) owed {
+		return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
+	}
+	store(t, js, "session", mail(10))
+	var writes atomic.Int32
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		if writes.Add(1) <= 5 {
+			return nil, &jetstream.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}
+		}
+		return js.PublishMsg(ctx, msg, opts...)
+	}}, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	w.Known("session", 1, 1)
+	c, m := mail(11)()
+	got := send(t, w, c, m)
+	w.mu.Lock()
+	kept := len(w.sessions["session"].read)
+	w.mu.Unlock()
+	if got.Answer.Outcome != Stored || got.Answer.Seq != 2 || kept > 1 {
+		t.Fatalf("a copy stored at its sixth write: %+v; the writer keeps %d entries of a mailbox that held one", got, kept)
+	}
+}
+
+func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
+	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
+	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
+	other := func() (route.Copy, route.Message) { return copyFor("other", strings.Repeat("a", 64), 1) }
+	for _, tc := range []struct {
+		name          string
+		lost          func(stream jetstream.Stream, gapAt uint64) error
+		missed, times int32
+		want          Outcome
+	}{
+		{"the gap is never found and the stream holds it", nil, 2, 2, Unknown},
+		{"the known entry is never found and the stream holds it", nil, 1, 2, Unknown},
+		{"the known entry is found by the second read", nil, 1, 1, Stored},
+		{"the gap was removed from inside the stream", func(stream jetstream.Stream, gapAt uint64) error {
+			return stream.DeleteMsg(context.Background(), gapAt)
+		}, 0, 0, Stored},
+		{"the gap ended with all that stood below it", func(stream jetstream.Stream, gapAt uint64) error {
+			return stream.Purge(context.Background(), jetstream.WithPurgeSequence(gapAt+1))
+		}, 0, 0, Stored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			js, reads := clusterWriter(t)
+			store(t, js, "other", other)
+			stood := store(t, js, "session", gap, word)
+			if tc.lost != nil {
+				stream, err := js.Stream(context.Background(), "ENVOY_MAILBOXES")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tc.lost(stream, stood[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known("session", stood[2], 0)
+			var lookups atomic.Int32
+			w.reads = checkedReads{reads, func() error {
+				if n := lookups.Add(1); n >= tc.missed && n < tc.missed+tc.times {
+					return nats.ErrMsgNotFound
+				}
+				return nil
+			}}
+			c, m := gap()
+			got := send(t, w, c, m)
+			if got.Answer.Outcome != tc.want || errors.Is(got.Err, bus.ErrUnreadableSubject) != (tc.want == Unknown) {
+				t.Errorf("the gap: %+v, want outcome %d", got, tc.want)
+			}
+			info, err := reads.StreamInfo("ENVOY_MAILBOXES", &nats.StreamInfoRequest{SubjectsFilter: mailbox("session") + "*"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			standing := uint64(0)
+			for _, entries := range info.State.Subjects {
+				standing += entries
+			}
+			if standing != 2 {
+				t.Fatalf("the mailbox holds %d entries, want the word and one gap", standing)
+			}
+		})
+	}
+}
+
+type firstAnswer struct {
+	bus.Requester
+	answer string
+	asked  atomic.Int32
+}
+
+func (f *firstAnswer) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if f.asked.Add(1) == 1 {
+		return &nats.Msg{Data: []byte(f.answer)}, nil
+	}
+	return f.Requester.RequestWithContext(ctx, subject, data)
+}
+
+func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
+	const ended = `{"config":{"num_replicas":1},"state":{"first_seq":1,"last_seq":1},"cluster":{"leader":"n1","replicas":[%s]}}`
+	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
+	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
+	for _, tc := range []struct {
+		name, others string
+		want         int
+	}{
+		{"the leader's stream ends before the known entry", ``, 3},
+		{"another server's stream ends before the known entry", `{"name":"n1"}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			js, reads := clusterWriter(t)
+			stood := store(t, js, "session", gap, word)
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.leader.Requests = &firstAnswer{Requester: w.leader.Requests, answer: fmt.Sprintf(ended, tc.others)}
+			w.Known("session", stood[2], 0)
+			var lookups atomic.Int32
+			w.reads = checkedReads{reads, func() error {
+				if lookups.Add(1) == 1 {
+					return nats.ErrMsgNotFound
+				}
+				return nil
+			}}
+			c, m := gap()
+			if got := send(t, w, c, m); got.Answer.Outcome != Stored {
+				t.Errorf("the gap: %+v", got)
+			}
+			if standing := kinds(held(t, reads, "session")); len(standing) != tc.want {
+				t.Fatalf("the mailbox holds %q, want %d entries", standing, tc.want)
+			}
+		})
+	}
+}
+
+func TestARefusalAtZeroEndsTheCopyAndHoldsItsSession(t *testing.T) {
+	js, reads := clusterWriter(t)
+	var refused atomic.Int32
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		if strings.HasPrefix(msg.Subject, mailbox("session")) {
+			refused.Add(1)
+			return nil, &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 0"}
+		}
+		return js.PublishMsg(ctx, msg, opts...)
+	}}, Config{MailboxID: "mailbox", QuietOpen: 1})
+	t.Cleanup(w.cancel)
+	done := make(chan Result, 1)
+	c, m := copyFor("session", strings.Repeat("a", 64), 1)
+	w.Send(c, m, func(r Result) { done <- r })
+	select {
+	case got := <-done:
+		if got.Answer.Outcome != Unknown || !errors.Is(got.Err, bus.ErrUnreadableSubject) || refused.Load() != 1 {
+			t.Fatalf("the copy whose mailbox the server cannot read: %+v after %d writes, want no answer after one", got, refused.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the copy whose mailbox the server cannot read has no result after %d writes", refused.Load())
+	}
+	next, message := copyFor("session", strings.Repeat("a", 64), 2)
+	if got := send(t, w, next, message); got.Answer.Outcome != Unknown || !errors.Is(got.Err, errHeld) {
+		t.Fatalf("the held session's next copy: %+v, want it to end unwritten", got)
+	}
+	other, message := copyFor("other", strings.Repeat("a", 64), 3)
+	if got := send(t, w, other, message); got.Answer.Outcome != Stored {
+		t.Fatalf("another quiet session's copy: %+v", got)
+	}
+	if standing := held(t, reads, "session"); len(standing) != 0 || refused.Load() != 1 {
+		t.Fatalf("the mailbox holds %q after %d writes, want nothing written for the held session", kinds(standing), refused.Load())
+	}
+}
+
 func TestRefusalFloorDoesNotCoverAnEarlierStay(t *testing.T) {
 	js, reads := clusterWriter(t)
 	contextID := strings.Repeat("a", 64)
@@ -345,9 +524,9 @@ func TestStayChangeClearsTheRefusalFloor(t *testing.T) {
 	closeWriter(t, old)
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	c, m = copyFor("session", contextID, 60)
+	c, m = copyFor("session", contextID, 100)
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Answer.Seq != 1 {
-		t.Fatalf("present-stay refusal did not cover source 60: %+v", got)
+		t.Fatalf("present-stay refusal did not cover source 100: %+v", got)
 	}
 	c, m = copyFor("session", contextID, 51)
 	c.Change = 2
@@ -411,7 +590,7 @@ func TestInvalidHeaderDoesNotPublish(t *testing.T) {
 			case "mailbox-before":
 				w.Known(name, native.JSONSequenceMax+1, time.Now().UnixNano())
 			}
-			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Err == nil {
+			if got := send(t, w, c, m); got.Answer.Outcome != Unknown || got.Cause != InvalidCopy || got.Err == nil {
 				t.Fatalf("invalid header accepted: %+v", got)
 			}
 		})
@@ -526,7 +705,7 @@ func TestGapFloorNeedsItsStayLogAndLostNumber(t *testing.T) {
 			c, m := copyFor(name, contextID, 40)
 			got := send(t, w, c, m)
 			if name == "missing-change" || name == "bad-change" {
-				if got.Answer.Outcome != Unknown || got.Err == nil {
+				if got.Answer.Outcome != Unknown || got.Cause != RecoveryRequired || got.Err == nil {
 					t.Fatalf("bad gap header established a floor: %+v", got)
 				}
 				return

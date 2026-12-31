@@ -14,6 +14,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/logread"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -74,7 +76,7 @@ func startSlice(t *testing.T, on func(s *oneSlice, key string, n int, send bucke
 	if err != nil {
 		t.Fatal(err)
 	}
-	bucket := FanoutBucket()
+	bucket := FanoutBucket("fanout")
 	bucket.Replicas = 1
 	if _, err := js.AddStream(&bucket); err != nil {
 		t.Fatal(err)
@@ -158,7 +160,7 @@ func (s *oneSlice) mark(session string) error {
 
 func (s *oneSlice) placing() (stop func()) {
 	ended := make(chan struct{})
-	go func() { defer close(ended); s.place() }()
+	go func() { defer close(ended); _, _ = s.place() }()
 	stop = func() { s.front.stop(); <-ended }
 	s.t.Cleanup(stop)
 	return stop
@@ -427,6 +429,46 @@ func TestASliceWritesNoMarkAndNoPlaceOnceItsClaimIsLost(t *testing.T) {
 				t.Fatalf("%d writes of the %s, which stands: %v; want none after the lost claim", n, what, s.stands(keyOf(what)))
 			}
 		})
+	}
+}
+
+func TestASliceWhoseLastPlaceIsNotStoredIsNotDone(t *testing.T) {
+	full := &jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}
+	for name, refused := range map[string]bool{"the last place is stored": false, "the last place is refused": true} {
+		t.Run(name, func(t *testing.T) {
+			s := startSlice(t, func(_ *oneSlice, key string, _ int, send bucketWrite) (*jetstream.PubAck, error) {
+				if refused && key == placeKey {
+					return nil, full
+				}
+				return send()
+			})
+			s.reader, s.route = &logread.Reader{}, &route.State{}
+			s.front = newFrontier(time.Now(), 1, 1, nil)
+			s.front.add(0, 0, 1)
+			s.run(s.ctx)
+			if s.result.Done == refused || (s.result.Err != "") != refused || s.stands(placeKey) == refused {
+				t.Fatalf("done %v with the error %q, and the place stands: %v; want done and no error only where the last place stands", s.result.Done, s.result.Err, s.stands(placeKey))
+			}
+		})
+	}
+}
+
+func TestASliceIsJudgedByThePlaceThatItStored(t *testing.T) {
+	s := startSlice(t, func(s *oneSlice, key string, n int, send bucketWrite) (*jetstream.PubAck, error) {
+		if key == placeKey && n == 1 {
+			s.front.settle(2, 0)
+		}
+		return send()
+	})
+	s.reader, s.route = &logread.Reader{}, &route.State{}
+	s.front = newFrontier(time.Now(), 1, 2, nil)
+	s.front.add(0, 0, 1)
+	s.front.add(1, 0, 2)
+	ended, end := context.WithCancel(s.ctx)
+	end()
+	s.run(ended)
+	if passed, _ := s.front.at(); passed != 2 || s.result.Done {
+		t.Fatalf("passed %d, done %v; want a slice that passes its end during the write of its last place not done", passed, s.result.Done)
 	}
 }
 

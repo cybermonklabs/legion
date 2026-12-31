@@ -383,10 +383,12 @@ func (s *sliceRun) fail(err error) { s.cancel(err) }
 func (s *sliceRun) run(parent context.Context) {
 	s.ctx, s.cancel = context.WithCancelCause(parent)
 	defer s.cancel(nil)
-	placed := make(chan struct{})
+	var place uint64
+	placed := make(chan error, 1)
 	go func() {
-		defer close(placed)
-		s.place()
+		var err error
+		place, err = s.place()
+		placed <- err
 	}()
 	err := s.readLog()
 	if err == nil {
@@ -397,14 +399,16 @@ func (s *sliceRun) run(parent context.Context) {
 		}
 	}
 	s.front.stop()
-	<-placed
+	notPlaced := <-placed
 	s.lines.report(&s.result)
-	s.result.Done = s.front.passedAll() && s.result.StillBehind == 0
+	s.result.Done = place >= s.front.last && s.result.StillBehind == 0
 	s.result.Seconds = time.Since(s.front.start).Seconds()
 	if cause := context.Cause(s.ctx); cause != nil && !errors.Is(cause, context.Canceled) && !s.result.Done {
 		s.result.Err = cause.Error()
 	} else if err != nil {
 		s.result.Err = err.Error()
+	} else if notPlaced != nil {
+		s.result.Err = notPlaced.Error()
 	}
 }
 
@@ -495,16 +499,16 @@ func (s *sliceRun) count(v route.Verdict) {
 	s.result.BeforeList += int64(len(v.BeforeList))
 }
 
-func (s *sliceRun) place() {
+func (s *sliceRun) place() (stored uint64, err error) {
 	ticker := time.NewTicker(placeEvery)
 	defer ticker.Stop()
-	var written uint64
-	write := func(ctx context.Context) {
+	stored = s.cfg.LogFirst - 1
+	write := func(ctx context.Context) error {
 		passed, logAt, mailbox, named, namedAt := s.front.place()
-		if passed == written || passed < s.cfg.LogFirst {
-			return
+		if passed == stored {
+			return nil
 		}
-		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, LogAt: logAt, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
+		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, LogAt: logAt, Began: &native.FanoutBegan{LogID: s.logID, LogSeq: passed}, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
 		if named != 0 {
 			place.NamedLogID = s.logID
 		}
@@ -518,28 +522,29 @@ func (s *sliceRun) place() {
 			}
 			return answer, err
 		})
-		switch {
-		case err == nil:
-			s.places.Add(1)
-			written = passed
-		case errors.Is(err, errLost), errors.Is(err, errRefused):
-			s.fail(err)
+		if err != nil {
+			return fmt.Errorf("slice %d: the place at %d is not stored: %w", s.n, passed, err)
 		}
+		s.places.Add(1)
+		stored = passed
+		return nil
 	}
 	for {
 		select {
 		case <-ticker.C:
 			passed, _, _, _, _ := s.front.place()
 			s.result.Passed = append(s.result.Passed, PlacePassed{At: time.Since(s.front.start).Nanoseconds(), LogSeq: passed})
-			write(s.ctx)
+			if err := write(s.ctx); errors.Is(err, errLost) || errors.Is(err, errRefused) {
+				s.fail(err)
+			}
 		case <-s.front.stopped:
-			if errors.Is(context.Cause(s.ctx), errLost) {
-				return
+			if cause := context.Cause(s.ctx); errors.Is(cause, errLost) {
+				return stored, cause
 			}
 			final, stop := context.WithTimeout(context.Background(), 10*time.Second)
-			write(final)
-			stop()
-			return
+			defer stop()
+			err = write(final)
+			return stored, err
 		}
 	}
 }
@@ -694,12 +699,6 @@ func (f *frontier) place() (passed uint64, logAt int64, mailbox, named uint64, n
 		mailbox = f.rowless[0] - 1
 	}
 	return f.passed, f.logAt, mailbox, f.named, f.namedAt
-}
-
-func (f *frontier) passedAll() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.passed >= f.last
 }
 
 func (f *frontier) stop() { f.stopOnce.Do(func() { close(f.stopped) }) }

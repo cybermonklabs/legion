@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -223,6 +223,7 @@
+ 	case !errors.Is(err, nats.ErrMsgNotFound):
+ 		return 0, 0, err
+ 	}
++	through = s.info.Last
+ 	last, err := s.standing(ctx, through)
+ 	return through, uint64(last.StoredAt / 1e6), err
+ }

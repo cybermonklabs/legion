@@ -65,10 +65,14 @@ func TestNoNumberGapKeepsTheQualifyingCopyFloor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Answer.Outcome != Stored || info.State.Msgs != tc.wantCopies {
+			want := Stored
+			if tc.name == "same-stay-log" {
+				want = HeldBack
+			}
+			if got.Answer.Outcome != want || info.State.Msgs != tc.wantCopies {
 				t.Fatalf("no-number gap lost or invented a copy floor: result=%+v messages=%d want=%d", got, info.State.Msgs, tc.wantCopies)
 			}
-			if tc.name == "same-stay-log" && (got.Answer.Seq != 1 || got.Header.LogSeq != 100 || got.Header.Kind == native.SessionLiveGap) {
+			if want == HeldBack && (got.Answer.Seq != 1 || got.Header.LogSeq != 100 || got.Header.Kind == native.SessionLiveGap) {
 				t.Fatalf("fallback did not name the earlier qualifying copy: %+v", got)
 			}
 		})

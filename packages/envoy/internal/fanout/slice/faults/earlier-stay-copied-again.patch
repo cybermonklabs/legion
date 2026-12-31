@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
+--- a/packages/envoy/internal/fanout/slice/row.go
++++ b/packages/envoy/internal/fanout/slice/row.go
+@@ -70,7 +70,7 @@
+ }
+ 
+ func covered(row *native.FanoutRow, source string, c route.Copy, m route.Message, earlier []string) bool {
+-	if row.Copy == 0 || row.LogID != m.LogID || row.Change < c.Change {
++	if row.Copy == 0 || row.LogID != m.LogID || row.Change != c.Change {
+ 		return false
+ 	}
+ 	if row.Change > c.Change || row.MessageID == c.MessageID {

@@ -1,0 +1,52 @@
+//go:build natslive && unix
+
+package slice
+
+import (
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func TestAFirstRowAfterALostBucketKeepsTheUnreadCopiesInTheChain(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	var unread uint64
+	for _, id := range []string{"ab", "cd"} {
+		unread = rig.storedCopy(session, unread, rig.mail(session, "before its first list "+id), strings.Repeat(id, 32))
+	}
+	list := rig.list(session)
+	first := rig.runner(rig.take("first"), nil)
+	first.begin()
+	rig.passed(list)
+	first.stop()
+	if err := rig.raw.PurgeStream("KV_"+native.FanoutBucket, nats.Context(rig.ctx)); err != nil {
+		t.Fatal(err)
+	}
+
+	second := rig.runner(rig.take("second"), rig.copiesEndAtOnce)
+	release := make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	second.holds.beforeMail = func(uint64) { <-release }
+	second.begin()
+	row := testwait.Until(t, "the first row after the loss", func() (native.FanoutRow, bool) {
+		row, _ := rig.row(session)
+		return row, row.List != nil
+	})
+	if row.Copy != unread {
+		t.Errorf("the first row after the loss names copy %d, want the newest unread copy %d", row.Copy, unread)
+	}
+	rig.endMailboxes()
+	next := rig.mail(session, "after the unread copies ended")
+	rig.passed(next)
+	copies := rig.copies(session)
+	if len(copies) != 1 || copies[0].header.LogSeq != next || copies[0].header.MailboxBefore != unread {
+		t.Fatalf("the next copy is %+v, want one of message %d that names the ended unread copy %d as the one before it", copies, next, unread)
+	}
+}

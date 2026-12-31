@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -292,7 +292,7 @@
+ // can hide copies that ended unread, whatever identity it names.
+ func (j Judge) Row(list native.FanoutListEntry, passed Known, log Bounds) RowState {
+ 	return RowState{
+-		Lost:  !j.young(list.StoredAt, log),
++		Lost:  false,
+ 		Older: list.LogID == log.ID && passed.LogID == log.ID && passed.Seq > list.LogSeq,
+ 	}
+ }
