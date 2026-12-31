@@ -876,10 +876,13 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 	options.KeepSchema = true
 	store := sharedStore.Start(t, options)
 	ctx := t.Context()
-	stored := telemetry.Run(ctx, telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked,
-		func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, clock.Real(), time.Hour)
-	if stored == nil {
-		t.Fatal("empty boot Run returned no snapshot")
+	cfg := telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}
+	if !telemetry.Run(ctx, cfg, telemetry.Unlocked, clock.Real(), time.Hour) {
+		t.Fatal("the boot did not end its migrations")
+	}
+	stored := telemetry.NewSnapshot(cfg)
+	if projects, err := stored.Update(ctx, func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, true); err != nil || projects != 0 {
+		t.Fatalf("the pass of an empty boot stored %d projects, %v; want none", projects, err)
 	}
 	store.StartReader(t)
 	store.GrantReaders(t)
@@ -917,7 +920,7 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 	read := func(context.Context) ([]telemetry.Visibility, error) {
 		return []telemetry.Visibility{{Project: "FS", Visibility: model.ProjectPublic, EventID: 1}}, nil
 	}
-	if changed, err := stored.Update(ctx, read); err != nil || changed != 1 {
+	if changed, err := stored.Update(ctx, read, true); err != nil || changed != 1 {
 		t.Fatalf("first refresh after project.created stored %d projects, %v; want 1", changed, err)
 	}
 	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1 AND event_id = 1"); snapshots != 1 {
@@ -927,7 +930,7 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 		t.Errorf("after the first snapshot, events.github_deliveries_public shows %s, want ['loose-pr']", got)
 	}
 
-	if changed, err := stored.Update(ctx, read); err != nil || changed != 0 {
+	if changed, err := stored.Update(ctx, read, true); err != nil || changed != 0 {
 		t.Errorf("second unchanged refresh stored %d projects, %v; want 0", changed, err)
 	}
 	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1"); snapshots != 1 {
@@ -1159,7 +1162,7 @@ func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
 			}
 
 			read := func(context.Context) ([]telemetry.Visibility, error) { return database, nil }
-			stored, err := snapshot.Update(ctx, read)
+			stored, err := snapshot.Update(ctx, read, true)
 			if err != nil {
 				t.Fatalf("the first Update: %v", err)
 			}
@@ -1180,7 +1183,7 @@ func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
 					}
 				}
 			}
-			if stored, err := snapshot.Update(ctx, read); err != nil || stored != 0 {
+			if stored, err := snapshot.Update(ctx, read, true); err != nil || stored != 0 {
 				t.Errorf("the second Update stored %d rows, %v; want none", stored, err)
 			}
 		})
