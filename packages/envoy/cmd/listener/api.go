@@ -3741,7 +3741,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 				return d.entryOf(body.SessionID, logger), nil
 			}, moves...)
-		unavailable := len(moves) == 0 && errors.Is(err, session.ErrKnownSessionsUnavailable)
+		unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable) &&
+			(len(moves) == 0 || entryOwnedBy(ctx, d.sessions, body.SessionID, principal, keyThumbprint))
 		if err == nil || unavailable {
 			if refusal := judgeEntry(admission, unavailable); refusal != nil {
 				err, unavailable = refusal, false

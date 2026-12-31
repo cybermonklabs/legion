@@ -109,6 +109,11 @@ func (rule *entryRule) checkRead(entry session.SessionEntry, err error) error {
 	return rule.check(entry)
 }
 
+func entryOwnedBy(ctx context.Context, sessions *session.SessionRegistry, sessionID, principal, key string) bool {
+	entry, _, err := sessions.ReadEntry(ctx, sessionID)
+	return err == nil && entry.OwnerFor(principal, key) == session.OwnerCaller
+}
+
 type mailAuthorizationKey struct{}
 
 type mailAuthorization struct {
