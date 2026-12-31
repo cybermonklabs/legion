@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rightsTo } from "../../test/native/hub-bench";
+import { rightsTo } from "../../test/native/rights";
 import { copy, known, list, page, type Rig, under } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { changed, hear, signedIn, stored } from "../../test/native/session-rights-bench";
@@ -88,6 +88,18 @@ test("FO26.4: what nobody can name is told beside the named project, each once a
   hear(rig, 4n).answer("list", changed(4n, under.context_id));
   host.saveAll(rig);
   expect(host.show()).toEqual([]);
+});
+
+test("a loss that a list under our own rights has made good is told, also where our rights have changed before the host gave its topics", () => {
+  const host = confirmedHost();
+  const rig = signedInAt10(host);
+  hear(rig.advance(at(10, 30)), 1n).answer("list", ours(1n));
+  expect(rig.acts.some(({ kind }) => kind === "whole")).toBe(true);
+  const narrower = { context_id: "d".repeat(64), rights: rightsTo("OPS") };
+  rig.event({ kind: "rights", under: narrower }).event({ kind: "up", under: narrower }).run();
+  host.whole(rig, []);
+  host.saveAll(rig);
+  expect(host.show()).toEqual([`ACME from ${at(9)} to ${at(10, 30)}`]);
 });
 
 test("FO26.5: a list that names no loss makes none", () => {

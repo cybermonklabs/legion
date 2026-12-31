@@ -84,7 +84,6 @@ export const live = (
 });
 export const gate = {
   now: 0,
-  isOwn: true,
   firstList: { log_id: "l1", list_seq: 9n },
   isFree: true,
   isKnown: false,
@@ -197,7 +196,7 @@ export const withMore = (state: Mailbox): Mailbox => ({ ...state, hasMore: true 
 export const withWait = (state: Mailbox, until: number): Mailbox => ({
   ...state,
   hasMore: true,
-  wait: { store: state.store ?? "m1", until, read: state.reads, page: state.pages },
+  waits: [{ store: state.store ?? "m1", until, read: state.reads, page: state.pages }],
 });
 
 interface Receipt extends ReceiptCall {
@@ -237,7 +236,7 @@ export class MailboxRun {
     const page = mailPage(copies, spot(through), changes);
     if (isReadHeard(this.#state, read, this.now))
       for (const [sent, receipt] of this.#receipts)
-        this.#receipts.set(sent, { ...receipt, ...pageShown(receipt, read, page, "s") });
+        this.#receipts.set(sent, pageShown(this.#state, receipt, read, page));
     const next = takePage(this.#state, read, page, new Set(this.#host.keys()), this.now, () => 0);
     this.#state = next.state;
     this.#gives(next.copies, page.mailbox_id);

@@ -8,11 +8,17 @@ import {
   currentReceipt,
   idle,
   known,
+  list,
   messages,
   page,
   Rig,
+  STORED,
   saveAll,
+  session,
+  withOptions,
 } from "../../test/native/session-bench";
+import { changed, hear, running, signIns } from "../../test/native/session-rights-bench";
+import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
 const silentSince = (rig: Rig) =>
@@ -44,6 +50,14 @@ for (const kind of ["down", "rights"] as const)
     expect(lines(rig)).toEqual([{ what: "connection", moves: false }]);
   });
 
+const T = "notifications.dispatch.ACME.issue.ACME-1";
+const wishes = (rig: Rig, id: string, kind: "follow" | "unfollow") =>
+  rig.event({ kind: "changes", changes: [{ id, topic: T, kind }] }).run();
+const changesSilent = (rig: Rig) =>
+  rig.acts.flatMap((act) =>
+    act.kind === "tell" && act.notice.kind === "changes-silent" ? [act.notice.since] : []
+  );
+
 test("rule 12: a read that is told to wait again and again is one pause in the log", () => {
   const rig = beat(idle(), known(1n));
   for (let now = 0; now <= 4 * MINUTE; now += 20_000) wait(rig.advance(now), 20_000);
@@ -73,6 +87,64 @@ test("rule 12: a late bad_request to a receipt that another try has confirmed is
   expect(silentSince(rig)).toEqual([]);
 });
 
+const CLOSED = { code: "unavailable", retry_after_ms: 10 * MINUTE } as const;
+test.each([
+  ["the newest one has to wait", 3, 2, CLOSED],
+  ["one that is not the newest has to wait", 3, 1, CLOSED],
+  ["the newest one is called wrong", 3, 2, { code: "bad_request" }],
+  ["the only other one is called wrong", 2, 1, { code: "bad_request" }],
+] as const)(
+  "rule 12: the page of an older read begins the silence anew, though %s",
+  (_, count, nth, refusal) => {
+    const rig = beat(idle(), known(3n));
+    saveAll(rig);
+    const before = rig.calls("mail").length - 1;
+    rig.advance(5_000);
+    if (count === 3) rig.advance(15_000);
+    const tries = rig.calls("mail").slice(before);
+    expect(tries).toHaveLength(count);
+    const [older, refused] = [tries[0], tries[nth]];
+    if (older === undefined || refused === undefined) throw new Error("no such try");
+    answerTo(rig, refused, { refusal });
+    answerTo(rig.advance(95_000), older, { result: page([copy(1)], 1n, { more: true }) });
+    ack(rig.word("m1", "handled"));
+    expect(messages(rig)).toEqual(["m1"]);
+    rig.advance(95_000 + 2 * MINUTE - 1);
+    expect(silentSince(rig)).toEqual([]);
+    rig.advance(95_000 + 2 * MINUTE);
+    expect(silentSince(rig)).toEqual([95_000]);
+  }
+);
+
+test("rule 12: the answer to an older try of a sign-in begins the silence anew, though the service has called the newest one wrong", () => {
+  const rig = beat(idle(), { ...known(), log_id: "l2" });
+  const older = rig.last("list");
+  answerTo(rig.advance(5_000), rig.last("list"), { refusal: { code: "bad_request" } });
+  const other = { ...list, log_id: "l3", list_seq: 7n };
+  answerTo(rig.advance(95_000), older, {
+    result: { status: "changed", context_id: "c", list: other },
+  });
+  saveAll(rig);
+  rig.advance(95_000 + 2 * MINUTE - 1);
+  expect(silentSince(rig)).toEqual([]);
+  rig.advance(95_000 + 2 * MINUTE);
+  expect(silentSince(rig)).toEqual([95_000]);
+});
+
+test("rule 12: a receipt that is answered with a lower place begins the silence anew, though the service has called the newest one wrong", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)], 2n));
+  saveAll(rig);
+  rig.word("m1", "handled");
+  const older = rig.last("receipt");
+  answerTo(rig.advance(5_000), rig.last("receipt"), { refusal: { code: "bad_request" } });
+  expect(rig.last("receipt").call).toBeGreaterThan(older.call);
+  const places = new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]);
+  answerTo(rig.advance(50_000), older, { result: { mailbox_id: "m1", log_id: "l1", places } });
+  rig.word("m2", "handled").advance(50_000 + 2 * MINUTE - 1);
+  expect(silentSince(rig)).toEqual([]);
+  expect(silentSince(rig.advance(50_000 + 2 * MINUTE))).toEqual([50_000]);
+});
+
 test("rule 12: a closed read that a live copy has spared is no standstill, also while a sign-in is owed", () => {
   const rig = beat(idle(), known(1n));
   saveAll(rig);
@@ -95,3 +167,145 @@ test("rule 12: after its own word to stop the host hears of no standstill", () =
   expect(silentSince(rig)).toEqual([]);
   expect(lines(rig)).toEqual([]);
 });
+
+test("rule 12: a read that the service has called wrong is no standstill once its mail has come live", () => {
+  const rig = beat(idle(), known(1n));
+  saveAll(rig);
+  for (const now of [5_000, 15_000, 35_000, 65_000, 90_000]) rig.advance(now);
+  answerTo(rig.advance(110_000), rig.last("mail"), { refusal: { code: "bad_request" } });
+  ack(comes(rig, copy(1)).word("m1", "handled"));
+  rig.advance(10 * MINUTE);
+  expect(silentSince(rig)).toEqual([]);
+});
+
+test("rule 12: the silence of such a read begins with the next mail that it owes", () => {
+  const rig = beat(idle(), known(1n));
+  saveAll(rig);
+  answerTo(rig, rig.last("mail"), { refusal: { code: "bad_request" } });
+  ack(comes(rig, copy(1)).word("m1", "handled"));
+  beat(rig.advance(MINUTE), known(2n)).advance(3 * MINUTE - 1);
+  expect(silentSince(rig)).toEqual([]);
+  rig.advance(3 * MINUTE);
+  expect(silentSince(rig)).toEqual([MINUTE]);
+});
+
+test.each([
+  ["with the regular heartbeat", [{ regular: true, newest: 2n }]],
+  [
+    "behind it",
+    [
+      { regular: true, newest: 1n },
+      { regular: false, newest: 2n },
+    ],
+  ],
+  [
+    "before it",
+    [
+      { regular: false, newest: 2n },
+      { regular: true, newest: 2n },
+    ],
+  ],
+] as const)(
+  "rule 11: a wait that the service names for such a read holds the next one, where new mail shows %s",
+  (_, beats) => {
+    const rig = beat(idle(), known(1n));
+    saveAll(rig);
+    const older = rig.last("mail");
+    answerTo(rig.advance(5_000), rig.last("mail"), { refusal: { code: "bad_request" } });
+    ack(comes(rig, copy(1)).word("m1", "handled"));
+    answerTo(rig, older, { refusal: { code: "unavailable", retry_after_ms: MINUTE } });
+    const reads = rig.calls("mail").length;
+    rig.advance(20_000);
+    for (const { regular, newest } of beats) {
+      const fence = heartbeatFence(rig.state, rig.now);
+      rig.event({ kind: "heartbeat", fence, mail: known(newest), regular }).run();
+    }
+    expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);
+    expect(rig.advance(MINUTE + 5_000).calls("mail")).toHaveLength(reads + 1);
+  }
+);
+
+test("rule 12: the silence of the mail begins when a sign-in holds it, not with the topic change that waited before", () => {
+  const rig = idle();
+  saveAll(rig);
+  wishes(rig, "a", "follow");
+  answerTo(rig, rig.last("list"), { refusal: { code: "bad_request" } });
+  beat(rig.advance(3 * MINUTE), { ...known(), log_id: "l2" });
+  expect(silentSince(rig.advance(5 * MINUTE - 1))).toEqual([]);
+  expect(silentSince(rig.advance(5 * MINUTE))).toEqual([3 * MINUTE]);
+});
+
+test("rule 12: it begins no sooner either where a new token was asked for before that", () => {
+  const rig = hear(running(), 2n).answer("list", changed(2n));
+  expect(signIns(rig)).toBe(1);
+  hear(rig.advance(3 * MINUTE), 2n, { log_id: "l2" });
+  expect(silentSince(rig.advance(5 * MINUTE - 1))).toEqual([]);
+  expect(silentSince(rig.advance(5 * MINUTE))).toEqual([3 * MINUTE]);
+});
+
+test("RD8: the regular heartbeat lets a refused read go at once, also where new mail had shown before the refusal", () => {
+  const rig = beat(idle(), known(1n));
+  saveAll(rig);
+  const read = rig.last("mail");
+  beat(comes(rig, copy(1)), known(2n));
+  answerTo(rig, read, { refusal: { code: "bad_request" } });
+  const reads = rig.calls("mail").length;
+  expect(beat(rig.advance(1_000), known(2n)).calls("mail")).toHaveLength(reads);
+  const fence = heartbeatFence(rig.advance(2_000).state, rig.now);
+  rig.event({ kind: "heartbeat", fence, mail: known(2n), regular: true }).run();
+  expect(rig.calls("mail")).toHaveLength(reads + 1);
+});
+
+test("rules 7 and 12: an end counts its two minutes from its own word, once the follow before it is answered", () => {
+  const rig = idle();
+  saveAll(rig);
+  wishes(rig, "c1", "follow");
+  wishes(rig.advance(119_000), "c2", "unfollow");
+  const topics = [T];
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 2n, topics }, added: topics });
+  saveAll(rig);
+  rig.advance(119_000 + 2 * MINUTE - 1);
+  expect(changesSilent(rig)).toEqual([]);
+  rig.advance(119_000 + 2 * MINUTE);
+  expect(changesSilent(rig)).toEqual([119_000]);
+});
+
+test("rules 7 and 12: while the follow before it has no answer, the topic's two minutes count from that", () => {
+  const rig = idle();
+  saveAll(rig);
+  wishes(rig, "c1", "follow");
+  wishes(rig.advance(MINUTE), "c2", "unfollow").advance(2 * MINUTE);
+  expect(changesSilent(rig)).toEqual([0]);
+});
+
+test("rule 12: a removal that answers only the newest follow of a topic ends no silence of the end before it", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [T] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  saveAll(rig.answer("list", { ...STORED, list: { ...list, topics: [T] } }));
+  wishes(rig, "c1", "unfollow").advance(2 * MINUTE);
+  expect(changesSilent(rig)).toEqual([0]);
+  const changes = [{ id: "c2", topic: T, kind: "follow", wasFollowed: true }] as const;
+  rig.event({ kind: "changes", changes }).run();
+  beat(rig, { ...known(), list_seq: 2n, taken_off: new Map([["project_removed", [T]]]) });
+  expect(rig.state.follows.news[0]?.news.answered).toEqual(["c2"]);
+  const answered = (): boolean =>
+    rig.acts.some((act) => act.kind === "tell" && act.notice.kind === "changes-answered");
+  expect(answered()).toBe(false);
+  saveAll(rig);
+  expect([...rig.state.follows.changes.values()].map(({ id }) => id)).toEqual(["c1"]);
+  expect([answered(), changesSilent(rig)]).toEqual([false, [0]]);
+});
+
+test.each(["follow", "unfollow"] as const)(
+  "rule 12: a wish to %s whose answer waits for its save alone has no alarm",
+  (kind) => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event({ kind: "changes", changes: [{ id: "c1", topic: "T", kind }] }).run();
+    expect(rig.at).toBeDefined();
+    const topics = kind === "follow" ? ["T"] : [];
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 2n, topics } });
+    expect(rig.state.saving).toBeDefined();
+    expect(rig.at).toBeUndefined();
+  }
+);

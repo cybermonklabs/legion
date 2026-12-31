@@ -55,7 +55,7 @@ test("RC4.2: unavailable retains places saved gaps and handled evidence until su
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();

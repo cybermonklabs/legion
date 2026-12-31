@@ -14,6 +14,7 @@ export interface Facts {
   readonly isRecovering: boolean;
   readonly named: Named;
   readonly hold: Hold;
+  readonly isHeldByOther: boolean;
   readonly words: Words;
 }
 
@@ -45,12 +46,13 @@ export function owesStart({ number, named, words }: Facts): boolean {
 }
 
 function readDuty(facts: Facts, gate: ReadGate): Duty {
-  const { number, reach, top, isMore, isRecovering, named, hold } = facts;
+  const { number, reach, top, isMore, isRecovering, named, hold, isHeldByOther } = facts;
   const { unseen, doubtful, ahead } = facts.words;
   const { now, hasWaiting, isFree, gaps, until, listDue } = gate;
   if (listDue) return "must not";
   if (named === "new") return "must";
-  const held = named === "perhaps" || isPast(number, doubtful) ? "may" : "must not";
+  const isDoubtful = named === "perhaps" && !(hold === "yes" && isHeldByOther);
+  const held = isDoubtful || isPast(number, doubtful) ? "may" : "must not";
   if (hold === "yes") return held;
   const owed = hold === "perhaps" ? "may" : "must";
   if (isRecovering || named === "left") return owed;

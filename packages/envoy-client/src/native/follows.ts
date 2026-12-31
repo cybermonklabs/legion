@@ -4,7 +4,13 @@ import type {
   SessionListChange,
 } from "@legion/contracts/envoy-native";
 import type { ProjectRecord } from "./project-record";
-import { type NamedList, newRemovals, stillTold, type ToldRemovals } from "./removals";
+import {
+  type NamedList,
+  type NewsMoment,
+  newRemovals,
+  stillTold,
+  type ToldRemovals,
+} from "./removals";
 import {
   isHeldByRemoval,
   isPartOf,
@@ -27,11 +33,15 @@ import {
 } from "./session-news";
 import { newProjects, type SessionProjects } from "./session-projects";
 import {
+  askSignIn,
   type HeardList,
   type ListRights,
   type ListSending,
   lapse,
+  needsSignIn,
   pausedUntil,
+  type SessionUnder,
+  signedIn,
 } from "./session-rights";
 
 /**
@@ -56,15 +66,16 @@ export interface ListDebts {
   readonly rights?: number;
 }
 
-export interface ListCall extends Omit<SessionListChange, "request_id">, ListSending {
-  readonly savedNews: number;
+export interface ListCall extends Omit<SessionListChange, "request_id">, ListSending, NewsMoment {
   readonly call: number;
   readonly version: number;
-  readonly signIn: boolean;
   readonly debts: ListDebts;
   readonly changes: readonly PendingChange[];
   readonly notices: SavedNotices;
 }
+
+/** The most that the names of one list, or of one part of a call, can have as JSON. */
+const LIST_BYTES = 64_000;
 
 /** By topic: the notice of the service that the host has saved and the service has not heard so. */
 export type SavedNotices = ReadonlyMap<
@@ -73,9 +84,7 @@ export type SavedNotices = ReadonlyMap<
 >;
 
 /** The list of a `changed`. It is taken in at once, or once the host has named its topics. */
-export interface TakenList extends HeardList {
-  readonly savedNews: number;
-}
+export interface TakenList extends HeardList, NewsMoment {}
 
 export interface Follows extends NewsQueue {
   readonly session: string;
@@ -111,6 +120,8 @@ export interface Follows extends NewsQueue {
   readonly askCount: number;
   readonly isPastGaps?: true;
   readonly split: readonly (readonly string[])[];
+  /** How many notices one list names: more of them were too long for one call. */
+  readonly mostNotices: number;
   readonly endIsOut: boolean;
   readonly wordsOut: ReadonlyMap<string, number>;
 }
@@ -147,6 +158,7 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
       ...(options.listWasAsked ? { listAsk: 1 } : {}),
       askCount: 1,
       split: [],
+      mostNotices: Infinity,
       endIsOut: false,
       wordsOut: new Map(options.changes.map(({ id }) => [id, 1])),
     },
@@ -154,14 +166,60 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
   );
 }
 
+const isTooLong = ({ topic }: TopicChange): boolean =>
+  new TextEncoder().encode(JSON.stringify([topic])).length > LIST_BYTES;
+
 export function change(state: Follows, words: readonly TopicChange[]): Follows {
-  return { ...state, changes: joined(state.changes, words) };
+  const next = {
+    ...state,
+    changes: joined(
+      state.changes,
+      words.filter((word) => !isTooLong(word))
+    ),
+  };
+  const none = words.filter(isTooLong);
+  const follows = none.filter(({ kind }) => kind === "follow");
+  return queueNews(
+    next,
+    {
+      answered: none.map(({ id }) => id),
+      refused: follows.map(({ topic }) => ({ topic, reason: "list_too_large" })),
+    },
+    { holds: "host" }
+  );
 }
 
 export function reconnect(state: Follows): Follows {
   const { open, ...rest } = state;
   return { ...rest, version: state.version + 1, trying: new Set() };
 }
+
+export const standUnder = (state: Follows, own: SessionUnder): Follows => ({
+  ...state,
+  under: { ...state.under, own },
+});
+
+/**
+ * Where a list can't go before a new token stands: the state once that token has been asked for, which is `state` itself
+ * where it had been before.
+ */
+export function signInFirst(state: Follows, now: number): Follows | undefined {
+  if (!needsSignIn(state.under, isPassive(state, now))) return undefined;
+  return state.under.signingIn === undefined
+    ? { ...state, under: askSignIn(state.under, now) }
+    : state;
+}
+
+export const signedInAgain = (state: Follows): Follows => ({
+  ...state,
+  under: signedIn(state.under),
+});
+
+/** The service has shown the list that the host has saved: a loss that is heard of later began no sooner than `at`. */
+export const confirmedAt = (state: Follows, at: number): Follows => ({
+  ...state,
+  projects: { ...state.projects, since: at },
+});
 
 export function retryList(state: Follows): Follows {
   const { open, ...rest } = state;
@@ -189,7 +247,11 @@ export const isHostAsked = (state: Follows): boolean =>
 
 /** The notices that the next list can name. It leaves out a topic of which a newer one waits for its `save`. */
 const readyNotices = (state: Follows): SavedNotices =>
-  new Map([...state.saved].filter(([topic]) => !isNoticeBeingSaved(state, topic)));
+  new Map(
+    [...state.saved]
+      .filter(([topic]) => !isNoticeBeingSaved(state, topic))
+      .slice(0, state.mostNotices)
+  );
 
 const isSignInOwed = (state: Follows): boolean =>
   state.debts.start !== undefined || state.debts.rights !== undefined;
@@ -230,12 +292,11 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   )
     return undefined;
   const lost = state.lostList;
-  const signIn = isSignInOwed(state);
   const notices = readyNotices(state);
   let changes: readonly PendingChange[] = (lost?.changes ?? []).filter(({ topic, id }) =>
     isPartOf(state.changes.get(topic), id)
   );
-  if (!signIn) {
+  if (!isSignInOwed(state)) {
     changes = readyChanges(state, now);
     const part = state.split
       .map((ids) => changes.filter(({ id }) => ids.includes(id)))
@@ -252,7 +313,6 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     sentAt: now,
     ...(state.under.list === undefined ? {} : { over: state.under.list.context_id }),
     savedNews: state.savedNews,
-    signIn,
     debts: state.debts,
     start,
     whole: lost !== undefined,
@@ -352,9 +412,7 @@ export function heartbeat(
   isEnding = false
 ): Follows {
   if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;
-  const still = stillTold(state.told, word, sent.savedNews);
-  const unheard = [...state.told].filter(([topic]) => still.has(topic) && state.trying.has(topic));
-  const told = new Map([...still, ...unheard]);
+  const told = stillTold(state, word, sent);
   const takenOff = newRemovals(told, word.taken_off).filter(
     ({ topic }) => !state.trying.has(topic)
   );
@@ -372,7 +430,11 @@ export function tell(
   { log_id, list_seq }: NamedList,
   { savedNews, add = [] }: Pick<ListMoment, "savedNews"> & { readonly add?: readonly string[] }
 ): Follows {
-  const removal = { notice: state.newsCount + 1, list: { log_id, list_seq } };
+  const removal = {
+    notice: state.newsCount + 1,
+    list: { log_id, list_seq },
+    calls: state.calls,
+  };
   const next = new Map([...told, ...removals.map(({ topic }) => [topic, removal] as const)]);
   const isOwed = (topic: string, notice: number): boolean =>
     told.has(topic) ||

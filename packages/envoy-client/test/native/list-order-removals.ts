@@ -11,7 +11,8 @@ import { isMarkedFollow, type WishJudge } from "./list-order-wishes";
 
 interface Removal {
   readonly notice: number;
-  readonly toldAt: number;
+  /** When the last answer that names it came. */
+  namedAt: number;
   last: readonly Place[];
   savedAt?: number;
   isMaybeOver: boolean;
@@ -24,6 +25,8 @@ export class RemovalJudge {
   #due = nothingDue();
   readonly #told = new Map<string, Removal>();
   readonly #words = new Map<string, { readonly owed: Owed; readonly at: number }>();
+  /** Said in `saved` by a call that was out when a newer answer named the removal again. */
+  readonly #repeated = new Set<string>();
   #heard = new Set<string>();
   #now = 0;
 
@@ -82,10 +85,12 @@ export class RemovalJudge {
 
   confirms({ call, at }: Sent): void {
     for (const topic of [...call.add, ...call.remove]) this.#doubtsWord(topic, Infinity);
-    for (const topic of call.saved)
-      if ((this.#words.get(topic)?.at ?? Infinity) < at) {
-        this.#words.delete(topic);
-      }
+    for (const topic of call.saved) {
+      const word = this.#words.get(topic);
+      if (word === undefined || word.at >= at) continue;
+      if ((this.#told.get(topic)?.namedAt ?? 0) > at) this.#repeated.add(topic);
+      this.#words.delete(topic);
+    }
   }
 
   beats(
@@ -120,8 +125,8 @@ export class RemovalJudge {
     const { holds, isAdded, place, sent } = how;
     const removal = this.#told.get(topic);
     if (removal === undefined) return "no";
-    const { last, savedAt = Infinity, isMaybeOver } = removal;
-    if (isAdded || sent.at > savedAt) return "yes";
+    const { last, savedAt = Infinity, namedAt, isMaybeOver } = removal;
+    if (isAdded || sent.at > (holds ? namedAt : savedAt)) return "yes";
     const before = last.filter((one) => holds && isNewer(place, one));
     if (before.length === last.length) return "yes";
     return isMaybeOver || before.length > 0 ? "may" : "no";
@@ -141,6 +146,8 @@ export class RemovalJudge {
     const removal = this.#told.get(topic);
     if (holds && removal !== undefined && over === "no") this.#due.older.add(topic);
     if (holds && over === "may") this.#due.mayBeOlder.add(topic);
+    if (this.#repeated.delete(topic) && over !== "yes")
+      this.#words.set(topic, { owed: "may", at: this.#now });
     if (over === "yes") this.#told.delete(topic);
     else if (over === "may" && removal !== undefined) removal.isMaybeOver = true;
     if (isNamed) this.#isTakenOff(topic, place, true);
@@ -163,6 +170,7 @@ export class RemovalJudge {
 
   #isTakenOff(topic: string, place: Place, isCounted: boolean): void {
     const removal = this.#told.get(topic);
+    if (removal !== undefined) removal.namedAt = this.#now;
     if (removal !== undefined && !removal.isMaybeOver) {
       const newest = removal.last.at(-1);
       if (newest?.log !== place.log || isNewer(place, newest))
@@ -187,7 +195,7 @@ export class RemovalJudge {
     if (place === undefined) return false;
     this.#told.set(topic, {
       notice,
-      toldAt: this.#now,
+      namedAt: this.#now,
       last: [place],
       isMaybeOver: false,
     });
@@ -196,7 +204,8 @@ export class RemovalJudge {
     return true;
   }
 
-  tellsBack(on: readonly string[]): void {
+  tellsBack(on: readonly string[], moved: readonly string[]): void {
+    for (const topic of moved) this.#doubtsWord(topic, Infinity);
     for (const topic of TOPICS) {
       const removal = this.#told.get(topic);
       if (on.includes(topic)) this.#told.delete(topic);

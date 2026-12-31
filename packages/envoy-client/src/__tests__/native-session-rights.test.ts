@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rightsTo } from "../../test/native/hub-bench";
+import { rightsTo } from "../../test/native/rights";
 import {
   copy,
   idle,
@@ -123,7 +123,7 @@ test("FO23 v34: late project mail follows rights storage while the pending follo
   saveAll(rig);
   expect(signIns(rig)).toBe(1);
   const hidden = { ...known(1n), list_seq: 2n };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: hidden }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: hidden }).run();
   rig.answer("mail", page([], 1n));
   const late = rig.last("mail");
   const fresh = { context_id: "other", rights: rightsTo("ACME", "OPS") };

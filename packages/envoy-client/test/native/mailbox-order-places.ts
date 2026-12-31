@@ -34,10 +34,6 @@ export class PlaceJudge {
     return at === "known" ? seq : undefined;
   }
 
-  answeredAt(store: string): bigint | undefined {
-    return store === this.#store ? this.answered : undefined;
-  }
-
   follows(store: string | undefined): void {
     this.#store = store ?? "";
     const place = this.#of(this.#store);
@@ -71,6 +67,7 @@ export class PlaceJudge {
     const place = this.#of(sent.receipt.store);
     place.seq = seq;
     place.at = "known";
+    if (sent.receipt.store === this.#store) this.#known.confirmsPlace(seq);
   }
 
   givesUp(sent: SentReceipt): void {
@@ -82,14 +79,19 @@ export class PlaceJudge {
   }
 
   #of(store: string): Answered {
-    const place = this.#stores.get(store) ?? { seq: 0n, sent: -1n, at: "start" as const };
+    const place = this.#stores.get(store) ?? {
+      seq: 0n,
+      sent: -1n,
+      at: "start" as const,
+    };
     this.#stores.set(store, place);
     return place;
   }
 
   #duty(own: bigint | undefined): Duty {
     const { seq, at } = this.#of(this.#store);
-    if (own !== undefined && (own > seq || (at === "unknown" && own > 0n))) return "must";
+    const isOwed = own !== undefined && (own > seq || (at === "unknown" && own > 0n));
+    if (isOwed) return this.#known.isPastPlace(own) ? "may" : "must";
     return at === "known" && own !== 0n ? "must not" : "may";
   }
 
@@ -119,7 +121,7 @@ export class PlaceJudge {
       else if (known.log_seq !== spot.log_seq || known.log_id !== spot.log_id)
         this.#fail("passed", "it is not that copy's own place in the log");
     }
-    if (owedPlace !== undefined && owedPlace > (spot?.seq ?? -1n))
+    if (owedPlace !== undefined && owedPlace > (spot?.seq ?? -1n) && !this.#mayLeaveOut(owedPlace))
       this.#fail("told", `${owedPlace} is left out`);
     if (!this.#known.isNewestTold(handled, log)) this.#fail("handled", "the newest is left out");
     if (handled !== null && !this.#known.isHandled(handled))
@@ -127,6 +129,10 @@ export class PlaceJudge {
     this.#judgesGaps(gaps);
     if (handled === null && gaps.length === 0 && this.#duty(spot?.seq) === "must not")
       this.#fail("idle", `${spot?.seq} over ${this.#of(this.#store).seq}`);
+  }
+
+  #mayLeaveOut(own: bigint): boolean {
+    return own < (this.answered ?? -1n) || this.#known.isPastPlace(own);
   }
 
   #judgesGaps(gaps: Receipt["gaps"]): void {

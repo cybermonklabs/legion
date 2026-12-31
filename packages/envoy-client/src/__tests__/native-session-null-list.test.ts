@@ -14,7 +14,7 @@ test("LO12.2: a null heartbeat queries the saved base without start before no_li
     .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T"] } })
     .answer("mail", page());
   saveAll(rig);
-  const fence = heartbeatFence(rig.state);
+  const fence = heartbeatFence(rig.state, rig.now);
   for (let n = 0; n < 3; n++)
     rig.event({ kind: "heartbeat", fence, mail: { ...known(), list_seq: null } }).run();
   expect(rig.calls("list")).toHaveLength(2);

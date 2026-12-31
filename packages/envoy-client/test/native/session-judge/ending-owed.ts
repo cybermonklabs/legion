@@ -1,0 +1,169 @@
+import { SESSION } from "./context";
+import { elsewhereUntil, LONGEST_PART, noListUntil } from "./elsewhere";
+import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
+import { gapName, type Host } from "./host";
+import { mayWait } from "./overtaken";
+import { duePlace, pauseOf } from "./receipts";
+import { startOwed } from "./restoration";
+import { callKey } from "./types";
+import { longestUntil, surelyWaits, waitsFor, waitUntil } from "./waits";
+
+/** @internal The receipts and refusals that are out. The places in the answer to a newer receipt settle the older ones, and any answer that
+ * a message is refused settles each refusal of it. */
+export const unsettled = ({ answeredCalls, open, refusing }: Facts) =>
+  [...open].filter(
+    ([call, { id, request }]) =>
+      id !== UNREAD &&
+      (request.verb === "refuse"
+        ? refusing.has(callKey(request))
+        : request.verb === "receipt" && call > (answeredCalls.get(callKey(request)) ?? 0))
+  );
+
+/** @internal A refusal is out again that an older try has settled. The library may have taken that answer for a lost one. */
+export const isAskedAgain = ({ answeredCalls, open }: Facts): boolean =>
+  [...open].some(
+    ([call, { id, request }]) =>
+      id !== UNREAD &&
+      request.verb === "refuse" &&
+      call > (answeredCalls.get(callKey(request)) ?? 0)
+  );
+
+/** @internal The pause after an answer without use. It grows with the tries, and the judge does not count them. */
+function unreadUntil({ open }: Facts, key: string) {
+  const at = [...open.values()]
+    .filter(({ id, request }) => id === UNREAD && callKey(request) === key)
+    .map((one) => one.at);
+  return {
+    least: Math.max(0, ...at.map((one) => one + UNANSWERED_MS)),
+    most: Math.max(0, ...at.map((one) => one + pauseOf({ tries: Infinity }) * LONGEST_PART)),
+  };
+}
+
+/** @internal When a receipt or a refusal can go at the earliest and has to go at the latest: after the wait that the service has named
+ * for it, after its pause where such a call has heard of another mailbox, and after that of an answer without use. */
+export function heldUntil(facts: Facts, kind: "receipt" | "refuse", key: string) {
+  const wait = facts.waits.get(key);
+  const pause = elsewhereUntil(facts, kind, facts.store);
+  const unread = unreadUntil(facts, key);
+  return {
+    least: Math.max(pause.least, unread.least, wait === undefined ? 0 : waitUntil(wait)),
+    most: Math.max(pause.most, unread.most, ...waitsFor(facts, key).map(longestUntil)),
+  };
+}
+
+/** @internal Whether a refusal of the present mailbox that has gone out once, and that no answer has settled, can go in time. */
+const refusalsLeft = (facts: Facts, isInTime: (key: string) => boolean): boolean =>
+  [...facts.refusing].some(([key, { store }]) => store === facts.store && isInTime(key));
+
+/** @internal Whether the answer to this receipt can still confirm something that the host has handled or saved. A page from the start
+ * that has shown a lower place since takes the rest away. */
+function confirms(facts: Facts, { request, shown }: Asked): boolean {
+  if (request.verb !== "receipt") return true;
+  const { gaps, handled, places } = request.request;
+  const place = places.get(SESSION)?.seq ?? 0n;
+  const counts = shown !== undefined && shown < place ? shown : place;
+  const isNews = request.request.mailbox_id !== facts.store || counts > facts.confirmedPlace;
+  return (
+    (handled !== null && !facts.namedDone.has(handled.message_id)) ||
+    gaps.some((gap) => facts.gaps.get(gapName(gap)) === false) ||
+    (isNews &&
+      [...facts.taken].some(
+        ([id, { confirmed, seq, store }]) =>
+          store === request.request.mailbox_id &&
+          confirmed === undefined &&
+          seq <= counts &&
+          facts.completed.has(id)
+      ))
+  );
+}
+
+/** @internal Whether a receipt or a refusal for the present mailbox is out that says something new, or a receipt is owed that this
+ * connection can still take: for the place once its first page has come, and before that for any message that no answered place
+ * has passed. What a pause can hold beyond the bound may be left, also the list and the page that another connection needs first, and what went out before the
+ * mailbox was the present one again. */
+export function hasReceiptLeft(facts: Facts, until: number): boolean {
+  const { completed, confirmedPlace, pageThrough, store, taken } = facts;
+  const { low, lower, lowerAt, sent } = facts.receipts;
+  const isHeld = (key: "list" | "mail") =>
+    facts.bad.has(key) || waitsFor(facts, key).some((one) => longestUntil(one) >= until);
+  const isListHeld = startOwed(facts) && (isHeld("list") || mayWait(facts, until));
+  const isAnew = facts.isCut || facts.storedList?.rights !== facts.rights;
+  if (isAnew && (isListHeld || isHeld("mail"))) return false;
+  const isOut = unsettled(facts).some(([call, asked]) => {
+    const { request } = asked.request;
+    const isOwn = "mailbox_id" in request && request.mailbox_id === store;
+    return isOwn && !facts.isCut && call > facts.storeFrom && confirms(facts, asked);
+  });
+  if (isOut) return true;
+  if (
+    pageThrough !== undefined &&
+    refusalsLeft(
+      facts,
+      (key) => !facts.bad.has(key) && heldUntil(facts, "refuse", key).most < until
+    )
+  )
+    return true;
+  if (facts.bad.has("receipt") || heldUntil(facts, "receipt", "receipt").most >= until)
+    return false;
+  if (
+    pageThrough === undefined &&
+    (isHeld("mail") || unreadUntil(facts, "mail").most >= until || noListUntil(facts) >= until)
+  )
+    return false;
+  const pause = { at: low?.at ?? lowerAt, tries: Math.max(low?.most ?? 0, lower) };
+  const isTooLate = pause.at + pauseOf(pause) * LONGEST_PART >= until;
+  if (pageThrough !== undefined)
+    return duePlace(facts) > (isTooLate && sent > confirmedPlace ? sent : confirmedPlace);
+  return (
+    !startOwed(facts) &&
+    [...taken].some(([id, { confirmed }]) => confirmed === undefined && completed.has(id))
+  );
+}
+
+/** @internal Whether answered receipts have named the highest handled copy of each mailbox: what the host has handled last
+ * outlives its mailbox. */
+function isNamed({ completed, namedDone, taken }: Facts): boolean {
+  const last = new Map<string, readonly [string, bigint]>();
+  for (const [id, { seq, store }] of taken)
+    if (completed.has(id) && seq > (last.get(store)?.[1] ?? -1n)) last.set(store, [id, seq]);
+  return [...last.values()].every(([id]) => namedDone.has(id));
+}
+
+/** @internal Whether a receipt or a refusal is owed that can go: only the first page of the connection holds them, and while a
+ * sign-in is owed none comes, unless the program only stops: then its lists still go. One that waits can go only if its pause ends
+ * within the bound. What a receipt said that has heard of another mailbox, or had an answer of no use, is still to be said. */
+export function owesReceipt(facts: Facts, host: Host, until: number): boolean {
+  const { confirmedPlace, copies, gaps, pageThrough, store, taken } = facts;
+  const { low, sent } = facts.receipts;
+  if (pageThrough === undefined && startOwed(facts) && !facts.ending?.isStop) return false;
+  const isReadOut = [...facts.open.values()].some(
+    ({ id, request }) => id !== UNREAD && request.verb === "mail"
+  );
+  const isHeld = !isReadOut && surelyWaits(facts).some((one) => waitUntil(one) >= until);
+  if (pageThrough === undefined && isHeld) return false;
+  if (pageThrough === undefined && facts.putOff.size === 0 && facts.reached > confirmedPlace)
+    return true;
+  const isUnheard = [...facts.open.values()].some(
+    ({ id, request }) =>
+      id === UNREAD && request.verb === "receipt" && request.request.mailbox_id === store
+  );
+  const { least } = elsewhereUntil(facts, "refuse", store);
+  if (
+    refusalsLeft(facts, (key) => heldUntil(facts, "refuse", key).least < until) ||
+    (least > 0 && least < until && host.refused.size > 0)
+  )
+    return true;
+  if (heldUntil(facts, "receipt", "receipt").least >= until) return false;
+  if (isUnheard || elsewhereUntil(facts, "receipt", store).least > 0) return true;
+  if ([...gaps.values()].includes(false) || !isNamed(facts)) return true;
+  if (low !== undefined && duePlace(facts) <= sent) return low.since + pauseOf(low) < until;
+  return (
+    facts.bad.has("receipt") ||
+    sent > confirmedPlace ||
+    [...taken.values()].some(({ confirmed }) => confirmed === undefined) ||
+    copies.some(
+      ({ store: other, copy }) =>
+        other === store && copy.seq > confirmedPlace && host.handled.has(copy.message_id)
+    )
+  );
+}

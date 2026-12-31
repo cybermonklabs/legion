@@ -18,7 +18,7 @@ import {
 } from "../../src/native/session";
 import type { SessionUnder } from "../../src/native/session-rights";
 import { envelopeText } from "./envelope-text";
-import { rightsTo } from "./hub-bench";
+import { rightsTo } from "./rights";
 
 export const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
 
@@ -72,6 +72,19 @@ export const page = (
   ...rest,
 });
 
+/** The whole state as a text, so that a test can say that nothing in it has changed. */
+export function textOf(state: Session): string {
+  return JSON.stringify(state, (_key, value: unknown) =>
+    typeof value === "bigint"
+      ? { bigint: `${value}` }
+      : value instanceof Map
+        ? { map: [...value] }
+        : value instanceof Set
+          ? { set: [...value].sort() }
+          : value
+  );
+}
+
 export class Rig {
   state: Session;
   now = 0;
@@ -114,11 +127,9 @@ export class Rig {
     return this.run();
   }
   calls(verb: "list" | "mail" | "receipt" | "refuse") {
-    return structuredClone(
-      this.acts.filter(
-        (act): act is Extract<SessionAct, { kind: "call" }> =>
-          act.kind === "call" && act.request.verb === verb
-      )
+    return this.acts.filter(
+      (act): act is Extract<SessionAct, { kind: "call" }> =>
+        act.kind === "call" && act.request.verb === verb
     );
   }
   last(verb: "list" | "mail" | "receipt" | "refuse") {
@@ -140,7 +151,7 @@ export class Rig {
       .answer("list", { status: "stored", list, added: [], refused: [] });
   }
   given() {
-    return structuredClone(this.acts.filter((act) => act.kind === "give"));
+    return this.acts.filter((act) => act.kind === "give");
   }
   word(id: string, word: HostWord): this {
     const given = this.given()
@@ -217,11 +228,13 @@ export const known = (newest = 0n): Extract<HeartbeatMail, { state: "known" }> =
   replaces_wanted: false,
 });
 
-export const moves = (rig: Rig, mail: SessionMailPage) =>
-  reconnect(rig).answer("mail", mail).answer("mail", mail);
+export function moves(rig: Rig, mail: SessionMailPage): Rig {
+  const refusal = { code: "other_mailbox", mailbox_id: mail.mailbox_id } as const;
+  return answerTo(reconnect(rig), rig.last("mail"), { refusal }).answer("mail", mail);
+}
 
 export const beat = (rig: Rig, mail: HeartbeatMail = known()) =>
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 
 export const comes = (rig: Rig, copy: SessionMailCopy, mailbox_id = "m1") =>
   rig.event({ kind: "live", own: true, live: { mailbox_id, copy } }).run();

@@ -96,7 +96,7 @@ test("LV11: a gap entry in the middle of a page is not the place while the copy 
 
 test("LV12: a read answered other_mailbox goes again with no number at all", () => {
   const state = otherMailbox({ ...ready(), reach: 99n }, "m2");
-  expect(wanted(state, { now: 0, isFree: false })).toEqual({ after: new Map() });
+  expect(wanted(state, { now: 0, isFree: false })).toEqual({ why: "from-place", after: new Map() });
 });
 
 test("LV13: a new connection gives what is new once, and the double of it starts no read", () => {
@@ -153,6 +153,7 @@ test("RD2: a live copy during a page's wait is dropped, and one read after it br
 test("RD5: what the host puts off after a break comes with a read from the place, and nothing open comes twice", () => {
   const state = reread(cut(page(newMailbox("s"), range(1, 5), 5).state));
   expect(wanted(state, { now: 0, isFree: false })).toEqual({
+    why: "from-place",
     mailbox_id: "m1",
     after: new Map(),
     reach: 5n,
@@ -168,6 +169,7 @@ test("RD5: after the first page the dropped copies hold the place until the read
   expect(place(dropped.state)).toEqual(spot(1));
   state = confirmed(dropped.state, spot(1));
   expect(wanted(state, { now: 0, isFree: false })).toEqual({
+    why: "from-place",
     mailbox_id: "m1",
     after: new Map(),
     reach: 6n,
@@ -185,6 +187,7 @@ test("RD6: the copy that no server could read reaches the host once it can be re
 test("RD7: the first read of a connection goes over a full row", () => {
   const state = cut(page(newMailbox("s"), range(1, 16), 16).state);
   expect(wanted(state, { now: 0, isFree: false, hasWaiting: true })).toEqual({
+    why: "from-place",
     mailbox_id: "m1",
     after: new Map(),
     reach: 16n,

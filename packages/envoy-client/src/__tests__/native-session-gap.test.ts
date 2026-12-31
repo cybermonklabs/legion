@@ -10,8 +10,8 @@ import {
   known,
   messages,
   page,
-  reconnect,
   Rig,
+  reconnect,
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence } from "../native/session";
@@ -20,11 +20,11 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
   const rig = idle();
   const mail = { ...known(), gaps: true };
   rig
-    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail })
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail })
     .run()
     .answer("mail", page([], 0n, { gaps: [gap()] }));
   expect(rig.given().filter((act) => act.item.kind === "gap")).toHaveLength(1);
-  const fence = heartbeatFence(rig.state);
+  const fence = heartbeatFence(rig.state, rig.now);
   for (let now = 90_000; now <= 600_000; now += 90_000)
     rig.advance(now).event({ kind: "heartbeat", fence, mail }).run();
   rig.advance(600_000);
@@ -41,7 +41,7 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
 test("GP2: a gap with an open start reaches the host as it came, and its receipt has no such word", () => {
   const rig = idle();
   const mail = { ...known(), gaps: true };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   rig.answer("mail", page([], 0n, { gaps: [{ ...gap(), open_start: true }] }));
   expect(rig.given().at(-1)?.item).toEqual({ kind: "gap", gap: { ...gap(), open_start: true } });
   giveGap(rig, "handled");
@@ -52,7 +52,9 @@ test("GP2: a gap with an open start reaches the host as it came, and its receipt
 test("GP1: a heartbeat before the first page does not make its read stale", () => {
   const rig = new Rig().start();
   const first = rig.last("mail");
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   rig
     .event({
       kind: "answer",
@@ -66,11 +68,13 @@ test("GP1: a heartbeat before the first page does not make its read stale", () =
 
 test("GP1: a gap heartbeat after a read was sent requires a later read", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();
@@ -90,7 +94,7 @@ test("GP1: an unseen store loss does not delay a valid live copy before its gap 
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();
@@ -108,7 +112,7 @@ test("GP1: one gap-only receipt restores every standing mailbox place", () => {
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();
@@ -210,7 +214,7 @@ test("GP3: successive unnumbered losses are distinguished by their since", () =>
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), gaps: true },
     })
     .run()
@@ -238,7 +242,7 @@ for (const isLater of [false, true]) {
   test(`GP1: a confirmed gap in the page of a read asked for ${isLater ? "later" : "before"} is not given again, and one more receipt names it`, () => {
     const rig = idle();
     const mail = { ...known(), gaps: true };
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     const first = rig.last("mail").call;
     rig.advance(rig.now + 5_000);
     const second = rig.last("mail").call;
@@ -253,7 +257,7 @@ for (const isLater of [false, true]) {
     const given = rig.given().length;
     const receipts = rig.calls("receipt").length;
     if (isLater) {
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
       rig.advance(rig.now + 60_000);
     }
     const asked = rig.last("mail").call;
@@ -292,7 +296,7 @@ for (const broken of [false, true]) {
       rig
         .event({
           kind: "heartbeat",
-          fence: heartbeatFence(rig.state),
+          fence: heartbeatFence(rig.state, rig.now),
           mail: { ...known(20n), gaps: true },
         })
         .run();
@@ -353,17 +357,40 @@ test("rule 9: so it does where the copies around it are put off and have to be r
 });
 
 test("rule 9: a gap that is put off after the copy before it has to be read again comes after its own five seconds", () => {
-  const rig = new Rig().start().answer("mail", page([copy(5)]));
-  reconnect(rig).answer("mail", page([copy(3), copy(5)], 5n, { gaps: [gap()] }));
-  rig.word("m3", "not-now");
-  rig.word("m5", "not-now");
-  rig.advance(1_000);
+  const rig = new Rig().start().answer("mail", page([copy(3)]));
+  reconnect(rig).answer("mail", page([copy(3)], 3n, { gaps: [gap()] }));
+  rig.word("m3", "not-now").advance(1_000);
   giveGap(rig, "not-now");
   const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
   rig.advance(5_999);
   expect(gaps()).toBe(1);
   rig.advance(6_000);
   expect(gaps()).toBe(2);
+});
+
+test("rule 9: a gap that was put off keeps its own five seconds beside a copy that was put off later and comes in by a page", () => {
+  const rig = new Rig().start().answer("mail", page([copy(3), copy(4)]));
+  beat(rig, { ...known(4n), gaps: true }).answer("mail", page([], 4n, { gaps: [gap()] }));
+  giveGap(rig.advance(100), "not-now");
+  beat(rig, { ...known(), mailbox_id: "m2" }).answer("mail", page([], 0n, { mailbox_id: "m2" }));
+  rig.advance(200).word("m3", "not-now");
+  beat(rig, known(4n))
+    .answer("mail", page([copy(3), copy(4)]))
+    .word("m4", "handled");
+  const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
+  rig.advance(5_099);
+  expect(gaps()).toBe(1);
+  rig.advance(5_100);
+  expect(gaps()).toBe(2);
+});
+
+test("rule 9: a page's new gap goes at once, though the one before it is open at the host behind a copy that was put off", () => {
+  const rig = new Rig().start().answer("mail", page([copy(2)]));
+  beat(rig, { ...known(2n), gaps: true }).answer("mail", page([], 2n, { gaps: [gap(10)] }));
+  rig.word("m2", "not-now");
+  reconnect(rig).answer("mail", page([copy(2)], 2n, { gaps: [gap(10), gap(20)] }));
+  const gaps = rig.given().flatMap(({ item }) => (item.kind === "gap" ? [item.gap.since] : []));
+  expect(gaps).toEqual([10, 20]);
 });
 
 test("rule 9: a gap that waits behind a full row goes at once when the host puts off a message before it that comes again from memory", () => {

@@ -401,6 +401,71 @@ describe("rule 10: a removal is told once", () => {
     expect(words(next)).toEqual([BACK]);
   });
 
+  for (const [what, seq, log] of [
+    ["from another log", 3, "l2"],
+    ["with a lower number", 5, "l1"],
+  ] as const)
+    for (const isStored of [true, false])
+      test(`the answer to a try that went out after it was heard brings the topic back, also ${what}, ${isStored ? "stored" : "changed"}`, () => {
+        const { state, call } = send(change(tell(following(), 12), [follow("x", "X")]));
+        expect(call.savedNews).toBeLessThan(state.newsCount);
+        const word = list(seq, isStored ? ["T", "X"] : ["T"], log);
+        const taken = takeAnswer(state, call, (isStored ? stored : changed)(word), 0, () => 0);
+        const next = taken.hostQuestion === undefined ? taken : wholeListAfterMark(taken, []);
+        expect(words(next).at(-1)).toEqual(BACK);
+        expect(saved(next).savedList?.topics).toEqual(word.topics);
+      });
+
+  for (const [what, seq, log] of [
+    ["from another log", 20, "l2"],
+    ["with a lower number", 13, "l1"],
+  ] as const)
+    for (const isStored of [true, false])
+      for (const isSaved of [true, false])
+        test(`an answer to a try that went out before the last word on the removal leaves it off, ${what}, ${isStored ? "stored" : "changed"}, the notice saved before that try: ${isSaved}`, () => {
+          const heard = tell(following(), 12);
+          const { state, call } = send(change(isSaved ? saved(heard) : heard, [follow("x", "X")]));
+          const again = tell(state, 14);
+          expect(words(again)).toEqual(words(state));
+          const word = list(seq, isStored ? ["T", "X"] : ["T"], log);
+          const taken = takeAnswer(again, call, (isStored ? stored : changed)(word), 0, () => 0);
+          const late = taken.hostQuestion === undefined ? taken : wholeListAfterMark(taken, []);
+          expect(words(late)).toEqual(words(state));
+          expect(saved(late).savedList?.topics).toEqual(isStored ? ["X"] : []);
+          const { state: next, call: later } = send(change(saved(late), [follow("y", "Y")]));
+          const back = takeAnswer(next, later, stored(list(15, ["T", "Y"], log)), 0, () => 0);
+          expect(words(back).at(-1)).toEqual(BACK);
+        });
+
+  for (const isStored of [true, false])
+    test(`a list whose answer is the first to name the removal is saved without the topic that it still has, and the next one brings it back: ${isStored ? "stored" : "changed"}`, () => {
+      const word = without(12, isStored ? ["T", "X"] : ["T"]);
+      const heard = answer(
+        change(following(), [follow("x", "X")]),
+        (isStored ? stored : changed)(word)
+      );
+      expect(words(heard)).toEqual([OFF]);
+      expect(heard.news[0]?.news.list?.topics).toEqual(isStored ? ["X"] : []);
+      const back = answer(change(saved(heard), [follow("y", "Y")]), changed(list(13, word.topics)));
+      expect(words(back)).toEqual([BACK]);
+      expect(saved(back).savedList?.topics).toEqual(word.topics);
+    });
+
+  test("an older stored list that names it again after a heartbeat without a list tells it once more", () => {
+    const { state, call } = send(change(following(), [follow("x", "X")]));
+    const quiet = beat(saved(tell(state, 12)), 12, { list_seq: null });
+    const next = takeAnswer(quiet, call, stored(without(11, ["X"])), 0, () => 0);
+    expect(words(next)).toEqual([OFF]);
+    expect(saved(next).savedList?.topics).toEqual(["X"]);
+  });
+
+  test("a list that names the removal once more does not bring the topic back, whenever its try went out", () => {
+    const { state, call } = send(change(tell(following(), 12), [follow("x", "X")]));
+    const next = takeAnswer(state, call, stored(without(3, ["X"])), 0, () => 0);
+    expect(words(next)).toEqual([OFF]);
+    expect(saved(next).savedList?.topics).toEqual(["X"]);
+  });
+
   test("a new follow of it stays a change over an older list that has it, and its own answer ends it", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     const heard = change(saved(tell(state, 12)), [follow("new", "T")]);
@@ -412,12 +477,12 @@ describe("rule 10: a removal is told once", () => {
     ]);
   });
 
-  test("one stored list of another log keeps the topic that its try added and loses the other that was taken off", () => {
+  test("one stored list of another log has the topic that its try added, and the other that was taken off is on again", () => {
     const heard = beat(lost(), 11, off(["T", "U"]));
     const state = wholeListAfterMark(heard, [follow("new", "T")]);
     const next = answer(state, stored(list(3, ["T", "U"], "l2")));
-    expect(words(next)).toEqual([OFF, `U off: ${reason}`]);
-    expect(saved(next).savedList).toMatchObject({ at: { logId: "l2" }, topics: ["T"] });
+    expect(words(next)).toEqual([OFF, `U off: ${reason}`, `U on: ${elsewhere}`]);
+    expect(saved(next).savedList).toMatchObject({ at: { logId: "l2" }, topics: ["T", "U"] });
   });
 
   for (const isKnown of [false, true])
@@ -494,12 +559,14 @@ describe("rule 10: a removal is told once", () => {
       expect(saved(back).savedList?.topics).toEqual(["T"]);
     });
 
-  test("a newer list without the topic, to an earlier call, leaves it told", () => {
-    const { state, call } = send(change(following(), [follow("x", "X")]));
-    const next = takeAnswer(tell(state, 12), call, changed(list(13)), 0, () => 0);
-    expect(words(next)).toEqual([OFF]);
-    expect(words(tell(saved(next), 13))).toEqual([]);
-  });
+  for (const isSaved of [false, true])
+    test(`a newer list without the topic, to an earlier call, leaves it told, the notice saved before: ${isSaved}`, () => {
+      const { state, call } = send(change(following(), [follow("x", "X")]));
+      const heard = tell(state, 12);
+      const next = takeAnswer(isSaved ? saved(heard) : heard, call, changed(list(13)), 0, () => 0);
+      expect(words(next)).toEqual(isSaved ? [] : [OFF]);
+      expect(words(tell(saved(next), 13))).toEqual([]);
+    });
 
   test("the list that has it again is told by the comparison with what the host knows, unless an own wish explains it", () => {
     const quiet = beat(told(), 12);
@@ -513,6 +580,18 @@ describe("rule 10: a removal is told once", () => {
     expect(goes(saved(answer(told(), changed(without(12)))))).toEqual(["saved T"]);
     expect(goes(saved(answer(told(), stored(list(12)))))).toEqual([]);
     expect(goes(beat(told(), 12))).toEqual([]);
+  });
+
+  test.each([
+    { what: "from before the newest one that names the removal", older: list(13, ["T"]) },
+    { what: "of another log", older: { ...list(14, ["T"]), log_id: "l2" } },
+  ])("nor does it end by a list $what", ({ older }) => {
+    const first = send(told());
+    expect(first.call.saved).toEqual(["T"]);
+    const named = beat(first.state, 14, off());
+    const state = saved(takeAnswer(named, first.call, stored(older), 0, () => 0));
+    expect(goes(state)).toEqual(["saved T"]);
+    expect(goes(saved(answer(state, stored(without(15)))))).toEqual([]);
   });
 });
 

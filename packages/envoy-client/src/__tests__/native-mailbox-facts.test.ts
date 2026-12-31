@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import type { SessionMailPage } from "@legion/contracts/envoy-native";
 import {
   askNow,
+  askUnnamed,
   confirmed,
   copy,
   gap,
@@ -19,10 +21,13 @@ import {
   complete,
   cut,
   handled,
+  hearReach,
   isSafe,
   type Mailbox,
   newMailbox,
   otherMailbox,
+  pageWait,
+  reread,
   saveGap,
   standingPlace,
 } from "../native/mailbox";
@@ -495,6 +500,13 @@ describe("the end of a recovery: a page is past the gaps of the own mailbox", ()
     expect(numbered(ready(), [], 40).isPastGaps).toBe(true);
     expect(page(newMailbox("s"), [], 0).isPastGaps).toBe(true);
   });
+  test("but not where it ends below the number that its read named", () => {
+    const state = hearReach(cut(ready()), "m1", 50n);
+    const short = page(state, [], 45);
+    expect(short.state.hasMore).toBe(true);
+    expect(short.isPastGaps).toBe(false);
+    expect(page(state, [], 50).isPastGaps).toBe(true);
+  });
   test("but not with none of these", () => {
     expect(numbered(ready(), [], 40, wait).isPastGaps).toBe(false);
     const first = take(askNow(newMailbox("s")), mailPage([], spot(40), wait));
@@ -503,5 +515,39 @@ describe("the end of a recovery: a page is past the gaps of the own mailbox", ()
     expect(numbered(ready(), [other], 40, wait).isPastGaps).toBe(false);
     const cut = take(askNow(newMailbox("s")), mailPage([], spot(40), { gaps: [gap], more: true }));
     expect(cut.isPastGaps).toBe(false);
+  });
+});
+
+describe("a wait that a page names", () => {
+  const LONG = 60_000;
+  const pageOf = (mailbox_id: string, changes: Partial<SessionMailPage> = {}) =>
+    mailPage([], spot(40), { mailbox_id, ...changes });
+  const waits = { retry_after_ms: LONG };
+
+  /** The library stands in m1, and two reads are out whose pages come late. */
+  function twoLate() {
+    const older = askUnnamed(ready());
+    const newer = askUnnamed(older.state);
+    return { state: reread(newer.state), older: older.call, newer: newer.call };
+  }
+
+  test("a dropped page's wait stays once a live copy makes its mailbox the present one", () => {
+    const { state, newer } = twoLate();
+    const late = take({ state, call: newer }, pageOf("m2", waits));
+    expect(late.kind).toBe("stale");
+    expect(pageWait(otherMailbox(late.state, "m2"))).toBe(LONG);
+  });
+
+  test("the page of an older read ends no wait of another mailbox", () => {
+    const { state, older, newer } = twoLate();
+    const late = take({ state, call: newer }, pageOf("m2", waits)).state;
+    expect(pageWait(take({ state: late, call: older }, pageOf("m1")).state)).toBe(LONG);
+  });
+
+  test("the page of a newer read ends the wait of another mailbox, also where it is dropped", () => {
+    const { state, older, newer } = twoLate();
+    const late = take({ state, call: older }, pageOf("m2", waits)).state;
+    expect(pageWait(late)).toBe(LONG);
+    expect(pageWait(take({ state: late, call: newer }, pageOf("m1")).state)).toBeUndefined();
   });
 });

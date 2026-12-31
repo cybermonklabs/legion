@@ -46,7 +46,7 @@ const beat = (rig: Rig, word: Partial<ReturnType<typeof known>>) =>
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), ...word },
     })
     .run();
@@ -328,15 +328,17 @@ test.each([
     what: "a read that was refused for want of a list holds it back no longer",
     refusal: { code: "no_list" },
     first: 0,
+    pauses: [10_000, 20_000, 30_000],
   },
   {
     what: "it keeps to a wait that the service has named",
     refusal: { code: "unavailable", retry_after_ms: 60_000 },
     first: 60_000,
+    pauses: [5_000, 10_000, 20_000],
   },
 ] as const)(
   "rule 3: once the sign-in of a recovery is stored, one read goes at once: $what",
-  ({ refusal, first }) => {
+  ({ refusal, first, pauses }) => {
     const host = new SessionRecord({ changes: [], isNew: false, savedList });
     const rig = host.start().answer("list", stored(10n));
     host.saveAll(rig);
@@ -361,7 +363,7 @@ test.each([
     }
     expect(rig.calls("mail")).toHaveLength(2);
 
-    for (const [count, wait] of [5_000, 10_000, 20_000].entries()) {
+    for (const [count, wait] of pauses.entries()) {
       refuse({ code: "no_list" });
       rig.answer("list", stored(11n));
       host.saveAll(rig);

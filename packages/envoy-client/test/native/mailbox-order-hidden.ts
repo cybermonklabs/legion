@@ -1,6 +1,6 @@
 import type { SessionPlace } from "@legion/contracts/envoy-native";
 import type { NamedControl } from "./mailbox-order-broken";
-import { type Event, READ, type Run } from "./mailbox-order-events";
+import { type Event, READ, RECEIPT, type Run } from "./mailbox-order-events";
 import { MailboxLibrary, type Offer, type Page } from "./mailbox-order-library";
 import { SESSION } from "./mailbox-order-service";
 
@@ -106,6 +106,22 @@ export const HIDDEN_PLACE_CONTROLS: readonly NamedControl[] = [
       "the receipt is asked",
     ],
   },
+  {
+    name: "the place that is answered, left out of the receipt for a gap",
+    statement: "told",
+    library: () => new Omitter(),
+    order: [
+      "a message is stored",
+      ...READ,
+      "the host handles the first",
+      ...RECEIPT,
+      "fan-out stores a gap",
+      "a heartbeat is answered",
+      ...READ,
+      "the host handles the first",
+      "the receipt is asked",
+    ],
+  },
 ];
 
 export const HIDDEN_PLACE_RUNS: readonly Run[] = [
@@ -138,6 +154,50 @@ export const HIDDEN_PLACE_RUNS: readonly Run[] = [
       "a message is stored",
       "a copy is hidden",
       ...READ,
+      "the receipt is asked",
+    ],
+  },
+  {
+    name: "rule 4: a live copy below the answered place takes the place away, and a receipt need not name one",
+    order: [
+      "the read is asked",
+      "the read is judged",
+      "the read is answered",
+      "a message is stored",
+      "a copy is hidden",
+      "the list is lost",
+      "the list is stored with a gap",
+      "the read is asked",
+      "the read is judged",
+      "the read is answered",
+      "the receipt is asked",
+      "the receipt reaches the service",
+      "the receipt is answered",
+      "a live copy arrives",
+    ],
+  },
+  {
+    name: "rule 4: a handled copy below the answered place need not be named once a page has left it out",
+    order: [
+      "the read is asked",
+      "the read is judged",
+      "the read is answered",
+      "a message is stored",
+      "a heartbeat is answered",
+      "a copy is hidden",
+      "a message is stored",
+      "another program confirms one",
+      "another program confirms one",
+      "a copy is hidden",
+      "the receipt is asked",
+      "the read is asked",
+      "the receipt reaches the service",
+      "the read is judged",
+      "the receipt is answered",
+      "a live copy arrives",
+      "the host handles the last",
+      "the read is answered",
+      "a live copy arrives",
       "the receipt is asked",
     ],
   },

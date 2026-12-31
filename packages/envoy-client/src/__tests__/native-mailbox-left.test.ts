@@ -60,7 +60,8 @@ describe("rule 2: each word about a mailbox that was left asks for a read that g
 
   test("a dropped page of a third mailbox does not take the place of the word before it", () => {
     const run = leaves("m1");
-    const early = run.asks({ gaps: true });
+    run.connects();
+    const early = run.asks();
     run.names("m2");
     const read = run.asks();
     run.hears(copy(1, "a"), "m1");
@@ -73,7 +74,8 @@ describe("rule 2: each word about a mailbox that was left asks for a read that g
 
   test("the move to that third mailbox answers no word about another one", () => {
     const run = leaves("m1");
-    const early = run.asks({ gaps: true });
+    run.connects();
+    const early = run.asks();
     run.names("m2");
     run.hears(copy(1, "a"), "m1");
     run.isAnswered(early, [], 0, { mailbox_id: "m3" });

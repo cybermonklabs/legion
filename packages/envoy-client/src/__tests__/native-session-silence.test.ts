@@ -131,6 +131,26 @@ test("rule 12: nor is it where each lower answer belongs to a try before the las
   expect(silences(rig)).toEqual([]);
 });
 
+test.each([
+  { verb: "receipt", word: "handled" },
+  { verb: "refuse", word: "never" },
+] as const)(
+  "RD10: a $verb without an answer for two minutes is a standstill, though the mail goes on",
+  ({ verb, word }) => {
+    const rig = new Rig().start().answer("mail", page([copy(1)]));
+    rig.word("m1", word);
+    const from = rig.now;
+    beat(rig.advance(from + 60_000), known(2n));
+    rig.answer("mail", page([copy(2)], 2n)).word("m2", "handled");
+    while (rig.now < from + 119_000) rig.advance(rig.now + 1_000);
+    rig.advance(from + 119_999);
+    expect(rig.calls(verb).length).toBeGreaterThan(3);
+    expect(silences(rig)).toEqual([]);
+    rig.advance(from + 120_000);
+    expect(silences(rig)).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: from } }]);
+  }
+);
+
 test("RD10: such a receipt ends no standstill of the reads, which is told after two minutes", () => {
   const rig = new Rig().start().answer("mail", page([copy(1)], 1n, { more: true }));
   rig.word("m1", "handled");

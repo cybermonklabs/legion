@@ -8,6 +8,7 @@ import {
   hostList,
   knownMail,
   list,
+  newFollows,
   nextList,
   remembered,
   saved,
@@ -130,6 +131,16 @@ test("rule 11: a newer follow of a topic in later waits until the same time, whe
   });
   expect(nextList(deferred([], unfollow("e", "T")), 0)).toMatchObject({ remove: ["T"] });
   expect(nextList(deferred([unfollow("e", "T")]), 0)).toMatchObject({ remove: ["T"] });
+});
+
+test("rule 11: a second word in later does not shorten the first", () => {
+  const known = saved(answer(remembered(hostList(["T"], 11n)), stored(list(12, ["T"]))));
+  const first = { ...asStored(13, ["T"]), later: LATER };
+  const waiting = saved(answer(change(known, [follow("f", "T")]), first));
+  const later = { topics: ["T"], retry_after_ms: 1_000 };
+  const state = saved(answer(forgotten(beat(waiting, 14)), { ...asStored(14, []), later }));
+  expect(nextList(state, 29_999)).toBeUndefined();
+  expect(nextList(state, 30_000)).toMatchObject({ add: ["T"], changes: [{ id: "f" }] });
 });
 
 test("rule 11: a follow from the host's whole list keeps the wait of a topic in later", () => {
@@ -291,4 +302,12 @@ test("rule 14: the end names the list of an answer that a sign-in for another lo
   expect(takeAnswer(named, first.call, changed(list(11)), 0, () => 0)).toEqual(named);
   for (const word of ["list_too_large", { status: "no_list" }] as const)
     expect(takeAnswer(state, second.call, word, 0, () => 0)).toEqual(state);
+});
+
+test("rule 14: the end names the list of an older try that is answered after a no_list", () => {
+  const first = send(newFollows({ changes: [], isNew: false }));
+  const second = send(retryList(first.state));
+  const asked = takeAnswer(second.state, second.call, { status: "no_list" }, 0, () => 0);
+  const late = takeAnswer(asked, first.call, stored(list(11)), 0, () => 0);
+  expect(late).toEqual({ ...asked, newestList: { id: "list-11", call: first.call.call } });
 });

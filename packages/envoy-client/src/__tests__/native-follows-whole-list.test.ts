@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionList, SessionListResult } from "@legion/contracts/envoy-native";
 import {
   answer,
+  besidesId,
   changed,
   follow,
   forgotten,
@@ -389,7 +390,9 @@ test.each([
     const own = list(12, ["T"], log);
     const standing = saved(takeAnswer(again.state, first.call, stored(own), 0, () => 0));
     for (const late of [changed(own), changed(list(13, ["T", "U"], log))])
-      expect(takeAnswer(standing, again.call, late, 0, () => 0)).toBe(standing);
+      expect(besidesId(takeAnswer(standing, again.call, late, 0, () => 0))).toEqual(
+        besidesId(standing)
+      );
     expect(isHostAsked(standing)).toBe(false);
     expect(nextList(standing, 0)).toBeUndefined();
   }
@@ -494,7 +497,7 @@ for (const savedList of [hostList(["T"]), undefined])
     const state = wholeListAfterMark(lost, "not-known");
     expect(state.news.at(-1)?.news.followsGone).toBe(true);
     const late = changed(list(3, ["T"], "l2"));
-    expect(takeAnswer(state, early.call, late, 0, () => 0)).toBe(state);
+    expect(besidesId(takeAnswer(state, early.call, late, 0, () => 0))).toEqual(besidesId(state));
     const empty = send(saved(state));
     expect(empty.call).toMatchObject({ whole: true, add: [] });
     const back = takeAnswer(empty.state, empty.call, late, 0, () => 0);

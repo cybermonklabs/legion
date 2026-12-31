@@ -40,7 +40,7 @@ export function hear(
   rest: Partial<Extract<HeartbeatMail, { readonly state: "known" }>> = {}
 ): Rig {
   const mail = { ...known(), list_seq, ...rest };
-  return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 }
 
 /** List 3 of ours was stored over the rights `other` at time 0. A second later list 4, under `second`, is the one held. */

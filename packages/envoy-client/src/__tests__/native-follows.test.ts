@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   answer,
+  besidesId,
   changed,
   follow,
   forgotten,
@@ -135,7 +136,9 @@ describe("sign-in and recovery", () => {
     expect(nextList(state, 0)).toMatchObject({ whole: true, add: ["x", "a"] });
     expect(takeAnswer(state, again.call, { status: "no_list" }, 0, () => 0)).toBe(state);
     const whole = send(state);
-    expect(takeAnswer(whole.state, again.call, stored(list(99)), 0, () => 0)).toBe(whole.state);
+    expect(besidesId(takeAnswer(whole.state, again.call, stored(list(99)), 0, () => 0))).toEqual(
+      besidesId(whole.state)
+    );
   });
   test("FO6: a competing whole list becomes ordinary local additions on the new base", () => {
     let state = wholeListAfterMark(

@@ -1,4 +1,4 @@
-import { ask } from "./wait";
+import { repeatPause } from "./wait";
 
 /** A call that names a mailbox, by its kind. */
 export interface Naming {
@@ -20,7 +20,7 @@ function isOf(naming: Naming | undefined): (one: Naming) => boolean {
   return ({ kind, store }) => kind === naming?.kind && store === naming.store;
 }
 
-/** Calls that were out together make the pause grow once. */
+/** Calls that were out together make the pause grow once: `call` is the one answered, of `calls` that have gone out. */
 export function heardElsewhere(
   state: Elsewheres,
   { kind, store }: Naming,
@@ -31,13 +31,12 @@ export function heardElsewhere(
 ): Elsewheres {
   const before = state.find(isOf({ kind, store }));
   const isAgain = before !== undefined && call <= before.calls;
-  const tries = (before?.tries ?? 0) - (isAgain ? 1 : 0);
-  const wait = ask(call, now, random, { since: now, missingSince: now, tries, until: now }, 30_000);
+  const tries = (before?.tries ?? 0) + (isAgain ? 0 : 1);
   const next: Elsewhere = {
     kind,
     store,
-    tries: wait.tries,
-    until: wait.until,
+    tries,
+    until: now + repeatPause(tries, random),
     calls: isAgain ? before.calls : calls,
   };
   return [...state.filter((one) => one !== before), next];
@@ -53,7 +52,12 @@ export function answeredHere(state: Elsewheres, naming: Naming): Elsewheres {
   return state.filter((one) => !isIt(one));
 }
 
-/** After a new connection each call goes at once, one time, and the pauses go on growing. */
+/**
+ * After a new connection a receipt and a refusal go at once, one time, and their pauses go on growing. The first read
+ * goes at once without a name, so the pause of the reads that name a mailbox runs on.
+ */
 export function reconnect(state: Elsewheres, now: number): Elsewheres {
-  return state.map((one) => ({ ...one, until: Math.min(one.until, now) }));
+  return state.map((one) =>
+    one.kind === "mail" ? one : { ...one, until: Math.min(one.until, now) }
+  );
 }

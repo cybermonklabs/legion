@@ -98,6 +98,24 @@ test("EN4: close waits before the first page for the place of a refused message 
   expect(currentReceipt(saved).gaps).toEqual([gap()]);
 });
 
+test.each([
+  ["a stop", close],
+  ["an end for good", end],
+])(
+  "rule 14: %s does not wait for the first page where the wait of an older page outlasts the bound",
+  (_, stops) => {
+    const waitsFor = (retry_after_ms: number) => {
+      const rig = new Rig().start().answer("mail", page([copy(1)], 1n, { retry_after_ms }));
+      return stops(reconnect(rig.word("m1", "handled")));
+    };
+    expect(presences(waitsFor(60_000))).toBe(1);
+    const short = waitsFor(5_000);
+    expect(presences(short)).toBe(0);
+    ack(short.advance(6_500).answer("mail", page([copy(1)])));
+    expect(presences(short)).toBe(1);
+  }
+);
+
 test("EN1: close waits for no message that the host put off, and for nothing that is confirmed", () => {
   const putOff = new Rig().start().answer("mail", page([copy(1)]));
   close(reconnect(putOff)).word("m1", "not-now");

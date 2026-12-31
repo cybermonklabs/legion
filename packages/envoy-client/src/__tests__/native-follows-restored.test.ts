@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   answer,
+  besidesId,
   changed,
   follow,
   forgotten,
@@ -59,7 +60,9 @@ test("rule 7: a retired retry cannot queue a later list behind the restoration n
   const first = send(whole());
   const again = send(retryList(first.state));
   let state = takeAnswer(again.state, first.call, other, 0, () => 0);
-  expect(takeAnswer(state, again.call, changed(list(13, ["U", "V"])), 0, () => 0)).toBe(state);
+  expect(
+    besidesId(takeAnswer(state, again.call, changed(list(13, ["U", "V"])), 0, () => 0))
+  ).toEqual(besidesId(state));
   const [notice] = state.news;
   expect(nextList(state, 0)).toBeUndefined();
   state = saveNews(state, notice?.id ?? 0);
@@ -126,14 +129,14 @@ test("rule 13: where a sign-in is owed, the first list is the one that it stores
 });
 
 test("rule 7: new rights while the host is asked after a lower list are signed in once it has answered", () => {
-  for (const [why, start] of [
-    ["rights", false],
-    ["start", true],
-  ] as const) {
+  for (const why of ["rights", "start"] as const) {
     let state = signIn(lower(), why);
     expect(nextList(state, 0)).toBeUndefined();
     state = saved(wholeListAfterMark(state, "not-known"));
-    expect(nextList(state, 0)).toMatchObject({ start, whole: false, base: { list_seq: 9n } });
-    expect(nextList(state, 0)?.signIn).toBe(true);
+    expect(nextList(state, 0)).toMatchObject({
+      start: why === "start",
+      whole: false,
+      base: { list_seq: 9n },
+    });
   }
 });

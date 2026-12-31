@@ -37,7 +37,7 @@ test("codec C3: a record at the byte bound is accepted and one byte over is refu
   const record = decoded(filled(BOUND));
   expect(new TextEncoder().encode(encodeProjectRecord(record))).toHaveLength(BOUND);
   expect(decodeProjectRecord(filled(BOUND + 1))).toBe("lost");
-  expect(() => encodeProjectRecord({ ...record, extra: `${record.extra}x` })).toThrow("64 KiB");
+  expect(fitted({ ...record, extra: `${record.extra}x` })).not.toHaveProperty("extra");
 });
 
 test("codec C4: a record above the bound gives up ended losses, then names, then unknown fields", () => {

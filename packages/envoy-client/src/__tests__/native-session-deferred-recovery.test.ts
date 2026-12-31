@@ -106,7 +106,7 @@ test("FO17: the gap of a whole list's topic that had to wait reaches the host on
   rig.answer("list", { ...STORED, list: { ...list, list_seq: 2n, topics: ["A", "B"] } });
   host.saveAll(rig);
   const mail = { ...known(1n), list_seq: 2n, gaps: true };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   rig.answer("mail", page([], 1n, { gaps: [gap()] }));
   expect(rig.given().at(-1)?.item).toMatchObject({ kind: "gap", gap: gap() });
   expect(host.options.changes).toEqual([]);
