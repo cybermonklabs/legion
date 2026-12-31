@@ -45,6 +45,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "first-hold", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
@@ -133,6 +134,7 @@
     "user": "audit-drill-control",
     "account": "CLIENTS"
   },
+  { "step": "containment", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
   { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
