@@ -3,11 +3,13 @@
 package rest_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -111,13 +114,13 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 // not answer do, or writing them false - get main's answer, and nothing is sent: a message to the
 // session, whose answer is no live session, is queued by Dispatch itself on the session's own
 // subject (queueForUnknownSession), a mention of the session fails with that answer, and a role
-// message fails with the listener's no-holder answer. A comment's mention of a Legion role of its
-// own issue is the one delivery published (keptForIssueRole): the listener keeps it for
-// the role's first holder, a project that does not answer gets no hand-off, and the attempt reads
-// queued with the kept copy's envelope. A mention of a role of another issue of the same project,
-// or of another project, fails with the listener's no-holder answer and publishes nothing. A
-// session whose read names no handoff while its project answers - one no daemon answers for - is
-// answered the same way.
+// message waits for a holder with the listener's no-holder answer and fails with it once its send
+// window ends. A comment's mention of a Legion role of its own issue is the one delivery published
+// (keptForIssueRole): the listener keeps it for the role's first holder, a project that does not
+// answer gets no hand-off, and the attempt reads queued with the kept copy's envelope. A mention of
+// a role of another issue of the same project, or of another project, waits the same way, fails
+// with the listener's no-holder answer and publishes nothing. A session whose read names no
+// handoff while its project answers - one no daemon answers for - is answered the same way.
 // The held API clock prevents the one-second response timer from firing before message creates
 // return the settled outcome; this test inspects that outcome, not the response bound.
 // If this test fails because it is brittle, delete it.
@@ -172,23 +175,36 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			mentions := []map[string]any{{"target": sessionTarget}}
 			if tc.role != "" {
 				noHolder := "no holder for role " + tc.role
+				waitEnded := fmt.Sprintf("%s. The relay stopped after %d hours", noHolder, int(model.IntentSendWindow/time.Hour))
 				if tc.messaged {
-					roleMessage := apitest.CreateIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
-						"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
-					}, "alice")
+					created := make(chan *httptest.ResponseRecorder, 1)
+					go func() {
+						created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+							"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
+						}, "alice")
+					}()
+					testserver.AgeRoleWaitPastTheSendWindow(t, database, roleTarget, noHolder)
+					response := testwait.Receive(t, "the role message's create to answer once its wait for a holder ended", created)
+					if response.Code != http.StatusCreated {
+						t.Fatalf("a role message: status=%d body=%s", response.Code, response.Body.String())
+					}
+					roleMessage := apitest.DecodeBody[model.Message](t, response)
 					if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
-						core.DerefForTest(got[0].Error) != noHolder {
-						t.Fatalf("a role message: deliveries = %#v, want failed %q with no session", got, noHolder)
+						!strings.HasPrefix(core.DerefForTest(got[0].Error), waitEnded) {
+						t.Fatalf("a role message: deliveries = %#v, want failed %q with no session", got, waitEnded)
 					}
 				}
 				if !tc.kept {
-					want[roleTarget] = noHolder
+					want[roleTarget] = waitEnded
 				}
 				mentions = append(mentions, map[string]any{"target": roleTarget})
 			}
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "Mentioning nobody live.", "mentions": mentions,
 			}))
+			if tc.role != "" && !tc.kept {
+				testserver.AgeRoleWaitPastTheSendWindow(t, database, roleTarget, "no holder for role "+tc.role)
+			}
 			settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 			if len(settled) != len(mentions) {
 				t.Fatalf("mention deliveries = %#v, want one per mention", settled)
