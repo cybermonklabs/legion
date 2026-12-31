@@ -251,7 +251,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			answered bool
 		}
 		made := core.UnderDecodedWriteSchema(s.Server, w, r, func(w http.ResponseWriter, r *http.Request) reply {
-			status, answer, answered := s.RequestApproval(w, r, input, readBack)
+			status, answer, answered := s.RequestApproval(w, r, input, document, readBack)
 			return reply{status, answer, answered}
 		})
 		return made.status, made.answer, made.answered
