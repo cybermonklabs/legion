@@ -201,7 +201,9 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 		first  = "FIRST_LOGIN"
 		second = "SECOND_LOGIN"
 	)
-	for _, route := range []string{"direct", "session Airlock check", "proxy cache miss", "metadata reaches the hard end"} {
+	// A session's release behind the airlock reads each minted name's metadata and mints nothing
+	// (airlockSlots), so its only provider sends are those reads.
+	for _, route := range []string{"direct", "proxy cache miss", "metadata reaches the hard end"} {
 		t.Run(route, func(t *testing.T) {
 			start := time.Now()
 			hardEnd := start.Add(time.Second)
@@ -251,7 +253,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 					if route == "metadata reaches the hard end" {
 						fixed.Set(hardEnd)
 					}
-					return secrets.Metadata{CheckMints: true}, nil
+					return secrets.Metadata{}, nil
 				},
 			}
 			var err error
@@ -269,9 +271,6 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 				}
 			}
 			want := []string{"mint FIRST_LOGIN"}
-			if route == "session Airlock check" {
-				want = []string{"check FIRST_LOGIN", "mint FIRST_LOGIN"}
-			}
 			if route == "metadata reaches the hard end" {
 				want = []string{"check FIRST_LOGIN"}
 			}
