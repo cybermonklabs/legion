@@ -62,6 +62,9 @@ func (s *Store) queueMergeReadUpgradeQuestions(ctx context.Context, project stri
 	defer cancel()
 
 	err := TransactScoped(ctx, s.pool, "queue the legacy new-work upgrade question", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "select version::bigint from schema_version"); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `with due as (
 			select event_id from processed_events
 			where source = $2 and event_id <> $3 and split_part(event_id, '-', 1) = $1
