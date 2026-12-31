@@ -8,7 +8,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import { type RunPhase, resultWords, undoneWords } from "../plan-card/PlanCard";
+import type { RunPhase } from "../plan-card/PlanCard";
 import { Spinner } from "../plan-card/plan-parts";
 import {
   approveHeld,
@@ -18,6 +18,7 @@ import {
   type Ticks,
 } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
+import { resultWords, undoneWords } from "../plan-card/result-words";
 import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
 import { drawnWords } from "./going-words";
 

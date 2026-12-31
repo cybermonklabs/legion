@@ -53,8 +53,9 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
-import { KeptRunLine, RunHead, RunView } from "../going/plan-card/PlanCard";
+import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
+import { RunControls } from "../going/RunControls";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -675,6 +676,10 @@ function PaletteDialog({
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const [actions] = useState(() => appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
+  const runView = useRunView();
+  useEffect(() => {
+    void loadRunView().catch(() => undefined);
+  }, []);
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [allHits, setAllHits] = useState(false);
   const compact = phone && !allHits;
@@ -968,7 +973,7 @@ function PaletteDialog({
   useCloseOnNavigation(true, onClose);
 
   const toPanel = (words: string) => {
-    askInPanel({ line: "ask", place: scope.place, words });
+    askInPanel({ level: changeBar.controls?.level, line: "ask", place: scope.place, words });
     onClose();
   };
   const keepAtTheSide = () => {
@@ -998,6 +1003,7 @@ function PaletteDialog({
       return;
     }
     if (row.kind === "offer") {
+      if (row.id === NEW_ISSUE_OPTION_ID && press !== "plain") return;
       if (row.id === ASK_OPTION_ID) {
         toPanel(searchText);
         return;
@@ -1171,17 +1177,36 @@ function PaletteDialog({
         }
         value={changeBar.box?.value ?? query}
       />
-      {runOpen ? (
-        <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>
-          {changeBar.box?.hint.enter === false ? (
-            changeBar.box.hint.words
-          ) : (
-            <>
-              <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
-            </>
-          )}
-        </p>
-      ) : null}
+      {changeBar.controls === undefined ? (
+        runOpen ? (
+          <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>
+            {changeBar.box?.hint.enter === false ? (
+              changeBar.box.hint.words
+            ) : (
+              <>
+                <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
+              </>
+            )}
+          </p>
+        ) : null
+      ) : (
+        <RunControls
+          controls={changeBar.controls}
+          end={
+            runOpen ? (
+              <span className={`text-xs ${textMutedOnSurface}`}>
+                {changeBar.box?.hint.enter === false ? (
+                  changeBar.box.hint.words
+                ) : (
+                  <>
+                    <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
+                  </>
+                )}
+              </span>
+            ) : undefined
+          }
+        />
+      )}
     </div>
   );
   return (
@@ -1196,7 +1221,7 @@ function PaletteDialog({
           ref={dialog.containerRef}
           role="dialog"
         >
-          {changeBar.head === undefined ? (
+          {changeBar.head === undefined || runView === undefined ? (
             <div
               className={`hidden shrink-0 items-center justify-end border-b px-3 py-2 touch-floor:flex ${borderDefault}`}
               data-bar-close=""
@@ -1206,7 +1231,7 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <RunHead
+            <runView.RunHead
               issue={changeBar.head.issue}
               onClose={onClose}
               onHistory={() => {
@@ -1218,9 +1243,13 @@ function PaletteDialog({
             />
           )}
           {runOpen ? null : boxBlock}
-          {changeBar.view === undefined ? null : <RunView {...changeBar.view} />}
+          {changeBar.view === undefined || runView === undefined ? null : (
+            <runView.RunView {...changeBar.view} />
+          )}
           {runOpen ? boxBlock : null}
-          {changeBar.kept === undefined ? null : <KeptRunLine {...changeBar.kept} />}
+          {changeBar.kept === undefined || runView === undefined ? null : (
+            <runView.KeptRunLine {...changeBar.kept} />
+          )}
           {showOperators ? (
             <div className="shrink-0">
               <SearchOperators inUse={operators} />
@@ -1335,6 +1364,20 @@ function PaletteDialog({
           ) : null}
           <div className={`shrink-0 border-t empty:hidden ${borderDefault}`}>
             {listed ? newIssue?.said : null}
+            {listed &&
+            searchText.length >= 2 &&
+            capabilityRead.isError &&
+            capability === undefined ? (
+              <div className="shrink-0 p-3" data-testid="search-capability-failed">
+                <QueryError
+                  message="Could not check whether the bar can ask or change things, so it only searches."
+                  onRetry={() => {
+                    void capabilityRead.refetch();
+                  }}
+                  retrying={capabilityRead.isFetching}
+                />
+              </div>
+            ) : null}
             {!listed || searchText === "" ? null : tooShort ? (
               <p className={barNoteClassName}>Type at least 2 characters</p>
             ) : tooLong ? (

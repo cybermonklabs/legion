@@ -1,4 +1,13 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
@@ -9,6 +18,7 @@ import { askOpenRun, forgetOpenAsk, openRunAsked } from "../open-ask";
 import {
   ASKED,
   astrolabe,
+  type Bar,
   box,
   flush,
   give,
@@ -27,6 +37,7 @@ import {
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, changeRun } from "./plan-fixture";
+import type { ChangeRun } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -233,6 +244,38 @@ test("a kept line names the request alone while its run can still move on, and i
   }
 });
 
+async function keptLeadAfter(shape: Partial<ChangeRun>): Promise<string | undefined> {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.reopen();
+    await flush();
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), ...shape });
+    bar.reopen({ forgetReads: true });
+    await flush();
+    return keptLine()?.textContent ?? undefined;
+  } finally {
+    bar.restore();
+    resetKeptRun();
+  }
+}
+
+test("a kept line says Failed for a run that failed, and Stopped for one that stopped", async () => {
+  expect(
+    await keptLeadAfter({ state: "failed", stop_reason: "AGENT_KILLED: the agent process ended" })
+  ).toBe(`Failed: “${ASKED}”OpenHide`);
+  expect(
+    await keptLeadAfter({ state: "stopped", stop_reason: "TIME_BUDGET: the run used its time" })
+  ).toBe(`Stopped: “${ASKED}”OpenHide`);
+});
+
+test("a kept line says Answered for a question Dispatch answered, and A question for you for a question Dispatch asks", async () => {
+  expect(await keptLeadAfter({ line: "ask", state: "done" })).toBe(`Answered: “${ASKED}”Open`);
+  expect(await keptLeadAfter({ line: "do", state: "done" })).toBe(
+    `A question for you: “${ASKED}”Open`
+  );
+});
+
 test("the box names only what this server can do", async () => {
   for (const [shape, words] of [
     [{ asks: true, canChange: true }, "Search, ask, or say what to change"],
@@ -296,6 +339,30 @@ test("a failed read keeps the card, says the connection was lost, and reads agai
   }
 });
 
+test("a run read that Dispatch refuses or is too busy to answer says so, not that the connection was lost", async () => {
+  for (const [status, code, words] of [
+    [403, "FORBIDDEN", "Dispatch refused to show this change. Trying again…"],
+    [429, "RATE_LIMITED", "Dispatch is busy. Trying again…"],
+    [503, "UNAVAILABLE", "Dispatch is busy. Trying again…"],
+  ] as const) {
+    const bar = openBar();
+    try {
+      await planSeen(bar);
+      bar.readFault.current = new ApiError(status, { code, error: "not now" });
+      await give(bar, "run-1", "row", { plan: 1, row: 0 });
+      await tick(2000, 200);
+      expect(lostLine()?.textContent).toBe(words);
+      expect(runView().textContent).not.toContain(LOST);
+      bar.reopen({ forgetReads: true });
+      await tick(2000, 200);
+      expect(keptLine()?.textContent).toContain(`“${ASKED}” · ${words}`);
+    } finally {
+      bar.restore();
+      resetKeptRun();
+    }
+  }
+});
+
 test("a stream that drops while Dispatch cannot be read is opened again", async () => {
   const bar = openBar();
   const opened = () =>
@@ -330,6 +397,61 @@ test("only a run Dispatch no longer has ends in the bar, and it is not offered o
     expect(keptLine()).toBeNull();
     expect(bar.reads.length).toBe(readsBefore);
   } finally {
+    bar.restore();
+  }
+});
+
+async function failedRun(bar: Bar): Promise<void> {
+  await startRun(bar);
+  bar.runs.set("run-1", {
+    ...runOf(bar, "run-1"),
+    finished_at: new Date().toISOString(),
+    state: "failed",
+    stop_reason: "MODEL_FAILED: the model service did not answer",
+  });
+  await give(bar, "run-1", "end", { reason: "MODEL_FAILED", state: "failed" });
+  expect(runView().querySelector("[data-plan-end]")?.getAttribute("data-plan-end")).toBe("failed");
+}
+
+test("a failed run stays on the kept line after the card showed it, until the person hides it", async () => {
+  const bar = openBar();
+  try {
+    await failedRun(bar);
+    bar.reopen();
+    await flush();
+    expect(keptLine()?.textContent).toContain(`Failed: “${ASKED}”`);
+    await bar.user.click(within(keptLine() ?? document.body).getByRole("button", { name: "Open" }));
+    await flush();
+    expect(runView().querySelector("[data-plan-end]")?.getAttribute("data-plan-end")).toBe(
+      "failed"
+    );
+    bar.reopen();
+    await flush();
+    expect(keptLine()?.textContent).toContain(`Failed: “${ASKED}”`);
+    await bar.user.click(within(keptLine() ?? document.body).getByRole("button", { name: "Hide" }));
+    await flush();
+    expect(keptLine()).toBeNull();
+    bar.reopen();
+    await flush();
+    expect(keptLine()).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a failed run leaves the kept line 7 days after it failed", async () => {
+  const bar = openBar();
+  try {
+    await failedRun(bar);
+    bar.reopen();
+    await flush();
+    expect(keptLine()).not.toBeNull();
+    setSystemTime(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    bar.reopen({ forgetReads: true });
+    await flush();
+    expect(keptLine()).toBeNull();
+  } finally {
+    setSystemTime();
     bar.restore();
   }
 });

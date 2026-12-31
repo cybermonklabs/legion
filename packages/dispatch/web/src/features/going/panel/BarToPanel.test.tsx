@@ -63,6 +63,7 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
           project: "DEMO",
           session: "",
         },
+        level: "standard",
         line: "ask",
         words: QUESTION,
       },
