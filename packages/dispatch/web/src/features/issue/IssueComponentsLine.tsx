@@ -136,7 +136,7 @@ export function IssueComponentsLine({
   const chips = [
     ...(components.ids ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
+        className={`inline-flex min-h-5 ${part} items-center rounded-full px-2 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={id}
@@ -147,7 +147,7 @@ export function IssueComponentsLine({
     )),
     ...(components.unknown ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
+        className={`inline-flex min-h-5 ${part} items-center rounded-full px-2 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={`retired-${id}`}

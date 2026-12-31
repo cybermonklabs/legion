@@ -243,7 +243,7 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
 
   return (
     <>
-      <form className={`mt-6 grid gap-4 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
+      <form className={`mt-6 grid gap-4 rounded-lg border p-4 ${borderDefault}`} onSubmit={submit}>
         <fieldset className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
           <Field label="Deploy repository">
             <Input

@@ -364,11 +364,12 @@ function TableHeaderCell<TData>({
   const { numeric = false, wrap = numeric } = (compact ? undefined : column.columnDef.meta) ?? {};
   const direction = column.getIsSorted();
   const sorted = direction === false ? undefined : direction === "asc" ? "ascending" : "descending";
+  const filters = column.getCanFilter() && !sortOnly;
   return (
     <th
       aria-sort={sorted}
       // biome-ignore lint/plugin/literal-style: these layers are the table's own, below every design layer: the head lies over the rows, and its pinned headings over the rest of it
-      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""}`}
+      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""} ${filters && column.getCanResize() ? "xl:any-pointer-coarse:pr-4" : ""}`}
       data-column={column.id}
       onDragOver={(event) => {
         if (dragColumn !== undefined && !pinned) event.preventDefault();
@@ -384,7 +385,7 @@ function TableHeaderCell<TData>({
       }}
     >
       <span
-        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center" : "items-center gap-0 md:gap-1"}`}
+        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center any-pointer-coarse:gap-1 md:any-pointer-coarse:gap-2" : "items-center gap-0 md:gap-1 xl:any-pointer-coarse:gap-2"}`}
       >
         {column.getCanSort() ? (
           <SortButton
@@ -402,7 +403,7 @@ function TableHeaderCell<TData>({
         ) : (
           flexRender(column.columnDef.header, header.getContext())
         )}
-        {column.getCanFilter() && !sortOnly
+        {filters
           ? renderFilter({
               column,
               onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
