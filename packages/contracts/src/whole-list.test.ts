@@ -68,6 +68,39 @@ test.each([
   }
 );
 
+test("a row of the first page that leaves as one joins at the end hides no row at the page's edge", async () => {
+  const listed = named(0, WHOLE_LIST_PAGE + 36);
+  const answered = named(100, 1);
+  const stayed = listed.filter(({ id }) => id !== answered[0]?.id);
+  const { offsets, readPage } = served(listed, [...stayed, added]);
+
+  const read = await everyRow(readPage, idOf, KEPT_CHANGING);
+
+  expect(read.slice(0, -1)).toEqual(stayed);
+  expect(read).toContainEqual({ id: `row-${WHOLE_LIST_PAGE}` });
+  expect(offsets).toEqual(TWO_READINGS);
+});
+
+test.each([
+  ["one more than the rows of its only page", 5, 1],
+  ["one fewer than the rows of its only page", 5, -1],
+  ["one more than the rows of its two pages", WHOLE_LIST_PAGE + 2, 1],
+  ["one fewer than the rows of its two pages", WHOLE_LIST_PAGE + 2, -1],
+])("a list that counts %s is read again, and is no failure", async (_count, count, apart) => {
+  const rows = named(0, count);
+  let readings = 0;
+  const readPage = async ({ limit, offset }: { limit: number; offset: number }) => {
+    if (offset === 0) readings += 1;
+    return {
+      items: rows.slice(offset, offset + limit),
+      total: readings === 1 ? count + apart : count,
+    };
+  };
+
+  expect(await everyRow(readPage, idOf, KEPT_CHANGING)).toEqual(rows);
+  expect(readings).toBe(2);
+});
+
 test("a list that changes during each of three readings is an error in the caller's words, not a short list", async () => {
   let pages = 0;
   const readPage = async ({ limit, offset }: { limit: number; offset: number }) => {
