@@ -153,8 +153,8 @@ begin
             and coalesce((select case when r.read_at is null or b.read_at >= r.read_at
 	then b.default_branch else r.default_branch end from (values (held.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
 	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = held.branch, false);
-        perform 1 from public.merge_window_merge_groups t, (select (v_landed).*) p where (t.base_sha = p.commit_sha) and lower(t.repo) = p.repo and t.words_unread order by t.received_at, t.repo, t.head_sha for update of t;
-        update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (v_landed).*) p where (t.base_sha = p.commit_sha) and lower(t.repo) = p.repo and t.words_unread;
+        perform 1 from public.merge_window_merge_groups t, (select (v_landed).*) p where (t.base_sha = p.commit_sha) and lower(t.repo) = p.repo order by t.received_at, t.repo, t.head_sha for update of t;
+        update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (v_landed).*) p where (t.base_sha = p.commit_sha) and lower(t.repo) = p.repo;
         perform 1 from public.delivery_runs t, (select (v_landed).*) p where (t.head_sha = p.commit_sha) and lower(t.repo) = p.repo and t.words_unread order by t.repo, t.run_id for update of t;
         update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (v_landed).*) p where (t.head_sha = p.commit_sha) and lower(t.repo) = p.repo and t.words_unread;
         perform 1 from public.ci_workflow_runs t, (select (v_landed).*) p where (t.head_sha = p.commit_sha) and lower(t.repo) = p.repo and t.words_unread order by t.run_id, t.run_attempt for update of t;

@@ -325,7 +325,7 @@ func unlessForeignKeyHolds(err error) error {
 // a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies. A link
 // or a tuple without its source is closed to each reader who does not see every project, and keeps that mark until its next
 // write (TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere). A logged change of a run is written by a trigger of that
-// run, so it has no mark of its own: without the run it still asks for the source rule, and that of a pull request is unread.
+// run, so it has no mark of its own: without the run it still asks for the source rule.
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
@@ -386,11 +386,11 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				}
 			} else if name == "delivery_changes" {
 				var asks bool
-				if err := tx.QueryRow(t.Context(), `select coalesce(bool_and(source_rule_required and (words_unread or kind <> 'pull_request')), false) from public.delivery_changes`).Scan(&asks); err != nil {
+				if err := tx.QueryRow(t.Context(), `select coalesce(bool_and(source_rule_required), false) from public.delivery_changes`).Scan(&asks); err != nil {
 					t.Fatal(err)
 				}
 				if !rows.complete || !asks {
-					t.Errorf("%s of %s without its sources %v gives complete=%t %s, want each row complete under the source rule, and that of a pull request unread",
+					t.Errorf("%s of %s without its sources %v gives complete=%t %s, want each row complete under the source rule",
 						way, name, sources, rows.complete, rows.keys)
 				}
 			} else if !rows.complete || !isClosed(rows) && rows.keys != before.keys {

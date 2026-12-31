@@ -210,6 +210,7 @@ func newKeyedPullRequest(t *testing.T, merged bool, named string) (*everyMove, *
 		values ('NEXT-1', 'NEXT', 1, 'The next work', 'todo', '{"kind":"system","id":"test"}', 'NEXT-1', 'acme/gadgets')`); err != nil {
 		t.Fatalf("seed an issue of another project in the same repository: %v", err)
 	}
+	seedProjectRepositoryID(t, m.ctx, m.pool, "NEXT", gadgetsRepo, testRepositoryID(gadgetsRepo))
 	pull := &firstSourcePull{title: "feat: the work", branch: "topic", commits: []string{"Do the work"}}
 	m.link(m.issues.own, firstSourceURL(keyedPullRequest))
 	if merged {

@@ -99,15 +99,16 @@ func leftToItsFill(table string) bool {
 	return RowSecurityClasses[table].TargetOnly && RowSecurityClasses.leftToFill(table) != ""
 }
 
-func rowsLeftToTheirFill(t *testing.T, database *Store, tables []string) map[string]int {
+func rowsLeftToTheirFill(t *testing.T, database *Store, tables []string) (left, all map[string]int) {
 	t.Helper()
-	left := map[string]int{}
+	left, all = map[string]int{}, map[string]int{}
 	for _, table := range tables {
 		if leftToItsFill(table) {
 			left[table] = countRowSecurityRows(t, database, table, RowSecurityClasses.unfilledRow(table, "t"))
+			all[table] = countRowSecurityRows(t, database, table, "true")
 		}
 	}
-	return left
+	return left, all
 }
 
 func waitForTheirFill(tables []string) map[string]bool {
@@ -145,7 +146,7 @@ func oldWriterUpdatesUnfilledMessage(t *testing.T) {
 // TestAnUnfilledRowTakesTheOldWritersUpdates: no fill has started. The update gives a row its keys where its parents
 // have theirs, and the fill gives the rest theirs without losing what the update wrote: a parent's first key passes to
 // the rows of a table only once the fill of that table has started. A row that takes its keys from a pull request's item
-// gets none at an update before that.
+// gets none at an update before that, and neither does a row that such an update adds to the log of changes.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Run("legacy-message-update", oldWriterUpdatesUnfilledMessage)
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
@@ -154,11 +155,16 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 			return
 		}
 		stripRowSecurityProtection(t, database, fixture.Tables)
-		before, left := rowSecurityContentRows(t, database, fixture.Tables), rowsLeftToTheirFill(t, database, fixture.Tables)
+		before := rowSecurityContentRows(t, database, fixture.Tables)
+		left, all := rowsLeftToTheirFill(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
-		if after := rowsLeftToTheirFill(t, database, fixture.Tables); !maps.Equal(after, left) {
-			t.Errorf("before a fill has begun, the updates leave these rows without keys: %v, want each that they found so: %v", after, left)
+		after, stored := rowsLeftToTheirFill(t, database, fixture.Tables)
+		for table := range left {
+			left[table] += stored[table] - all[table]
+		}
+		if !maps.Equal(after, left) {
+			t.Errorf("before a fill has begun, the updates leave these rows without keys: %v, want each that they found so and each that they add: %v", after, left)
 		}
 		waiting := waitForTheirFill(fixture.Tables)
 		requireRowSecurityExpectedKeys(t, database, slices.DeleteFunc(slices.Clone(fixture.Tables), func(table string) bool { return waiting[table] }))
