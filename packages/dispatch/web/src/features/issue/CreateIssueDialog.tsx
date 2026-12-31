@@ -159,7 +159,7 @@ export function CreateIssueDialog({
           <div className={`text-sm font-medium ${textSecondaryOnSurface}`}>
             <span aria-hidden="true">Project</span>
             <MultiSelect
-              disabled={mutation.isPending}
+              ariaDisabled={held}
               emptyMessage={
                 projects.isPending
                   ? "Loading projects…"
@@ -170,8 +170,10 @@ export function CreateIssueDialog({
               error={readFailed(projects) ? "Could not load projects." : null}
               label="Project"
               mode="single"
-              onOpenChange={setProjectListOpen}
-              onPick={setProject}
+              onOpenChange={(next) => setProjectListOpen(next && !held)}
+              onPick={(picked) => {
+                if (!held) setProject(picked);
+              }}
               open={projectListOpen}
               optionLabel={(key) => projectLabels.get(key)}
               options={available.map((candidate) => candidate.key)}

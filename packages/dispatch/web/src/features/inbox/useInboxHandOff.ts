@@ -113,6 +113,7 @@ export function useInboxHandOff({
   const itemPlace = useRef<ItemPlace | null>(null);
   const ownSendLoss = useRef<WritePress>(null);
   const passiveLoss = useRef<WritePress>(null);
+  const awaitedLoss = useRef<WritePress>(null);
 
   const clearReadingHandOff = useCallback(() => {
     readingHandOff.current?.release();
@@ -199,6 +200,11 @@ export function useInboxHandOff({
       if (pressOfWrite() === passivePress && focusLost()) return true;
       passiveLoss.current = null;
     }
+    const awaitedPress = awaitedLoss.current;
+    if (awaitedPress !== null) {
+      if (pressOfWrite() === awaitedPress && focusLost()) return true;
+      awaitedLoss.current = null;
+    }
     const place = itemPlace.current;
     if (place !== null && !place.element.isConnected) itemPlace.current = null;
     if (focusLost() && rowFocusPending()) return true;
@@ -226,7 +232,9 @@ export function useInboxHandOff({
           !scrolledAway &&
           container.querySelector(`${PANE_CONTENT_SELECTOR}:empty`) !== null
         ) {
+          awaitedLoss.current = press;
           requestAnimationFrame(() => {
+            awaitedLoss.current = null;
             const later = container.querySelector<HTMLElement>(changeAnswer) ?? paneScroller();
             if (later !== null && focusLost() && focusNoScroll(later)) {
               keepFocusThroughRedraw(press, later);

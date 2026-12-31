@@ -2398,6 +2398,14 @@ async function pressCancel(
   return { cancel: cancel.isConnected, scrolls };
 }
 
+function drawControls(): void {
+  restores.push(
+    spyOn(Element.prototype, "getClientRects").mockReturnValue([
+      new DOMRect(10, 10, 20, 20),
+    ] as unknown as DOMRectList)
+  );
+}
+
 function changeClosed(): void {
   expect(within(screen.getByTestId("inbox-pane")).queryByLabelText("Your answer")).toBeNull();
 }
@@ -2517,39 +2525,46 @@ test.each([
   }
 );
 
-test("in Done, Cancel of a change pressed from the keyboard in a listed row whose thread stays dismissed hands the focus to the card's Change answer and scrolls nothing", async () => {
-  const width = widenToReadingPane();
-  const user = userEvent.setup();
-  const reads = answeredWithDismissedThread();
-  const { unmount } = renderInbox("/?show=done");
-  try {
-    const { box, pane } = await reads.open(user);
-    await typeAndLeave(user, box);
-    const { cancel, scrolls } = await pressCancel(user, pane, changeClosed);
-    expect({
-      address: address(),
-      cancel,
-      onChangeAnswer: onChangeAnswer(),
-      rows: rowIds(),
-      scrolls,
-    }).toEqual({
-      address: "/?item=reply%3Aask-1&show=done",
-      cancel: false,
-      onChangeAnswer: true,
-      rows: ["reply:ask-1"],
-      scrolls: [],
-    });
-  } finally {
-    unmount();
-    width();
+test.each([
+  ["with a changed answer", true],
+  ["with nothing typed", false],
+] as const)(
+  "in Done, Cancel of a change %s pressed from the keyboard in a listed row whose thread stays dismissed hands the focus to the card's Change answer and scrolls nothing",
+  async (_case, typed) => {
+    const width = widenToReadingPane();
+    const user = userEvent.setup();
+    const reads = answeredWithDismissedThread();
+    const { unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      const { box, pane } = await reads.open(user);
+      if (typed) await typeAndLeave(user, box);
+      drawControls();
+      const { cancel, scrolls } = await pressCancel(user, pane, changeClosed);
+      expect({
+        address: address(),
+        cancel,
+        onChangeAnswer: onChangeAnswer(),
+        rows: rowIds(),
+        scrolls,
+      }).toEqual({
+        address: "/?item=reply%3Aask-1&show=done",
+        cancel: false,
+        onChangeAnswer: true,
+        rows: ["reply:ask-1"],
+        scrolls: [],
+      });
+    } finally {
+      unmount();
+      width();
+    }
   }
-});
+);
 
 test("in Done, Cancel of a change pressed from the keyboard in a row a written reply still keeps leaves the row in the column and hands the focus to the card's Change answer", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
   const reads = answeredWithDismissedThread();
-  const { queryClient, unmount } = renderInbox("/?show=done");
+  const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
   try {
     const { box, pane } = await reads.open(user);
     const reply = within(pane).getByRole("textbox", { name: "Reply" });
@@ -2558,6 +2573,7 @@ test("in Done, Cancel of a change pressed from the keyboard in a row a written r
     await typeAndLeave(user, box);
     await reads.back(queryClient);
     keptInDone(pane, box);
+    drawControls();
     const { cancel } = await pressCancel(user, pane, changeClosed);
     const column = screen.getByTestId("inbox-pane");
     expect({

@@ -9,6 +9,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -16,7 +17,9 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { CreateIssueInput, Issue, Project } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { EarlyWords } from "../shell/early-words";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { CreateIssueDialog } from "./CreateIssueDialog";
@@ -78,7 +81,8 @@ function renderDialog(
   create: (input: CreateIssueInput) => Promise<Issue>,
   path = "/",
   onClose = () => {},
-  readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
+  readProjects: () => Promise<Project[]> = () => Promise.resolve(projects),
+  early?: EarlyWords
 ): RenderedDialog {
   const listProjects = spyOn(api, "listProjects").mockImplementation(readProjects);
   const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
@@ -94,7 +98,7 @@ function renderDialog(
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <CreateIssueDialog createIssue={create} onClose={onClose} />
+          <CreateIssueDialog createIssue={create} early={early} onClose={onClose} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -219,6 +223,45 @@ test.each([
       await act(async () => answer.resolve(issue(input, "CORE-7")));
     }
     view.unmount();
+  }
+});
+
+test("Project keeps the focus when the Enter pressed before the projects came starts the create, and opens no list until the create is answered", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const answer = Promise.withResolvers<Issue>();
+  const read = Promise.withResolvers<Project[]>();
+  const sent: CreateIssueInput[] = [];
+  const view = renderDialog(
+    userEvent.setup(),
+    (input) => {
+      sent.push(input);
+      return answer.promise;
+    },
+    "/",
+    undefined,
+    () => read.promise,
+    { caret: { current: null }, sendsTo: projects[0]?.key, text: "Ship the keymap" }
+  );
+  try {
+    await view.user.tab({ shift: true });
+    const project = screen.getByRole("button", { name: pickNamed("Project") });
+    expect(project).toHaveFocus();
+    await act(async () => read.resolve(projects));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await afterFrameAndTasks();
+    expect(project).toHaveFocus();
+    expect(project).toHaveAttribute("aria-disabled", "true");
+    await view.user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    await act(async () => answer.reject(new ApiError(400, { error: "the title is taken" })));
+    await waitFor(() => expect(project).not.toHaveAttribute("aria-disabled"));
+    expect(project).toHaveFocus();
+    await view.user.keyboard("{Enter}");
+    expect(await screen.findByRole("listbox")).not.toBeNull();
+  } finally {
+    view.unmount();
+    stopFocusFixup();
   }
 });
 
