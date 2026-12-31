@@ -582,17 +582,20 @@ func hubFileOfADeployThatEndsBeforeTheServers(t *testing.T) {
 // accounts.
 func TestAccountGateCompareRefusesTheWayBackFromAKilledDeploy(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
-	containment := accountsHub("example.a")
-	containment.AccountLayout = string(natslayout.StepContainment)
+	containment := func() *gcp.ClusteredNatsHubArgs {
+		args := accountsHub("example.a")
+		args.AccountLayout = string(natslayout.StepContainment)
+		return args
+	}
 	for name, row := range map[string]struct {
 		back, ended  *gcp.ClusteredNatsHubArgs
 		sameAccounts bool
 		signal       syscall.Signal
 	}{
-		"other accounts":                 {accountsHub("example.a"), containment, false, syscall.SIGKILL},
+		"other accounts":                 {accountsHub("example.a"), containment(), false, syscall.SIGKILL},
 		"another right of a user":        {accountsHub("example.a"), accountsHub("example.b"), true, syscall.SIGKILL},
 		"no accounts":                    {flatHub(), accountsHub("example.a"), false, syscall.SIGKILL},
-		"other accounts, after a cancel": {accountsHub("example.a"), containment, false, syscall.SIGINT},
+		"other accounts, after a cancel": {accountsHub("example.a"), containment(), false, syscall.SIGINT},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
