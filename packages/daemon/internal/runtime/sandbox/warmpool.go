@@ -551,6 +551,12 @@ func (p *warmPool) unreserve(name string) {
 	p.mu.Unlock()
 }
 
+// settleRefusedAdoption settles the warm pod a launch adopted where the launch failed before it ran there: it labels
+// the warm pod with the tree its issue is in. A failed label follows ensureSandbox's rule, which the issue's next
+// launch keeps too: a label the API server refuses deletes the warm pod, as no launch can use it; a label that did not
+// land keeps it, and the issue's next launch labels it and runs there, or the orphan sweep deletes it
+// (settleStrandedGuest). A warm pod whose issue is in no tree, or whose issue's tree could not be read, is deleted:
+// no role ran in it, so it holds no data of the issue.
 func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused error) {
 	ctx = context.WithoutCancel(ctx)
 	u, err := r.strandedGuest(ctx, l.name, labelValue(l.spec.Issue), "")
@@ -575,6 +581,11 @@ func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused e
 		if err == nil {
 			r.log.Info("sandbox runtime: labelled a warm pod whose adopting launch was refused for the tree its issue is in",
 				"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "tree", home, "refused", refused)
+			return
+		}
+		if !patchRefused(err) {
+			r.log.Warn("sandbox runtime: the label of a warm pod whose adopting launch was refused did not land; the issue's next launch labels it, or the orphan sweep deletes it",
+				"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "tree", home, "refused", refused, "err", err)
 			return
 		}
 		why = fmt.Sprintf("its label for tree %s was refused: %v", home, err)
