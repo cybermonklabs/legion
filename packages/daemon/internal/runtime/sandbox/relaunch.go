@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -70,6 +71,12 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 }
 
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
+	issued := false
+	defer func() {
+		if failed != nil && !issued {
+			failed = runtime.NoProcessStarted(failed)
+		}
+	}()
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -706,6 +713,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
 		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
 	}
+	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, command); err != nil {
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		if stopErr != nil && spec.OrderProcessStart != nil {
@@ -938,7 +946,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	}
 	made := templateContract(s.Spec.PodTemplate.Metadata.Annotations)
 	reason, below := r.contracts.ReviewRolesGap(made, l.spec.Role)
-	if !below && len(l.spec.ReviewHead) == 64 {
+	if !below && commitid.FormatName(l.spec.ReviewHead) == commitid.SHA256 {
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
 	if !below {

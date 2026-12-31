@@ -209,7 +209,7 @@ func TestTheRetentionDurableKeepsCIReferencesAndReceiptsWithoutFollowers(t *test
 func TestNarrowingAThreeCopyInterestStreamRequiresNoCountingConsumer(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithInterestRetention(true))...)
+	owner := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithInterestRetention(true))...)
 	const session = "ses_cluster_narrowing"
 	const subject = "notifications.team.narrowed"
 	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
@@ -247,7 +247,7 @@ func TestNarrowingAThreeCopyInterestStreamRequiresNoCountingConsumer(t *testing.
 func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval))...)
+	limits := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval))...)
 	js := cluster.JetStream(t)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
 		t.Fatalf("default retention = %s, want limits", got)
@@ -255,7 +255,7 @@ func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable is missing before the switch: %v", err)
 	}
-	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
+	interest := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
 		t.Fatalf("opted-in retention = %s, want interest", got)
 	}

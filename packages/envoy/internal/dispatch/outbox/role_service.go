@@ -33,7 +33,7 @@ func throughRoleService(event model.Event, role string, forward *roleForward) *r
 	if forward.skip != "" || forward.heldState == heldStateUnresolved || feed && forward.err != nil {
 		return forward
 	}
-	second, _ := rolesend.SecondIssue(event.Payload)
+	second, _ := model.SecondIssue(event)
 	return &roleForward{holder: forward.holder, resolvedAt: forward.resolvedAt, service: &serviceSend{
 		role: role, connectedOnly: feed, projects: rolesend.Projects(event.Project, second),
 	}}
@@ -158,7 +158,7 @@ func endRefusedSends(ctx context.Context, deps Deps, holder uuid.UUID, event *ba
 }
 
 func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event model.Event, dest destination, ended roleSendEnded) error {
-	return inHolderTransaction(ctx, deps, holder, func(tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, holder, roleCopySubject(event.ID, dest.role), func(tx pgx.Tx) (holderWrite, error) {
 		commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{
 			Role: dest.role, Known: rolesend.TellAnswer("", ended.answer), EventID: event.ID,
 		})
