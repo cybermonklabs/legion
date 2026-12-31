@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -18,31 +22,67 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const (
-	bootRepairLine  = "gave open production check looks a look id and a new task, and open checks the generation they opened at"
-	runLeftLineText = "workflow: production check of a run that left with no merge closes as not run"
-)
+const runLeftLineText = "workflow: production check of a run that left with no merge closes as not run"
 
-func listingBoard(t *testing.T, listing []map[string]any) string {
+// listingBoard serves the listing. passes counts the reads of the committed order that follow a read of the listing.
+// Before the daemon attaches, only the boot's admission reads the order, and it does so after it has reconciled the
+// listing it read (reconcileTaskAdmissionAtBoot), so the first such read shows that the boot processed the listing.
+// Later passes (the task roster, the issue reconcile) read the order just after they read the listing. afterPass,
+// when set, runs at each such read before it is counted.
+var listingMu sync.Mutex
+
+func listingBoard(t *testing.T, listing []map[string]any, passes *atomic.Int64, afterPass func()) string {
 	t.Helper()
+	var listed atomic.Bool
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listingMu.Lock()
+		defer listingMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/events")
+		read, current := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		read, workflow := strings.CutSuffix(read, "/workflow")
+		row := slices.IndexFunc(listing, func(row map[string]any) bool { return current && row["key"] == read })
 		var body any
 		switch {
+		case r.Method == http.MethodGet && row >= 0 && workflow:
+			body = listedSnapshot(listing[row])
+		case r.Method == http.MethodGet && row >= 0 && !strings.Contains(read, "/"):
+			body = listedRow(listing[row])
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = listing
+			listed.Store(true)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/rank-order"):
 			project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/rank-order")
 			body = map[string]any{"project": project, "revision": 1, "keys": []string{}}
+			if listed.Load() && passes != nil {
+				if afterPass != nil {
+					afterPass()
+				}
+				passes.Add(1)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+projectOfListing(listing)+"/outside-task-grants":
+			body = map[string]any{"grants": []any{}}
 		case r.Method == http.MethodGet && events &&
 			slices.ContainsFunc(listing, func(row map[string]any) bool { return row["key"] == key }):
-			body = []json.RawMessage{}
+			body = listedHistory(listing, key, r.URL.Query().Get("after"))
+			if ids := r.URL.Query().Get("ids"); ids != "" {
+				var one []json.RawMessage
+				for _, raw := range listedHistory(listing, key, "0") {
+					var event struct {
+						ID int64 `json:"id"`
+					}
+					if json.Unmarshal(raw, &event) == nil && strconv.FormatInt(event.ID, 10) == ids {
+						one = append(one, raw)
+					}
+				}
+				body = append([]json.RawMessage{}, one...)
+			}
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
@@ -53,6 +93,76 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 	})))
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+func projectOfListing(listing []map[string]any) string {
+	key := listing[0]["key"].(string)
+	return key[:strings.LastIndex(key, "-")]
+}
+
+// listedHistory is Dispatch's numbered history of a listed issue after the revision the store holds: the one event
+// at the listing's revision, the change that left the issue at the listed status. A done issue's last event changed
+// no status.
+func listedHistory(listing []map[string]any, key, after string) []json.RawMessage {
+	at := slices.IndexFunc(listing, func(row map[string]any) bool { return row["key"] == key })
+	row := listing[at]
+	seq := row["last_seq"].(int64)
+	if statuses, found := row["statuses"].(map[int64]string); found {
+		from, _ := strconv.ParseInt(after, 10, 64)
+		var out []json.RawMessage
+		for s := from + 1; s <= seq; s++ {
+			status, ok := statuses[s]
+			if !ok {
+				continue
+			}
+			raw, err := json.Marshal(map[string]any{"id": 9100 + int(s)*10 + at, "issue_key": key, "project": projectOfListing(listing), "seq": s,
+				"actor": map[string]any{"kind": "person", "id": "operator"}, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "notify": true,
+				"type": "issue.updated", "payload": map[string]any{"key": key, "status": status, "changed": []string{"status"}, "labels": row["labels"]}})
+			if err != nil {
+				panic(err)
+			}
+			out = append(out, raw)
+		}
+		return out
+	}
+	if after != strconv.FormatInt(seq-1, 10) {
+		return []json.RawMessage{}
+	}
+	event := map[string]any{"id": 9000 + at, "issue_key": key, "project": projectOfListing(listing), "seq": seq,
+		"actor": map[string]any{"kind": "person", "id": "operator"}, "created_at": time.Now().UTC().Format(time.RFC3339Nano)}
+	if status := row["status"].(string); status == record.DoneStatus {
+		event["type"], event["payload"] = "comment.created", map[string]any{"body": "Closed."}
+	} else {
+		event["type"], event["payload"] = "issue.updated", map[string]any{"key": key, "status": status, "changed": []string{"status"},
+			"labels": row["labels"]}
+	}
+	raw, err := json.Marshal(event)
+	if err != nil {
+		panic(err)
+	}
+	return []json.RawMessage{raw}
+}
+
+// listedSnapshot is Dispatch's current workflow read of a listed issue: the same status and revision the listing shows.
+func listedSnapshot(row map[string]any) dispatch.WorkflowSnapshot {
+	key, status := row["key"].(string), row["status"].(string)
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: key[:strings.LastIndex(key, "-")], Revision: row["last_seq"].(int64),
+		Status: status, Open: status != record.DoneStatus, Labeled: len(row["labels"].([]string)) != 0}
+	if parent, found := row["parent"].(string); found {
+		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parent}
+	}
+	return snapshot
+}
+
+// listedRow is Dispatch's current issue row of a listed issue.
+func listedRow(row map[string]any) map[string]any {
+	shown := map[string]any{}
+	for field, value := range row {
+		shown[field] = value
+	}
+	key := row["key"].(string)
+	shown["project"] = key[:strings.LastIndex(key, "-")]
+	return shown
 }
 
 func listedIssue(key, status, parent string, seq int64, labelled bool) map[string]any {
@@ -68,23 +178,25 @@ func listedIssue(key, status, parent string, seq int64, labelled bool) map[strin
 	return summary
 }
 
-func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing.T) {
+func TestOnAnUpgradedStoreTheBootClosesTheReadmittedRootsCheckAsNotRunAndLeavesTheDoneChildsCheckOpen(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
 	cfg := workflowConfig(t, natsURL)
 	project := cfg.Project
 	root, child, readmitted := project+"-1", project+"-2", project+"-3"
-	cfg.DispatchURL = listingBoard(t, []map[string]any{
-		listedIssue(root, "done", "", 3, true),
-		listedIssue(child, "backlog", root, 3, false),
-		listedIssue(readmitted, "backlog", "", 3, true),
-	})
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
+	var passes atomic.Int64
+	listing := []map[string]any{
+		listedIssue(root, "done", "", 3, true),
+		listedIssue(child, "backlog", root, 3, false),
+		listedIssue(readmitted, "backlog", "", 3, true),
+	}
+	cfg.DispatchURL = listingBoard(t, listing, &passes, nil)
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		t.Fatal(err)
@@ -96,10 +208,14 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: tree, Parent: parent,
 			Title: key, Phase: at, Generation: generation, Status: status, DispatchStatus: status, HandedOver: parent == nil, Rank: rank, LastDispatchSeq: 2}
 	}
-	olderCheck := func(key, tree string, number int) record.ProductionCheck {
+	// An older binary opened these checks with no generation. The release this one upgrades (993265ea55fd~1) gave each
+	// open check the generation it opened at on every boot (workflow.RepairOpenChecks in look_id_boot.go, called from
+	// daemon.go:468) and wrote that generation on each check it opened itself (workflow/check.go:81). So each check it
+	// leaves holds that generation: the re-admitted root's earlier run, 7, and the done child's own run, 3.
+	olderCheck := func(key, tree string, number int, generation uint64) record.ProductionCheck {
 		return record.ProductionCheck{Issue: key, Project: project, Tree: tree, Repo: "acme/widgets", Number: number, MergeSHA: "merge-" + key,
 			Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 1, LookWakeAt: &opened, WakeAt: &wake,
-			LastWakeKind: "merge", LastWakeDetail: "merge-" + key, LastWakeAt: &opened}
+			LastWakeKind: "merge", LastWakeDetail: "merge-" + key, LastWakeAt: &opened, OpenedGeneration: generation}
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		closed := issue(root, root, nil, phase.Done, 1, "done", "U")
@@ -113,14 +229,14 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: readmitted, Index: 0, AdmittedAt: now}); err != nil {
 			return err
 		}
-		for _, check := range []record.ProductionCheck{olderCheck(child, root, 42), olderCheck(readmitted, readmitted, 43)} {
+		for _, check := range []record.ProductionCheck{olderCheck(child, root, 42, 3), olderCheck(readmitted, readmitted, 43, 7)} {
 			if err := records.PutProductionCheck(ctx, tx, check); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("record the issues and the checks as an older binary left them: %v", err)
+		t.Fatalf("record the issues and the checks as the release this one upgrades left them: %v", err)
 	}
 	for _, tree := range []string{root, readmitted} {
 		if _, err := st.OpenTreeLifecycle(ctx, token, tree, treelifecycle.AuthorityWorkflow); err != nil {
@@ -133,28 +249,75 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	check := func(key string) record.ProductionCheck { return readProductionCheck(t, st.Pool(), records, key) }
-	testwait.Eventually(t, "the listing's parks of "+child+" and "+readmitted+" applied", func() bool {
-		return readIssue(t, st.Pool(), child).Status == "backlog" && !check(readmitted).Open()
+	// The boot processed the listing that holds the done child (the first pass), a later pass read that listing again
+	// (the second), and the listing's leave of the re-admitted root closed its check. Under task custody the store keeps
+	// the done child done (reconcileIssues applies no listing fact once the task queue runs), so its park is no signal.
+	testwait.Eventually(t, "the boot's passes over the listing that holds "+child+" and the listing's leave of "+readmitted, func() bool {
+		return passes.Load() >= 2 && !check(readmitted).Open()
 	})
-	if got := check(readmitted); got.Outcome != record.CheckNotRun || got.OpenedGeneration != 7 {
-		t.Fatalf("the re-admitted root's check after the boot = %+v, want it given generation 7 and closed as not run", got)
+	// #13801 (993265ea55fd) removed the boot's repair of open checks (`workflow.repairOpenChecks` at
+	// 993265ea55fd~1:packages/daemon/internal/daemon/daemon.go:468), and R42 (INFRA-3570 spec v189) gives the issue
+	// architect a post-merge check's wait. This release gives no check a generation at the boot and logs no repair
+	// line, so the test seeds each check with the generation the release it upgrades gave it, and it no longer reads
+	// the generations or the repair's line.
+	if got := check(readmitted); got.Outcome != record.CheckNotRun {
+		t.Fatalf("the re-admitted root's check after the boot = %+v, want it closed as not run", got)
 	}
-	if got := check(child); !got.Open() || got.OpenedGeneration != 3 {
-		t.Fatalf("the done child's check after the boot = %+v, want it given generation 3 and open", got)
+	if got := check(child); !got.Open() {
+		t.Fatalf("the done child's check after the boot = %+v, want it open", got)
 	}
-	repaired, left := -1, -1
-	for i, line := range strings.Split(logs.String(), "\n") {
-		switch {
-		case repaired < 0 && strings.Contains(line, `"msg":"`+bootRepairLine+`"`):
-			repaired = i
-			if !strings.Contains(line, `"generations":2`) || !strings.Contains(line, `"looks":0`) {
-				t.Fatalf("the repair's line = %s, want two checks given a generation and no look an id", line)
-			}
-		case left < 0 && strings.Contains(line, `"msg":"`+runLeftLineText+`"`) && strings.Contains(line, `"issue":"`+readmitted+`"`):
-			left = i
+	if !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, `"msg":"`+runLeftLineText+`"`) && strings.Contains(line, `"issue":"`+readmitted+`"`)
+	}) {
+		t.Fatalf("no line says the re-admitted root's check closed as not run\nlog:\n%s", logs.String())
+	}
+
+	// PROBE: the done child, listed at backlog, moves to todo at seq 4.
+	listingMu.Lock()
+	listing[1]["status"], listing[1]["last_seq"] = "todo", int64(4)
+	listing[1]["statuses"] = map[int64]string{3: "backlog", 4: "todo"}
+	listingMu.Unlock()
+	// No later pass reads the listing on its own, so Dispatch's event reaches the daemon as in production: on the bus.
+	listingMu.Lock()
+	moved := listedHistory(listing, child, "3")
+	listingMu.Unlock()
+	if len(moved) != 1 {
+		t.Fatalf("the move's event: %d events, want one", len(moved))
+	}
+	var movedID struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(moved[0], &movedID); err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, natsURL))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	subject := dispatchSubject(child, "issue.updated")
+	envelope, err := json.Marshal(dispatchEnvelope(subject, movedID.ID, moved[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(ctx, subject, envelope); err != nil {
+		t.Fatalf("publish the move of %s to todo: %v", child, err)
+	}
+	admitted := false
+	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		if slices.Contains(slotHolders(t, st.Pool()), child) || readIssue(t, st.Pool(), child).Phase == phase.Admitted {
+			admitted = true
+			break
 		}
 	}
-	if repaired < 0 || left < 0 || repaired > left {
-		t.Fatalf("the repair's line is line %d and the close's line %d, want the repair first\nlog:\n%s", repaired, left, logs.String())
+	got := readIssue(t, st.Pool(), child)
+	t.Logf("PROBE: admitted=%v; the child's record: status %v, dispatch status %v, phase %v, seq %d; slots %v; passes %d",
+		admitted, got.Status, got.DispatchStatus, got.Phase, got.LastDispatchSeq, slotHolders(t, st.Pool()), passes.Load())
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, child) {
+			t.Logf("PROBE log: %s", line)
+		}
+	}
+	if !admitted {
+		t.Errorf("PROBE: native custody did not admit %s after the listing moved it to todo", child)
 	}
 }
