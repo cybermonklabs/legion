@@ -84,7 +84,12 @@ func compilerOf(ctx context.Context, root, keep string, b *analysis.Binary, sett
 	for _, p := range foreign {
 		var sums []string
 		for _, file := range p.Reads {
-			sum, err := l.header(file, c.Headers)
+			lists := c.Headers
+			if strings.HasPrefix(file, p.Root+"/") {
+				// The answers about the directories of the module have the names there (importedBy).
+				lists = nil
+			}
+			sum, err := l.header(file, lists)
 			if err != nil {
 				return nil, err
 			}
