@@ -474,6 +474,46 @@ func TestReadinessChecksOrderStatusesOfOneSecondByGitHubsID(t *testing.T) {
 	}
 }
 
+// TestTheLegacyRecordKeepsTheNewestStatusOfASecondByGitHubsID: the window's legacy record merges
+// each delivered deploy status into the one it holds. Of two statuses of 09:04 that both keep
+// GitHub's id, it keeps the one with the higher id, from a delivery of statuses alone or of a whole
+// settlement, and a status of the same second with a higher id is news. Without an id, a delivery
+// of statuses alone keeps the held status of that second, and a whole settlement replaces it.
+func TestTheLegacyRecordKeepsTheNewestStatusOfASecondByGitHubsID(t *testing.T) {
+	t.Parallel()
+	const at = "2026-12-20T09:04:00Z"
+	for _, row := range []struct {
+		name           string
+		held, incoming cistore.StatusRef
+		statusesOnly   bool
+		kept           string
+		news           bool
+	}{
+		{"a newer status by id in a delivery of statuses alone", cistore.StatusRef{ID: "1", Context: "deploy", State: "failure", CreatedAt: at},
+			cistore.StatusRef{ID: "2", Context: "deploy", State: "success", CreatedAt: at}, true, "success", true},
+		{"an older status by id in a whole settlement", cistore.StatusRef{ID: "2", Context: "deploy", State: "success", CreatedAt: at},
+			cistore.StatusRef{ID: "1", Context: "deploy", State: "failure", CreatedAt: at}, false, "success", false},
+		{"a newer status by id in a whole settlement", cistore.StatusRef{ID: "1", Context: "deploy", State: "failure", CreatedAt: at},
+			cistore.StatusRef{ID: "2", Context: "deploy", State: "success", CreatedAt: at}, false, "success", true},
+		{"a status with no id in a delivery of statuses alone", cistore.StatusRef{Context: "deploy", State: "failure", CreatedAt: at},
+			cistore.StatusRef{Context: "deploy", State: "success", CreatedAt: at}, true, "failure", false},
+		{"a status with no id in a whole settlement", cistore.StatusRef{Context: "deploy", State: "failure", CreatedAt: at},
+			cistore.StatusRef{Context: "deploy", State: "success", CreatedAt: at}, false, "success", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			held, incoming := []cistore.StatusRef{row.held}, []cistore.StatusRef{row.incoming}
+			merged := mergeWindowStatuses(held, incoming, row.statusesOnly)
+			if len(merged) != 1 || merged[0].State != row.kept {
+				t.Errorf("%s: the record keeps %+v, want deploy %s", row.name, merged, row.kept)
+			}
+			if news := windowStatusNews(held, incoming); news != row.news {
+				t.Errorf("%s: news = %t, want %t", row.name, news, row.news)
+			}
+		})
+	}
+}
+
 // TestAListenerChecksWriteJudgesASecondByTheLegacyRecordBesideAStaleEventView: Dispatch's CI lane
 // serves, #7's readiness head checks show deploy passing as GitHub created it at 09:04, and the CI
 // intake stores an event view of h1 that shows the same. The listener's checks delivery then
