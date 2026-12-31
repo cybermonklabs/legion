@@ -33,8 +33,11 @@ type schemaFunction struct {
 	resolved        bool
 	// name is the function's name, after its schema where that is not public, with its argument types.
 	name string
-	// variables holds the names the body can read as a parameter or a PL/pgSQL variable.
-	variables map[string]bool
+	// variables holds the names the body can read as a parameter or a PL/pgSQL variable, and
+	// columnFirst says that a column of a name comes before a parameter of that name, as in an SQL
+	// function.
+	variables   map[string]bool
+	columnFirst bool
 	// queries are the SQL statements and expressions the body runs.
 	queries []*pgquery.Node
 	// unread says why the check cannot read the body, or is "".
@@ -325,7 +328,7 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 		f.unread = dynamic(create.GetSqlBody())
 	case language == "sql" && len(body) == 1:
 		// An SQL function reads its input parameters by name, and a column of the same name comes first.
-		f.variables = parameters
+		f.variables, f.columnFirst = parameters, true
 		tree, err := pgquery.Parse(body[0])
 		if err != nil {
 			f.unread = unparsed
@@ -461,9 +464,10 @@ func (f *schemaFunction) readExpression(expr map[string]any) string {
 }
 
 // change returns the refusal of column c when the function writes its name without a table name where
-// PostgreSQL then reads it differently, or when the check cannot read the function's body. by is the
-// path of the earlier migration that gives a table the column, where the migration at hand creates or
-// replaces the function, or "" where the migration at hand gives the column.
+// PostgreSQL then reads it differently, or where the check cannot tell whether it does, or when the
+// check cannot read the function's body. by is the path of the earlier migration that gives a table the
+// column, where the migration at hand creates or replaces the function, or "" where the migration at
+// hand gives the column.
 func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 	if f.unread != "" {
 		risk := fmt.Sprintf("adds %s, and the rollback check cannot read whether function %s writes that name without a table name, since %s", c, f.name, f.unread)
@@ -472,162 +476,392 @@ func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 		}
 		return columnChange{column: c, risk: risk, finding: fmt.Sprintf("FUNCTION %s UNREAD FOR %s", f.name, c)}, true
 	}
+	result := bindingStable
+	for _, query := range f.queries {
+		use := &nameUse{table: c.relation, name: c.name, variable: f.variables[c.name], columnFirst: f.columnFirst}
+		use.statement(query, nil, nil)
+		if result = max(result, use.result); result == bindingChanged {
+			break
+		}
+	}
 	writes, reads := fmt.Sprintf("adds %s, a name that function %s writes without a table name", c, f.name), "the new column"
 	if by != "" {
 		writes, reads = fmt.Sprintf("creates or replaces function %s, which writes the name of %s, a column that %s adds, without a table name", f.name, c, by), "that column"
 	}
-	for _, query := range f.queries {
-		if usesName(query, c.relation, c.name, f.variables[c.name]) {
-			return columnChange{column: c, risk: fmt.Sprintf("%s in a query that reads %s.%s, so the function reads %s or fails on an ambiguous name, and no record can accept it",
-				writes, c.schema, c.table, reads)}, true
-		}
+	switch result {
+	case bindingChanged:
+		return columnChange{column: c, risk: fmt.Sprintf("%s in a query that reads %s.%s, so the function reads %s or fails on an ambiguous name, and no record can accept it",
+			writes, c.schema, c.table, reads)}, true
+	case bindingUnresolved:
+		return columnChange{column: c, risk: fmt.Sprintf("%s in a query inside one that reads %s.%s, where the rollback check cannot tell whether a nearer FROM item has a column of that name",
+			writes, c.schema, c.table), finding: fmt.Sprintf("FUNCTION %s UNRESOLVED FOR %s", f.name, c)}, true
 	}
 	return columnChange{}, false
 }
 
+// binding is what a query does with a name that it writes without a table name once a table has a
+// column of that name.
+type binding int
+
+const (
+	bindingStable binding = iota
+	// bindingUnresolved: the name is in a query level inside one that can see the table, below a
+	// level with a FROM item that can have a column of that name, which the check does not know.
+	bindingUnresolved
+	// bindingChanged: PostgreSQL reads the new column there, or fails on an ambiguous name.
+	bindingChanged
+)
+
+// frame is a query level as a name written in one place of it sees the level. reads says that a FROM
+// item it sees there holds each column of the table, a new one too, and items that it sees a FROM item
+// there. outer is the level around it.
+type frame struct {
+	outer *frame
+	reads bool
+	items bool
+}
+
+// withScope holds the names of the WITH queries that a query can read, each with whether its result
+// holds each column of the table, inside the scope around them.
+type withScope struct {
+	outer *withScope
+	names map[string]bool
+}
+
+func (s *withScope) lookup(name string) (reads, found bool) {
+	for ; s != nil; s = s.outer {
+		if reads, found := s.names[name]; found {
+			return reads, true
+		}
+	}
+	return false, false
+}
+
 // nameUse finds where a query writes a name without a table name that PostgreSQL reads differently
-// once a table has a column of that name. In a query level whose FROM, or whose UPDATE, DELETE or
-// MERGE target, reads the table, the new column is found first there, or makes the name ambiguous with
-// another table's column or a PL/pgSQL variable. In a level inside one that reads the table, a
-// parameter or variable of that name becomes ambiguous, or gives way to the column. An INSERT's SELECT
-// or VALUES cannot see the target's columns, and its ON CONFLICT and RETURNING clauses can.
+// once a table has a column of that name. PostgreSQL looks for a column of that name first among the
+// FROM items that the place of the name sees in its own query level, then in each level around it, and
+// only then at a parameter or PL/pgSQL variable of that name. A column of the table that the place sees
+// in its own level then comes first or makes the name ambiguous. One that it sees only in a level
+// around it does so where no level between has a FROM item, or where the name is a PL/pgSQL variable,
+// which a column of a level between would already make ambiguous; elsewhere a FROM item of a level
+// between can have a column of that name.
 type nameUse struct {
 	table    relation
 	name     string
 	variable bool
-	// ctes holds the names of the common table expressions whose query reads each column of the table
-	// with *, so a query that reads one of them reads the new column too.
-	ctes  map[string]bool
-	found bool
+	// columnFirst says that a column of a level between comes before a parameter of the name, as in an
+	// SQL function.
+	columnFirst bool
+	result      binding
 }
 
-func usesName(query *pgquery.Node, table relation, name string, variable bool) bool {
-	use := &nameUse{table: table, name: name, variable: variable, ctes: map[string]bool{}}
-	walkSQL(query.ProtoReflect(), func(message protoreflect.ProtoMessage) {
-		if cte, ok := message.(*pgquery.CommonTableExpr); ok && readsEachColumn(cte.GetCtequery(), table) {
-			use.ctes[cte.GetCtename()] = true
+// ref reads a column reference that frame f sees.
+func (use *nameUse) ref(ref *pgquery.ColumnRef, f *frame) {
+	fields := ref.GetFields()
+	if f == nil || len(fields) != 1 || fields[0].GetString_().GetSval() != use.name {
+		return
+	}
+	if f.reads {
+		use.result = bindingChanged
+		return
+	}
+	between := f.items
+	for outer := f.outer; outer != nil; outer = outer.outer {
+		if outer.reads {
+			if !between || use.variable && !use.columnFirst {
+				use.result = bindingChanged
+			} else {
+				use.result = max(use.result, bindingUnresolved)
+			}
+			return
 		}
-	})
-	use.walk(query.ProtoReflect(), false, false)
-	return use.found
+		between = between || outer.items
+	}
 }
 
-// walk visits a message. here says that the query level holding it reads the table, and outer that a
-// level around that one does.
-func (use *nameUse) walk(message protoreflect.Message, here, outer bool) {
-	if use.found || !message.IsValid() {
+// statement visits a statement whose query level is inside frame outer and that can read the WITH
+// queries of scope, and reports whether its result, the columns of a SELECT or a RETURNING list, holds
+// each column of the table.
+func (use *nameUse) statement(node *pgquery.Node, outer *frame, scope *withScope) bool {
+	switch {
+	case node.GetSelectStmt() != nil:
+		return use.selectStmt(node.GetSelectStmt(), outer, scope)
+	case node.GetInsertStmt() != nil:
+		return use.insertStmt(node.GetInsertStmt(), outer, scope)
+	case node.GetUpdateStmt() != nil:
+		return use.updateStmt(node.GetUpdateStmt(), outer, scope)
+	case node.GetDeleteStmt() != nil:
+		return use.deleteStmt(node.GetDeleteStmt(), outer, scope)
+	case node.GetMergeStmt() != nil:
+		return use.mergeStmt(node.GetMergeStmt(), outer, scope)
+	}
+	use.expr(node.ProtoReflect(), outer, scope)
+	return false
+}
+
+// expr visits a message that frame f sees: each name in it that it writes without a table name, and
+// each statement in it, as a query level inside f.
+func (use *nameUse) expr(message protoreflect.Message, f *frame, scope *withScope) {
+	if use.result == bindingChanged || !message.IsValid() {
 		return
 	}
 	switch node := message.Interface().(type) {
 	case *pgquery.ColumnRef:
-		fields := node.GetFields()
-		if len(fields) == 1 && fields[0].GetString_().GetSval() == use.name && (here || outer && use.variable) {
-			use.found = true
-		}
+		use.ref(node, f)
 		return
 	case *pgquery.SelectStmt:
-		use.level(message, use.reads(node.GetFromClause()), here || outer)
-		return
-	case *pgquery.UpdateStmt:
-		use.level(message, use.isTable(node.GetRelation()) || use.reads(node.GetFromClause()), here || outer)
-		return
-	case *pgquery.DeleteStmt:
-		use.level(message, use.isTable(node.GetRelation()) || use.reads(node.GetUsingClause()), here || outer)
-		return
-	case *pgquery.MergeStmt:
-		use.level(message, use.isTable(node.GetRelation()) || use.reads([]*pgquery.Node{node.GetSourceRelation()}), here || outer)
+		use.selectStmt(node, f, scope)
 		return
 	case *pgquery.InsertStmt:
-		target := use.isTable(node.GetRelation())
-		use.walk(node.GetWithClause().ProtoReflect(), false, here || outer)
-		use.walk(node.GetSelectStmt().ProtoReflect(), here, outer)
-		use.walk(node.GetOnConflictClause().ProtoReflect(), target, here || outer)
-		for _, item := range node.GetReturningList() {
-			use.walk(item.ProtoReflect(), target, here || outer)
-		}
+		use.insertStmt(node, f, scope)
+		return
+	case *pgquery.UpdateStmt:
+		use.updateStmt(node, f, scope)
+		return
+	case *pgquery.DeleteStmt:
+		use.deleteStmt(node, f, scope)
+		return
+	case *pgquery.MergeStmt:
+		use.mergeStmt(node, f, scope)
 		return
 	}
-	use.fields(message, here, outer, false)
-}
-
-// level visits the fields of a query level. Its WITH queries cannot see its FROM.
-func (use *nameUse) level(message protoreflect.Message, here, outer bool) {
-	use.fields(message, here, outer, true)
-}
-
-func (use *nameUse) fields(message protoreflect.Message, here, outer, level bool) {
 	message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 		if field.Kind() != protoreflect.MessageKind {
 			return true
 		}
-		fieldHere := here
-		if level && field.Name() == "with_clause" {
-			fieldHere = false
-		}
 		if field.IsList() {
 			list := value.List()
 			for i := range list.Len() {
-				use.walk(list.Get(i).Message(), fieldHere, outer)
+				use.expr(list.Get(i).Message(), f, scope)
 			}
 		} else {
-			use.walk(value.Message(), fieldHere, outer)
+			use.expr(value.Message(), f, scope)
 		}
-		return !use.found
+		return use.result != bindingChanged
 	})
 }
 
-// reads reports whether FROM items read the table: by its name, through a join, or through a subquery
-// or common table expression that reads each of its columns with *.
-func (use *nameUse) reads(items []*pgquery.Node) bool {
+func (use *nameUse) exprs(nodes []*pgquery.Node, f *frame, scope *withScope) {
+	for _, node := range nodes {
+		use.expr(node.ProtoReflect(), f, scope)
+	}
+}
+
+// with visits the WITH clause of a query level inside frame outer, and returns the scope of its names
+// inside scope. A WITH query sees the ones before it, or under RECURSIVE each of them, and no FROM item
+// of the level that it belongs to.
+func (use *nameUse) with(clause *pgquery.WithClause, outer *frame, scope *withScope) *withScope {
+	if clause == nil {
+		return scope
+	}
+	inner := &withScope{outer: scope, names: map[string]bool{}}
+	queries := clause.GetCtes()
+	if !clause.GetRecursive() {
+		for _, node := range queries {
+			cte := node.GetCommonTableExpr()
+			inner.names[cte.GetCtename()] = use.statement(cte.GetCtequery(), &frame{outer: outer}, inner)
+		}
+		return inner
+	}
+	for _, node := range queries {
+		inner.names[node.GetCommonTableExpr().GetCtename()] = false
+	}
+	// A recursive WITH query can read itself or a later one, so the names settle when a pass changes none.
+	for changed := true; changed; {
+		changed = false
+		for _, node := range queries {
+			cte := node.GetCommonTableExpr()
+			if use.statement(cte.GetCtequery(), &frame{outer: outer}, inner) && !inner.names[cte.GetCtename()] {
+				inner.names[cte.GetCtename()] = true
+				changed = true
+			}
+		}
+	}
+	return inner
+}
+
+// selectStmt visits a SELECT whose query level is inside frame outer, and reports whether its result
+// holds each column of the table.
+func (use *nameUse) selectStmt(stmt *pgquery.SelectStmt, outer *frame, scope *withScope) bool {
+	if stmt == nil {
+		return false
+	}
+	scope = use.with(stmt.GetWithClause(), outer, scope)
+	if stmt.GetLarg() != nil || stmt.GetRarg() != nil {
+		// Each side of a UNION, INTERSECT or EXCEPT is a query level of its own, and the result has the
+		// names of the first side's columns, which alone its ORDER BY can name.
+		reads := use.selectStmt(stmt.GetLarg(), outer, scope)
+		use.selectStmt(stmt.GetRarg(), outer, scope)
+		use.exprs([]*pgquery.Node{stmt.GetLimitOffset(), stmt.GetLimitCount()}, &frame{outer: outer}, scope)
+		return reads
+	}
+	names := map[string]bool{}
+	reads := use.fromList(stmt.GetFromClause(), outer, &frame{outer: outer}, scope, names)
+	level := &frame{outer: outer, reads: reads, items: len(stmt.GetFromClause()) > 0}
+	for _, list := range [][]*pgquery.Node{stmt.GetTargetList(), stmt.GetDistinctClause(), stmt.GetGroupClause(), stmt.GetWindowClause(), stmt.GetSortClause(), stmt.GetValuesLists(), stmt.GetLockingClause(),
+		{stmt.GetWhereClause(), stmt.GetHavingClause(), stmt.GetLimitOffset(), stmt.GetLimitCount()}} {
+		use.exprs(list, level, scope)
+	}
+	return exports(stmt.GetTargetList(), reads, names)
+}
+
+// fromList visits the FROM items of a query level inside frame outer, left to right, and reports
+// whether one of them holds each column of the table. base is the level as a subquery in FROM sees it;
+// a LATERAL subquery, or a function in FROM, also sees the items to its left. names gets the name by
+// which a query can qualify a column of each item, with whether that item holds each column.
+func (use *nameUse) fromList(items []*pgquery.Node, outer, base *frame, scope *withScope, names map[string]bool) bool {
+	reads := false
+	left := base
 	for _, item := range items {
+		reads = use.item(item, outer, base, left, scope, names) || reads
+		left = &frame{outer: outer, reads: base.reads || reads, items: true}
+	}
+	return reads
+}
+
+// item visits a FROM item, as a subquery in it sees frame base, and a LATERAL subquery or a function
+// in it sees frame left, and reports whether it holds each column of the table.
+func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *withScope, names map[string]bool) bool {
+	switch {
+	case node.GetRangeVar() != nil:
+		name := node.GetRangeVar()
+		reads := use.readsRelation(name, scope)
+		names[cmp.Or(name.GetAlias().GetAliasname(), name.GetRelname())] = reads
+		return reads
+	case node.GetRangeTableSample() != nil:
+		sample := node.GetRangeTableSample()
+		use.exprs(append(slices.Clone(sample.GetArgs()), sample.GetRepeatable()), left, scope)
+		return use.item(sample.GetRelation(), outer, base, left, scope, names)
+	case node.GetRangeSubselect() != nil:
+		sub := node.GetRangeSubselect()
+		parent := base
+		if sub.GetLateral() {
+			parent = left
+		}
+		reads := use.statement(sub.GetSubquery(), parent, scope)
+		if alias := sub.GetAlias().GetAliasname(); alias != "" {
+			names[alias] = reads
+		}
+		return reads
+	case node.GetJoinExpr() != nil:
+		join := node.GetJoinExpr()
+		inner := map[string]bool{}
+		l := use.item(join.GetLarg(), outer, base, left, scope, inner)
+		r := use.item(join.GetRarg(), outer, base, &frame{outer: outer, reads: left.reads || l, items: true}, scope, inner)
+		// ON sees the two sides of its join alone.
+		use.expr(join.GetQuals().ProtoReflect(), &frame{outer: outer, reads: l || r, items: true}, scope)
+		if alias := join.GetAlias().GetAliasname(); alias != "" {
+			names[alias] = l || r
+		} else {
+			maps.Copy(names, inner)
+		}
+		return l || r
+	}
+	// A function in FROM, XMLTABLE or JSON_TABLE gives columns of its own type, which the check reads as
+	// not the table's, and its arguments see the items to its left.
+	use.expr(node.ProtoReflect(), left, scope)
+	if alias := node.GetRangeFunction().GetAlias().GetAliasname(); alias != "" {
+		names[alias] = false
+	}
+	return false
+}
+
+// readsRelation reports whether a relation name in FROM holds each column of the table: a WITH query
+// of that name whose result does, or else the table, by its name without a schema or with its schema.
+func (use *nameUse) readsRelation(name *pgquery.RangeVar, scope *withScope) bool {
+	if name.GetSchemaname() == "" {
+		if reads, found := scope.lookup(name.GetRelname()); found {
+			return reads
+		}
+	}
+	return namesTable(name, use.table)
+}
+
+// updateStmt visits an UPDATE. Its SET, WHERE and RETURNING clauses see its target and its FROM items,
+// and a subquery in its FROM sees its target.
+func (use *nameUse) updateStmt(stmt *pgquery.UpdateStmt, outer *frame, scope *withScope) bool {
+	scope = use.with(stmt.GetWithClause(), outer, scope)
+	return use.modify(stmt.GetRelation(), stmt.GetFromClause(), outer, scope, append(slices.Clone(stmt.GetTargetList()), stmt.GetWhereClause()), stmt.GetReturningList())
+}
+
+// deleteStmt visits a DELETE. Its WHERE and RETURNING clauses see its target and its USING items, and
+// a subquery in its USING sees its target.
+func (use *nameUse) deleteStmt(stmt *pgquery.DeleteStmt, outer *frame, scope *withScope) bool {
+	scope = use.with(stmt.GetWithClause(), outer, scope)
+	return use.modify(stmt.GetRelation(), stmt.GetUsingClause(), outer, scope, []*pgquery.Node{stmt.GetWhereClause()}, stmt.GetReturningList())
+}
+
+// modify visits the target, the FROM or USING items and the clauses of an UPDATE or DELETE, and reports
+// whether its RETURNING list holds each column of the table.
+func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer *frame, scope *withScope, clauses, returning []*pgquery.Node) bool {
+	reads := namesTable(target, use.table)
+	names := map[string]bool{cmp.Or(target.GetAlias().GetAliasname(), target.GetRelname()): reads}
+	reads = use.fromList(from, outer, &frame{outer: outer, reads: reads, items: true}, scope, names) || reads
+	level := &frame{outer: outer, reads: reads, items: true}
+	use.exprs(clauses, level, scope)
+	use.exprs(returning, level, scope)
+	return exports(returning, reads, names)
+}
+
+// insertStmt visits an INSERT. Its SELECT or VALUES cannot see the target, and its ON CONFLICT and
+// RETURNING clauses can, with the target's columns in EXCLUDED too.
+func (use *nameUse) insertStmt(stmt *pgquery.InsertStmt, outer *frame, scope *withScope) bool {
+	scope = use.with(stmt.GetWithClause(), outer, scope)
+	target := namesTable(stmt.GetRelation(), use.table)
+	use.statement(stmt.GetSelectStmt(), &frame{outer: outer}, scope)
+	level := &frame{outer: outer, reads: target, items: true}
+	use.expr(stmt.GetOnConflictClause().ProtoReflect(), level, scope)
+	use.exprs(stmt.GetReturningList(), level, scope)
+	return exports(stmt.GetReturningList(), target, map[string]bool{cmp.Or(stmt.GetRelation().GetAlias().GetAliasname(), stmt.GetRelation().GetRelname()): target})
+}
+
+// mergeStmt visits a MERGE. Its source cannot see the target, its join condition, WHEN MATCHED arms and
+// RETURNING list see both, a WHEN NOT MATCHED arm sees the source alone, and a WHEN NOT MATCHED BY
+// SOURCE arm the target alone.
+func (use *nameUse) mergeStmt(stmt *pgquery.MergeStmt, outer *frame, scope *withScope) bool {
+	scope = use.with(stmt.GetWithClause(), outer, scope)
+	target := namesTable(stmt.GetRelation(), use.table)
+	names := map[string]bool{}
+	base := &frame{outer: outer}
+	source := use.item(stmt.GetSourceRelation(), outer, base, base, scope, names)
+	names[cmp.Or(stmt.GetRelation().GetAlias().GetAliasname(), stmt.GetRelation().GetRelname())] = target
+	both := &frame{outer: outer, reads: target || source, items: true}
+	use.expr(stmt.GetJoinCondition().ProtoReflect(), both, scope)
+	for _, node := range stmt.GetMergeWhenClauses() {
+		when := node.GetMergeWhenClause()
+		arm := both
+		switch when.GetMatchKind() {
+		case pgquery.MergeMatchKind_MERGE_WHEN_NOT_MATCHED_BY_TARGET:
+			arm = &frame{outer: outer, reads: source, items: true}
+		case pgquery.MergeMatchKind_MERGE_WHEN_NOT_MATCHED_BY_SOURCE:
+			arm = &frame{outer: outer, reads: target, items: true}
+		}
+		use.expr(when.ProtoReflect(), arm, scope)
+	}
+	use.exprs(stmt.GetReturningList(), both, scope)
+	return exports(stmt.GetReturningList(), target || source, names)
+}
+
+// exports reports whether a target list or RETURNING list holds each column of the table: a * over FROM
+// items one of which does, which reads says, or a name.* of such an item, which names says.
+func exports(targets []*pgquery.Node, reads bool, names map[string]bool) bool {
+	for _, target := range targets {
+		fields := target.GetResTarget().GetVal().GetColumnRef().GetFields()
 		switch {
-		case item.GetRangeVar() != nil:
-			if use.isTable(item.GetRangeVar()) {
+		case len(fields) == 0 || fields[len(fields)-1].GetAStar() == nil:
+		case len(fields) == 1:
+			if reads {
 				return true
 			}
-		case item.GetJoinExpr() != nil:
-			if use.reads([]*pgquery.Node{item.GetJoinExpr().GetLarg(), item.GetJoinExpr().GetRarg()}) {
-				return true
-			}
-		case item.GetRangeSubselect() != nil:
-			if readsEachColumn(item.GetRangeSubselect().GetSubquery(), use.table) {
-				return true
-			}
+		case names[fields[len(fields)-2].GetString_().GetSval()]:
+			return true
 		}
 	}
 	return false
 }
 
-// isTable reports whether a relation name can be the table: its name, written without a schema or
-// with the table's schema, or a common table expression that reads each of its columns.
-func (use *nameUse) isTable(name *pgquery.RangeVar) bool {
-	if name == nil {
-		return false
-	}
-	if name.GetSchemaname() == "" && use.ctes[name.GetRelname()] {
-		return true
-	}
-	return namesTable(name, use.table)
-}
-
 func namesTable(name *pgquery.RangeVar, table relation) bool {
 	return name.GetRelname() == table.table && (name.GetSchemaname() == "" || name.GetSchemaname() == table.schema)
-}
-
-// readsEachColumn reports whether a query reads the table and selects with *, so that its result can
-// hold each column of the table, a new one too.
-func readsEachColumn(query *pgquery.Node, table relation) bool {
-	star, reads := false, false
-	walkSQL(query.ProtoReflect(), func(message protoreflect.ProtoMessage) {
-		switch item := message.(type) {
-		case *pgquery.ColumnRef:
-			fields := item.GetFields()
-			star = star || len(fields) > 0 && fields[len(fields)-1].GetAStar() != nil
-		case *pgquery.RangeVar:
-			reads = reads || namesTable(item, table)
-		}
-	})
-	return star && reads
 }
 
 func lastName(names []*pgquery.Node) string {
