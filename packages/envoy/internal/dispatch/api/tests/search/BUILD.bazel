@@ -83,6 +83,7 @@ go_test(
         "search_deadline_test.go",
         "search_degraded_marks_test.go",
         "search_deleted_post_test.go",
+        "search_document_file_names_test.go",
         "search_embed_beside_read_test.go",
         "search_embed_budget_test.go",
         "search_embed_calls_test.go",
