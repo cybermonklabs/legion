@@ -67,10 +67,9 @@ func (s *server) askAtCommit(ctx context.Context, held *core.WriteCredential, r 
 		if admitted {
 			return nil
 		}
-		if err := s.CredentialStandsOn(ctx, tx, r); err != nil {
+		if err := s.AskCredential(r, func() error { return s.CredentialStandsOn(ctx, tx, r) }); err != nil {
 			return core.RefuseWrite(r.Context(), held, err)
 		}
-		s.CredentialResolved(r)
 		return nil
 	})
 }

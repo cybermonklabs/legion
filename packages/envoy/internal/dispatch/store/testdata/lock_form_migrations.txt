@@ -114,6 +114,7 @@
 20261229080300_role_holder_revision_keys.up.sql
 20261229080306_doc_room_state_keys.up.sql
 20261229080759_staging_unknown_names.up.sql
+20261229101900_drop_issues_open_notify.up.sql
 20261230064514_asks_turn.up.sql
 20261230170000_comments_direct_posts.up.sql
 20261231044551_controller_feeds.up.sql

@@ -1012,15 +1012,26 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
-const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
-    return (
+const reviewOwner = documentOwnerValidation(true);
+
+function reviewProblem(value: unknown): string | undefined {
+  const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
+  return brokenParts([
+    [reviewOwner.check(value), reviewOwner.message],
+    [
       input.verdict !== "changes_requested" ||
-      (typeof input.reason === "string" && goTrimSpace(input.reason) !== "")
-    );
-  },
-  message: REVIEW_REASON_RULE,
+        (typeof input.reason === "string" && goTrimSpace(input.reason) !== ""),
+      REVIEW_REASON_RULE,
+    ],
+  ]);
+}
+
+const REVIEW_RULE = `${reviewOwner.message} ${REVIEW_REASON_RULE}`;
+
+const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => reviewProblem(value) === undefined,
+  message: REVIEW_RULE,
+  refusal: (value) => reviewProblem(value) ?? REVIEW_RULE,
 };
 
 const ANSWER_RULE =
