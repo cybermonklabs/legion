@@ -167,6 +167,11 @@ func (d *backlogStopDispatch) noWrites(t *testing.T) {
 // and returns its fact.
 func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
+	return d.moveWith(t, key, changed, by, nil, change)
+}
+
+func (d *backlogStopDispatch) moveWith(t *testing.T, key, changed string, by dispatch.Actor, fields map[string]any, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
+	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
@@ -184,6 +189,7 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 	}
 	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": labels,
 		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}}
+	maps.Copy(payload, fields)
 	if summary.Parent != nil {
 		payload["parent"] = *summary.Parent
 	}

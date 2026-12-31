@@ -341,6 +341,35 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	kept("the replay of Done after the release")
 }
 
+func TestAGiveUpReadDoesNotHoldAReopenedRootForReplay(t *testing.T) {
+	t.Parallel()
+	rig := newBacklogStopRig(t, true)
+	done := rig.storeGiveUp(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo(record.DoneStatus)), 11)
+	todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+	rig.leaveUnread(t)
+	target, position, err := rig.w.consumers.ReconcileDispatch(t.Context())
+	if err != nil || position.Reached(target) {
+		t.Fatalf("read the Dispatch consumer's position: %+v, target %v, error %v, want unread notifications", position, target, err)
+	}
+	readReconcileIssue(t, rig, backlogStopRoot)
+	if rig.w.admission.HoldsIssue(backlogStopRoot) {
+		t.Fatalf("the give-up held %s before an admission pass while its consumer was behind", backlogStopRoot)
+	}
+	rig.settleAdmission(t)
+	before := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+	if before.Phase != phase.Implementing || before.Status != "in_progress" || before.DispatchStatus != "todo" ||
+		before.LastDispatchSeq != todo.Seq || before.StoppedBy != "" || !before.Slot {
+		t.Fatalf("after admission %s = %+v, want it at work with Dispatch's Todo at revision %d", backlogStopRoot, before, todo.Seq)
+	}
+	answer, err := rig.operatorGiveUps(t, true).Replay(t.Context(), record.IntakeSelector{ID: done.ID}, "operator")
+	if err != nil || answer.Remaining != 0 || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayApplied {
+		t.Fatalf("replay of the close = %+v (%v), want it applied with none left", answer, err)
+	}
+	if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got != before {
+		t.Fatalf("replaying the old close changed %s from %+v to %+v", backlogStopRoot, before, got)
+	}
+}
+
 func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
