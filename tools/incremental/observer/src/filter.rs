@@ -87,6 +87,10 @@ const RET: u16 = 0x06;
 const OF_A_PROCESS: &[(c_long, u32)] =
     &[(SYS_getpgid, 0), (SYS_getsid, 0), (SYS_sched_rr_get_interval, 0), (SYS_prlimit64, 0)];
 
+/// By these a thread ends itself. They bring nothing in. Where the kernel can take the answer for a call and still give that up, they stop
+/// too: a thread that is gone and asked for none of them was killed ([`crate::notify`]).
+pub const ENDS: [c_long; 2] = [SYS_exit, SYS_exit_group];
+
 /// The signals that a thread gets for a fault of its own, so never while it waits for a call. Each program in Rust has
 /// a handler for some of them, and no such handler counts. So the record names it where one process sends another such
 /// a signal ([`crate::world::World::take`]).
@@ -104,7 +108,9 @@ impl Filter {
 ///
 /// `blind` plants a fault: these calls pass unseen as well. Nothing but a test gives any, and a test that does must then
 /// find that something is missing from the record. A check that cannot fail is no check.
-pub fn build(stop: u32, blind: &[c_long]) -> Filter {
+///
+/// Where `ends_stop`, a thread that ends by itself says so before ([`ENDS`]).
+pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     let i = |code, jt, jf, k| Insn { code, jt, jf, k };
     let mut p = vec![
         i(LD, 0, 0, 4), // the architecture: an i386 call stops
@@ -117,6 +123,9 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     // The planted fault comes before every test below, so that no later rule can hide it.
     for call in blind {
         p.extend([i(JEQ, 0, 1, *call as u32), i(RET, 0, 0, RET_ALLOW)]);
+    }
+    for call in ENDS.iter().filter(|_| ends_stop) {
+        p.extend([i(JEQ, 0, 1, *call as u32), i(RET, 0, 0, stop)]);
     }
     // As on a kernel without it: files that are opened through a ring make no call that stops. Programs that can use one,
     // such as Node, do without then, and so they do in most containers.
@@ -244,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_call_that_can_bring_something_in_stops() {
-        let filter = build(RET_USER_NOTIF, &[]);
+        let filter = build(RET_USER_NOTIF, &[], false);
         let answer = |call: c_long, first: u64| filter.answer(call as u32, ARCH_X86_64, [first, 0, 0, 0, 0, 0]);
         for call in [SYS_openat, SYS_mount, SYS_kill, SYS_capget, SYS_fgetxattr, SYS_flistxattr, SYS_pidfd_open, 9999] {
             assert_eq!(answer(call, 0), RET_USER_NOTIF, "call {call}");
@@ -292,16 +301,25 @@ mod tests {
             assert_eq!(answer(call, what as u64), wants, "call {call} with {what}");
         }
         // A planted fault comes before every other rule, so that nothing can hide it.
-        let blind = build(RET_USER_NOTIF, &[SYS_openat]);
+        let blind = build(RET_USER_NOTIF, &[SYS_openat], false);
         assert_eq!(blind.answer(SYS_openat as u32, ARCH_X86_64, [0; 6]), RET_ALLOW);
         assert_eq!(blind.answer(SYS_execve as u32, ARCH_X86_64, [0; 6]), RET_USER_NOTIF);
         assert_eq!(filter.answer(SYS_read as u32, 0x4000_0003, [0; 6]), RET_USER_NOTIF, "a 32-bit call");
     }
 
     #[test]
+    fn the_end_of_a_thread_stops_only_where_that_was_asked() {
+        for (ends_stop, wants) in [(true, RET_USER_NOTIF), (false, RET_ALLOW)] {
+            let filter = build(RET_USER_NOTIF, &[], ends_stop);
+            ENDS.iter().for_each(|call| assert_eq!(filter.answer(*call as u32, ARCH_X86_64, [0; 6]), wants, "{call}"));
+            assert_eq!(filter.answer(SYS_read as u32, ARCH_X86_64, [0; 6]), RET_ALLOW);
+        }
+    }
+
+    #[test]
     fn a_new_handler_stops_where_a_signal_can_end_a_call() {
         for (stop, wants) in [(RET_USER_NOTIF, RET_USER_NOTIF), (RET_TRACE, RET_ALLOW)] {
-            let filter = build(stop, &[]);
+            let filter = build(stop, &[], false);
             // The address of the handler is in one half of the number, or in the other.
             for (handler, signal) in [0x7f00_0000_0000, 0x1000, 0].iter().flat_map(|at| (1..=64).map(move |s| (*at, s)))
             {

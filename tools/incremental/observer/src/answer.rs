@@ -375,7 +375,7 @@ pub fn is_proc(dir: &[u8]) -> bool {
     let is_it = |dir: File| {
         let (mut there, mut on): (stat64, statfs) = unsafe { std::mem::zeroed() };
         let is_told = unsafe { fstat64(dir.as_raw_fd(), &raw mut there) | fstatfs(dir.as_raw_fd(), &raw mut on) } == 0;
-        is_told && there.st_ino == 1 && on.f_type as i64 == PROC
+        is_told && there.st_ino == 1 && on.f_type == PROC
     };
     dir == b"/proc" || open_by(dir, O_NOFOLLOW | O_DIRECTORY, 0).is_ok_and(is_it)
 }

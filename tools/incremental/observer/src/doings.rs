@@ -7,12 +7,12 @@
 use crate::mem;
 use crate::world::Call;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard};
 
 thread_local! {
-    /// Whether the call that this thread of the recorder has taken changes something.
-    static DOES: Cell<bool> = const { Cell::new(false) };
+    /// The number of what the call changes that this thread of the recorder has taken.
+    static DOES: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// What a call is to change.
@@ -25,6 +25,7 @@ pub struct Doing {
 }
 
 struct One {
+    number: u64,
     tid: i32,
     doing: Doing,
     /// The call, once the kernel gave it up.
@@ -34,8 +35,9 @@ struct One {
 #[derive(Default)]
 pub struct Doings {
     all: Mutex<Vec<One>>,
-    /// Whether the kernel gave one up. Mostly it did not, and then no call waits for the list.
-    has_lost: AtomicBool,
+    /// How many are in the list. Mostly none is, and then no call waits for it.
+    count: AtomicUsize,
+    next: AtomicU64,
 }
 
 impl Doings {
@@ -44,40 +46,53 @@ impl Doings {
     }
 
     /// The recorder has taken the next call of this thread. Gives what the one before it was to change, where the kernel gave that up. A
-    /// signal that kills nobody can end a call too, and then the kernel makes the very same one again.
+    /// signal that kills nobody can end a call too, and then the kernel makes the very same one again. Of one that nobody saw end, the
+    /// thread is behind it now.
     pub fn comes(&self, call: &Call) -> Option<Doing> {
-        DOES.set(false);
-        if !self.has_lost.load(SeqCst) {
+        self.takes();
+        if self.count.load(SeqCst) == 0 {
             return None;
         }
         let mut all = self.all();
-        let at = all.iter().position(|one| one.tid == call.tid && one.lost.is_some())?;
+        let at = all.iter().position(|one| one.tid == call.tid)?;
         let one = all.swap_remove(at);
-        self.has_lost.store(all.iter().any(|one| one.lost.is_some()), SeqCst);
+        self.count.store(all.len(), SeqCst);
         one.lost.filter(|was| (was.nr, was.args) != (call.nr, call.args)).map(|_| one.doing)
+    }
+
+    /// This thread of the recorder has taken a call, and so far nothing says that it changes something.
+    pub fn takes(&self) {
+        DOES.set(None);
     }
 
     /// This call changes what is at a place, which is noted now.
     pub fn begins(&self, tid: i32, span: usize, at: &[u8]) {
-        if !DOES.replace(true) {
-            self.all().push(One { tid, doing: Doing { span, at: at.to_vec() }, lost: None });
+        if DOES.get().is_some() {
+            return;
         }
+        let number = self.next.fetch_add(1, SeqCst);
+        DOES.set(Some(number));
+        let mut all = self.all();
+        all.push(One { number, tid, doing: Doing { span, at: at.to_vec() }, lost: None });
+        self.count.store(all.len(), SeqCst);
     }
 
-    /// Whether the call that this thread of the recorder has taken changes something, so that it has to hear whether the kernel makes it.
-    pub fn is_one(&self) -> bool {
+    /// The number of what the call changes that this thread of the recorder has taken. Then somebody has to say whether the kernel makes it
+    /// ([`Doings::ends`]).
+    pub fn number(&self) -> Option<u64> {
         DOES.get()
     }
 
-    /// The kernel makes the call of this thread, or gave it up.
-    pub fn ends(&self, call: &Call, is_made: bool) {
+    /// The kernel makes this call, which had this number, or gave it up. Nothing is there any more of one whose thread made another call
+    /// since.
+    pub fn ends(&self, number: u64, call: &Call, is_made: bool) {
         let mut all = self.all();
-        let Some(at) = all.iter().position(|one| one.tid == call.tid && one.lost.is_none()) else { return };
+        let Some(at) = all.iter().position(|one| one.number == number) else { return };
         if is_made {
             all.swap_remove(at);
+            self.count.store(all.len(), SeqCst);
         } else {
             all[at].lost = Some(*call);
-            self.has_lost.store(true, SeqCst);
         }
     }
 
@@ -89,7 +104,7 @@ impl Doings {
             is_of(one.doing.span) && (one.lost.is_some() || (mem::is_ending(one.tid) || mem::is_killed(one.tid)))
         });
         *all = left;
-        self.has_lost.store(all.iter().any(|one| one.lost.is_some()), SeqCst);
+        self.count.store(all.len(), SeqCst);
         let lost: Vec<One> = lost;
         lost.into_iter().map(|one| one.doing).collect()
     }
@@ -115,11 +130,10 @@ mod tests {
         for (next, is_lost) in [(call(me, 1), false), (call(me, 2), true)] {
             let doings = Doings::default();
             assert_eq!(doings.comes(&call(me, 1)), None);
-            assert!(!doings.is_one());
+            assert_eq!(doings.number(), None);
             doings.begins(me, 7, HERE);
             doings.begins(me, 7, b"/another/of/the/same/call");
-            assert!(doings.is_one());
-            doings.ends(&call(me, 1), false);
+            doings.ends(doings.number().unwrap(), &call(me, 1), false);
             assert_eq!(doings.comes(&call(me + 1, 5)), None, "that is another thread");
             assert_eq!(doings.comes(&next), is_lost.then(doing));
             assert_eq!(doings.lost_of(|_| true), []);
@@ -134,7 +148,7 @@ mod tests {
             doings.comes(&call(me, 1));
             doings.begins(me, 7, HERE);
             assert_eq!(doings.lost_of(|_| true), [], "nobody knows it yet, and the thread is there");
-            doings.ends(&call(me, 1), is_made);
+            doings.ends(doings.number().unwrap(), &call(me, 1), is_made);
         }
         assert_eq!(doings.lost_of(|span| span == 8), []);
         assert_eq!(doings.lost_of(|span| span == 7), [doing()]);
@@ -146,7 +160,26 @@ mod tests {
         doings.comes(&call(gone, 1));
         doings.begins(gone, 7, HERE);
         assert_eq!(doings.lost_of(|_| true), [doing()]);
-        doings.ends(&call(gone, 1), false);
+        doings.ends(doings.number().unwrap(), &call(gone, 1), false);
         assert_eq!(doings.lost_of(|_| true), [], "it is told once");
+    }
+
+    /// Two threads of the recorder can have two calls of one thread at once: the second one comes before the first one heard that its answer
+    /// was taken.
+    #[test]
+    fn who_makes_another_call_has_made_the_one_before() {
+        let (doings, me) = (Doings::default(), std::process::id().cast_signed());
+        doings.comes(&call(me, 1));
+        doings.begins(me, 7, HERE);
+        let first = doings.number().unwrap();
+        assert_eq!(doings.comes(&call(me, 2)), None);
+        doings.begins(me, 8, b"/a/second");
+        doings.ends(first, &call(me, 1), false);
+        assert_eq!(doings.lost_of(|_| true), [], "the first one was made, and nobody knows of the second one yet");
+        doings.comes(&call(me, 3));
+        doings.begins(me, 8, b"/a/third");
+        doings.ends(first, &call(me, 1), true);
+        doings.ends(doings.number().unwrap(), &call(me, 3), false);
+        assert_eq!(doings.lost_of(|_| true), [Doing { span: 8, at: b"/a/third".to_vec() }]);
     }
 }

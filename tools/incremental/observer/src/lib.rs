@@ -302,7 +302,8 @@ pub fn start(
         Way::Trace => Some(filter::RET_TRACE),
         Way::Either | Way::None => None,
     };
-    let filter = || stop.map(|stop| filter::build(stop, &settings.blind));
+    let ends_stop = way == Way::Notify && notify::is_hasty();
+    let filter = || stop.map(|stop| filter::build(stop, &settings.blind, ends_stop));
     let watching = if way == Way::Notify {
         let _ = filter().map(|filter| world.guard.set(guard::Guard::new(filter)));
         Some(notify::Watching::new(settings.threads)?)

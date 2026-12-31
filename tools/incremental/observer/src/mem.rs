@@ -805,7 +805,7 @@ pub fn is_ending(tid: i32) -> bool {
 }
 
 /// Whether a signal has ended this thread or is about to, so that it makes no call that it had not begun when that came. One that ended by
-/// itself was not killed, and of one that is buried nobody can tell.
+/// itself was not killed, and of one that is buried this says nothing.
 ///
 /// The kernel takes the kill off the thread just before it marks that as killed, and one look sees the mark first and the kill after it.
 /// So it takes two.
