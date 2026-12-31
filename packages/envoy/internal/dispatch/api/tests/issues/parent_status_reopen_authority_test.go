@@ -116,7 +116,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 	t.Parallel()
 	serving := reopentrees.Serving(nil)
 	var restored reopentrees.Restored
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+	if os.Getenv("TEST_SRCDIR") != "" {
 		serving.Store = reopentrees.Restore(t)
 		reopentrees.RequireRowsAsWritten(t, serving.Store)
 		restored = reopentrees.ReadRestored(t, serving.Store)
