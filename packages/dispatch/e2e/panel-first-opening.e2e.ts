@@ -127,6 +127,7 @@ for (const { by, hasTouch, press } of presses) {
 for (const { field, key, name } of [
   { field: "Filter shortcuts", key: "?", name: "Keyboard shortcuts" },
   { field: "Title", key: "c", name: "Create issue" },
+  { field: "Search", key: "/", name: "Search" },
 ]) {
   // SLOW(>=2s): the script is held until the dialog has been typed in, then the dialog is closed.
   test(`${key} before the dialogs' script has come opens ${name} once, and keeps what is typed until then @webkit @firefox`, async ({
@@ -274,6 +275,146 @@ test("Enter in the title before the dialogs' script has come creates one issue a
     await context.close();
   }
 });
+
+const bar = (page: Page) => page.getByRole("dialog", { exact: true, name: "Search" });
+const barField = (page: Page) => bar(page).getByLabel("Search", { exact: true });
+
+// SLOW(>=2s): the script is held until half of the words are typed, and comes while the rest are.
+test("every letter typed at once after / reaches Search before, while and after its script comes, and none reaches the page @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const dialogs = await holdPanels(page, DIALOGS);
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+    await expect(page.getByText("First opening row")).toBeVisible();
+    await dialogs.asked;
+    const address = page.url();
+    await page.keyboard.press("/");
+    await page.keyboard.type("cijk? gi x");
+    await expect(bar(page).getByText("Loading…")).toBeVisible();
+    const came = page.waitForResponse(DIALOGS);
+    dialogs.release();
+    await page.keyboard.type("cijk? gp and the words that a person goes on with");
+    await (await came).finished();
+    await expect(bar(page).getByText("Loading…")).toHaveCount(0);
+    await page.keyboard.type("!");
+    await expect(barField(page)).toHaveValue(
+      "cijk? gi xcijk? gp and the words that a person goes on with!"
+    );
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    expect(page.url(), "a letter moved the page").toBe(address);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the script is held until Enter has been pressed twice, then a project's page is drawn.
+test("Enter in Search before its script has come opens the first project of those words once as it comes @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "INFRA", name: "Infra" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const dialogs = await holdPanels(page, DIALOGS);
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+    await expect(page.getByText("First opening row")).toBeVisible();
+    await expect(page.getByRole("link", { name: /Infra/u }).first()).toBeVisible();
+    await dialogs.asked;
+    const address = page.url();
+    const entries = await page.evaluate(() => history.length);
+    await page.keyboard.press("/");
+    await page.keyboard.type("infr");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(barField(page)).toHaveValue("infr");
+    expect(page.url(), "opened before its script was there").toBe(address);
+
+    dialogs.release();
+    await expect(page).toHaveURL((url) => url.pathname.startsWith("/projects/INFRA"));
+    await expect(bar(page)).toHaveCount(0);
+    expect(await page.evaluate(() => history.length), "opened more than once").toBe(entries + 1);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): an issue is opened from its list, and Search left with Back before its script comes.
+test("Back after Enter in Search before its script has come closes it, and nothing opens as it comes @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "INFRA", name: "Infra" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const dialogs = await holdPanels(page, DIALOGS);
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+    await dialogs.asked;
+    const list = page.url();
+    await page.getByRole("link", { name: "First opening row" }).first().click();
+    await expect(page).toHaveURL(/\/issues\/CORE-1/u);
+    await focusThePage(page);
+    await page.keyboard.press("/");
+    await page.keyboard.type("infr");
+    await page.keyboard.press("Enter");
+    await expect(barField(page)).toHaveValue("infr");
+    await page.goBack();
+    await expect(page).toHaveURL(list);
+    await expect(bar(page)).toHaveCount(0);
+
+    const came = page.waitForResponse(DIALOGS);
+    dialogs.release();
+    await (await came).finished();
+    await nextFrames(page);
+    await expect(bar(page)).toHaveCount(0);
+    expect(page.url(), "the Enter acted after Back").toBe(list);
+
+    await page.keyboard.press("/");
+    await expect(barField(page)).toHaveValue("");
+    await page.keyboard.type("infr");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL((url) => url.pathname.startsWith("/projects/INFRA"));
+  } finally {
+    await context.close();
+  }
+});
+
+for (const [where, path] of [
+  ["the Inbox", "/"],
+  ["a project", "/projects/CORE/issues"],
+  ["an issue", "/issues/CORE-1"],
+] as const) {
+  for (const width of [390, 1440]) {
+    // SLOW(>=2s): the page is drawn, and Search is measured before and after its script comes.
+    test(`the field of Search stays in its place on ${where} at ${width} px as its script comes @webkit @firefox`, async ({
+      browser,
+    }) => {
+      const context = await asUser(browser, "alice", { viewport: { height: 900, width } });
+      try {
+        const page = await context.newPage();
+        const dialogs = await holdPanels(page, DIALOGS);
+        await page.goto(path, { waitUntil: "commit" });
+        await expect(page.getByText("First opening row").first()).toBeVisible();
+        await dialogs.asked;
+        await page.keyboard.press("Control+k");
+        await expect(barField(page)).toBeFocused();
+        const [frame, field] = [await bar(page).boundingBox(), await barField(page).boundingBox()];
+        await scriptComes(page, dialogs.release, DIALOGS);
+        await expect(bar(page).getByText("Loading…")).toHaveCount(0);
+        const [palette, search] = [
+          await bar(page).boundingBox(),
+          await barField(page).boundingBox(),
+        ];
+        console.log(where, width, JSON.stringify({ field, frame, palette, search }));
+        expect(search).toEqual(field);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+}
 
 // SLOW(>=2s): an issue is drawn in a window of one column, and its menu opened before its script.
 test("ArrowDown on the view chooser of an issue before the panels' script has come opens the menu as it comes, with the focus on the chosen view @webkit @firefox", async ({
@@ -430,8 +571,8 @@ const activeRow = (search: Locator) =>
     };
   });
 
-async function scriptComes(page: Page, release: () => void): Promise<void> {
-  const came = page.waitForResponse(PANELS);
+async function scriptComes(page: Page, release: () => void, script = PANELS): Promise<void> {
+  const came = page.waitForResponse(script);
   release();
   await (await came).finished();
   await nextFrames(page);
