@@ -301,16 +301,15 @@ var guards = []guard{
 			"alter default privileges in schema public grant usage, select, update on sequences",
 		},
 	},
-	{
-		file:       "20261225194952_issue_inheritance_function.up.sql",
-		statements: []string{"revoke execute on function public.dispatch_issue_inheritance(text[], timestamptz) from dispatch_app"},
-	},
 	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
+	{file: "20261229080210_content_row_security_functions.up.sql", statements: []string{"do $reader$"}},
+	{file: "20261230101500_dispatch_reader_replay_key_copies.up.sql", statements: []string{"do $$"}},
 	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
 }
 
 var dumpedBlocks = []guard{
 	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
+	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
 }
 
 func byPlace(source []pgmigrate.Migration, cut int, declared []guard) (makers, afterObjects, afterRights []guard, roles []string) {
@@ -415,13 +414,17 @@ func carried(statement *pg_query.Node, roles []string) bool {
 		}) {
 			return false
 		}
+		if !s.GrantStmt.IsGrant && (s.GrantStmt.GrantOption || s.GrantStmt.Behavior == pg_query.DropBehavior_DROP_CASCADE ||
+			s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_TABLE && s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_FUNCTION) {
+			return false
+		}
 		return !slices.ContainsFunc(s.GrantStmt.Grantees, func(grantee *pg_query.Node) bool {
-			role := grantee.GetRoleSpec().GetRoletype()
+			unmade := grantee.GetRoleSpec().GetRoletype() != pg_query.RoleSpecType_ROLESPEC_CSTRING || !slices.Contains(roles, grantee.GetRoleSpec().GetRolename())
 			if s.GrantStmt.IsGrant {
-				return role != pg_query.RoleSpecType_ROLESPEC_CSTRING || !slices.Contains(roles, grantee.GetRoleSpec().GetRolename()) || !slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE,
+				return unmade || !slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE,
 					pg_query.ObjectType_OBJECT_SCHEMA, pg_query.ObjectType_OBJECT_FUNCTION}, s.GrantStmt.Objtype)
 			}
-			return role != pg_query.RoleSpecType_ROLESPEC_PUBLIC || s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_FUNCTION
+			return unmade && !isPublic(grantee)
 		})
 	}
 	return false

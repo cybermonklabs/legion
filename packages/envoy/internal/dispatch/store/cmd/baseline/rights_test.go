@@ -60,6 +60,7 @@ func rightsSet(reader, app string) (set crafted, repeated, dumped []guard) {
 			"grant execute on function counted() to " + app + ";\n" +
 			"grant select on grouped to " + reader + ";\n" +
 			"revoke select, insert on grouped from " + app + ";\n" +
+			"revoke all on later from public, " + app + ";\ngrant select, insert on later to " + app + ";\n" +
 			"alter table t enable row level security;\n" +
 			"create policy seen on t to " + app + " using (id > 0) with check (id > 0);\n" +
 			"create policy others on t to public using (current_user <> '" + app + "');\n",
@@ -70,7 +71,6 @@ func rightsSet(reader, app string) (set crafted, repeated, dumped []guard) {
 		{file: "0004_setting.up.sql", statements: []string{"do $$"}},
 		{file: "0006_second_role.up.sql", statements: []string{"do $$", "grant select, insert on all tables", "grant usage on all sequences"}, role: app},
 		{file: "0006_second_role.up.sql", statements: []string{"alter default privileges in schema public grant select", "alter default privileges in schema public grant usage"}},
-		{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"revoke execute on function g() from " + app, "revoke select, insert on grouped from " + app}},
 		{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"do $judged$"}, afterRights: true},
 	}, []guard{{file: "0005_blocks.up.sql", statements: []string{"do $closed$"}}}
 }
@@ -212,7 +212,14 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range append(repeated, "") {
+	revokes, err := plainRevokes(source, cut, nil, []string{reader, app})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(revokes) != 3 {
+		t.Errorf("the baseline repeats the plain revokes %q; want the 3 of %s", revokes, "0007_rights_of_the_second_role.up.sql")
+	}
+	for _, statement := range slices.Concat(repeated, revokes, []string{""}) {
 		held := strings.Replace(text, statement+";\n", "", 1)
 		if statement == "" {
 			held = text
@@ -304,6 +311,9 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"grant execute on function f() to reader",
 		"create policy p on t to reader using (true)",
 		"revoke execute on function f() from public",
+		"revoke execute on function f() from public, reader",
+		"revoke select on t from public",
+		"revoke select (c) on t from reader",
 		"do $$ begin if to_regrole('reader') is not null then grant select (id, c) on public.t to reader; end if; end $$",
 		`do $$ begin grant select ("id", "c") on "public"."t" to reader; end $$`,
 	} {
@@ -341,10 +351,15 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"grant execute on function f() to current_user",
 		"grant execute on all functions in schema public to reader",
 		"grant usage on type ty to public",
-		"revoke select on t from public",
 		"revoke usage on type ty from public",
-		"revoke execute on function f() from reader",
-		"revoke execute on function f() from public, reader",
+		"revoke select on t from other",
+		"revoke select on t from current_user",
+		"revoke select on t from public, other",
+		"revoke select on t from reader cascade",
+		"revoke grant option for select on t from reader",
+		"revoke usage on sequence q from reader",
+		"revoke select on schema_migrations from reader",
+		"revoke select on information_schema.tables from public",
 		"revoke execute on all functions in schema public from public",
 		"do $$ begin revoke select on t from reader; end $$",
 		"do $$ begin grant select on t to reader; end $$",
@@ -394,9 +409,11 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 		"20261224031500_role_statement_timeout.up.sql",
 		"20261224052013_dispatch_reader_columns.up.sql",
 		"20261225163000_request_roles.up.sql",
-		"20261225194952_issue_inheritance_function.up.sql",
 		"20261228210345_dispatch_reader_task_workflow_columns.up.sql",
 		rightsJudge,
+		"20261229080210_content_row_security_functions.up.sql",
+		"20261229080223_retained_document_revisions.up.sql",
+		"20261230101500_dispatch_reader_replay_key_copies.up.sql",
 		"20261230125920_one_process_maintenance.up.sql",
 	}
 	set, err := store.EmbeddedMigrations()
