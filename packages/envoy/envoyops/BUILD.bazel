@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/envoy/agentsession",
         "//packages/envoy/agentsocket",
+        "//packages/envoy/envoysettings",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
     ],
