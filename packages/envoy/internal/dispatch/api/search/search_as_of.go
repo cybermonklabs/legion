@@ -1,6 +1,7 @@
 package search
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -11,6 +12,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func (s *Server) startSearchAtItsTime(w http.ResponseWriter, r *http.Request, parameters core.SearchParameters) (core.SearchParameters, bool) {
+	ctx := r.Context()
+	parameters, err := s.StartSearch(ctx, parameters)
+	cut, atCut := asof.CutFrom(ctx)
+	if err == nil && atCut {
+		var versions store.TextVersions
+		versions, err = s.Deps.Store.TextVersionsAt(asof.WithoutCut(ctx), cut.Time(), parameters.Deadline.Sub(parameters.Clock.Now()))
+		if notReached := (*store.TextVersionsNotReachedError)(nil); errors.As(err, &notReached) {
+			writeSearchNotFilled(w, r, cut, notReached)
+			return parameters, false
+		}
+		parameters.Versions = &versions
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, s.searchRefusal(ctx, s.SearchSpan(ctx), err))
+		return parameters, false
+	}
+	return parameters, true
+}
 
 func writeSearchNotFilled(w http.ResponseWriter, r *http.Request, cut asof.Cut, refusal *store.TextVersionsNotReachedError) {
 	if !refusal.Reached {

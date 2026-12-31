@@ -73,11 +73,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/reviews", ["reason"]],
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
-  [
-    "PATCH",
-    "/issues/{key}",
-    ["title", "components.reason", "labels", "labels_add", "fold_reason"],
-  ],
+  ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add", "fold_reason"]],
   [
     "PUT",
     "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
@@ -91,11 +87,6 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
   ["POST", "/issues/{key}/nodes/{id}/findings", ["text"]],
   ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id", "cancellations.[].reason"]],
-  [
-    "PUT",
-    "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-    ["attester_block_id", "task_block_id"],
-  ],
   ["POST", "/issues/{key}/result-carries", ["reason"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["POST", "/issues/{key}/risks", ["early_warning", "heading", "prevention"]],
@@ -133,6 +124,12 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+    "none",
+    ["attester_block_id", "task_block_id"],
+  ],
   ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
@@ -247,6 +244,10 @@ export function pathSegments(path: string): string[] {
   } catch {
     return [];
   }
+}
+
+export function atV1(path: string): string {
+  return path.replace(/^\/api\/v2\//, "/api/v1/");
 }
 
 export const priorityRoute = routes(PRIORITY_WRITE_ROUTES);

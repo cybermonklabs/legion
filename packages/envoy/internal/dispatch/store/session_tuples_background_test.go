@@ -89,10 +89,12 @@ func sessionTuplePlanReads(t *testing.T, node sessionTuplePlan, index string) fl
 	return reads
 }
 
+//nolint:paralleltest // it seeds up to 14,000 tuples and runs beside no other test so that it keeps its 60 s in a busy run.
 func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRangeTo(t *testing.T) {
 	eachSessionTuplesStepReadsOnlyItsOwnIndexRange(t, "to")
 }
 
+//nolint:paralleltest // it seeds up to 14,000 tuples and runs beside no other test so that it keeps its 60 s in a busy run.
 func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRangeFrom(t *testing.T) {
 	eachSessionTuplesStepReadsOnlyItsOwnIndexRange(t, "from")
 }

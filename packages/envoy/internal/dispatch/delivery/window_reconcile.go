@@ -384,9 +384,14 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	})
 }
 
-// Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
-// candidates, the stalest of their last read and last repair attempt first (readStaleMergeability).
-// It then reads what events and issue links left due between complete passes, in this order:
+// Refresh first applies each force push owed, when it starts, to one of its repositories
+// (markOwedBaseMoves), which needs no GitHub read, so the branch's saved file lists stop counting at
+// the next wake and no failed read keeps them in use. It waits at most two seconds for each such
+// repository's base lock, so a lock another session holds keeps no other repository from its
+// reads; a failure is logged and leaves the push owed. It then repairs stale mergeability across
+// its repositories: at most windowMergeableReads candidates, the stalest of their last read and
+// last repair attempt first (readStaleMergeability). It then reads what events and issue links left
+// due between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -435,6 +440,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var cost windowPassCost
 	var stopped []string
 	var catchUp []windowFileBatch
+	r.markOwedBaseMoves(ctx)
 	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 		errs = append(errs, err)
 	}

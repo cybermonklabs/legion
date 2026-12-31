@@ -785,6 +785,9 @@ func (d ValidDocument) moveListItem(path []int, blockID string, target Range, af
 	if !ok {
 		return nil, false, nil
 	}
+	if found.node == nodeAtPath(doc, path) {
+		return doc, true, nil
+	}
 	listPath := found.path
 	if found.node.Type == "list_item" {
 		listPath = listPath[:len(listPath)-1]
@@ -797,9 +800,6 @@ func (d ValidDocument) moveListItem(path []int, blockID string, target Range, af
 	removeAtPath(out, path)
 	if !holdsNode(out, list) {
 		return nil, true, fmt.Errorf("%w: the anchor list was emptied by moving block %q out of it", ErrSchema, blockID)
-	}
-	if anchor == item {
-		return nil, true, fmt.Errorf("%w: block %q is all that the list item %q holds, so the item moves with it", ErrMoveInsideItself, blockID, item.ID())
 	}
 	index := len(list.Children)
 	switch {

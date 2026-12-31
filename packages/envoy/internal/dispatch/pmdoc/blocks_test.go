@@ -389,15 +389,17 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 
 func TestMoveBlockBesideTheHolderThatItIsTheWholeOf(t *testing.T) {
 	t.Parallel()
-	const itself = `move anchor lies inside the moved block: block "p" is all that the list item "holder" holds, so the item moves with it`
-	for _, test := range []struct{ name, markdown, want, before string }{
-		{name: "an item among others", markdown: "- a\n- only\n- b\n", want: itself},
-		{name: "the first of an ordered list", markdown: "1. only\n2. b\n", want: itself},
-		{name: "a task", markdown: "- [ ] a\n- [x] only\n", want: itself},
-		{name: "an item of a nested list", markdown: "- a\n  - b\n  - only\n", want: itself},
-		{name: "an item in a quote", markdown: "> - only\n> - b\n", want: itself},
-		{name: "an item in a callout", markdown: ":::callout{#c1 kind=\"note\"}\n- a\n- only\n:::\n", want: itself},
-		{name: "the one item of a list", markdown: "- only\n\nAfter.\n", want: `outside Proof schema: the anchor list was emptied by moving block "p" out of it`},
+	for _, test := range []struct {
+		name, markdown, want, before string
+		stays                        bool
+	}{
+		{name: "an item among others", markdown: "- a\n- only\n- b\n", stays: true},
+		{name: "the first of an ordered list", markdown: "1. only\n2. b\n", stays: true},
+		{name: "a task", markdown: "- [ ] a\n- [x] only\n", stays: true},
+		{name: "an item of a nested list", markdown: "- a\n  - b\n  - only\n", stays: true},
+		{name: "an item in a quote", markdown: "> - only\n> - b\n", stays: true},
+		{name: "an item in a callout", markdown: ":::callout{#c1 kind=\"note\"}\n- a\n- only\n:::\n", stays: true},
+		{name: "the one item of a list", markdown: "- only\n\nAfter.\n", stays: true},
 		{name: "a quote", markdown: "> only\n\nAfter.\n", want: `outside Proof schema: the anchor block was emptied by moving block "p" out of it`},
 		{name: "a callout", markdown: ":::callout{#holder kind=\"note\"}\nonly\n:::\n\nAfter.\n", want: `outside Proof schema: typed block "callout" content "block+" requires one or more blocks`},
 		{name: "a footnote definition", markdown: "Text[^1]\n\n[^1]: only\n", want: "Text[^1]\n\n[^1]: \n\nonly\n", before: "Text[^1]\n\nonly\n\n[^1]: \n"},
@@ -420,7 +422,10 @@ func TestMoveBlockBesideTheHolderThatItIsTheWholeOf(t *testing.T) {
 				before := cloneNode(doc)
 				out, err := MoveBlock(doc, "p", holder, after)
 				want := test.want
-				if !after && test.before != "" {
+				switch {
+				case test.stays:
+					want = renderedMarkdown(t, before)
+				case !after && test.before != "":
 					want = test.before
 				}
 				got := ""
