@@ -117,6 +117,11 @@ func commandCallOf(command string, given goingtools.Arguments) commandCall {
 			if call.text("status") == "done" {
 				delete(call.arguments, "status")
 			}
+			for _, option := range []string{"include_children", "unlink_children"} {
+				if !call.arguments.Picks(option, goingtools.GuardTrue{}) {
+					delete(call.arguments, option)
+				}
+			}
 			call.send("request_id", uuid.NewString())
 		case call.text("folded_into") != "":
 			if reason, given := call.arguments["reason"]; given {
