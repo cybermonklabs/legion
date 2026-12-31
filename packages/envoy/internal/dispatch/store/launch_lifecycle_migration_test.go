@@ -254,6 +254,8 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 		if err := db.Migrate(ctx); err != nil {
 			t.Fatalf("migrate to the newest schema: %v", err)
 		}
+		execFixture(t, ctx, db, "record the earlier text for a migration that ran the current text",
+			`update schema_migrations set applied_checksum = $1 where version = $2`, earlier.Checksum, launchLifecycleVersion)
 		row := recordedVersion(t, ctx, db, launchLifecycleVersion)
 		if row.Identity != file.Replaces[0] || row.Applied != file.Checksum {
 			t.Fatalf("schema_migrations records %s applied as %s, want the first identity %s applied as this text %s",
