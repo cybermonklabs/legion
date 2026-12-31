@@ -150,7 +150,6 @@ func testALabelRemovalAfterAPark(t *testing.T, cause gcLocalCause, notice string
 	r.requireBystandersUntouched(stage)
 }
 
-// moveStopped stores a move of gcStopped by actor to status, labeled or not, with the extra payload fields.
 func moveStopped(r *gcRig, actor dispatch.Actor, status string, labeled bool, extra map[string]any) intake.IssueHint {
 	r.board.mu.Lock()
 	r.board.issues[gcStopped].labeled, r.board.issues[gcStopped].status = labeled, status
@@ -165,8 +164,6 @@ func moveStopped(r *gcRig, actor dispatch.Actor, status string, labeled bool, ex
 	return r.board.store(gcStopped, "issue.updated", actor, payload)
 }
 
-// parkedRig is the rig around the labeled, handed-over gcStopped, whose queue applies facts with every
-// lifecycle handler production runs.
 func parkedRig(t *testing.T) *gcRig {
 	r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
 	r.queue.lifecycleHandlers = r.admitted
@@ -176,11 +173,9 @@ func parkedRig(t *testing.T) *gcRig {
 	return r
 }
 
-// TestAControllersRemovalAndTodoSparesWorkThatJoinedAfterTheLabelCameBack is INFRA-7328 review case 1: a person
-// parks gcStopped, which a task of its parent binds; the controller removes its label and moves it to todo in one
-// write; a person puts the label back and a running root joins beneath it; only then does the daemon read the
-// removal. The snapshot shows the label again, so the issue worker walks no subtree for the stop, and the stop
-// must not end the root, which joined after the removal.
+// TestAControllersRemovalAndTodoSparesWorkThatJoinedAfterTheLabelCameBack exercises a controller's
+// removal that also moves a parked issue to Todo. The label returns and another root joins before
+// the daemon reads the removal. The root joined after that stop and keeps running.
 func TestAControllersRemovalAndTodoSparesWorkThatJoinedAfterTheLabelCameBack(t *testing.T) {
 	t.Parallel()
 	const joined = "LEGION-570"
@@ -198,9 +193,9 @@ func TestAControllersRemovalAndTodoSparesWorkThatJoinedAfterTheLabelCameBack(t *
 	r.requireJoinedUntouched("after the removal, with the label back", joined)
 }
 
-// TestALabelRemovalAfterAParkSparesWorkThatLeftBeforeIt is INFRA-7328 review case 2: a running root joins beneath
-// the parked gcStopped and leaves it again in Dispatch before the label removal, while the records still place it
-// beneath. The removal did not reach it, so it runs on untouched.
+// TestALabelRemovalAfterAParkSparesWorkThatLeftBeforeIt moves a running root out of the parked
+// issue's subtree in Dispatch before the removal. The daemon still records its old parent.
+// The root keeps running when the daemon reads the removal.
 func TestALabelRemovalAfterAParkSparesWorkThatLeftBeforeIt(t *testing.T) {
 	t.Parallel()
 	const left = "LEGION-574"

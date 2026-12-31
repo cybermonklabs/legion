@@ -355,10 +355,10 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if fact.PersonActor == "" && !controllerStatusWrite(fact) && fact.LabelSetter != string(claim.RoleController) {
 		return false, nil
 	}
-	if !issue.HandedOver || fact.HandedOver {
+	if fact.HandedOver {
 		return false, nil
 	}
-	if !record.InWorkflow(issue) && !issue.Lingers() {
+	if !issue.HandedOver || (!record.InWorkflow(issue) && !issue.Lingers()) {
 		return false, e.parkedLabelStop(ctx, tx, issue, fact)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -388,25 +388,19 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the removal, so it would end work the removal never reached; that work takes the stop from its own
 // notice, if Dispatch sent it one.
 func (e *Engine) parkedLabelStop(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	if !stopWalked(ctx, issue.Key) {
+	walked, removedLabel := stopWalked(ctx, issue.Key)
+	if !walked || (!issue.HandedOver && !removedLabel) {
 		return nil
 	}
-	if !record.OutOfWorkflow(issue.Status) || issue.Status == record.DoneStatus || fact.Status == record.DoneStatus {
+	if !intake.TaskIssueParked(issue.Status) || fact.Status == record.DoneStatus {
 		return nil
 	}
 	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: record.StopLabelRemoved, BySeq: labelStopSeq(fact),
 		LeaveStatus: labelRemovedLeave}
-	reaches, err := e.stopReaches(ctx, tx, issue)
-	if err != nil {
+	if won, err := e.fenceLeavingStop(ctx, tx, issue, &in); err != nil || !won {
 		return err
 	}
-	in.SparesIssue = reaches[issue.Key] != stopReachesIssue
-	if !in.SparesIssue {
-		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
-			return err
-		}
-	}
-	_, err = e.ApplyStop(ctx, tx, issue, in)
+	_, err := e.ApplyStop(ctx, tx, issue, in)
 	return err
 }
 

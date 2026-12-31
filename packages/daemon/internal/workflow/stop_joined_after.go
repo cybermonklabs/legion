@@ -15,8 +15,9 @@ import (
 type stopJoinedAfterKey struct{}
 
 type stopJoinedAfter struct {
-	issue string
-	keys  map[string]bool
+	issue        string
+	keys         map[string]bool
+	removedLabel bool
 }
 
 // WithStopJoinedAfter carries the descendants of issue that the stop this fact applies to issue
@@ -26,13 +27,14 @@ type stopJoinedAfter struct {
 // issue's subtree. Dispatch's stop reached the tree as it stood when the move committed, so none of
 // them is a recipient. And those the records still place beneath issue that Dispatch no longer shows
 // there: one that left before the move is no recipient, and one that left after it takes the stop
-// from its own notice.
-func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) context.Context {
+// from its own notice. removedLabel records an explicit label removal read for
+// this stop, including one the daemon observes while the issue stays parked.
+func WithStopJoinedAfter(ctx context.Context, issue string, keys []string, removedLabel bool) context.Context {
 	joined := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		joined[key] = true
 	}
-	return context.WithValue(ctx, stopJoinedAfterKey{}, stopJoinedAfter{issue: issue, keys: joined})
+	return context.WithValue(ctx, stopJoinedAfterKey{}, stopJoinedAfter{issue: issue, keys: joined, removedLabel: removedLabel})
 }
 
 func stopLeavesJoined(ctx context.Context, named string, issues []record.Issue) []record.Issue {
@@ -43,11 +45,11 @@ func stopLeavesJoined(ctx context.Context, named string, issues []record.Issue) 
 	return slices.DeleteFunc(slices.Clone(issues), func(issue record.Issue) bool { return joined.keys[issue.Key] })
 }
 
-// stopWalked says whether the issue worker walked Dispatch's subtree of named for the stop this fact
-// applies to it (WithStopJoinedAfter), so that the stop knows what joined after it.
-func stopWalked(ctx context.Context, named string) bool {
-	joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter)
-	return ok && joined.issue == named
+func stopWalked(ctx context.Context, named string) (walked, removedLabel bool) {
+	if joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter); ok && joined.issue == named {
+		return true, joined.removedLabel
+	}
+	return false, false
 }
 
 func stopJoinedKeys(ctx context.Context, named string) map[string]bool {

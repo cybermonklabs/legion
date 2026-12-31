@@ -1812,7 +1812,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
-		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
+		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined, change.RemovedLabel)
 	}
 	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
 		// No task binds the child. Admission holds the parent for a child it did not declare only where
