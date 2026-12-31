@@ -1307,10 +1307,10 @@ func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
 	}
 }
 
-// A start past the stream's end stays judged so until a create is answered. So where a restart's
-// create makes its consumer and loses its answer, the retry replaces that consumer too, and both
-// replacements count.
-func TestARetryForAStartPastTheStreamsEndCountsASecondReplacement(t *testing.T) {
+// Where the create of a restart past the stream's end makes its consumer and loses its answer, the
+// retry finds that consumer, made after the loss was judged, and keeps it. So the session's consumer
+// changed once, and one restart counts, with the boundary that stood before that create.
+func TestARetryAfterALostCreatePastTheStreamsEndCountsOneRestart(t *testing.T) {
 	t.Parallel()
 	r := newRestartRig(t, consumernames.ModeFixed)
 	planted, marker := r.info(t), streamLastSeq(t, r.harness.client)+1
@@ -1320,11 +1320,11 @@ func TestARetryForAStartPastTheStreamsEndCountsASecondReplacement(t *testing.T) 
 	}
 	r.takesOver()
 	r.losesNextAnswer(t, 1, func() {})
-	if start := r.starts(t).start; !start.Created {
-		t.Fatalf("the plant did not take: the restart after the lost answer = %+v, want the consumer made again", start)
+	if start := r.starts(t).start; start.Created || start.CreatedAt.Equal(planted.Created) {
+		t.Errorf("the restart after the lost answer = %+v, want the consumer that the lost create made", start)
 	}
-	r.read[byEarlierStart], r.read[byStart] = marker, marker+2
-	want := []countedRestart{{reason: metrics.Other, from: byEarlierStart}, {reason: metrics.Other}}
+	r.read[byEarlierStart] = marker
+	want := []countedRestart{{reason: metrics.Other, from: byEarlierStart}}
 	r.requireCounted(t, "after the retry", want, r.readings(want))
 }
 
