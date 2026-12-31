@@ -3,7 +3,7 @@ package storetext
 const ShownRoots = `select i.key from issues i
 	where i.project = $2 and i.key = i.tree and (i.phase <> 'done' or i.status = 'todo')
 	union all
-	select i.key from slots s cross join lateral (
+	select s.issue as key from slots s cross join lateral (
 		select key, tree, project from issues where key = s.issue offset 0
 	) i where i.project = $2 and i.key = i.tree
 	union all

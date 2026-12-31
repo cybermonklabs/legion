@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
@@ -19,6 +18,18 @@ import (
 )
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
+
+// ErrMalformedKnownSession marks a known-session record that the bus holds but this build cannot
+// decode. The error that Read returns for it keeps its own words.
+var ErrMalformedKnownSession = errors.New("session: a known-session record does not decode")
+
+type malformedKnownSession struct{ err error }
+
+func (e malformedKnownSession) Error() string { return e.err.Error() }
+
+func (e malformedKnownSession) Unwrap() error { return e.err }
+
+func (e malformedKnownSession) Is(target error) bool { return target == ErrMalformedKnownSession }
 
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
 	watcher := s.watch()
@@ -38,7 +49,7 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	var record KnownSession
 	if err := json.Unmarshal(entry.Value, &record); err != nil {
-		return KnownSession{}, false, fmt.Errorf("session: decode the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, false, malformedKnownSession{err: fmt.Errorf("session: decode the known-session record of %s: %w", sessionID, err)}
 	}
 	if record.LastSeen < s.cutoff() {
 		return KnownSession{}, false, nil
@@ -93,16 +104,20 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 }
 
 func (k *KnownSession) markRegistration() {
-	k.PrincipalRecorded = true
-	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
+	scope := NewKnownScope(k.Principal, k.tokenProjects())
+	if k.Scope != nil {
+		scope.credential = k.Scope.credential
+	}
+	k.PrincipalRecorded, k.Scope = true, scope
 }
 
 type Admission struct {
 	revision      uint64
 	streamCreated time.Time
 	holds         bool
-	scope         []string
+	scope         TokenProjects
 	scoped        bool
+	credential    scopeCredential
 	keyPrincipal  string
 	keyThumbprint string
 	proofHash     string
@@ -131,8 +146,8 @@ func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
 
 func (a Admission) HeldKey() string { return a.keyThumbprint }
 
-func (a Admission) Holds(projects []string, keyThumbprint string) bool {
-	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
+func (a Admission) Holds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
+	return a.holds && a.scoped && a.scope.Same(projects) && a.credential.mayBe(brokerToken) && a.keyThumbprint == keyThumbprint
 }
 
 const (
@@ -285,7 +300,8 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 			judged.admission.prior = &prior
 		}
 		judged.admission.holds = held.PrincipalRecorded && judged.admission.prior != nil
-		judged.admission.scope, judged.admission.scoped = held.scopeProjects(), held.ScopeRecorded()
+		judged.admission.scope, judged.admission.scoped = held.tokenProjects(), held.ScopeRecorded()
+		judged.admission.credential.brokerToken, judged.admission.credential.recorded = held.ScopeCredential()
 		keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
 		othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
 		if keyedUnrecorded || othersKey {
@@ -373,13 +389,14 @@ const (
 
 func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (leaderRecord, error) {
 	stored, found, err := s.Read(ctx, record.SessionID)
+	brokerToken, _ := record.ScopeCredential()
 	switch {
 	case err != nil:
 		return leaderNamesNone, err
 	case !found || !stored.PrincipalRecorded:
 		return leaderNamesNone, nil
 	case stored.Principal == record.Principal && stored.KeyThumbprint == record.KeyThumbprint &&
-		stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
+		stored.ScopeRecorded() && stored.Scope.credential.mayBe(brokerToken) && stored.tokenProjects().Same(record.tokenProjects()):
 		return leaderNamesRegistration, nil
 	}
 	return leaderNamesAnother, nil
