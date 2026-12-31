@@ -1102,7 +1102,7 @@ func waitUntil(t *testing.T, want string, ready func() (bool, string)) {
 
 func waitForAckFloor(t *testing.T, consumers *SessionConsumers, sessionID string, floor uint64) {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	waitUntil(t, fmt.Sprintf("the ack floor of %s to reach %d", sessionID, floor), func() (bool, string) {
 		var info *jetstream.ConsumerInfo
 		if err := madeAgainOnceBack(ctx, func() (err error) {
