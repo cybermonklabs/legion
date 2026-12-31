@@ -87,6 +87,7 @@ export interface NamedCase {
     | "read again, Retry"
     | "read again, Retry joins an open"
     | "read again, press gone"
+    | "read again, refresh fails after the end"
     | "refill"
     | "failed read"
     | "failed read, target"
@@ -548,6 +549,23 @@ export const NAMED_CASES: readonly NamedCase[] = [
   },
   {
     group: "failed read, target",
+    name: "the Retry of a failed press reads the pages that left the cache, an edit replaces its second page's read, and that read fails",
+    prefix: [
+      "press",
+      "fail page@20",
+      "close",
+      "evict",
+      "open",
+      "fail page@0",
+      "retry",
+      "answer page@0",
+      "edit",
+      "fail page@0",
+    ],
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
+  },
+  {
+    group: "failed read, target",
     name: "a refresh fails once the header is closed, and the Retry reads up to the window of the header that opens next",
     prefix: [
       "add-first",
@@ -677,5 +695,56 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "answer page@40",
     ],
     setup: setupNamed(COUNTED_46_AT_20),
+  },
+  {
+    group: "read again, refresh fails after the end",
+    name: "a row comes while a read again is out, its count names that row, and the refresh that would bring the row fails",
+    prefix: [
+      "press",
+      "answer page@0",
+      "add-first",
+      "answer page@20",
+      "answer page@40",
+      "answer count",
+      "fail page@0",
+      "answer count",
+    ],
+    setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "read again, refresh fails after the end",
+    name: "a row comes while a read again is out, the refresh that would bring the row fails, and Details closes and opens again",
+    prefix: [
+      "press",
+      "answer page@0",
+      "add-first",
+      "answer page@20",
+      "answer page@40",
+      "answer count",
+      "fail page@0",
+      "answer count",
+      "close",
+      "open",
+    ],
+    setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "read again, refresh fails after the end",
+    name: "a read again joins an open's read, a row comes while that read is out, and the refresh that would bring the row fails",
+    prefix: [
+      "close",
+      "add-first",
+      "remove-first",
+      "open",
+      "answer page@0",
+      "add-first",
+      "press",
+      "answer page@20",
+      "answer page@40",
+      "answer count",
+      "fail page@0",
+      "answer count",
+    ],
+    setup: setupNamed(COUNTED_46),
   },
 ];

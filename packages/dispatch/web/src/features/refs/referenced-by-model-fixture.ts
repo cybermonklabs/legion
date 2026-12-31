@@ -1042,7 +1042,8 @@ export class Model {
     const answered = this.answered(pages);
     const failure = this.#reader.failure !== undefined;
     const loud = failure && !this.#silent();
-    const end = this.#reader.end !== undefined;
+    const formed = this.#reader.end !== undefined;
+    const end = formed && this.#reader.failure?.restart !== 0;
     const details = this.setup.form === DETAILS;
     const control = details ? "the margin" : "the header's control";
     const pressing = this.#reader.press !== undefined && !this.#reader.press.gone;
@@ -1135,7 +1136,7 @@ export class Model {
       if (answered !== undefined && answered > rows) {
         if (observed.more?.left !== answered - rows) {
           fail(
-            this.#reader.lifted ? "I10" : "I4",
+            formed || this.#reader.lifted ? "I10" : "I4",
             `the answered count ${answered} less the ${rows} rows drawn is ${answered - rows}, and Show more ${observed.more === undefined ? "is not drawn" : `names ${observed.more.left ?? "no number"}`}`
           );
         }

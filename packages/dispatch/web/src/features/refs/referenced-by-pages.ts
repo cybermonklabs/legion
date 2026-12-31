@@ -270,11 +270,12 @@ function countLifts(end: ReferencedByEnd, count: number, sent: number): boolean 
 }
 
 function endHolds(
-  end: ReferencedByEnd | undefined,
+  { end, refreshFailed }: ReferencedByReadState,
   pages: Pages | undefined,
   count: ReferencedByCount | undefined
 ): boolean {
-  if (end === undefined || pages?.pages[0]?.sent === undefined || follows(pages)) return false;
+  if (end === undefined || refreshFailed) return false;
+  if (pages?.pages[0]?.sent === undefined || follows(pages)) return false;
   return !lifts(end, pages, count);
 }
 
@@ -289,7 +290,7 @@ function leftOf(
     pages !== undefined &&
     listed !== undefined &&
     listed > rows &&
-    !endHolds(state.end, pages, count)
+    !endHolds(state, pages, count)
     ? listed - rows
     : undefined;
 }
@@ -471,14 +472,13 @@ export class ReferencedByReads implements ReferencedByRead {
 
   #retry(resolve: (covered: boolean) => void): void {
     const { failed, refreshFailed } = this.#state;
-    const held = this.#held() !== undefined;
-    if (failed === undefined && !refreshFailed && held) {
+    if (failed === undefined && !refreshFailed && this.#held() !== undefined) {
       resolve(true);
       return;
     }
     this.#asks.add({
       again: failed?.again,
-      pressed: held,
+      pressed: true,
       resolve,
       window: failed?.window ?? this.#target(),
     });
@@ -612,7 +612,7 @@ export class ReferencedByReads implements ReferencedByRead {
     if (this.#settled === settled) return "cancelled";
     const asks = [...this.#asks];
     if (answer.isError) {
-      if (asks.some((ask) => ask.pressed)) this.#fail(this.#target());
+      if (before !== undefined && asks.some((ask) => ask.pressed)) this.#fail(this.#target());
       return "failed";
     }
     if (answer.data?.pages[0]?.sent === before?.pages[0]?.sent) {

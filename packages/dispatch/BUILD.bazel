@@ -159,6 +159,7 @@ web_test_shards(
         "web/src/features/refs/model-read-again-after-the-end",
         "web/src/features/refs/model-read-again-during-the-walk",
         "web/src/features/refs/model-read-again-edit",
+        "web/src/features/refs/model-read-again-end-refresh-fails",
         "web/src/features/refs/model-read-again-joins-refresh",
         "web/src/features/refs/model-read-again-joins-refresh-retry",
         "web/src/features/refs/model-read-again-newer-count",
