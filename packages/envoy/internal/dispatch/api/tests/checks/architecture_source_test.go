@@ -1059,3 +1059,44 @@ func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
 		t.Errorf("the put and the sync log the same site %q, not each its handler's", sites["a put"])
 	}
 }
+
+func TestASyncShowsNoAgentOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewArchitectureSourceServer(t, apitest.TwoSourceFake())
+	apitest.CreateTestProject(t, handler, "CORE")
+	apitest.CreateTestProject(t, handler, "HIDDEN")
+	apitest.RequireTaken(t, "add a source", apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"),
+		map[string]string{"branch": "main"}, "alice"), http.StatusOK)
+	apitest.SeedExec(t, database, "HIDDEN's agent added it", `update architecture_sources
+		set created_by = '{"kind":"session","id":"session-of-hidden","project":"HIDDEN","origin":{"session_title":"At work in HIDDEN"}}'`)
+	const v2 = "/api/v2/projects/CORE/architecture-syncs"
+	syncs := []struct {
+		name, target string
+		body         any
+	}{
+		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil},
+		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil},
+		{"one source", apitest.SourcePath("CORE", "legion/arch") + "/sync", nil},
+		{"every source at v2", v2, map[string]any{}},
+		{"a named source at v2", v2, map[string]any{"repos": []string{"legion/arch"}}},
+	}
+	names := func(name, target string, body any) bool {
+		t.Helper()
+		synced := apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
+		if synced.Code != http.StatusOK || !strings.Contains(synced.Body.String(), "legion/arch") {
+			t.Fatalf("a sync of %s: %d %s", name, synced.Code, synced.Body.String())
+		}
+		return strings.Contains(synced.Body.String(), "At work in HIDDEN") || strings.Contains(synced.Body.String(), "session-of-hidden")
+	}
+	for _, sync := range syncs {
+		if !names(sync.name, sync.target, sync.body) {
+			t.Errorf("a sync of %s hides who added it while every project is public", sync.name)
+		}
+	}
+	apitest.SeedExec(t, database, "HIDDEN is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private' where key = 'HIDDEN'`)
+	for _, sync := range syncs {
+		if names(sync.name, sync.target, sync.body) {
+			t.Errorf("a sync of %s names HIDDEN's agent to somebody who doesn't see HIDDEN", sync.name)
+		}
+	}
+}
