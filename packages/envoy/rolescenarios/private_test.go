@@ -109,7 +109,10 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 		}
 	}
 	r.sent(r.dispatch, "the lane is public and the mark is not", marked(`,"role":"PRIV.reviewer"`))
-	r.sent(r.dispatch, "nobody can say", marked(`,"role":"ACME.reviewer","role":"PRIV.reviewer"`))
+	twice := r.request(r.dispatch, reviewer, "a mark that stands twice", "", marked(`,"role":"ACME.reviewer","role":"PRIV.reviewer"`))
+	if got := r.hears(r.dispatch, twice); !strings.HasPrefix(got.Header.Get("Nats-Service-Error"), "the envelope states a field in two ways") {
+		t.Errorf("the sender of a mark that stands twice hears %q %v", got.Data, got.Header)
+	}
 	if got := a.reads(); len(got) != 0 {
 		t.Errorf("a holder outside PRIV reads %+v", got)
 	}
@@ -139,8 +142,8 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.page(0); got.Result != native.RoleCatchupResultSuperseded {
 		t.Errorf("a session that states another one's epoch reads and hears %+v", got)
 	}
-	if got := insider.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultSuperseded || r.inMailbox() != 4 {
-		t.Errorf("its receipt hears %s and leaves %d copies, want 4", got, r.inMailbox())
+	if got := insider.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultSuperseded || r.inMailbox() != 3 {
+		t.Errorf("its receipt hears %s and leaves %d copies, want 3", got, r.inMailbox())
 	}
 	if got, err := insider.asksForAll(); err == nil {
 		t.Errorf("a session asks for the list of all holders and hears %s", got.Data)
@@ -148,7 +151,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.claim(native.RoleClaimModeHard); got.Result != native.RoleClaimResultHeld {
 		t.Fatalf("a session of both projects claims the role and hears %+v", got)
 	}
-	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true, true}) || r.inMailbox() != 4 {
+	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true, true}) || r.inMailbox() != 3 {
 		t.Errorf("a holder that sees PRIV reads %v, and the mailbox holds %d copies", got, r.inMailbox())
 	}
 
