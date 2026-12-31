@@ -1715,6 +1715,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Outside tests, only the listener and `bus` import `internal/copyrules`.
   Every listener path that delivers a stored frame, wakes a session for it, records its loss or takes a role from it reads it through `copyrules.ReadStoredFrame` first.
   The session reaper (`internal/session/reaper.go`) counts a gone session's stored messages without that door, because its count says what the stream held.
+  Three more readers decode a stored message themselves, because nothing reaches a session from them unchecked: the reader of a CI copy (`relay_ci_copy.go`) gets its reference from the door and puts the message that it builds through the door again, the reader of the daemon's repair answers (`ci_repairs.go`) stores only CI results, and the reader of a repeated hand-off (`legion_handoff.go`) only compares the stored hand-off with the new one.
   That door produces a checked `StoredFrame`; an empty value is refused.
   On subjects a session or program may publish itself (role, four-token agent and team subjects), the stored subject alone names the role.
   The door accepts one role claim's old and project forms and one session's three- and four-token agent forms; any other topic, any role mark, an unreadable topic or role field, or a doubled field of the envelope is refused as `forged_topic`.

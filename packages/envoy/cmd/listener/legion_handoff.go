@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -227,11 +228,15 @@ func (r handoffCopies) StoredMessageAt(ctx context.Context, subject string, seq 
 	if err != nil {
 		return stored, err
 	}
-	var handoff struct {
-		Envelope json.RawMessage `json:"envelope"`
+	var envelope []byte
+	if json.Valid(stored.Data) {
+		_ = roleframe.EachTopLevelField(stored.Data, func(key, value []byte) {
+			if roleframe.KeyNames(key, "envelope") {
+				envelope = value
+			}
+		})
 	}
-	_ = json.Unmarshal(stored.Data, &handoff)
-	stored.Data = handoff.Envelope
+	stored.Data = envelope
 	return stored, nil
 }
 

@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 // CapturesNow reads the stream's current subjects before a writer chooses an optional stored lane.
@@ -109,9 +109,9 @@ func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, 
 	if stored.Subject != item.Topic {
 		return contracts.Envelope{}, fmt.Errorf("the stream holds a message on %s at sequence %d, not one on %s", stored.Subject, seq, item.Topic)
 	}
-	var held contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, contracts.DecodeFault(err))
+	held, err := roleframe.DecodeEnvelope(stored.Data)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, item.Topic, held.DedupeKey, item.DedupeKey)

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -186,7 +186,7 @@
+@@ -200,7 +200,7 @@
  	}
  	last, before := after.lastError, w.before
  	if conn != w.conn {
