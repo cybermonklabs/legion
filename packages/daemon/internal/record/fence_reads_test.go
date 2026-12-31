@@ -244,6 +244,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
 			return err
 		},
+		"store Store.ReserveRunningTaskLaunch": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ReserveRunningTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun, worker, launch.ProcessGeneration)
+			return err
+		},
 		"record Postgres.RetractCheckResultDefect": func(ctx context.Context, tx pgx.Tx) error {
 			return records.RetractCheckResultDefect(ctx, tx, "A-1", "test-check", rowID, "test-head", time.Now())
 		},
