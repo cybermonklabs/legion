@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -1296,7 +1297,7 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
 				}
-				if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
+				if !sqlstatetest.InText(logged.String(), pgerrcode.QueryCanceled) {
 					t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logged.String())
 				}
 			})
@@ -1748,7 +1749,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != "2" {
 			t.Errorf("line %q: stream_fetches=%q (%v), want 2", line, fetches, ok)
 		}
-		if logs := logged.String()[mark:]; !store.TextNamesSQLState(logs, pgerrcode.QueryCanceled) {
+		if logs := logged.String()[mark:]; !sqlstatetest.InText(logs, pgerrcode.QueryCanceled) {
 			t.Errorf("the stream's warning names no statement timeout (SQLSTATE %s):\n%s", pgerrcode.QueryCanceled, logs)
 		}
 		requireStreamPoolClean(t, database, 0)
@@ -3167,6 +3168,9 @@ func issueStreamSizesOver(issues int) []issueStreamSizes {
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make AccessTree's projects public, as main's text answers every issue: %v", err)
+	}
 	attachStreamCorpusComponents(t, database)
 	fillStreamedIssueFields(t, database)
 

@@ -47,7 +47,7 @@ func TestMeaningVectorRepairPassesARunningGraphAndItsOldSnapshotWait(t *testing.
 		if err := db.Pool.QueryRow(ctx, `select
 			coalesce((select backend_xid is not null from pg_stat_activity where pid = $1), false),
 			coalesce((select bool_or(backend_xid is not null) from pg_stat_activity where datname = current_database()
-				and application_name = $2 and pid <> $1), false)`, pid, MaintenanceIndexBuildApplication).Scan(&graphXID, &coordinatorXID); err != nil {
+				and application_name = $2 and pid <> $1), false)`, pid, IndexBuildApplication).Scan(&graphXID, &coordinatorXID); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("%s: graph xid=%t; coordinator xid=%t", stage, graphXID, coordinatorXID)

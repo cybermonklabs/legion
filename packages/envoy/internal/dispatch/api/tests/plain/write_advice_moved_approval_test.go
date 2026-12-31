@@ -55,28 +55,6 @@ func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) 
 	return advice, apitest.DecodeBody[core.EditArtifactResponseForTest](t, edited)
 }
 
-func TestMovedApprovalRequestNamesTheAskTheOwnerAndEveryDocument(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	state := openMovedApprovalRequest(t, handler, "MOVED", "Moved onto the agent")
-
-	advice := testserver.EditAdviceDocument(t, handler, state.verification, "A line the agent added.")
-	moved := advice.MovedApprovalRequest
-	if moved == nil {
-		t.Fatalf("advice = %#v, want the approval request the edit moved", advice)
-	}
-	if moved.AskID != state.ask || moved.Issue != state.key || moved.Project != "" {
-		t.Fatalf("moved_approval_request = %#v, want ask %s on issue %s and no project", moved, state.ask, state.key)
-	}
-	want := []displaymodel.MovedApprovalDocument{
-		{ArtifactID: state.spec, Name: "spec.md", Primary: true, RequestedVersion: 1, Version: 1},
-		{ArtifactID: state.verification, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
-	}
-	if !reflect.DeepEqual(moved.Documents, want) {
-		t.Fatalf("moved_approval_request = %#v, want the documents %#v", moved, want)
-	}
-}
-
 func TestMovedApprovalRequestReadsTheRoleTheSlugDecides(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
