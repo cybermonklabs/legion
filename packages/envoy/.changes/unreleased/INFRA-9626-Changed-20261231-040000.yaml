@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  `ENVOY_NOTIFICATIONS` stores a private project's own wake subject,
+  `private.*.notifications.legion.wake`, which every Legion daemon already reads through
+  `legion-go-<KEY>-private-wake`, whatever its login. The role service, where it holds a private
+  project's roles, wakes the daemon there for a message that waits for a role. Until now no stream took
+  that wake: the daemon did not hear of the message, and the role service's minute pass failed, so
+  `envoy_role_service_pass_completed_timestamp_seconds` stood still while the message waited. No session
+  can follow the subject, the listener's publish route refuses it, and the event store does not read it.
+
+  This is stream generation 11. The first shared listener of this release that starts without
+  `ENVOY_STREAMS_OPERATOR_MADE=1` adds the subject to a stream that exists, and a listener of an
+  earlier release then leaves the stream as it is. The session listener's retention durable takes the
+  generation's name, `keep-to-max-age-g11`, so a start deletes the one before.
+
+  Of the grants that Envoy builds, the role service's storage login alone can publish on the subject. A
+  user with `permissions` of its own takes no deny from Envoy: where such a user may publish `>`,
+  `private.>` or the subject itself, add `private.*.notifications.legion.wake` to its `publish.deny`.
+
+  A session that follows Legion records by two topics that overlap in part, such as
+  `notifications.dispatch.record.*.INFRA-12.>` and `notifications.dispatch.record.INFRA.>`, no longer
+  gets a consumer filter of `private.>`: the filter keeps to private records.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-9626
