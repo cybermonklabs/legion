@@ -6,6 +6,20 @@
     "TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path",
     "TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_SHA-256",
     "TestEachShippedRecordAcceptsEachOfItsFindingsOnce",
-    "TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord"
+    "TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/all_four_agree",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_copy_changed",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_record_changed",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_copy_and_the_record_changed_to_agree",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/taskwayBlobSHA256_changed_alone",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/taskwayBlobID_changed_alone",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/both_names_changed",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_copy_and_taskwayBlobSHA256_changed_to_agree",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_copy_and_taskwayBlobID_changed_to_agree",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_copy_and_the_record_and_taskwayBlobSHA256_changed_to_agree",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_copy_and_the_other_three_changed_to_agree",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_record_and_taskwayBlobID_changed",
+    "TestTheTaskwayFixtureCheckSaysWhichLiteralToSet/the_record_and_taskwayBlobSHA256_changed"
   ]
 }
