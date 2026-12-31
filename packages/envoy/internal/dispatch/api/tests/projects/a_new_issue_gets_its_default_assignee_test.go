@@ -17,7 +17,7 @@ func TestANewIssueGetsItsDefaultAssignee(t *testing.T) {
 	apitest.SeedPeople(t, database, "carol")
 	apitest.CreateAssigneeProject(t, handler)
 	apitest.PutDefaultAssignee(t, handler, "CORE", "carol")
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]string{"name": "planner"}, "bob")
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint bob's token: status=%d body=%s", minted.Code, minted.Body.String())
@@ -81,7 +81,7 @@ func TestAParentInAnotherProjectPassesOnNoAssignee(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedPeople(t, database, "carol", "dave")
 	for project, person := range map[string]string{"ALPHA": "dave", "BETA": "carol"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())

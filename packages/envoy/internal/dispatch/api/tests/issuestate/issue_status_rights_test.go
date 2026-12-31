@@ -138,7 +138,7 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	child := rig.Issue(t, nil, legacyRoot, "triage")
 	apitest.RequireTaken(t, "shared-token row still qualifies while proven sessions are off",
 		patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
-	switchResponse := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{})
+	switchResponse := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true})
 	if !apitest.AnsweredProvenSessions(t, "turn proven sessions on", http.StatusOK, switchResponse) {
 		t.Fatal("proven sessions stayed off")
 	}
@@ -770,7 +770,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.LegionOtherProject, created.Code, created.Body.String())
 	}
 	made := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.LegionOtherProject, "title": rig.Title(), "force": true})
@@ -932,7 +932,7 @@ func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
 func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
-	apitest.RequireTaken(t, "create the other project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+	apitest.RequireTaken(t, "create the other project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}), http.StatusCreated)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, root, "in_progress")

@@ -95,7 +95,6 @@
 ["TestProjectUploadRejectsUnknownProjectAndPrimary"]	300
 ["TestPutProjectDefaultAssigneeAppendsAQuietEvent"]	300
 ["TestPutProjectDefaultAssigneeNamesTheMovedLogins"]	300
-["TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee"]	300
 ["TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin"]	300
 ["TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing"]	300
 ["TestRankAcrossProjects"]	300

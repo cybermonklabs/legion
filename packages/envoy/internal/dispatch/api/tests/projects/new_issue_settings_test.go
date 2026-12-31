@@ -27,12 +27,12 @@ import (
 func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T) {
 	t.Parallel()
 	bare := testserver.NewTestHandler(t)
-	if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, bare, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")); read.Label != "" || read.Session != "" {
+	if read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, bare, http.MethodGet, "/api/v2/settings/new-issue", nil, "alice")); read.Label != "" || read.Session != "" {
 		t.Fatalf("a deployment that configured neither = %+v, want both empty", read)
 	}
 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NewIssueLabel: "from-the-bar", NewIssueSession: "sess-1"})
-	read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice"))
+	read := apitest.DecodeBody[core.NewIssueSettingsForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/new-issue", nil, "alice"))
 	if read.Label != "from-the-bar" || read.Session != "sess-1" {
 		t.Fatalf("configured settings read = %+v, want the label and the session", read)
 	}
