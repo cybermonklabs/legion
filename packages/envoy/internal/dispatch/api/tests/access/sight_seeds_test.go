@@ -5,6 +5,7 @@ package access_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -130,6 +131,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		}
 	}
 	seedHiddenAttestation(t, tour, f)
+	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
 	seedHiddenNearCopyCheck(t, f)
@@ -170,6 +172,32 @@ func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserv
 	f.WalkValues[prefix+"/launches/{number} {key}"] = issue.Key
 	f.WalkValues[prefix+"/launches/{number} {run}"] = launch
 	f.WalkValues[prefix+"/launches/{number} ?"] = "task=launch"
+}
+
+func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+	t.Helper()
+	sent := apitest.PostBroadcast(t, tour.Handler, map[string]any{
+		"body": "Report on HIDDEN's work.", "delivery": "btw", "session_ids": []string{apitest.TourRecipient},
+	}, "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("send HIDDEN's session a broadcast: %d %s", sent.Code, sent.Body.String())
+	}
+	apitest.SeedExec(t, tour.Database, "place the broadcast's session in HIDDEN",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, apitest.TourRecipient, apitest.SightHidden)
+	apitest.SeedExec(t, tour.Database, "tie the broadcast's session to the control",
+		`insert into session_owners (session_id, login) values ($1, $2)`, apitest.TourRecipient, apitest.SightControl)
+	address := "dispatch://" + f.Hidden.Issue
+	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
+		"on": address, "kind": graphstore.LensKindPreMortem, "verdict": "HIDDEN's work can stall.",
+	}, "alice"); invoked.Code != http.StatusCreated {
+		t.Fatalf("invoke a lens on HIDDEN's issue: %d %s", invoked.Code, invoked.Body.String())
+	}
+	broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		f.WalkValues["GET "+version+"/broadcasts/{id} {id}"] = broadcast
+		f.WalkValues["GET "+version+"/handoffs/{id} {id}"] = f.HiddenHandoff
+		f.WalkValues["GET "+version+"/lenses ?"] = url.Values{"on": {address}}.Encode()
+	}
 }
 
 func seedBoundReportReads(t *testing.T, tour *testserver.RouteTour, issue, session string) (worker testserver.TourCaller, launch, reported string, receipt report.Receipt) {
