@@ -85,7 +85,7 @@ func TestADefineReservesItsRunBeforeItsFirstCommit(t *testing.T) {
 		rig := testserver.NewRewriteRig(t, nil)
 		askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 		api.ServerBackgroundForTest(rig.Served).Stop()
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
 		requireShuttingDown(t, "a Define once admission stopped", response)
 		if rows := apitest.CountRows(t, rig.Database, `select count(*) from definitions where ask_id = $1::uuid`, askID); rows != 0 {
 			t.Fatalf("the refused Define committed %d definitions, want none", rows)
@@ -104,7 +104,7 @@ func TestADefineReservesItsRunBeforeItsFirstCommit(t *testing.T) {
 		holder := apitest.LockedTable(t, rig.Database, "definitions")
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
-			answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+			answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
 		}()
 		storetest.WaitForLockWaiters(t, holder, 1)
 		api.ServerBackgroundForTest(rig.Served).Stop()

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,9 +56,12 @@ var repairSyntheticIssues = []repairIssue{
 	{Key: "ACME-941", Status: "todo", Parent: new("ZETA-2001")},
 	{Key: "ACME-951", Status: "done"},
 	{Key: "ZETA-2002", Status: "todo", Parent: new("ACME-951")},
+	{Key: "ACME-961", Status: "icebox"},
+	{Key: "ACME-962", Status: "done", Parent: new("ACME-961")},
+	{Key: "ACME-963", Status: "todo", Parent: new("ACME-962")},
 }
 
-var repairMoved = []string{"ACME-22", "ACME-901", "ACME-921", "ACME-922", "ACME-951", "ZETA-1407", "ZETA-1473", "ZETA-2001", "ZETA-60"}
+var repairMoved = []string{"ACME-22", "ACME-901", "ACME-921", "ACME-922", "ACME-951", "ACME-962", "ZETA-1407", "ZETA-1473", "ZETA-2001", "ZETA-60"}
 
 func repairMovedIn(projects ...string) []string {
 	var moved []string
@@ -308,7 +313,13 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 	ask := apitest.CreateSessionAsk(t, rig.Handler, asked, "Is this still needed?")
 	rig.File(t, "Open child of the asked issue", "todo", asked)
 	apitest.SetIssueStatus(t, rig.Handler, asked, "done")
-	if got := testserver.ReadBlockAsk(t, rig.Handler, ask); got.State == "open" {
+	readAsk := func() askroutes.AskRead {
+		t.Helper()
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
+		apitest.RequireTaken(t, "read the ask "+ask, response, http.StatusOK)
+		return apitest.DecodeBody[askroutes.AskRead](t, response)
+	}
+	if got := readAsk().Ask; got.State == "open" {
 		t.Fatalf("the close of %s left its ask %s open, want it withdrawn", asked, ask)
 	}
 	var after int64
@@ -316,7 +327,7 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 		t.Fatalf("read the last event: %v", err)
 	}
 	rig.repair(t, "ACME", "ZETA")
-	if got := testserver.ReadBlockAsk(t, rig.Handler, ask); got.State != "open" {
+	if got := readAsk().Ask; got.State != "open" {
 		t.Errorf("the ask %s that the close of %s withdrew is %s after the repair, want it open again", ask, asked, got.State)
 	}
 
