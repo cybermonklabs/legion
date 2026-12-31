@@ -60,7 +60,7 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 	if r.queueWorkerEvent != nil && claim.IsIssueKey(row.Issue) {
 		r.describeRoleNotice(row, topic, payload, roles, &notice)
 	}
-	if notice.event.Kind == "" && published.Epoch == 0 {
+	if notice.event.Kind == "" {
 		return
 	}
 	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
