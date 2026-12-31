@@ -10,6 +10,7 @@ import { ApiError, api, commentStateRequest, NetworkError } from "../../api/clie
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, CommentWithTrees } from "../../api/types";
 import { refusedByDispatch } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
 
 const KEY = ["comments", "CORE-1"];
@@ -174,46 +175,90 @@ test("a Retry of a stopped Resolve a day later sends nothing and says that the n
   }
 });
 
-test("a Resolve of a suggestion somebody else decided keeps its notice, and the Resolve pressed on another thread meanwhile is sent", async () => {
-  const client = new DispatchQueryClient();
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const refused = Promise.withResolvers<CommentWithTrees>();
-  const resolve = spyOn(api, "resolveComment")
-    .mockReturnValueOnce(refused.promise)
-    .mockResolvedValue({} as CommentWithTrees);
-  const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
-  try {
-    await act(async () => hook.result.current.mutateItem({ id: "decided", kind: "resolve" }));
-    await act(async () => hook.result.current.mutateItem({ id: "other", kind: "resolve" }));
-    await tick(1_000, 100);
-    expect(resolve.mock.calls.map(([id]) => id)).toEqual(["decided"]);
-
-    await act(async () =>
-      refused.reject(
-        new ApiError(409, {
-          code: "ALREADY_ACTIONED",
-          error: "suggestion has already been actioned",
-        })
-      )
-    );
-    await tick(1_000, 100);
-    expect(resolve.mock.calls.map(([id]) => id)).toEqual(["decided", "other"]);
-    expect(hook.result.current.pendingActionIds.size).toBe(0);
-    expect([...hook.result.current.actionFailures.values()]).toEqual([
+test.each([
+  { kind: "resolve", left: [], write: "resolveComment" },
+  {
+    kind: "accept",
+    left: [
       {
         decided: true,
         id: "decided",
         message: "This suggestion was already decided.",
         retryable: false,
       },
-    ]);
+    ],
+    write: "acceptComment",
+  },
+] as const)(
+  "a $kind of a suggestion somebody else decided leaves $left.length notices, and the Resolve pressed on another thread meanwhile is sent",
+  async ({ kind, left, write }) => {
+    const client = new DispatchQueryClient();
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const refused = Promise.withResolvers<never>();
+    const resolve = spyOn(api, "resolveComment").mockResolvedValue({} as CommentWithTrees);
+    const pressed = spyOn(api, write).mockReturnValueOnce(refused.promise);
+    const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    const sentOther = () => resolve.mock.calls.some(([id]) => id === "other");
+    try {
+      await act(async () => hook.result.current.mutateItem({ id: "decided", kind }));
+      await act(async () => hook.result.current.mutateItem({ id: "other", kind: "resolve" }));
+      await tick(1_000, 100);
+      expect(pressed.mock.calls[0]?.[0]).toBe("decided");
+      expect(sentOther()).toBe(false);
+
+      await act(async () =>
+        refused.reject(
+          new ApiError(409, {
+            code: "ALREADY_ACTIONED",
+            error: "suggestion has already been actioned",
+          })
+        )
+      );
+      await tick(1_000, 100);
+      expect(sentOther()).toBe(true);
+      expect(hook.result.current.pendingActionIds.size).toBe(0);
+      expect([...hook.result.current.actionFailures.values()]).toEqual([...left]);
+    } finally {
+      hook.unmount();
+      client.clear();
+      pressed.mockRestore();
+      resolve.mockRestore();
+    }
+  }
+);
+
+test("a Resolve that a reload interrupts is not sent again by the page that comes back", async () => {
+  const signedIn = () => {
+    const client = new DispatchQueryClient();
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    return client;
+  };
+  const before = signedIn();
+  const after = signedIn();
+  const resolve = spyOn(api, "resolveComment").mockReturnValue(new Promise(() => {}));
+  const send = spyOn(api, "send").mockReturnValue(new Promise(() => {}));
+  const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={before}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    await act(async () => hook.result.current.mutateItem({ id: "thread", kind: "resolve" }));
+    await tick(1_000, 100);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    writesOf(after).resume("alice");
+    await tick(1_000, 100);
+    expect(writesOf(after).rows()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
   } finally {
     hook.unmount();
-    client.clear();
+    before.clear();
+    after.clear();
+    send.mockRestore();
     resolve.mockRestore();
   }
 });

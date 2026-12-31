@@ -63,7 +63,11 @@ interface CommentActionQueueOptions<TContext> {
   comments: readonly ActedComment[] | undefined;
   issue?: string;
   holds?(input: CommentActionInput): ReadHold;
-  onError?(error: Error, input: CommentActionInput, context: TContext | undefined): void;
+  onError?(
+    error: Error,
+    input: CommentActionInput,
+    context: TContext | undefined
+  ): void | Promise<void>;
   onMutate?(input: CommentActionInput): TContext | Promise<TContext>;
   onSuccess?(input: CommentActionInput): void | Promise<void>;
 }
@@ -122,29 +126,33 @@ export function useCommentActionQueue<TContext = undefined>({
     request: ({ id, kind }) => commentStateRequest(id, REQUESTED_STATES[kind]),
     target: () => undefined,
     write: submitCommentAction,
-    onError,
+    onError: (error, input, context) => {
+      const reading = onError?.(error, input, context);
+      return input.kind === "resolve" && apiErrorCodeIn(error, decidedRefusals)
+        ? reading
+        : undefined;
+    },
     onMutate,
     onSettled: async (answer, error, input) => {
-      const decidedElsewhere = apiErrorCodeIn(error, decidedRefusals);
-      if (error !== null && !decidedElsewhere) {
+      if (error !== null && !apiErrorCodeIn(error, decidedRefusals)) {
         actionGuard.release();
         inFlight.current = undefined;
         queued.current.clear();
         syncQueuedIds();
         return;
       }
-      if (decidedElsewhere) {
+      if (error === null) {
+        if (input.kind === "accept" && lostAccept(answer))
+          addNotice({ id: input.id, message: LOST_ACCEPT_WORDS, retryable: false });
+        const reading = onSuccess?.(input);
+        if (reading !== undefined) await reading;
+      } else if (input.kind !== "resolve") {
         addNotice({
           decided: true,
           id: input.id,
           message: "This suggestion was already decided.",
           retryable: false,
         });
-      } else {
-        if (input.kind === "accept" && lostAccept(answer))
-          addNotice({ id: input.id, message: LOST_ACCEPT_WORDS, retryable: false });
-        const reading = onSuccess?.(input);
-        if (reading !== undefined) await reading;
       }
       actionGuard.release();
       inFlight.current = undefined;

@@ -126,16 +126,18 @@ export function useThreadActions(
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
+  const rereadThread = async ({ id: acted }: { readonly id: string }) => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+      queryClient.invalidateQueries({ queryKey: commentQuery(acted).queryKey }),
+      queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+    ]);
+  };
   const queue = useCommentActionQueue({
     comments: undefined,
     issue: issueKey,
-    onSuccess: async ({ id: done }) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-        queryClient.invalidateQueries({ queryKey: commentQuery(done).queryKey }),
-        queryClient.invalidateQueries({ queryKey: myRepliesKey }),
-      ]);
-    },
+    onError: (_error, acted) => rereadThread(acted),
+    onSuccess: rereadThread,
   });
   const latest = useRef(queue);
   useLayoutEffect(() => {

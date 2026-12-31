@@ -231,7 +231,7 @@ export const ConversationTab = memo(function ConversationTab({
   const commentActions = useCommentActionQueue({
     comments: commentRows,
     issue: issueKey,
-    onError: () => void rereadComments(),
+    onError: rereadComments,
     onSuccess: ({ id, kind }) => {
       const read = rereadComments();
       if (

@@ -307,7 +307,7 @@ function ItemControls({
   const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const actions = useCommentActionQueue({
     comments: comments.data,
-    onError: () => void rereadComments(),
+    onError: rereadComments,
     onSuccess: ({ id }) => {
       flushSync(() => setReading((ids) => [...ids, id]));
       void rereadComments().finally(() =>

@@ -2284,6 +2284,60 @@ test("a first read of the comments that failed keeps its line and the focus whil
   }
 });
 
+test("a Resolve of a suggestion that somebody else decided shows who decided it and no failure, and the Resolve pressed on the next thread meanwhile is sent", async () => {
+  const user = userEvent.setup();
+  const whole = suggested("decided-comment");
+  const root = {
+    ...whole,
+    anchor: whole.anchor === null ? null : { ...whole.anchor, orphaned: true },
+  };
+  const next = comment("next-comment");
+  const decided = { ...rejectedByBob(root), anchor: root.anchor };
+  answerDecisionRead(decided);
+  const stub = stubLists({ comments: [root, next] });
+  const refused = Promise.withResolvers<never>();
+  const resolve = spyOn(api, "resolveComment").mockImplementation((id) =>
+    id === root.id ? refused.promise : Promise.resolve({ ...next, resolved: true })
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  const sent = () => resolve.mock.calls.map(([id]) => id);
+  const turnOf = ({ id }: Comment) =>
+    within(
+      screen.getByTestId(`margin-comment-${id}`).closest<HTMLElement>("[data-turn]") ??
+        view.container
+    );
+  try {
+    await screen.findByText(root.body);
+    const first = turnOf(root);
+    const second = turnOf(next);
+    await user.click(first.getByRole("button", { name: "Expand thread" }));
+    await user.click(second.getByRole("button", { name: "Expand thread" }));
+    await user.click(await first.findByRole("button", { name: "Resolve" }));
+    await user.click(await second.findByRole("button", { name: "Resolve" }));
+    expect(sent()).toEqual([root.id]);
+
+    stub.lists.comments = [decided, next];
+    await act(async () =>
+      refused.reject(
+        new ApiError(409, {
+          code: "ALREADY_ACTIONED",
+          error: "suggestion has already been actioned",
+        })
+      )
+    );
+    expect(await first.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(first.queryByText(/already (been )?(decided|actioned)/u)).toBeNull();
+    expect(first.queryByRole("button", { name: "Retry" })).toBeNull();
+    await waitFor(() => expect(sent()).toEqual([root.id, next.id]));
+  } finally {
+    view.unmount();
+    client.clear();
+    resolve.mockRestore();
+    stub.restore();
+  }
+});
+
 test("Accept whose answer was lost and then stopped reads the thread again", async () => {
   const root = suggested("stopped-comment");
   const decided = {
