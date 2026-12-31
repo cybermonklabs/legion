@@ -218,7 +218,7 @@ func directMessage(id, agent, body string) model.Event {
 
 func directDelivery(id, agent, title string) model.Event {
 	return model.Event{Type: "message.delivery", Payload: model.MessageDeliveryEventPayload{
-		MessageID: id, Attempt: 1, Delivery: "btw", SessionID: agent, Target: "session:" + agent, Title: title, State: "sent",
+		MessageID: id, Attempt: 1, Delivery: "btw", SessionID: agent, Target: "session:" + agent, Title: title, State: "sent", Error: title,
 	}}
 }
 
@@ -392,6 +392,27 @@ func (rig *privacyRig) messageEvents(t *testing.T, message string) map[int64]str
 	return written
 }
 
+func (rig *privacyRig) keepAsComment(t *testing.T, message, agent string, answers *string) (comment string, event int64) {
+	t.Helper()
+	comment = uuid.NewString()
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		with post as (
+			select m.author, m.body, node.parties from messages m join graph_nodes node on node.kind = 'message' and node.id = m.id::text
+			where m.id = $2::uuid
+		), kept as (
+			insert into comments (id, direct_session_id, reply_to, author, body) select $1::uuid, $3::text, $4::uuid, author, body from post
+		), placed as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+			select 'comment', $1::text, 'comment', 'project', 'live', now(), author, 0, parties from post
+		)
+		insert into events (seq, type, actor, payload, notify)
+		select 0, 'comment.created', author, jsonb_build_object('id', $1::text, 'direct_session_id', $3::text, 'body', body), false from post
+		returning id`, comment, message, agent, answers).Scan(&event); err != nil {
+		t.Fatalf("keep message %s as a comment too: %v", message, err)
+	}
+	return comment, event
+}
+
 func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 	t.Parallel()
 	rig := newPrivacyRig(t, nil, false)
@@ -408,7 +429,7 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 	for _, page := range pages {
 		page.subscribe(t, nil)
 	}
-	names, readers := map[int64]string{}, map[int64][]string{}
+	names, readers, comments := map[int64]string{}, map[int64][]string{}, map[string]string{}
 	post := func(what string, by liveCaller, to, answers string, may ...string) string {
 		t.Helper()
 		input := map[string]any{"body": vaultWords, "delivery": "btw"}
@@ -428,6 +449,12 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 		for event, kind := range rig.messageEvents(t, id) {
 			names[event], readers[event] = "the "+kind+" of "+what, may
 		}
+		var first *string
+		if comment, kept := comments[answers]; kept {
+			first = &comment
+		}
+		comment, event := rig.keepAsComment(t, id, to, first)
+		comments[id], names[event], readers[event] = comment, what+", kept as a comment", may
 		return id
 	}
 	asked := post("a person's message to the visible agent", personCaller("alice"), openAgent, "", bob, carol, openAgent)
@@ -435,6 +462,9 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 	post("a reply to the hidden agent's first message", personCaller(bob), openAgent, begun, bob, openAgent)
 	post("the hidden agent's message in the visible agent's conversation", hidden, openAgent, asked, bob, openAgent)
 	question := post("the visible agent's message to the hidden agent", visible, vaultAgent, "", bob, openAgent)
+	const hiddenTitle = "The hidden agent's title"
+	delivered := rig.append(t, directDelivery(question, vaultAgent, hiddenTitle))
+	names[delivered], readers[delivered] = "the delivery of the visible agent's message to the hidden agent", []string{bob, openAgent}
 	post("the hidden agent's answer to the visible agent", hidden, vaultAgent, question, bob)
 	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 	for reader, page := range pages {
@@ -446,6 +476,11 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 		}
 		if page.names(vaultWords) != (reader != carol) {
 			t.Errorf("%s got the hidden agent's words: %t, want them for all but carol", reader, page.names(vaultWords))
+		}
+	}
+	for reader, page := range pages {
+		if page.names(hiddenTitle) != (reader == bob) {
+			t.Errorf("%s got the hidden agent's title: %t, want it for bob alone", reader, page.names(hiddenTitle))
 		}
 	}
 	if pages[carol].names(vaultAgent) {
