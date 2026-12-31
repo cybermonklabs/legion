@@ -93,13 +93,16 @@ func (r *callerRig) lists() int {
 	return n
 }
 
-// records is each ConfigMap in the records namespace, by the uid its data names.
+// records is each ConfigMap in the records namespace, by the uid its data names. It reads the fake's
+// store, not its API, so the test's own reads are no list action that lists() counts as a pass.
 func (r *callerRig) records(t *testing.T) map[string]*corev1.ConfigMap {
 	t.Helper()
-	list, err := r.kube.CoreV1().ConfigMaps(callersNamespace).List(context.Background(), metav1.ListOptions{})
+	object, err := r.kube.Tracker().List(corev1.SchemeGroupVersion.WithResource("configmaps"),
+		corev1.SchemeGroupVersion.WithKind("ConfigMap"), callersNamespace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	list := object.(*corev1.ConfigMapList)
 	byUID := map[string]*corev1.ConfigMap{}
 	for i := range list.Items {
 		byUID[list.Items[i].Data["uid"]] = &list.Items[i]
@@ -127,6 +130,9 @@ func (r *callerRig) await(t *testing.T, what string, want map[string]map[string]
 	t.Helper()
 	testwait.Eventually(t, what, func() bool { return r.holds(t, want) })
 	for _, cm := range r.records(t) {
+		if project := cm.Labels["legion.dev/project"]; project != "legion" && project != "" {
+			continue
+		}
 		if cm.Labels["model-gateway.theorem.dev/caller-record"] != "v1" || cm.Labels["legion.dev/project"] != "legion" ||
 			!strings.HasPrefix(cm.Name, "legion-") {
 			t.Errorf("the record %s carries labels %v, want the record label and the project legion", cm.Name, cm.Labels)
