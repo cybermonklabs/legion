@@ -778,12 +778,19 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		issue, input := produce(t, failed)
 		attempt := &input.Attempts[0]
 		launch := attempt.Launches[0]
-		if err := client.PutStep(t.Context(), issue, attempt.ID, dispatch.StepWrite{
-			Task: "default", Step: 1, Kind: "step", Type: "implementation",
-			Role: "implementer", Agent: launch.Agent, Generation: failed.generation, StartedAt: attempt.StartedAt,
-		}); err != nil {
-			t.Fatalf("register the original positional step: %v", err)
+		stepPath := "/api/v2/issues/" + issue + "/steps/" + attempt.ID
+		status, stepBody := dispatchAnswerWithClient(t, &http.Client{Transport: transport}, board.base, http.MethodPut, stepPath, map[string]any{
+			"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession("LEGION")},
+			"task": "default", "step": 1, "kind": "step", "type": "implementation", "role": "implementer",
+			"agent": launch.Agent, "generation": failed.generation, "started_at": attempt.StartedAt,
+		}, func(*http.Request) {})
+		var step struct {
+			ID string `json:"id"`
 		}
+		if status != http.StatusOK || json.Unmarshal(stepBody, &step) != nil || step.ID != attempt.ID {
+			t.Fatalf("register the original positional step at %s: HTTP %d %s", stepPath, status, stepBody)
+		}
+		t.Logf("registered the original positional step through %s", stepPath)
 		if err := client.BindReportLaunch(t.Context(), issue, attempt.ID, launch.Number, report.Binding{
 			Session: launch.Session, Start: 1, BindingID: launch.BindingID,
 		}); err != nil {
