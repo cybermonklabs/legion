@@ -21,6 +21,11 @@ const (
 	StagingTransitionsPerStep = 8
 )
 
+// CancelledInFailedTargetsWork is the lost work of a run that runs again because its failed
+// targets name a cancelled job, when the jobs read shows no job cancelled: the run is counted
+// once all the same, toward the third loss of that work.
+const CancelledInFailedTargetsWork = "cancelled job (failed targets)"
+
 type StagingRun struct {
 	GroupRun
 	Branch string
@@ -394,13 +399,20 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
+	return b.stepTester(ctx, s, push, dbNow, cache)
+}
+
+// stepTester goes on with a recovery whose lost work the bot stored for push and stopped before
+// the next push or the end, for every tester, with no read of the tester's results; else the
+// staging's tester steps the push.
+func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	if len(push.Cancelled) > 0 {
+		return b.cancelStaging(ctx, s, push, push.Cancelled, push.CancelNamed, push.CancelReason)
+	}
 	return b.testerOf(s).step(ctx, b, s, push, dbNow, cache)
 }
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
-	if len(push.Cancelled) > 0 {
-		return b.cancelStaging(ctx, s, push, push.Cancelled, push.CancelNamed, push.CancelReason)
-	}
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -439,13 +451,23 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if completionErr == nil && pushRun.ID == 0 && !storedTimeout && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 		return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
 	}
-	lost := func() (bool, error) {
-		return b.cancelStaging(ctx, s, push, []string{"workflow (" + pushRun.Conclusion + ")"}, []int{}, PushOutsideCancel)
+	// A run with no result is lost work under its conclusion, and each job of it that GitHub
+	// cancelled is lost work too, where the jobs were read: a job that an earlier push's run ran
+	// again counts toward its third loss whatever way the run itself ended. A job's name says nothing
+	// of the pull requests, so the departures of a third end it names name none known.
+	lost := func(jobs []RunJob) (bool, error) {
+		works, named := []string{"workflow (" + pushRun.Conclusion + ")"}, []int{}
+		for _, job := range jobs {
+			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+				works, named = append(works, job.Name), nil
+			}
+		}
+		return b.cancelStaging(ctx, s, push, works, named, PushOutsideCancel)
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
 		if noResult {
-			return lost()
+			return lost(nil)
 		}
 		return false, errors.Join(completionErr, err)
 	}
@@ -466,7 +488,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, evidenceRun, cache)
 		if err != nil {
 			if noResult {
-				return lost()
+				return lost(jobs)
 			}
 			return false, err
 		}
@@ -479,7 +501,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return false, completionErr
 	}
 	if noResult {
-		return lost()
+		return lost(jobs)
 	}
 	state := judgeRun(jobs, s.SHA)
 	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
@@ -557,6 +579,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if failure.SetupOnly {
 				works = append(works, failure.Name)
 			}
+		}
+		if len(works) == 0 {
+			// The failed targets named a cancelled job that the jobs read did not show cancelled.
+			works = []string{CancelledInFailedTargetsWork}
 		}
 		return b.cancelStaging(ctx, s, push, works, nil, PushRunsAgain)
 	case CauseLeaves:

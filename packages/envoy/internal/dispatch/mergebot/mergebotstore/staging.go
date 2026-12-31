@@ -33,8 +33,8 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
- 'CancelReason',(select min(c.reason) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
- 'CancelNamed',(select min(c.named_pull_requests) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`
+ 'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
+ 'CancelNamed',p.cancel_named_pull_requests`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
@@ -300,8 +300,9 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // it, and answers how often each work of the staging was lost. The first lost work stored for a
 // push is its recovery: a call with other works, names or reason, as from a pod that read the push
 // before that store, stores nothing and answers false, so the caller reads the stored recovery.
-// The names and reason it compares are those the staging read gives the push, the least of its
-// rows', so the recovery read back is the same recovery beside a row an earlier build stored.
+// The reason and names are the push's own, stored once with that first lost work. Lost work that
+// an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
+// not known.
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
@@ -309,9 +310,9 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var stored []string
 		var same, timedOut bool
-		if err := tx.QueryRow(ctx, `select coalesce(array_agg(work),'{}'),min(reason) is not distinct from $4 and min(named_pull_requests) is not distinct from $5::integer[],
- exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3 and p.timed_out is not null)
- from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
+ coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
+ from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
 			return false, err
 		}
 		if timedOut {
@@ -321,8 +322,13 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 		if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {
 			return false, nil
 		}
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work,reason,named_pull_requests) select $1,$2,$3,$4,work,$6,$7::integer[] from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works, reason, named); err != nil {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works); err != nil {
 			return false, err
+		}
+		if len(stored) == 0 {
+			if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
+				return false, err
+			}
 		}
 		rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)
 		if err != nil {

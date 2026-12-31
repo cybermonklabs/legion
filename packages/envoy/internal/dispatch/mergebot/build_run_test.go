@@ -72,11 +72,10 @@ func (r *buildRig) bot() (*Bot, *buildStagings) {
 func (r *buildRig) stepBot(b *Bot) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
-	tester := b.testerOf(r.s)
-	if tester == nil {
+	if b.testerOf(r.s) == nil {
 		r.t.Fatalf("a staging of tester %q has no tester to step it", r.s.Tester)
 	}
-	if _, err := tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err != nil {
+	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err != nil {
 		r.t.Fatalf("step: %v", err)
 	}
 }

@@ -598,6 +598,9 @@ Ordinary queue reads keep their existing classification.
 A run that GitHub ends `cancelled`, `stale` or `startup_failure` is no result, even when a job of it
 failed or GitHub cannot list its jobs or their failure evidence: no member is blamed, and where no
 job explains the end the work is `workflow (<conclusion>)`, such as `workflow (startup_failure)`.
+Where the bot read the jobs, each job that GitHub cancelled is lost work of that end too, so a job
+that two earlier runs ran again beside an unrelated failure counts a third time when the third
+run itself ends `cancelled`.
 The one exception is a `cancelled` run with a job that GitHub stopped at its time limit: GitHub ends
 such a run `cancelled`, and the timeout stays failed work, as above. The bot stores the names of
 the jobs that the jobs read confirmed timed out with the run's end, and that stored timeout is the
@@ -616,22 +619,28 @@ that write leaves the push as it was, and the next step that sees the end recove
 the bot stored a recovery's lost work, and before its next push, is finished at the next step from
 that stored work, the next push's reason, outside cancel or failed tests run again, and the pull
 requests that the departures of a third such end name, which the bot stored with it, with no new
-read of GitHub. The build-service tester also goes on with stored lost work before it reads the
-build service again. The first lost work stored for a push is its recovery: a pod that read the push
-before that store and decides another recovery stores nothing and goes on with the stored one. A
-pod of the earlier build in a rolling release stores lost work with no reason and no names, and can
-store it beside the recovery; the recovery that the staging read gives, the least reason and names
-of the push's rows, is still the push's recovery, so the next step goes on with it. Nor
+read of GitHub. The bot goes on with stored lost work before either tester reads its results again.
+The first lost work stored for a push is its recovery: a pod that read the push
+before that store and decides another recovery stores nothing and goes on with the stored one. The
+recovery's reason and names stand on the push, once, and its rows of lost work hold only the work.
+A pod of the earlier build in a rolling release stores lost work with no reason and no names, and can
+store it beside the recovery; the push's reason and names stay the recovery's, and lost work that
+only such a pod stored reads as an outside cancel's that names no pull request known. Nor
 does a pod that read the push before that store end the staging from the run it read, or store the
 run's end: the store takes no passing, leaving, splitting or unknown end and no completion for a
 push whose lost work it holds, and the ends that read no run still end the staging. The store binds
 no run to a push whose lost work it holds, so a run that a pod finds after another stored that work
 does not replace the recovery.
+A run that runs again because its failed targets name a cancelled job, while the jobs read shows no
+job cancelled, is lost work under the name `cancelled job (failed targets)`.
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
 once for that push; counts survive new runs, attempts and process restarts. The **third**
 observation for any work, or the third of the staging's pushes to end with no result whatever
 work named each end, ends `cancelled_three_times` and records that end's work names for all
 members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
+A count by work name starts again where the work's name changed: different works, and also the
+same cancelled workflow across an image rollback between its ends, which the earlier build names
+`workflow` and this one `workflow (cancelled)`, so such a rollback can take up to two more pushes.
 If no matching run appears more than **10 database-time minutes** after a sent push, the same
 counter is advanced for the work `start`. A selected run that disappears from a successfully
 read listing on its ref after that grace takes the same path, retaining its selected run id.

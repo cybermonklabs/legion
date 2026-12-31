@@ -94,6 +94,51 @@ func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 	requireDeparturesName(t, r, map[int][]int{1: nil, 2: nil, 3: nil, 4: nil})
 }
 
+// A job that two runs cancelled beside an unrelated failure ran the group again twice. When the
+// third run's own end is cancelled, that job is still counted a third time: the group ends there
+// and blames no member, with no fourth push.
+func TestStagingPushRunACancelledJobCountsInACancelledRun(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.ended = map[int64]string{100: "failure", 200: "failure", 300: "cancelled"}
+	file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+	for _, run := range []int64{100, 200, 300} {
+		r.g.jobs[run] = append(pushRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
+		r.g.failures[run] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
+	}
+	for i := 0; i < 8 && r.first(t).Verdict == ""; i++ {
+		r.step(t)
+	}
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || len(d.calls) != 3 || s.Cancels["stopped sibling"] != 3 || s.Cancels["workflow (cancelled)"] != 1 {
+		t.Fatalf("a cancelled job of a cancelled third run was not counted a third time: %+v; %s", s, r.logs.String())
+	}
+	for _, l := range recoveryLeft(t, r) {
+		if l.Reason != mergebot.LeftCancelledThrice {
+			t.Fatalf("a member was blamed for lost runs: %+v", l)
+		}
+	}
+}
+
+// A run whose failed targets name a cancelled job runs the group again even when the jobs read
+// shows no job cancelled, and it is still counted as lost work, under a name of its own.
+func TestStagingPushRunACancelOnlyTheFailedTargetsNameIsCounted(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = pushRedJobs()
+	file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushRunsAgain || s.Verdict != "" ||
+		!reflect.DeepEqual(s.Cancels, map[string]int{mergebot.CancelledInFailedTargetsWork: 1}) || !reflect.DeepEqual(s.Pushes[0].Cancelled, []string{mergebot.CancelledInFailedTargetsWork}) {
+		t.Fatalf("a cancel only the failed targets name was not counted: %+v; %s", s, r.logs.String())
+	}
+}
+
 func TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)

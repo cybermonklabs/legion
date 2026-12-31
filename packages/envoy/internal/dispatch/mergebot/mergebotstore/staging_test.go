@@ -295,10 +295,39 @@ func TestTheStagingReadGivesAPushItsLostWorkAndReason(t *testing.T) {
 	}
 }
 
+// A push's recovery keeps its reason and names on the push, stored once with its first lost work.
+// Its rows of lost work hold only the work, so a row an earlier build stores beside them changes
+// neither, and no read has to choose one of several rows' values.
+func TestObserveCancelsStoresTheRecoverysReasonAndNamesOnThePush(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	if _, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"a shard"}, nil, mergebot.PushRunsAgain); !ok || err != nil {
+		t.Fatalf("ObserveCancels = %v, %v", ok, err)
+	}
+	if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_cancels(repo,staging,n,run,work) values($1,$2,1,101,'start')`, g.Repo, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	var reason *string
+	var named []int32
+	var rowColumns int
+	if err := p.QueryRow(t.Context(), `select p.cancel_reason,p.cancel_named_pull_requests,
+ (select count(*) from information_schema.columns where table_schema='public' and table_name='merge_bot_staging_cancels' and column_name in ('reason','named_pull_requests'))
+ from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=1`, g.Repo, g.ID).Scan(&reason, &named, &rowColumns); err != nil {
+		t.Fatal(err)
+	}
+	if reason == nil || *reason != mergebot.PushRunsAgain || named != nil || rowColumns != 0 {
+		t.Fatalf("the push holds reason %v and names %v, and the lost-work rows %d recovery columns", reason, named, rowColumns)
+	}
+	got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+	if err != nil || !reflect.DeepEqual(got.Pushes[0].Cancelled, []string{"a shard", "start"}) || got.Pushes[0].CancelReason != mergebot.PushRunsAgain || got.Pushes[0].CancelNamed != nil {
+		t.Fatalf("the read of a recovery beside an earlier build's row = %+v, %v", got.Pushes, err)
+	}
+}
+
 // A pod of the release before this one stores lost work with its own insert, with no reason and no
 // names, so a push can hold its row beside the recovery a pod of this release stored. The recovery
-// as the staging read gives it is the push's recovery, and a call with another reason still stores
-// nothing.
+// as the staging read gives it is the push's recovery, with the reason it stored, and a call with
+// another reason still stores nothing.
 func TestObserveCancelsResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -307,7 +336,7 @@ func TestObserveCancelsResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing.
 		other              string
 	}{
 		{"names none", "workflow (cancelled)", mergebot.PushOutsideCancel, []int{}, mergebot.PushRunsAgain},
-		{"runs again", "a shard", mergebot.PushRunsAgain, nil, mergebot.PushRunsAgain},
+		{"runs again", "a shard", mergebot.PushRunsAgain, nil, mergebot.PushOutsideCancel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
