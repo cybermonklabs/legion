@@ -3,13 +3,16 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -74,12 +77,46 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 			PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
 		},
 	}
+	return w.noticeTaskLaunchOnce(ctx, c, launch, "task-launch-failed", notice)
+}
+
+// unprovedEndNoticeAfter is how long the end of a start stays unproved before the architect hears of it.
+const unprovedEndNoticeAfter = 10 * time.Minute
+
+// noticeUnprovedTaskEnd tells the architect that a task waits because nothing shows what became of its
+// start. A restart of the daemon starts the time again.
+func (w *workflowRuntime) noticeUnprovedTaskEnd(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch, cause error) error {
+	now := w.clockNow()
+	first, _ := w.unprovedEnds.LoadOrStore(launch.TaskLaunch, now)
+	since := first.(time.Time)
+	if now.Sub(since) < unprovedEndNoticeAfter {
+		return nil
+	}
+	return w.noticeTaskLaunchOnce(ctx, c, launch, "task-end-unproved", record.Notice{Kind: "worker-died", Role: c.Role,
+		Reason: fmt.Sprintf("Task %s of %s, attempt %s, launch %d: Legion has asked since %s what became of this start, and nothing proves that it left no process. "+
+			"The task starts again only after that proof, and Legion goes on asking.%s The last try: %s",
+			launch.Task, launch.Issue, launch.Attempt, launch.Launch, since.UTC().Format(time.RFC3339), deletePodToGoOn(launch.ProcessLocator),
+			storetext.FarSideError(cause.Error()))})
+}
+
+// deletePodToGoOn is the way out for a person when a pod does not prove the end of what ran in it.
+func deletePodToGoOn(loc *runtime.Locator) string {
+	if loc == nil || loc.Sandbox == nil {
+		return ""
+	}
+	return fmt.Sprintf(" If the task still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
+		"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
+		"Do not force it while the node of the pod runs, because then the work can go on unseen.",
+		loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
+}
+
+func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch, source string, notice record.Notice) error {
 	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
 	if err != nil {
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('task-launch-failed', $1) on conflict do nothing`, launch.BindingID)
+		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, launch.BindingID)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

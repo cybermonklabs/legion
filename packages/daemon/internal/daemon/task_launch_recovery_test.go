@@ -5,11 +5,13 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -173,6 +175,13 @@ func TestAnOutsideStartThatItsLauncherRefusedLetsTheTaskGo(t *testing.T) {
 	}
 	waiting := waitingLaunches([]claim.Token{r.launch.Claim})
 	r.launcher.answer = errors.New("the launcher did not prove it")
+	m, found := r.sup.Machine(r.launch.Claim)
+	if !found {
+		t.Fatal("the supervisor holds no machine of the claim")
+	}
+	if _, err := r.boot.recoverUnfinishedTaskProcess(t.Context(), m, false); err == nil || len(r.launcher.stopped()) != 0 {
+		t.Fatalf("a look that may not ask settled the start (error %v) or asked for the end of %+v", err, r.launcher.stopped())
+	}
 	if held := r.boot.launchUnfinished(t.Context(), waiting); len(held) != 1 {
 		t.Fatalf("the launcher proved no end, and %d launches still wait, want 1", len(held))
 	}
@@ -218,7 +227,7 @@ func TestAnOutsideStartThatStillGoesOnIsNotStopped(t *testing.T) {
 	}
 	go func() {
 		defer close(recovered)
-		_, err := r.boot.recoverUnfinishedTaskProcess(t.Context(), m)
+		_, err := r.boot.recoverUnfinishedTaskProcess(t.Context(), m, true)
 		recovered <- err
 	}()
 	select {
@@ -235,5 +244,43 @@ func TestAnOutsideStartThatStillGoesOnIsNotStopped(t *testing.T) {
 	}
 	if asked := r.launcher.stopped(); len(asked) != 0 {
 		t.Errorf("the recovery stopped %+v, which had just started", asked)
+	}
+}
+
+func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newOutsideStart(t, supervise.StateLaunching, 1)
+	if err := r.bind(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.launcher.answer = errors.New("the launcher did not prove it")
+	start := time.Now().UTC().Truncate(time.Second)
+	now := start
+	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), now: func() time.Time { return now }}
+	source := outsideBeforeReservationSnapshot(store.SavedTaskTake{Issue: r.launch.Issue, Task: r.launch.Task, TeamRun: r.launch.TeamRun, ReadinessRevision: 1}, true)
+	var told string
+	for _, pass := range []struct {
+		after time.Duration
+		told  int
+	}{{0, 0}, {unprovedEndNoticeAfter - time.Second, 0}, {unprovedEndNoticeAfter, 1}, {2 * unprovedEndNoticeAfter, 1}} {
+		now = start.Add(pass.after)
+		if err := w.runSelectedTask(ctx, nil, source, source.Tasks[0], source.Attempts[0]); !errors.Is(err, r.launcher.answer) {
+			t.Fatalf("after %s the pass = %v, want the launcher's answer", pass.after, err)
+		}
+		var count int
+		if err := r.st.Pool().QueryRow(ctx, `select count(*), coalesce(max(payload->>'reason'), '') from outbox where kind = 'notice' and issue = $1`,
+			custodyTestIssue).Scan(&count, &told); err != nil {
+			t.Fatal(err)
+		}
+		if count != pass.told {
+			t.Fatalf("after %s the architect has %d notices, want %d", pass.after, count, pass.told)
+		}
+	}
+	for _, want := range []string{r.launch.Task + " of " + r.launch.Issue, "test/team", "UID team-pod", start.Format(time.RFC3339), r.launcher.answer.Error()} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the notice does not say %q: %s", want, told)
+		}
 	}
 }
