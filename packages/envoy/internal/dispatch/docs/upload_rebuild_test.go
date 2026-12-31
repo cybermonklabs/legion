@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,8 +13,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -143,6 +147,21 @@ type rebuildQueryTransport struct {
 
 func (r rebuildQueryTransport) Request(ctx context.Context, subject string, data []byte, bound envoybus.QueueBound, each func(envoybus.RoomMessage) bool) (envoybus.Replies, error) {
 	return r.request(ctx, subject, data, bound, each)
+}
+
+type refusedUploadRebuildStore struct {
+	VersionedStore
+	before   func(context.Context, pgx.Tx)
+	rebuilds int
+	refusal  error
+}
+
+func (s *refusedUploadRebuildStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error) {
+	s.rebuilds++
+	s.before(ctx, tx)
+	report, err := s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
+	s.refusal = err
+	return report, err
 }
 
 func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testing.T) {
@@ -452,4 +471,139 @@ func holdsMark(tree *pmdoc.Node, kind MarkKind, id string) bool {
 		return !found
 	})
 	return found
+}
+
+func TestAnUploadsRolledBackRebuildLeavesNoOwnership(t *testing.T) {
+	t.Parallel()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	ctx := testwait.Context(t)
+	seedServiceText(t, service, room, "Text.\n")
+	if err := service.Evict(ctx, room); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+		t.Fatalf("give up the document before the rebuild: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(ctx, `delete from doc_room_state where artifact_id = $1`, room); err != nil {
+		t.Fatalf("take the document's room state row out: %v", err)
+	}
+	errStopped := errors.New("the upload stopped after its rebuild")
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := rebuildJoined(ctx, service, room, capRebuildUpload, func() {}); err != nil {
+			return err
+		}
+		if !service.roomOwners.Owns(room) {
+			t.Error("the upload's rebuild took no ownership, so its rollback proves nothing")
+		}
+		return errStopped
+	}); !errors.Is(err, errStopped) {
+		t.Fatalf("the upload answered %v, want %v", err, errStopped)
+	}
+	requireOwnership(t, service, roomowner.Standing{Room: room}, false)
+}
+
+func TestAWriteWhoseRebuildLosesTheDocumentIsRefusedAsTooLarge(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		kind capRebuildKind
+		next string
+	}{
+		{"an upload", capRebuildUpload, readThenUpload},
+		{"an edit", capRebuildEdit, readThenEdit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			for _, changed := range []string{"ownership moved", "ownership row locked", "head moved", "generation moved"} {
+				t.Run(changed, func(t *testing.T) {
+					t.Parallel()
+					logs := &storetest.LockedLog{}
+					service, room := newTestServiceTo(t, slog.New(slog.NewJSONHandler(logs, nil)))
+					ctx := testwait.Context(t)
+					service.settle = time.Hour
+					seedServiceText(t, service, room, "Text.\n")
+					if err := service.Evict(ctx, room); err != nil {
+						t.Fatalf("close the document's room: %v", err)
+					}
+					if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+						t.Fatalf("give up the document before the rebuild: %v", err)
+					}
+					other, _ := newTestServiceInstance(t, storetest.SecondProcess(t, service.store))
+					gate, err := service.store.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer gate.Rollback(ctx)
+					persist := &refusedUploadRebuildStore{VersionedStore: service.persistence}
+					persist.before = func(ctx context.Context, tx pgx.Tx) {
+						t.Helper()
+						switch changed {
+						case "ownership moved":
+							takeQueryOwner(t, other, room)
+						case "ownership row locked":
+							if _, err := gate.Exec(ctx, `select 1 from doc_room_state where artifact_id = $1 for no key update`, room); err != nil {
+								t.Fatal(err)
+							}
+						case "head moved":
+							if _, err := tx.Exec(ctx, `
+								insert into doc_updates (artifact_id, version, update, content_changed)
+								select artifact_id, version + 1, update, content_changed from doc_updates
+								where artifact_id = $1 order by version desc limit 1
+							`, room); err != nil {
+								t.Fatal(err)
+							}
+						case "generation moved":
+							if _, err := tx.Exec(ctx, `update doc_room_state set generation = generation + 1 where artifact_id = $1`, room); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					service.persistence = persist
+					history := historyCountOf(t, service, room)
+					versions := savedVersionsOf(t, service, room)
+
+					_, err = attemptRebuild(service, room, test.kind, func() {})
+
+					if persist.rebuilds != 1 {
+						t.Fatalf("%s tried to replace the history %d times (%v), want once", test.name, persist.rebuilds, err)
+					}
+
+					if !errors.Is(persist.refusal, ErrDocumentLive) {
+						t.Fatalf("the persistence rebuild answered %v, want ErrDocumentLive", persist.refusal)
+					}
+					if !errors.Is(err, ErrDocumentTooLarge) || errors.Is(err, ErrDocumentLive) {
+						t.Fatalf("%s answered %v, want ErrDocumentTooLarge without changing its route error class", test.name, err)
+					}
+					var refusal *liveRebuildError
+					if !errors.As(persist.refusal, &refusal) {
+						t.Fatalf("the persistence rebuild answered %v without a rebuild cause", persist.refusal)
+					}
+					rebuildRefused(t, service, room, test.name, err, refusal.cause, test.next, history)
+					var logged bool
+					for line := range strings.Lines(logs.String()) {
+						var record map[string]any
+						if err := json.Unmarshal([]byte(line), &record); err != nil {
+							t.Fatal(err)
+						}
+						logged = logged || record["room"] == room && record["error"] == persist.refusal.Error()
+					}
+					if !logged {
+						t.Fatalf("the refusal's underlying error was not logged for room %s:\n%s", room, logs.String())
+					}
+					if after := historyCountOf(t, service, room); after != history {
+						t.Fatalf("the refused rebuild changed history from %+v to %+v", history, after)
+					}
+					if after := savedVersionsOf(t, service, room); !maps.Equal(after, versions) {
+						t.Fatalf("the refused rebuild changed saved versions from %v to %v", versions, after)
+					}
+					if changed == "ownership moved" {
+						if standing, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || standing.Owner != other.processID {
+							t.Fatalf("after refusal ownership is %+v (%v), want the process that took the document", standing, err)
+						}
+					}
+				})
+			}
+		})
+	}
 }
