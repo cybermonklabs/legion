@@ -17,14 +17,18 @@ beside it, or where LAKESIDE says. The cases:
     leanc-args        `moreLeancArgs` of the lakefile
     link-args         `moreLinkArgs` of the lakefile
     cc                another C compiler is first on PATH, which `lake` and the plug-in look for by its name
+    lakefile-again    the lakefile is written with the bytes that it had
+    manifest-made     no change during a build: a project without lake-manifest.json, which Lake writes while it loads
     in-the-way        no change during a build: a file lies where a module's outputs need a directory (only shown)
 
-Each case but the last comes twice: the first module ran in the run before the change (`ran`), or the run kept it (`kept`). The
+Each case but the last two comes twice: the first module ran in the run before the change (`ran`), or the run kept it (`kept`). The
 toolchain cases write to a copy of the toolchain, about 4 GB, one after the other, while the others run beside them.
 
 For COMMAND the end after the next run has to be that of a build from nothing, and the run after that keeps all. A case whose
 change makes another end, where the end of the run in which it came is that of a build from nothing all the same, can not fail
-here: it is UNKNOWN. Lake is shown beside it and not judged.
+here: it is UNKNOWN. Lake is shown beside it and not judged. Where the lakefile changed, the run in which it changed says so in
+one line, and where it was written with the same bytes it says nothing of it; nor does a build of a project whose manifest Lake
+wrote while it loaded, nor the run after it.
 
 A control is a program with a planted fault (`faults.py`, or the feature `unseen` with LEANPLUG_UNSEEN=/pathfirst/), which has
 to fail each case that `MUST_FAIL` names for it, or is only shown with the cases of `SHOWN`. Ends with 1 where something
@@ -110,6 +114,7 @@ CASES = {
     "leanc-args": "moreLeancArgs of the lakefile: -O1 for -O3",
     "link-args": "moreLinkArgs of the lakefile: --hash-style=both for gnu",
     "cc": "a C compiler that adds -O1 comes first on PATH",
+    "lakefile-again": "the lakefile is written with the bytes that it had",
 }
 WAYS = {"ran": "after Garden.A ran in the run", "kept": "after the run kept Garden.A"}
 # The faults by the cases in which a build with each has to go wrong: the next run keeps an end that no build from nothing has
@@ -119,10 +124,19 @@ MUST_FAIL = {
     "inputs": ["options"],
     "native": ["leanc-args", "link-args"],
     "unseen": ["cc"],
+    "lakefile-unsaid": ["options", "leanc-args", "link-args"],
+    "lakefile-said": ["lakefile-again"],
+    "lakefile-made": ["manifest-made"],
 }
 # and those that are only shown, with the cases in which they are
 SHOWN = {"unlooked": ["source", "options"]}
 OF_TOOLCHAIN = ("toolchain-again", "toolchain-other", "toolchain-back")
+# The cases that write the lakefile, and whether the run has to say that it changed
+OF_LAKEFILE = {"options": True, "leanc-args": True, "link-args": True, "lakefile-again": False}
+# What a run says of the files that Lake loaded the project from, where one changed while the run had it loaded
+LOADED = re.compile(r"^leanplug: (.+) changed while this run had it loaded; the next run loads it again$")
+# The cases with a scene of their own, which come once
+ONCE = {"manifest-made": "a project without lake-manifest.json is built from nothing, and once more", "in-the-way": "a file is in the way"}
 # The C compiler of the case `cc`: the one of the machine, with -O1 after all other arguments. It is a program of its own, since
 # the recorder takes a shell that runs a compiler for no C tool.
 OTHER_CC = r"""#include <stdlib.h>
@@ -345,6 +359,7 @@ def change_of(case, lane, toolchain, cc):
         "leanc-args": (lambda: edit(lakefile, '["-O3"]', '["-O1"]'), None),
         "link-args": (lambda: edit(lakefile, "--hash-style=gnu", "--hash-style=both"), None),
         "cc": (compiler, None),
+        "lakefile-again": (lambda: write_again(lakefile, lakefile.read_bytes()), None),
     }[case]
 
 
@@ -411,7 +426,7 @@ def scene(lane, toolchain, cc):
     lane.say(f"the end of the next run is that of a build from nothing: {'yes' if not at_next else 'no, ' + short(at_next) + ' differ'}")
     # The case can fail where a build from nothing makes something else after the change, or where the run made something
     # with the other Lean, which is gone again by its end. A file that comes back with its bytes changes nothing.
-    if lane.case == "toolchain-again":
+    if lane.case in ("toolchain-again", "lakefile-again"):
         if not lane.is_lake:
             lane.check("the bytes are those that were there, so the end of this run is that of a build from nothing", not at_end, short(at_end))
     elif lane.case != "toolchain-back" and not lane.known("the change makes another build from nothing, so that the case can fail", bool(changes)):
@@ -420,11 +435,49 @@ def scene(lane, toolchain, cc):
         lane.say(f"Lake keeps a wrong end: {'yes, ' + short(at_last) + ' differ after the run after the next' if at_last else 'no'}")
         return
     lane.red = bool(at_next or at_last or third_ran)
+    if lane.case in OF_LAKEFILE:
+        named = loaded_said(said)
+        is_right = named == ([["lakefile.toml"]] if OF_LAKEFILE[lane.case] else [])
+        lane.red |= not is_right
+        what = "says in one line that the lakefile changed, and that the next run loads it again" if OF_LAKEFILE[lane.case] else "says nothing of the lakefile"
+        lane.check(f"this run {what}", is_right, [line for line in said if "had it loaded" in line])
     failed = [line for line in text.splitlines() if line.startswith("failed")]
     lane.check("this run ends well, or says which module failed", build.returncode == 0 or bool(failed), text[-600:])
     lane.check("the next runs end well", (code, third) == (0, 0), (code, third, (next_text + third_text)[-600:]))
     lane.check("the end of the next run is that of a build from nothing", not at_next, short(at_next))
     lane.check("and the run after it keeps all", not third_ran and not at_last, (third_ran, short(at_last)))
+
+
+def loaded_said(said):
+    """For each line of a run that says which files Lake loaded the project from changed: their names."""
+    return [found[1].split(", ") for found in map(LOADED.match, said) if found]
+
+
+def manifest_made(lane):
+    """A project without lake-manifest.json, built from nothing and once more: Lake writes the manifest while it loads the project,
+    which is no change during the run."""
+    shutil.rmtree(lane.dir, ignore_errors=True)
+    lane.first.mkdir(parents=True)
+    for path, text in PLOT.items():
+        (lane.tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (lane.tree / path).write_text(text)
+    manifest = lane.tree / "lake-manifest.json"
+    lane.known("there is no lake-manifest.json before the build", not manifest.exists())
+    code, ran, said, text = lane.build()
+    lane.say(f"the build from nothing: ended with {code}; ran {short(ran, 8)}; lake-manifest.json is there: {'yes' if manifest.exists() else 'no'}")
+    for line in said[:4]:
+        lane.say(f"   it says: {line[:300]}")
+    if not lane.known("Lake wrote lake-manifest.json in it, so that the scene can fail", manifest.exists()):
+        return
+    again, again_ran, again_said, again_text = lane.build()
+    lane.say(f"the next run: ended with {again}; ran {short(again_ran, 8)}")
+    if lane.is_lake:
+        return
+    named = loaded_said(said) + loaded_said(again_said)
+    lane.red = bool(named)
+    lane.check("the build from nothing ends well", code == 0, text[-600:])
+    lane.check("neither run says that a file Lake loaded the project from changed", not named, named)
+    lane.check("the next run ends well and keeps all", again == 0 and not again_ran, (again, again_ran, again_text[-600:]))
 
 
 def in_the_way(lane):
@@ -455,10 +508,10 @@ def main():
     parser.add_argument("--no-lake", action="store_true")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--lanes", type=int, default=8)
-    parser.add_argument("cases", nargs="*", default=[*CASES, "in-the-way"])
+    parser.add_argument("cases", nargs="*", default=[*CASES, *ONCE])
     options = parser.parse_args()
     options.work = options.work.resolve()
-    unknown = [case for case in options.cases if case not in CASES and case != "in-the-way"]
+    unknown = [case for case in options.cases if case not in CASES and case not in ONCE]
     if unknown:
         parser.error(f"no such case: {', '.join(unknown)}")
     controls = dict(text.split("=", 1) for text in options.control)
@@ -483,13 +536,13 @@ def main():
     lanes = []
     for who, command, cases in programs:
         for case in cases:
-            for way in (WAYS if case != "in-the-way" else ["once"]):
+            for way in (WAYS if case not in ONCE else ["once"]):
                 lanes.append(Lane(options, case, way, who, command, copy if case in OF_TOOLCHAIN else given))
     printing = threading.Lock()
 
     def show(lane, took):
         with printing:
-            print(f"== {lane.name()}: {CASES.get(lane.case, 'a file is in the way')}, {WAYS.get(lane.way, 'once')} ({took:.0f} s)")
+            print(f"== {lane.name()}: {CASES.get(lane.case) or ONCE[lane.case]}, {WAYS.get(lane.way, 'once')} ({took:.0f} s)")
             print("\n".join(lane.lines), flush=True)
 
     def whole(lane, prepared):
@@ -497,6 +550,8 @@ def main():
         try:
             if lane.case == "in-the-way":
                 in_the_way(lane)
+            elif lane.case == "manifest-made":
+                manifest_made(lane)
             elif prepared:
                 scene(lane, lane.toolchain, cc)
         except Exception as error:  # noqa: BLE001 -- a lane that broke says so, and the others go on
@@ -508,7 +563,7 @@ def main():
 
     def prepare(lane):
         try:
-            return lane.case == "in-the-way" or lane.base()
+            return lane.case in ONCE or lane.base()
         except Exception as error:  # noqa: BLE001 -- as in `whole`
             return lane.known("the project is built from nothing", False, repr(error))
 

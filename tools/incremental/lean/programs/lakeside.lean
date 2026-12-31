@@ -522,6 +522,10 @@ def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
   let places := (ws.packages.flatMap placesOf ++ nativePlaces) |>.filterMap fun (name, d) =>
     let rel := relName root d
     if (FilePath.mk rel).isAbsolute then none else some (Json.arr #[toJson name, toJson rel])
+  -- The files that Lake loaded the project from: the configuration of each package, and its manifest where it has one.
+  let loaded ← ws.packages.foldlM (init := (#[] : Array String)) fun files pkg => do
+    let files := files.push pkg.configFile.toString
+    return if (← pkg.manifestFile.pathExists) then files.push pkg.manifestFile.toString else files
   let behind := if isWhole then #[] else #[("modules", lines)] ++ (toolchain.files.map (("toolchain_files", ·))).toArray
   let reply := Json.mkObj [
     ("behind", toJson (behind.map fun (name, text) => (name, text.utf8ByteSize))),
@@ -535,7 +539,8 @@ def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
     ("toolchain_graph", toJson toolchain.graph.toString), ("toolchain_graph_sha256", toJson toolchain.graphSha),
     ("places", Json.arr places),
     ("targets", toJson (named.map (·.name.toString))), ("others", toJson others), ("programs", Json.arr programs),
-    ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean)]
+    ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean),
+    ("loaded", toJson loaded)]
   return (reply, behind.map (·.2))
 
 /-- The reply to `headers`. -/
