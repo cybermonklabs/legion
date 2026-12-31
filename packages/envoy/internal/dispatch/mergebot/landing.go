@@ -150,6 +150,13 @@ func (l *landing) step(ctx context.Context) error {
 	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch)
 }
 
+// StagingChecksFailed begins the landing failure of a GitHub-tested staging whose commit did not
+// pass the required checks (spec R21). A staging of the same heads on the same base would read the
+// same checks and fail again, so the same-group rule counts that ending as a result: the store's
+// LastAuthoritativeStaging and StartStaging read this prefix, and the group waits for a head or the
+// base to move.
+const StagingChecksFailed = "staging checks: "
+
 // proveTested answers why the staging's test does not let its group merge, or "" when it does.
 // The build tester's proof is its accepted result with complete reports. GitHub's verdict reads the
 // bot's own run at the staging commit, so the GitHub tester's proof also holds the checks of the
@@ -164,9 +171,9 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		failed, succeeded := passedAtStaging(list, snapshot.Rules.CheckApps, runs, statuses)
 		switch {
 		case failed != "":
-			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", failed, l.s.SHA), nil
+			return StagingChecksFailed + fmt.Sprintf("the required check %s did not pass at the staging commit %s", failed, l.s.SHA), nil
 		case !succeeded:
-			return fmt.Sprintf("no required check ended with success at the staging commit %s", l.s.SHA), nil
+			return StagingChecksFailed + fmt.Sprintf("no required check ended with success at the staging commit %s", l.s.SHA), nil
 		}
 		return "", nil
 	}

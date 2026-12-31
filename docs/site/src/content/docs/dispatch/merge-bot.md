@@ -873,6 +873,15 @@ another base, or a member no longer ready), that member leaves with a `not_ready
 on its issue. Each failure names why the pull request did not merge, and says that it waits to be
 tested again in a later group, before which no success stands on its head.
 
+A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
+the bot judged with passed, from each App the rules take it from, and one of them ended with
+success (spec R21). Each landing step reads those checks there before its first merge; where one is
+missing, still running or pending, failed or cancelled, or none ended with success, the landing
+stops with a reason that starts `staging checks:` and names the check. The bot then counts that
+ending as it counts a staging that ended on a result: it does not stage the same heads on the same
+base again while no later staging has ended on a result, since that staging would read the same
+checks. The group goes in again once one of its heads or the default branch moves.
+
 A refused merge and a failed stack merge stay on their journal row. So where the process stopped or
 lost the lease before it recorded the stop, the next step stops the landing from that row and does
 not ask GitHub for that merge again. If the bot sees that a refused unit's heads merged in another
