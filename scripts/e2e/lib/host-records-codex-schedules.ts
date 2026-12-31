@@ -124,6 +124,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "follows", name: "role-message", placement: ["local"] },
   { host: "codex", case: "follows", name: "role-moves", placement: ["local"] },
   { host: "codex", case: "follows", name: "legion-role-stays", placement: ["local"] },
+  { host: "codex", case: "follows", name: "role-taken", placement: ["local"] },
   { host: "codex", case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
   { host: "codex", case: "follows", name: "unsubscribed-in-the-other-spelling", placement: ["local"] },
   { host: "codex", case: "follows", name: "lost-controller-lane", placement: ["local"] },

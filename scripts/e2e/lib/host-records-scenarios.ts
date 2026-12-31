@@ -30,6 +30,7 @@ import {
   savedBetweenReads,
   upgradedWithoutRecord,
 } from "./host-records-claude-sessions";
+import { claudeRoleAfterAClear, claudeRoleTaken } from "./host-records-claude-roles";
 import { stopUnechoed } from "./host-records-claude-stop";
 import { claudeMainStop } from "./host-records-claude-main-stop";
 import { storesNotesLate } from "./host-records-claude-version";
@@ -1084,6 +1085,8 @@ export class Scenarios {
       "late-quote": claudeLateQuote,
       "unsaved-line": claudeUnsavedLine,
       "server-away-after-a-clear": claudeServerAwayAfterAClear,
+      "role-taken": claudeRoleTaken,
+      "role-after-a-clear": claudeRoleAfterAClear,
       "beside-a-background-agent": claudeBesideABackgroundAgent,
       "carried-then-compacted": claudeCarriedThenCompacted,
       "card-before-the-step": claudeCardBeforeTheStep,

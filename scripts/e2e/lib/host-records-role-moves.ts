@@ -36,7 +36,7 @@ export interface MovingSession {
 const CUTS = ["before-the-claim", "before-its-answer", "before-the-older-role-is-given-back"] as const;
 
 /** A read that fails, such as a slow answer of the listener, counts as not yet. */
-async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
+export async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
   const isSo = async (): Promise<boolean> => {
     try {
       return await read();
@@ -72,7 +72,7 @@ function toolResults(value: unknown): ToolResult[] {
 const releasedIn = (answer: string): string | null =>
   /released\\*"\s*:\s*\\*"([^"\\]+)/.exec(answer)?.[1] ?? null;
 
-class Roles<Host extends Omit<MovingSession, "asksFor">> {
+export class Roles<Host extends Omit<MovingSession, "asksFor">> {
   /** Each role that the session asked for. */
   readonly asked = new Set<string>();
   constructor(readonly host: Host) {}
@@ -145,7 +145,7 @@ class Roles<Host extends Omit<MovingSession, "asksFor">> {
 const isOk = ({ status }: RoleCall): boolean => status !== undefined && status >= 200 && status < 300;
 /** The plugin blanks out each secret that it holds, and this rig has one with the value "host-records", which stands in the roles' names. */
 const plain = (text: string | null): string | null => text?.replaceAll(/<withheld>|host-records-?/g, "") ?? null;
-const takesRole = (call: RoleCall, role: string): boolean => call.role === role || call.role === `_.${role}`;
+export const takesRole = (call: RoleCall, role: string): boolean => call.role === role || call.role === `_.${role}`;
 const givesBack = ({ topics }: RoleCall, role: string): boolean =>
   topics.some((topic) => topic.replace(/^notifications\./, "").replace(/^role\.(_\.)?/, "") === role);
 

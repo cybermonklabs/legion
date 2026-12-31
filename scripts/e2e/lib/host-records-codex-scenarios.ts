@@ -103,6 +103,7 @@ import {
 } from "./host-records-unanswered-records";
 import { ListenerGate } from "./host-records-listener-gate";
 import { roleMoves } from "./host-records-role-moves";
+import { type OpenSession as OpenRoleSession, roleTaken } from "./host-records-role-taken";
 import { unsubscribedByAPerson, unsubscribedInTheOtherSpelling } from "./host-records-unsubscribe";
 
 export type CodexContext = {
@@ -1172,6 +1173,42 @@ export class CodexScenarios {
         case "follows/legion-role-stays":
           await codexLegionRoleStays(this, dir);
           break;
+        case "follows/role-taken": {
+          const first = await this.started(join(dir, "first"));
+          const second = await this.started(join(dir, "second"));
+          const gate = await ListenerGate.open(this.rig.listener, dir, {
+            host: "127.0.0.31",
+            port: Number(new URL(this.rig.listener).port),
+          });
+          const open = (host: CodexHost): OpenRoleSession => ({
+            session: host.id,
+            takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+            shown: async (words) => {
+              await this.shown(host, words);
+              await host.idle();
+            },
+            rows: async (words) => host.shown(words).length,
+            leave: () => host.kill(),
+            comeBack: () => host.resume(),
+          });
+          try {
+            await first.kill();
+            first.reachListenerBy(gate.url);
+            await first.resume();
+            await roleTaken({
+              relay: this.relay,
+              gate,
+              dir,
+              first: open(first),
+              second: open(second),
+              requestsWith: (mark) =>
+                this.model.requests.filter(({ whole }) => whole.includes(mark)).map(({ whole }) => JSON.parse(whole)),
+            });
+          } finally {
+            gate.close();
+          }
+          break;
+        }
         case "follows/role-moves": {
           const host = await this.started(dir);
           const gate = await ListenerGate.open(this.rig.listener, host.dir, {
