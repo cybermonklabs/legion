@@ -888,7 +888,11 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 		accepted = make(chan struct{})
 		go s.registerAgain(accepted)
 	}
-	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
+	if len(s.disruptions) == 2 {
+		t.Log("outage plant opens the gates early in move 3")
+	} else {
+		time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
+	}
 	gatesReady := time.NewTimer(serverChangeRecovery)
 	defer gatesReady.Stop()
 	select {
