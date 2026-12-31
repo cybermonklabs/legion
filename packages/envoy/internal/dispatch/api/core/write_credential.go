@@ -87,6 +87,7 @@ const commitAnswerBound = time.Second
 // leaves the process has commitAnswerBound, since the locks are held meanwhile, and none answered is
 // an outage.
 //
+// A hold recorded for a browser sign-in during the wait refuses the write.
 // A membership confirmation that lapsed during the wait ends no sign-in: the next request renews it.
 // The shared agent token, a trusted header and a sign-in of another kind have no end to find.
 func (s *Server) CredentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Request) error {
@@ -117,16 +118,15 @@ func (s *Server) cookieStands(ctx context.Context, tx pgx.Tx, people identity.Co
 		return identity.ErrNoIdentity
 	}
 	grant := GoingGrant{Kind: GoingGrantSignIn, Login: session.Login, Generation: &session.Generation, Expires: &session.Expires}
-	err := s.GoingSignInStands(ctx, tx, grant, false, holdNotAsked, membershipNotEnded)
-	if _, ended := errors.AsType[GoingGrantEnded](err); ended {
+	err := s.GoingSignInStands(ctx, tx, grant, false, CurrentGoingHold, membershipNotEnded)
+	if ended, ok := errors.AsType[GoingGrantEnded](err); ok {
+		if ended.Reason == goingGrantMembershipHeld {
+			return Errorf(apicode.MembershipHeld, "Dispatch holds this person's credentials")
+		}
 		return identity.ErrNoIdentity
 	}
 	return err
 }
-
-// holdNotAsked leaves the hold of the person out of the check at a write: a hold ends no sign-in, and
-// the next request asks it (goingHoldStands), as it asks again a confirmation that lapsed.
-func holdNotAsked(*Server, context.Context, Queryer, string) (bool, error) { return false, nil }
 
 func membershipNotEnded(membership *identity.Membership, ctx context.Context, q Queryer, login string) error {
 	err := CurrentGoingMembership(membership, ctx, q, login)
