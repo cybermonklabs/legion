@@ -2,16 +2,18 @@ kind: Changed
 body: |-
   Before you deploy this release of Dispatch, take `DISPATCH_POOL_SIZE_LEASES`, or
   `poolSizes.leases` in an entry of `gcp:Dispatch`'s `roles`, out of every entry. It now stops the
-  boot above 0 in a process without `worker`, and below 51 in a process with it. `config check`,
-  `migrate` and `gcp:Dispatch` refuse it too. Where you set each process's environment by hand,
-  move `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` to the processes with
-  `worker`, where the search fills now run.
-  At its default pool sizes, a process with all roles opens up to 143 Postgres connections, one
-  fewer than before, and 51 of them are lease connections.
+  boot above 0 in a process without `worker`, and below 52 in a process with it. `config check`,
+  `migrate` and `gcp:Dispatch` refuse it too. Give the processes with `worker` and without `api` a
+  `DISPATCH_CONNECTION_BUDGET` of at least 142 for each process. Where you set each process's
+  environment by hand, set `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the
+  processes with `worker`, where the search fills now run, and keep them on those with `api` until
+  you no longer plan a rollback.
+  At its default pool sizes, a process with all roles opens up to 144 Postgres connections, and 52
+  of them are lease connections.
   To roll back past this release, first raise each `DISPATCH_CONNECTION_BUDGET` to what the earlier
-  release needs, 81 for each process with `api` and without `worker` and 144 for each process with
-  both, and leave `DISPATCH_POOL_SIZE_LEASES` out. With split roles, then take the Deployments that
-  run `api` back first, by hand, and then the others.
+  release needs, 81 for each process with `api` and without `worker` and 145 for each process with
+  both at the default pool sizes, and leave `DISPATCH_POOL_SIZE_LEASES` out. With split roles, then
+  take the Deployments that run `api` back first, by hand, and then the others.
 time: 2026-12-30T18:05:00Z
 custom:
   Issue: INFRA-7369
