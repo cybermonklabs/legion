@@ -60,6 +60,8 @@ type logPositions struct {
 	After, Before *int64 `json:"-" dispatch:"private"`
 }
 
+// IntegerPositions reads after and before as positions in a log whose field is an integer. It refuses an
+// after above the position that last gives. With a nil last it refuses none for its size.
 func IntegerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
 	var positions logPositions
 	for _, position := range []struct {
@@ -77,7 +79,7 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 		}
 		*position.into = &value
 	}
-	if positions.After == nil {
+	if positions.After == nil || last == nil {
 		return positions, nil
 	}
 	highest, err := last()
