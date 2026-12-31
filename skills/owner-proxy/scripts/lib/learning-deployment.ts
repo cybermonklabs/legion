@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
+import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import type { GitHubOwnerDecision } from "./learning-github-answer.ts";
 import { hasProxyDisclosure } from "./learning-github-origin.ts";
-import { actorFields } from "./learning-ledger.ts";
 import { coverCutoff, decisionInterval } from "./learning-times.ts";
 import type { Ledger } from "./ledger.ts";
 
@@ -91,10 +91,12 @@ export async function observeDeploymentLearning(
     const coverCutoffAt = new Date(cutoff).toISOString();
     if (Date.parse(at) <= cutoff) {
       if (interval && Date.parse(interval.upper) >= cutoff) {
+        const session = proxySession();
         records.push(
           await ledger.append(
             newEntry({
-              ...actorFields(),
+              session,
+              actor: `agent:${session}`,
               type: "learning_attribution",
               kind: "deployments",
               project,

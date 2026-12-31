@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import type { SourceEvent } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { newEntry, parseEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
+  admitsDispatchRepairCorrection,
   dispatchLesson,
   learningAnswer,
 } from "../../../../skills/owner-proxy/scripts/lib/learning-records.ts";
@@ -88,6 +89,7 @@ export const t7AnswerRegressions: { name: string; run: () => void | Promise<void
         ownerAnswer: { ...event.ownerAnswer, selected: ["Hold"] },
       };
       const lesson = dispatchLesson(correction, kind, owner, journal);
+      if (!lesson) throw new Error("The proved predecessor should teach a correction");
       expect(lesson).toMatchObject({ trigger: "correction", corrects: checkpoint.id });
       expect(dispatchLesson(correction, kind, owner, completed)).toEqual(lesson);
       expect(
@@ -98,6 +100,18 @@ export const t7AnswerRegressions: { name: string; run: () => void | Promise<void
           [confirmed, completion]
         )
       ).toBeUndefined();
+
+      expect(
+        dispatchLesson({ ...correction, previousAnswer: previous }, kind, owner, journal)
+      ).toEqual({ ...lesson, previous_answer: previous });
+      for (const sourceEvent of [correction.id, correction.id + 1]) {
+        const future = { ...checkpoint, receipt: { ...receipt, source_event_id: sourceEvent } };
+        const after = {
+          ...correction,
+          previousAnswer: { ...predecessor, source_event_id: sourceEvent },
+        };
+        expect(dispatchLesson(after, kind, owner, [confirmed, attempt, future])).toBeUndefined();
+      }
 
       const mismatches = [
         ["token", { ...predecessor, act: { ...act, token_id: "wrong-token" } }],
@@ -194,12 +208,25 @@ export const t7AnswerRegressions: { name: string; run: () => void | Promise<void
       const lesson = dispatchLesson(correction, kind, captureOwner, journal);
       expect(lesson).toMatchObject(expected);
       expect(dispatchLesson(correction, kind, captureOwner, completed)).toEqual(lesson);
-      expect(dispatchLesson(correction, kind, captureOwner, [original, completion])).toBeUndefined();
+      expect(
+        dispatchLesson(correction, kind, captureOwner, [original, completion])
+      ).toBeUndefined();
 
       const label = parseEntry(task10Capture.label);
       expect(label).toMatchObject(expected);
       expect(label.event_id).toBeUndefined();
       expect(learningAnswer(label, captureOwner)).toBe(true);
+      expect(admitsDispatchRepairCorrection(label, completed, captureOwner)).toBe(true);
+      expect(admitsDispatchRepairCorrection(label, [original, completion], captureOwner)).toBe(
+        false
+      );
+      expect(
+        admitsDispatchRepairCorrection(
+          { ...label, corrects: completion.id },
+          [original, completion],
+          captureOwner
+        )
+      ).toBe(false);
       expect(dispatchLesson(correction, kind, captureOwner, [...completed, label])).toBeUndefined();
     },
   },

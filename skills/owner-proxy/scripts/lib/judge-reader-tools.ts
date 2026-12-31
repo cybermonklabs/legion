@@ -1,8 +1,10 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
+import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
 import { field, stringField } from "./json.ts";
 import { dispatchGet } from "./judge-packet.ts";
+import { type DecisionQualification, filterDecisionRead } from "./learning-decision-evidence.ts";
 
 export interface DecisionEvidence {
   kind: "answer" | "review" | "principle";
@@ -90,12 +92,15 @@ export function evidenceList(value: unknown): DecisionEvidence[] {
 
 export default function readerTools(host: ReaderHost): void {
   const cut = process.env.OWNER_PROXY_READER_CUT ?? "";
-  const checkout = process.env.OWNER_PROXY_READER_CHECKOUT;
   const owner = process.env.OWNER_PROXY_READER_OWNER;
+  const askId = process.env.OWNER_PROXY_READER_ASK;
   const directory = process.env.OWNER_PROXY_JUDGE_DIRECTORY;
   if (!directory) throw new Error("The reader needs its own directory");
-  if (Number.isNaN(Date.parse(cut)) || !checkout || !owner)
-    throw new Error("The reader needs a dated checkout and owner");
+  if (Number.isNaN(Date.parse(cut)) || !owner)
+    throw new Error("The reader needs a dated evidence cutoff and owner");
+  const { qualification, spec } = JSON.parse(
+    readFileSync(join(directory, "decision-inputs.json"), "utf8")
+  ) as { qualification?: DecisionQualification; spec?: { source: string; text: string } };
   const allowed = new Set<string>();
   host.on("tool_call", ({ toolName, input }) =>
     allowed.has(toolName) ||
@@ -172,41 +177,21 @@ export default function readerTools(host: ReaderHost): void {
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
-      return dispatchGet(decisionReadPath(path, cut));
+      const datedPath = decisionReadPath(path, cut);
+      const evidence = filterDecisionRead(await dispatchGet(datedPath), qualification, cut);
+      if (!askId) return evidence;
+      const visible = datedPath.startsWith("/api/v1/search?")
+        ? await withoutAskSearchSnippets(evidence, askId, (id) =>
+            dispatchGet(`/api/v1/comments/${id}`, cut)
+          )
+        : evidence;
+      return withoutCurrentAsk(visible, askId) ?? { withheld: true };
     }
   );
   register(
-    "decision_architecture",
-    "Read a root or component ARCHITECTURE.md with git revision and date. Supply the issue's resolved owner/repository and a checkout-relative path.",
-    ["repository", "path"],
-    async ({ repository, path }) => {
-      if (
-        !repository ||
-        !path ||
-        !/^(?:[a-zA-Z\d_-][a-zA-Z\d._-]*\/)*ARCHITECTURE\.md$/.test(path)
-      ) {
-        throw new Error("Name a checkout-relative ARCHITECTURE.md path");
-      }
-      const git = async (...args: string[]) =>
-        captureCommand(["git", "-C", checkout, ...args], { timeoutMs: 10_000 });
-      const remote = await git("remote", "get-url", "origin");
-      if (
-        remote.code !== 0 ||
-        !remote.stdout
-          .trim()
-          .replace(/\.git$/, "")
-          .endsWith(`/${repository}`)
-      ) {
-        throw new Error("The requested repository is unavailable in the checkout");
-      }
-      const head = await git("log", "-1", "--format=%H %cI", `--before=${cut}`, "HEAD");
-      const [revision, date] = head.stdout.trim().split(" ");
-      if (head.code !== 0 || !revision || !date)
-        throw new Error("No checkout revision at the evidence cutoff");
-      const version = await git("show", `${revision}:${path}`);
-      return version.code === 0
-        ? { path, revision, date, text: version.stdout }
-        : { path, revision, missing: true };
-    }
+    "decision_spec",
+    "Read the configured Dispatch Spec snapshot.",
+    [],
+    async () => spec ?? null
   );
 }

@@ -49,9 +49,10 @@ export async function dispatchGet(path: string, cut?: string): Promise<unknown> 
 export async function readAsk(
   target: DispatchAskTarget,
   get = dispatchGet,
-  documentCut?: string
+  documentCut?: string,
+  askCut?: string
 ): Promise<{ ask: Record<string, unknown>; document?: Record<string, unknown> }> {
-  const envelope = await get(`/api/v1/asks/${target.id}`);
+  const envelope = await get(`/api/v1/asks/${target.id}`, askCut);
   const ask = asObject(field(envelope, "ask"));
   const mismatch = "Dispatch returned an ask other than the requested item";
   if (!ask || ask.id !== target.id || ask.issue_key !== (target.issue ?? null)) {

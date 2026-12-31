@@ -27,6 +27,26 @@ export function askRefFits(ask: unknown, issue: string): ask is string {
   return typeof ask === "string" && ask.startsWith(prefix) && ASK_ID.test(ask.slice(prefix.length));
 }
 
+function answerPayload(selected: unknown, text: unknown, request: NeutralSampleAsk) {
+  if (
+    !isStrings(selected) ||
+    selected.some((label) => !request.options.some((option) => option.label === label)) ||
+    new Set(selected).size !== selected.length ||
+    (!request.multiple && selected.length > 1) ||
+    (text !== null && typeof text !== "string") ||
+    (!selected.length && !text?.trim())
+  ) {
+    return null;
+  }
+  return { selected, text };
+}
+
+function recordedPayloadFits(answer: SampleAnswer, request: NeutralSampleAsk): boolean {
+  if (answer.selected === undefined && answer.text === undefined) return true;
+  const payload = answerPayload(answer.selected, answer.text, request);
+  return payload !== null && sampleChoice(payload.selected, payload.text) === answer.choice;
+}
+
 export function answerFits(answer: SampleAnswer, draw: OpenedSampleDraw): boolean {
   const actor = asObject(answer?.actor);
   return (
@@ -40,7 +60,8 @@ export function answerFits(answer: SampleAnswer, draw: OpenedSampleDraw): boolea
     sameLogin(actor.id, answer.user) &&
     nonEmpty(answer.at) &&
     Date.parse(draw.sample.openedAt) < Date.parse(answer.at) &&
-    nonEmpty(answer.choice)
+    nonEmpty(answer.choice) &&
+    recordedPayloadFits(answer, draw.request)
   );
 }
 
@@ -82,26 +103,19 @@ export function askReceipt(
 function directAnswer(entry: unknown, { request, sample }: OpenedSampleDraw): SampleAnswer | null {
   const answer = asObject(entry);
   const user = stringField(answer, "user");
-  const selected = answer?.selected ?? [];
-  const text = answer?.text ?? null;
+  const payload = answerPayload(answer?.selected ?? [], answer?.text ?? null, request);
   const at = stringField(answer, "at");
-  const labels = request.options.map(({ label }) => label);
   if (
     !answer ||
     answer.act != null ||
     !sameLogin(user, request.asked_of) ||
-    !isStrings(selected) ||
-    selected.some((label) => !labels.includes(label)) ||
-    new Set(selected).size !== selected.length ||
-    (!request.multiple && selected.length > 1) ||
-    (text !== null && typeof text !== "string") ||
-    (!selected.length && !(typeof text === "string" && text.trim())) ||
+    !payload ||
     !(Date.parse(sample.openedAt) < Date.parse(at))
   ) {
     return null;
   }
-  const choice = sampleChoice(selected, typeof text === "string" ? text : null);
-  return { ask: sample.ask, actor: { kind: "user", id: user }, user, at, choice };
+  const choice = sampleChoice(payload.selected, payload.text);
+  return { ask: sample.ask, actor: { kind: "user", id: user }, user, at, choice, ...payload };
 }
 
 type SampleCapture =

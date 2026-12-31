@@ -1,27 +1,35 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { captureCommand } from "./commands.ts";
 import { dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { utcTime } from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
-import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
+import { type DispatchItem, decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
 import { type DecisionEvidence, evidenceList } from "./judge-reader-tools.ts";
+import {
+  type DecisionQualification,
+  filterDecisionRead,
+  qualifiedDecisionEvidence,
+} from "./learning-decision-evidence.ts";
 
 interface ReaderOptions {
   directory: string;
   model: string;
   timeoutMs: number;
+  qualification?: DecisionQualification;
+  spec?: { source: string; text: string };
 }
 
-const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and dated principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
+const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read the owner's Dispatch decisions through decision_dispatch_read and the configured Spec snapshot through decision_spec. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
 
 async function exactDecisions(
   work: JudgedItem,
   topic: string,
-  owner: string
+  owner: string,
+  cut: string,
+  qualification?: DecisionQualification
 ): Promise<DecisionEvidence[]> {
   const query =
     topic
@@ -30,7 +38,7 @@ async function exactDecisions(
       .join(" ") ?? topic;
   if (!query) return [];
   const params = new URLSearchParams({ q: query, project: work.project, kind: "ask", limit: "20" });
-  const answer = await dispatchGet(`/api/v1/search?${params}`, work.evidence_at);
+  const answer = await dispatchGet(`/api/v1/search?${params}`, cut);
   const results = field(answer, "results");
   if (!Array.isArray(results)) throw new Error("Dispatch search returned no result list");
   const exact: DecisionEvidence[] = [];
@@ -39,7 +47,11 @@ async function exactDecisions(
     if (("id" in work && id === work.id) || !/^[0-9a-f-]{36}$/.test(id)) continue;
     const preview = field(field(hit, "ask"), "answer");
     if (stringField(preview, "user").toLowerCase() !== owner.toLowerCase()) continue;
-    const envelope = await dispatchGet(`/api/v1/asks/${id}`, work.evidence_at);
+    const envelope = filterDecisionRead(
+      await dispatchGet(`/api/v1/asks/${id}`, cut),
+      qualification,
+      cut
+    );
     const ask = field(envelope, "ask");
     const decision = field(ask, "answer");
     const issue = stringField(ask, "issue_key");
@@ -66,51 +78,13 @@ async function exactDecisions(
   return exact;
 }
 
-async function git(worktree: string, ...args: string[]): Promise<string | undefined> {
-  const result = await captureCommand(["git", "-C", worktree, ...args], { timeoutMs: 10_000 });
-  return result.code === 0 ? result.stdout.trimEnd() : undefined;
-}
-
-async function architecture(
-  repo: string,
-  checkout: string,
-  cut?: string
-): Promise<DecisionEvidence[]> {
-  const remote = await git(checkout, "remote", "get-url", "origin");
-  if (!repo || !remote?.replace(/\.git$/, "").endsWith(`/${repo}`)) return [];
-  const head = cut ? await git(checkout, "rev-list", "-1", `--before=${cut}`, "HEAD") : "HEAD";
-  if (!head) return [];
-  const revision = await git(checkout, "show", "-s", "--format=%H %cI", head);
-  if (!revision) return [];
-  const [sha, date] = revision.split(" ");
-  if (!sha || !date) return [];
-  const path = "ARCHITECTURE.md";
-  const markdown = await git(checkout, "show", `${sha}:${path}`);
-  if (!markdown) return [];
-  const records: DecisionEvidence[] = [];
-  let inPrinciples = false;
-  for (const [line, text] of markdown.split("\n").entries()) {
-    if (text.startsWith("## ")) inPrinciples = text === "## Design principles";
-    if (inPrinciples && text.startsWith("- ")) {
-      records.push({
-        kind: "principle",
-        link: `${path}#L${line + 1}`,
-        date,
-        quotes: [text.slice(2)],
-        context: `Repository ${repo} at ${sha}`,
-        same_question: false,
-      });
-    }
-  }
-  return records;
-}
-
 async function questionLookup(work: DispatchItem, cut: string) {
   if (work.issue) {
     const issue = await dispatchGet(`/api/v1/issues/${work.issue}`, cut).catch(() => null);
     return { question: stringField(issue, "title").trim() || work.issue, issue: work.issue };
   }
-  const document = (await readAsk(work, dispatchGet, cut).catch(() => null))?.document;
+  const document = (await readAsk(work, dispatchGet, cut, work.arrived).catch(() => null))
+    ?.document;
   return {
     question: stringField(document, "name").trim() || work.project,
     project: work.project,
@@ -122,17 +96,23 @@ export async function decisionContext(
   work: JudgedItem,
   facts: JudgeFacts,
   owner: string,
-  checkout: string,
+  _checkout: string,
   options: ReaderOptions
 ) {
   const session = randomUUID();
   const directory = join(options.directory, "decision-support", session);
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const evidenceAt =
+  const arrived =
     work.arrived ?? utcTime("observed_at" in work ? work.observed_at : undefined, "observed_at");
-  const cut = new Date(
-    Math.min(Date.parse(evidenceAt) - 1, Date.parse(work.evidence_at ?? evidenceAt))
-  ).toISOString();
+  const cut = decisionEvidenceCut({ arrived, evidence_at: work.evidence_at });
+  await writeFile(
+    join(directory, "decision-inputs.json"),
+    JSON.stringify({
+      qualification: options.qualification,
+      spec: options.spec,
+    }),
+    { mode: 0o600 }
+  );
   const request =
     work.kind === "questions"
       ? await questionLookup(work, cut)
@@ -152,15 +132,19 @@ export async function decisionContext(
       instructions: readerInstructions,
       env: {
         OWNER_PROXY_READER_CUT: cut,
-        OWNER_PROXY_READER_CHECKOUT: checkout,
         OWNER_PROXY_READER_OWNER: owner,
+        OWNER_PROXY_READER_ASK: "id" in work ? work.id : "",
       },
     },
   });
-  const limits: string[] = [];
+  const limits: string[] = options.qualification?.unreadable
+    ? [`Sample records could not be read: ${options.qualification.unreadable}`]
+    : [];
   let records: DecisionEvidence[];
   try {
-    records = evidenceList(await reader.prompt(JSON.stringify(request)));
+    records = evidenceList(await reader.prompt(JSON.stringify(request))).filter((row) =>
+      qualifiedDecisionEvidence(row, options.qualification, cut)
+    );
     const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))
       .trimEnd()
       .split("\n")
@@ -177,21 +161,10 @@ export async function decisionContext(
   }
   if (records.length > 0) return { session, records, limits };
 
-  const historical = { ...work, evidence_at: cut };
   try {
-    const issue = facts.evidence.find((item) => item.link === `dispatch://${work.issue}`);
-    const repo =
-      "repository" in work
-        ? work.repository
-        : issue
-          ? stringField(JSON.parse(issue.text), "resolved_repo")
-          : "";
-    records.push(...(await architecture(repo, checkout, cut)));
-  } catch (error) {
-    limits.push(`Architecture could not be read: ${String(error)}`);
-  }
-  try {
-    records.push(...(await exactDecisions(historical, request.question, owner)));
+    records.push(
+      ...(await exactDecisions(work, request.question, owner, cut, options.qualification))
+    );
   } catch (error) {
     limits.push(`Decision search could not be read: ${String(error)}`);
   }

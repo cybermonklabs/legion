@@ -2,13 +2,16 @@
 
 Use this reference in the parent session when it receives `owner-proxy wake <RFC 3339 time>` or an owner's start, stop or status message. Keep the config path in the session brief.
 
-1. **Reload after interruption.** After compaction or restart, read `skill://owner-proxy`, the config, the configured principles or applicable `ARCHITECTURE.md` files, and the open ledger entries before the next act. Use `owner-proxy status` to see pending and in-flight items. An item judge that resumes reloads the same four inputs.
+1. **Reload after interruption.** Read `skill://owner-proxy`, the config, applicable project spec documents, configured principles and open ledger entries before the next act.
+   Use `owner-proxy status` to see pending and in-flight items.
 
 2. **Start on the owner's message.** Claim `owner-proxy-<owner.github>` with `envoy_role_set` if the session launcher did not claim it. Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" start --config <path>` and reply with the status. Keep the role across ordinary wakes and status requests.
 
 3. **Read one wake.** Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path>`. Check `stopped` and `error` before using its work. A stopped result ends this wake. A source failure is in `sources` and `reports`. For an active wake, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" heartbeat --config <path>` when the heartbeat command is installed.
 
-4. **Record lessons.** For a `teach` row, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learn --config <path> --entry <entry_id>` in a fresh learning agent. Let it record the lesson before starting later judges in its project.
+4. **Run daily learning.** For a `learning` row, start a fresh agent to run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learning-daily --config <path> --day <entry_id>`.
+   The date is the completed daily review's date.
+   Use the same command on a later wake to apply the owner's selections or resume an interrupted ask.
 
 5. **Route the remaining work.** Use the returned work order. Give the complete work row with a `slot` to `bun "$SKILL_DIR/scripts/owner-proxy.ts" judge --config <path> --work-json -`. A `resume` row with `judge_session` continues that session. For an `overdue` row, start a fresh worker with `owner-proxy follow --entry <entry_id>`. A `review` row uses `owner-proxy review` and `owner-proxy report`. An `intent` row uses the act command for its kind and phase.
 
@@ -20,4 +23,5 @@ For a pending `follow_claim` with `action: read_back`, use `owner-proxy follow -
 
 To move the ledger, pause scheduled wakes and quiesce its writers, including any outside the parent's config volume. Preserve existing judging and sending records. Change `ledger` in the config, keep the graph `records` destination, and run `bun "$SKILL_DIR/scripts/owner-proxy.ts" switch-ledger --config <path>`. After it returns the new ledger, resume the outstanding work using the existing claim IDs. Read back a sending intent at its source before any further action.
 
-For Check 12, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learning-evidence --config <path> --from <declared readiness timestamp>`. Use `--to <timestamp>` for a fixed end. The result gives the first and last timestamps recorded in that interval, or `unknown` if it contains no records. Use the same readiness timestamp on each read so the first shadow answers remain in scope.
+Run `bun "$SKILL_DIR/scripts/owner-proxy.ts" learning-evidence --config <path> --from <timestamp>` to read attributable decisions and their time range.
+Use `--to <timestamp>` for a fixed end and the same start on each read.

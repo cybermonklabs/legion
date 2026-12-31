@@ -27,7 +27,7 @@ import { runWake, type WakeRuntime, type WakeScope } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { refreshWriteGrants } from "./wake-grants.ts";
 import { graphClaims } from "./wake-graph-claims.ts";
-import { registeredOverdueWork, wakeHooks } from "./wake-hooks.ts";
+import { registeredOverdueWork, scheduledWakeWork, wakeHooks } from "./wake-hooks.ts";
 
 function scopeSource(
   source: Source,
@@ -192,15 +192,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
     !result.stopped &&
     (!reviewOnly || lifecycle?.type === "start")
   ) {
-    const latest =
-      !reviewOnly && wakeHooks.some(({ scheduledWork }) => scheduledWork)
-        ? await ledger.readDays()
-        : [];
-    for (const hook of wakeHooks) {
-      if (!reviewOnly)
-        result.work.push(...(hook.scheduledWork?.({ config, records: latest, now }) ?? []));
-      result.work.push(...((await hook.learningWork?.(config, ledger, now, reviewOnly)) ?? []));
-    }
+    result.work.push(...(await scheduledWakeWork(active, reviewOnly)));
   }
   return result;
 }

@@ -73,7 +73,7 @@ test("decision support passes only the factual question and issue to a fresh ski
     const context = await decisionContext(work, facts, "owner@example.test", directory, {
       directory,
       model: "test-model",
-      timeoutMs: 10_000,
+      timeoutMs: 3_000,
     });
     expect(context.records).toEqual([priorAnswer]);
     const input = await readFile(
@@ -86,7 +86,7 @@ test("decision support passes only the factual question and issue to a fresh ski
     else process.env.OWNER_PROXY_OMP = oldLauncher;
     await rm(directory, { recursive: true, force: true });
   }
-}, 10_000);
+});
 
 const readerModel = process.env.OWNER_PROXY_TEST_READER_MODEL;
 const readerTimeoutMs = readerModel ? 210_000 : 10_000;
@@ -145,6 +145,7 @@ if (Bun.argv[2] === "whoami") {
   process.exit(0);
 }
 const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
+const asOf = url.searchParams.get("as_of");
 const routes = ${JSON.stringify(paths)};
 if (url.pathname === "/api/v1/search") {
   appendFileSync(${JSON.stringify(join(directory, "queries.jsonl"))}, JSON.stringify(url.searchParams.get("q")) + "\\n");
@@ -156,9 +157,10 @@ if (url.pathname === "/api/v1/search") {
 } else if (url.pathname === "/api/v1/me/reviews") {
   console.log(JSON.stringify({reviews:[]}));
 } else if (Object.hasOwn(routes, url.pathname) &&
-    (!url.pathname.startsWith("/api/v1/asks/") || !url.searchParams.has("as_of"))) {
+    (!url.pathname.startsWith("/api/v1/asks/") || !asOf ||
+      asOf === "2026-01-02T00:00:00Z" || asOf === "2026-01-02T00:00:00.000000Z")) {
   const value = routes[url.pathname];
-  if (url.searchParams.get("as_of") !== "2026-01-01T23:59:59.999Z") {
+  if (asOf !== "2026-01-01T23:59:59.999999Z") {
     if (value.title) value.title = ${JSON.stringify(marker)};
     if (value.name) value.name = ${JSON.stringify(marker)};
   }
@@ -201,8 +203,8 @@ for await (const line of console) {
       import { describeDispatchItem, dispatchArgument, dispatchFacts } from ${JSON.stringify(join(lib, "judge-packet.ts"))};
       const item = await describeDispatchItem(${JSON.stringify(`dispatch://${fixture.scope}/ask/${askId}`)});
       const facts = await dispatchFacts(item, "owner@example.test");
-      if (JSON.stringify(facts).includes(${JSON.stringify(fixture.title)}))
-        throw new Error("The current metadata fixture did not simulate a later rename");
+      if (JSON.stringify(facts).includes(${JSON.stringify(marker)}))
+        throw new Error("The sealed question appeared in the prepared facts");
       const directory = ${JSON.stringify(directory)};
       const result = await decisionContext(item, facts, "owner@example.test", directory, {
         directory, model: ${JSON.stringify(readerModel ?? "fixture/model")}, timeoutMs: ${readerTimeoutMs}

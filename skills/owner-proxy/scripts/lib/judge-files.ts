@@ -14,6 +14,7 @@ import {
   type JudgeFacts,
 } from "./judge-packet.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
+import { decisionQualification } from "./learning-decision-evidence.ts";
 import { resolveItemRepository } from "./learning-github-api.ts";
 
 interface WithheldField {
@@ -135,6 +136,7 @@ export async function prepareJudgeInputs(
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
   const repository = await judgeRepository(item, facts);
+  const qualification = await decisionQualification(config, records);
   const [, , instructionsRevision] = await Promise.all([
     writeFile(
       join(directory, "facts.json"),
@@ -149,6 +151,7 @@ export async function prepareJudgeInputs(
         checkout: job.checkout,
         model: config.model,
         deadline: Date.parse(job.started) + JUDGE_TIMEOUT_MS,
+        qualification,
       }),
       { mode: 0o600 }
     ),

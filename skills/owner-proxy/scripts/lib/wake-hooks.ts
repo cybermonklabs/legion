@@ -19,7 +19,7 @@ interface WakeHooks {
     config: ProxyConfig;
     records: readonly ProxyEntry[];
     now: Date;
-  }): readonly WorkItem[];
+  }): readonly WorkItem[] | Promise<readonly WorkItem[]>;
   learningWork?(
     config: ProxyConfig,
     ledger: Ledger,
@@ -33,7 +33,7 @@ type DecisionObserver = (
   event: SourceEvent,
   scope: WakeScope,
   config: ProxyConfig
-) => Promise<boolean | void>;
+) => Promise<boolean | undefined>;
 type OverdueWork = (state: WakeState, config: ProxyConfig) => Promise<ReadonlySet<string>>;
 
 export const wakeHooks: WakeHooks[] = [];
@@ -42,6 +42,21 @@ let overdueWork: OverdueWork | undefined;
 
 export function registerWakeHooks(hooks: WakeHooks): void {
   wakeHooks.push(hooks);
+}
+
+export async function scheduledWakeWork({ config, ledger, now }: ActiveWake, reviewOnly: boolean) {
+  const scheduleDailyWork = !reviewOnly || config.learning === "propose";
+  const records =
+    scheduleDailyWork && wakeHooks.some(({ scheduledWork }) => scheduledWork)
+      ? await ledger.readDays()
+      : [];
+  const work: WorkItem[] = [];
+  for (const hook of wakeHooks) {
+    if (scheduleDailyWork)
+      work.push(...((await hook.scheduledWork?.({ config, records, now })) ?? []));
+    work.push(...((await hook.learningWork?.(config, ledger, now, reviewOnly)) ?? []));
+  }
+  return work;
 }
 
 export function registerDispatchDecisionObserver(

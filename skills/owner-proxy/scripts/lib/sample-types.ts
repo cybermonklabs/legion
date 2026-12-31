@@ -75,6 +75,8 @@ export interface SampleAnswer {
   user: string;
   at: string;
   choice: string;
+  selected?: string[];
+  text?: string | null;
 }
 
 export interface FixedSample {

@@ -29,7 +29,7 @@ const brokerWorkers = [
   "./datadog-monitoring.ts",
   "../kinds/github/transport.ts",
 ].map((path) => new URL(path, import.meta.url).pathname);
-const lockedWorkers = ["./act.ts", "./learning-command.ts", "./learning-file.ts"].map(
+const lockedWorkers = ["./act.ts", "./learning-command.ts"].map(
   (path) => new URL(path, import.meta.url).pathname
 );
 

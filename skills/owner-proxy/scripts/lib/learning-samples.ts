@@ -7,13 +7,19 @@ import { isStrings } from "./json.ts";
 import { answerText, dispatchAnswerText, sameDispatchAnswer } from "./learning-records.ts";
 import { reviewAskId } from "./learning-review-ref.ts";
 import { type Ledger, LedgerConflictError } from "./ledger.ts";
-import { readSampleJournal, sampleChoice, sampleIdentityKey, type SampleAnswer, type SampleItem } from "./sample-draw.ts";
+import {
+  readSampleJournal,
+  type SampleAnswer,
+  type SampleItem,
+  sampleChoice,
+  sampleIdentityKey,
+} from "./sample-draw.ts";
 import { readSampleSnapshot } from "./sample-journal-file.ts";
 import { stableRevision } from "./wake-state.ts";
 
 interface SampleLesson {
   verdict: ProxyEntry;
-  answer: SampleAnswer & { selected?: string[]; text?: string | null };
+  answer: SampleAnswer;
 }
 
 export interface LearningSamples {
@@ -22,7 +28,11 @@ export interface LearningSamples {
   lessons: ReadonlyMap<string, SampleLesson>;
 }
 
-const choices: Record<string, string> = { approve: "Approve", request_changes: "Request changes", reject: "Reject" };
+const choices: Record<string, string> = {
+  approve: "Approve",
+  request_changes: "Request changes",
+  reject: "Reject",
+};
 
 function originalSelection(verdict: ProxyEntry, item: SampleItem) {
   if (verdict.verdict !== "act") return [];
@@ -45,18 +55,29 @@ function sampleDisagrees(lesson: SampleLesson, item: SampleItem) {
     text !== item.verdict.text ||
     category !== verdict.verdict ||
     (category === "act" ? sampleChoice(selected, text) : category) !== item.verdict.choice
-  ) return false;
+  )
+    return false;
   if (answer.selected !== undefined && answer.text !== undefined) {
     return sameDispatchAnswer(answer, { selected, text }) === false;
   }
-  return dispatchAnswerText(answer.choice) !== dispatchAnswerText(item.verdict.choice);
+  const choice = dispatchAnswerText(answer.choice);
+  return (
+    choice !== undefined &&
+    choice !== dispatchAnswerText(item.verdict.choice) &&
+    choice !== dispatchAnswerText(sampleChoice(selected, text))
+  );
 }
 
-export async function readLearningSamples(config: ProxyConfig, records: readonly ProxyEntry[]): Promise<LearningSamples> {
+export async function readLearningSamples(
+  config: ProxyConfig,
+  records: readonly ProxyEntry[]
+): Promise<LearningSamples> {
   const snapshot = await readSampleSnapshot(config.path);
   const journal = readSampleJournal(snapshot.records);
   const asks = new Set(snapshot.receiptedAsks.map(reviewAskId).filter((id) => id !== undefined));
-  const selected = new Set([...journal.selections.values()].flatMap((rows) => rows.map(sampleIdentityKey)));
+  const selected = new Set(
+    [...journal.selections.values()].flatMap((rows) => rows.map(sampleIdentityKey))
+  );
   const draws = new Map(journal.opened.map((draw) => [draw.sample.ask, draw]));
   const lessons = new Map<string, SampleLesson>();
   for (const ask of draws.keys()) {
@@ -66,8 +87,13 @@ export async function readLearningSamples(config: ProxyConfig, records: readonly
   for (const answer of journal.answers) {
     const draw = draws.get(answer.ask);
     const item = draw?.sample.item;
-    if (!draw || !item || isGeneratedSampleAsk({ asks }, item.key) ||
-      answer.user.toLowerCase() !== config.owner.email.toLowerCase()) continue;
+    if (
+      !draw ||
+      !item ||
+      isGeneratedSampleAsk({ asks }, item.key) ||
+      answer.user.toLowerCase() !== config.owner.email.toLowerCase()
+    )
+      continue;
     const entries = records.filter(({ id }) => id === item.verdictEntry);
     const [verdict] = entries;
     if (
@@ -82,9 +108,10 @@ export async function readLearningSamples(config: ProxyConfig, records: readonly
       stableRevision(verdict.revision as JsonValue) !== item.revision ||
       typeof verdict.judge_session !== "string" ||
       !verdict.judge_session.trim() ||
-      (item.judgeSession !== undefined && item.judgeSession !== verdict.judge_session) ||
+      item.judgeSession !== verdict.judge_session ||
       !(Date.parse(verdict.at) <= Date.parse(draw.sample.fixedAt))
-    ) continue;
+    )
+      continue;
     const lesson = { verdict, answer };
     if (sampleDisagrees(lesson, item)) lessons.set(answer.ask, lesson);
   }
@@ -96,7 +123,12 @@ export function isGeneratedSampleAsk(samples: Pick<LearningSamples, "asks">, ref
   return ask !== undefined && samples.asks.has(ask);
 }
 
-export function isSelectedSample(samples: LearningSamples, kind: string, item: string, revision: JsonValue) {
+export function isSelectedSample(
+  samples: LearningSamples,
+  kind: string,
+  item: string,
+  revision: JsonValue
+) {
   return samples.selected.has(JSON.stringify([kind, item, stableRevision(revision)]));
 }
 
@@ -121,28 +153,43 @@ function sampleFields(lesson: SampleLesson) {
 }
 
 function matchesSample(entry: ProxyEntry, lesson: SampleLesson) {
-  return entry.type === "owner_answer" && Object.entries(sampleFields(lesson)).every(
-    ([field, value]) => isDeepStrictEqual(entry[field], value)
+  return (
+    entry.type === "owner_answer" &&
+    Object.entries(sampleFields(lesson)).every(([field, value]) =>
+      isDeepStrictEqual(entry[field], value)
+    )
   );
 }
 
-export function admitsLearningSample(entry: ProxyEntry, samples: LearningSamples, records: readonly ProxyEntry[]) {
+export function admitsLearningSample(
+  entry: ProxyEntry,
+  samples: LearningSamples,
+  records: readonly ProxyEntry[]
+) {
   if (entry.trigger === "sampled_disagreement") {
     const lesson = typeof entry.link === "string" ? samples.lessons.get(entry.link) : undefined;
-    return lesson !== undefined && matchesSample(entry, lesson) &&
-      records.find((row) => matchesSample(row, lesson))?.id === entry.id;
+    return (
+      lesson !== undefined &&
+      matchesSample(entry, lesson) &&
+      records.find((row) => matchesSample(row, lesson))?.id === entry.id
+    );
   }
-  if (entry.source === "sample" || isGeneratedSampleAsk(samples, entry.item) ||
-    isGeneratedSampleAsk(samples, entry.link)) return false;
+  if (
+    entry.source === "sample" ||
+    isGeneratedSampleAsk(samples, entry.item) ||
+    isGeneratedSampleAsk(samples, entry.link)
+  )
+    return false;
   if (entry.trigger !== "direct" || !entry.item || entry.revision === undefined) return true;
-  return !isSelectedSample(samples, entry.kind, entry.item, entry.revision as JsonValue) && !records.some((row) =>
-    row.type === "verdict" && row.sample === true && row.kind === entry.kind && row.item === entry.item &&
-    row.project === entry.project && isDeepStrictEqual(row.revision, entry.revision) &&
-    Date.parse(row.at) <= Date.parse(String(entry.answered_at ?? entry.observed_at))
-  );
+  return !isSelectedSample(samples, entry.kind, entry.item, entry.revision as JsonValue);
 }
 
-export async function recordSampleLearning(config: ProxyConfig, ledger: Ledger, samples: LearningSamples, records: ProxyEntry[]) {
+export async function recordSampleLearning(
+  config: ProxyConfig,
+  ledger: Ledger,
+  samples: LearningSamples,
+  records: ProxyEntry[]
+) {
   for (const lesson of samples.lessons.values()) {
     const { verdict } = lesson;
     const kind = verdict.kind as SampleItem["kind"];
@@ -150,17 +197,30 @@ export async function recordSampleLearning(config: ProxyConfig, ledger: Ledger, 
       if (records.some((row) => matchesSample(row, lesson))) break;
       const mode = effectiveMode(config, records, kind, verdict.project);
       if (mode === "off") break;
-      const latest = records.findLast((row) => row.item === verdict.item && row.kind === kind &&
-        isDeepStrictEqual(row.revision, verdict.revision));
+      const latest = records.findLast(
+        (row) =>
+          row.item === verdict.item &&
+          row.kind === kind &&
+          isDeepStrictEqual(row.revision, verdict.revision)
+      );
       try {
         const session = proxySession();
-        records.push(await ledger.append(newEntry({
-          ...sampleFields(lesson), type: "owner_answer", state: "final", mode, session,
-        }), { ifLatest: latest?.id ?? null, ifRunning: true }));
+        records.push(
+          await ledger.append(
+            newEntry({
+              ...sampleFields(lesson),
+              type: "owner_answer",
+              state: "final",
+              mode,
+              session,
+            }),
+            { ifLatest: latest?.id ?? null, ifRunning: true }
+          )
+        );
         break;
       } catch (error) {
         if (!(error instanceof LedgerConflictError) || retry === 4) throw error;
-        records.splice(0, records.length, ...await ledger.readDays());
+        records.splice(0, records.length, ...(await ledger.readDays()));
       }
     }
   }

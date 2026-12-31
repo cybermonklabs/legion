@@ -9,7 +9,6 @@ import { github } from "./learning-github-api.ts";
 import { hasProxyDisclosure } from "./learning-github-origin.ts";
 import { isSelectedSample, type LearningSamples, readLearningSamples } from "./learning-samples.ts";
 import { coverHadStopped, type DecisionInterval } from "./learning-times.ts";
-import { decisionAction } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
 
 export { coverHadStopped } from "./learning-times.ts";
@@ -32,7 +31,10 @@ export interface GitHubOwnerDecision {
 }
 
 function actionFor(kind: GitHubOwnerDecision["kind"], action: string): string {
-  const normalized = decisionAction(action);
+  const normalized = action
+    .toLowerCase()
+    .replace(/^approve$/, "approved")
+    .replace(/^request[ _]changes$/, "changes_requested");
   return kind === "deployments" && normalized === "reject" ? "rejected" : normalized;
 }
 
@@ -98,10 +100,16 @@ export async function recordGitHubLearning(
     (confirmed && (typeof priorLink !== "string" || !proposal || proposal === action))
   )
     return;
-  if (!confirmed && (
-    earlier.some((entry) => entry.type === "verdict" && entry.sample === true) ||
-    isSelectedSample(sampling ?? await readLearningSamples(config, []), decision.kind, decision.item, decision.revision as JsonValue)
-  )) return;
+  if (
+    !confirmed &&
+    isSelectedSample(
+      sampling ?? (await readLearningSamples(config, [])),
+      decision.kind,
+      decision.item,
+      decision.revision as JsonValue
+    )
+  )
+    return;
   const trigger = confirmed ? "correction" : "direct";
   const session =
     process.env.OMP_SESSION_ID ??
@@ -200,18 +208,23 @@ export async function observeGitHubLearning(
       (action !== "APPROVED" && action !== "CHANGES_REQUESTED")
     )
       continue;
-    const answer = await recordGitHubLearning(config, ledger, {
-      kind: "code_owner_reviews",
-      item: entry.item,
-      project: entry.project,
-      revision: head,
-      login,
-      action,
-      link: receipt,
-      at,
-      body,
-      proxyAct: hasProxyDisclosure(body, "code_owner_reviews"),
-    }, sampling);
+    const answer = await recordGitHubLearning(
+      config,
+      ledger,
+      {
+        kind: "code_owner_reviews",
+        item: entry.item,
+        project: entry.project,
+        revision: head,
+        login,
+        action,
+        link: receipt,
+        at,
+        body,
+        proxyAct: hasProxyDisclosure(body, "code_owner_reviews"),
+      },
+      sampling
+    );
     if (answer) records.push(answer);
   }
 }

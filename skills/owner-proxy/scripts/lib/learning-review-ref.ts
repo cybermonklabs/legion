@@ -9,6 +9,10 @@ export function reviewAskId(value: unknown) {
 }
 
 export function learningReviewAskId(entry: Record<string, unknown>) {
+  if (entry.type === "learning_batch" && entry.state === "open") {
+    const id = reviewAskId(entry.ask_ref);
+    return id === entry.ask_id ? id : undefined;
+  }
   const kind =
     entry.type === "principle_update"
       ? entry.destination

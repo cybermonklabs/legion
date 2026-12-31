@@ -1,12 +1,17 @@
 import type { JsonValue, SourceEvent } from "../kinds/registry.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
+import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
-import { actorFields } from "./learning-ledger.ts";
+import { holdUnreceiptedLearningAsks } from "./learning-daily-schedule.ts";
 import { dispatchLesson } from "./learning-records.ts";
-import { recoverReviewAsks } from "./learning-review-ask.ts";
-import { isGeneratedSampleAsk, isSelectedSample, type LearningSamples, readLearningSamples } from "./learning-samples.ts";
-import { openLedger, type Ledger } from "./ledger.ts";
+import {
+  isGeneratedSampleAsk,
+  isSelectedSample,
+  type LearningSamples,
+  readLearningSamples,
+} from "./learning-samples.ts";
+import { type Ledger, openLedger } from "./ledger.ts";
 import type { WakeScope, WakeState } from "./wake-state.ts";
 
 export async function observeDispatchAnswer(
@@ -20,37 +25,26 @@ export async function observeDispatchAnswer(
   if (isGeneratedSampleAsk(samples, event.item.item)) return true;
   const mode = scope.mode(event.item.project);
   if (mode === "off") return;
-  let records = state.records;
   if (scope.kind === "questions") {
-    const ledger = openLedger(config.ledger);
-    const current = await ledger.readDays();
-    await recoverReviewAsks(ledger, current, { item: event.item.item });
-    records = current;
+    const item = event.item.item;
+    await holdUnreceiptedLearningAsks(config, openLedger(config.ledger), state, item);
+    if (state.ownerHolds.some((holds) => holds(scope.kind, item))) return true;
   }
-  const fields = dispatchLesson(event, scope.kind, config.owner.email, records);
-  if (!fields || (fields.trigger === "direct" &&
-    isSelectedSample(samples, scope.kind, event.item.item, event.item.revision))) return;
+  const fields = dispatchLesson(event, scope.kind, config.owner.email, state.records);
+  if (
+    !fields ||
+    (fields.trigger === "direct" &&
+      isSelectedSample(samples, scope.kind, event.item.item, event.item.revision))
+  )
+    return;
   await state.append({ ...fields, mode, state: "final" });
 }
 
-export async function prepareLearningWake(
-  { config, ledger }: { config: ProxyConfig; ledger: Ledger },
-  state: WakeState
-) {
+export async function prepareLearningWake({ config }: { config: ProxyConfig }, state: WakeState) {
   const samples = await readLearningSamples(config, []);
-  state.ownerHolds.push((kind, item) => kind === "questions" && isGeneratedSampleAsk(samples, item));
-  await recoverReviewAsks(ledger, await ledger.readDays(), {
-    async unreadable(ref, matches, error) {
-      state.ownerHolds.push((kind, item) => kind === "questions" && matches(item));
-      await state.report({
-        type: "source_unreadable",
-        key: `learning-review-asks:${ref}`,
-        kind: "questions",
-        item: ref,
-        message: `Learning could not verify pending review asks for ${ref}: ${String(error)}`,
-      });
-    },
-  });
+  state.ownerHolds.push(
+    (kind, item) => kind === "questions" && isGeneratedSampleAsk(samples, item)
+  );
 }
 
 export async function recoverDispatchCorrections(
@@ -97,7 +91,7 @@ export async function recoverDispatchCorrections(
     records.push(
       await ledger.append(
         newEntry({
-          ...actorFields(),
+          session: proxySession(),
           ...fields,
           type: "owner_answer",
           mode,

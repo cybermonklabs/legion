@@ -16,17 +16,73 @@ _CHECK_DATA = glob(["**"]) + [
     "//skills:owner_proxy_files",
 ]
 
+_ROW_DEADLINE = [
+    "--preload",
+    "./packages/test-fixtures/src/row-deadline.ts",
+]
+
+_SEPARATE_TESTS = {
+    "heartbeat-reports": ["--timeout=30000"],
+    "judge-processes": [],
+    "ledger-switch": [],
+    "lifecycle-config": [],
+    "lifecycle-route-cli": ["--timeout=20000"],
+    "lifecycle-start-boundary": [],
+    "lifecycle-start-cli": ["--timeout=40000"],
+    "lifecycle-stop-cli": ["--timeout=40000"],
+    "lifecycle-write-grants": [],
+    "wake-report-limit": [],
+    "wake-source-reports": ["--timeout=45000"],
+}
+
+_GROUPED_TEST_FILES = {
+    "judge-processes": [
+        "__tests__/judge-decision-support.test.ts",
+        "__tests__/judge-resume-ledger.test.ts",
+    ],
+    "lifecycle-config": [
+        "__tests__/ledger-file.test.ts",
+        "__tests__/lifecycle-config.test.ts",
+    ],
+}
+
+_SEPARATE_TEST_FILES = {
+    name: _GROUPED_TEST_FILES.get(
+        name,
+        ["__tests__/%s.test.ts" % name],
+    )
+    for name in _SEPARATE_TESTS
+}
+
+_SEPARATE_TEST_PATHS = [test_file for test_files in _SEPARATE_TEST_FILES.values() for test_file in test_files]
+
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"], exclude = T7_TEST_FILES),
-    bun_args = ["scripts/owner-proxy/"],
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _SEPARATE_TEST_PATHS + T7_TEST_FILES,
+    ),
+    bun_args = _ROW_DEADLINE + ["scripts/owner-proxy/"],
     data = _DATA,
     directory = "",
     script = None,
 )
 
-owner_proxy_learning_tests(data = _DATA)
+[
+    bun_test(
+        name = "bun_test_" + name.replace("-", "_"),
+        size = "small",
+        srcs = _SEPARATE_TEST_FILES[name],
+        bun_args = _ROW_DEADLINE + args + ["scripts/owner-proxy/" + test_file for test_file in _SEPARATE_TEST_FILES[name]],
+        data = _DATA,
+        directory = "",
+        script = None,
+    )
+    for name, args in _SEPARATE_TESTS.items()
+]
+
+owner_proxy_learning_tests(data = _DATA, separate_files = _SEPARATE_TEST_PATHS)
 
 bun_script_test(
     name = "lint",

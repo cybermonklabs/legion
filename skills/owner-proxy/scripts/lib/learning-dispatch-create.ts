@@ -31,13 +31,25 @@ export function learningWriter(value: unknown, session: string): boolean {
 type LearningCreateOutcome =
   | { status: "receipt"; receipt: unknown }
   | { status: "committed_no_receipt" }
-  | { status: "uncertain" };
+  | { status: "uncertain" }
+  | { status: "in_flight" };
 
 export interface LearningDispatchCreate {
   key: string;
   ref: string;
-  operation: "learning_snapshot" | "learning_review_ask" | "review_repair";
+  operation: "learning_daily_ask" | "learning_daily_edit" | "review_repair";
 }
+
+export class LearningWriteRefused extends Error {
+  constructor(
+    readonly code: string,
+    ref: string
+  ) {
+    super(`Dispatch refused the write to ${ref} (${code})`);
+  }
+}
+
+export class LearningUnattributedError extends Error {}
 
 export async function postLearningCreate(
   parent: string,
@@ -56,11 +68,13 @@ export async function postLearningCreate(
     return { status: "uncertain" };
   }
   if (outcome?.status === "refused") {
-    const code = typeof outcome.code === "string" ? ` (${outcome.code})` : "";
-    throw new Error(`Dispatch refused the write to ${ref}${code}`);
+    throw new LearningWriteRefused(
+      typeof outcome.code === "string" ? outcome.code : "REFUSED",
+      ref
+    );
   }
+  if (outcome?.status === "in_flight") return { status: "in_flight" };
   if (result.timedOut || result.code !== 0) return { status: "uncertain" };
-  if (outcome?.status === "in_flight") throw new Error(`The Dispatch write to ${ref} is in flight`);
   if (outcome?.status === "committed_no_receipt") return { status: outcome.status };
   if (outcome?.status === "created" || outcome?.status === "replayed")
     return { status: "receipt", receipt: outcome.receipt };
@@ -86,8 +100,11 @@ export async function reportCommittedLearningCreate(
 ) {
   try {
     await appendRunReportOnce({
-      type: failureType,
-      at: record.at,
+      ...record,
+      type: "report",
+      kind: "proxy",
+      state: "committed_unattributed",
+      failure_type: failureType,
       failure_key: key,
       failure_item: ref,
       write_operation: operation,
@@ -138,7 +155,7 @@ export async function attributeCommittedLearningCreate<T>(
   await reportCommittedLearningCreate(write, record);
   if (receipt === undefined) {
     const detail = readError instanceof Error ? ` ${readError.message}` : "";
-    throw new Error(`${unattributed}${detail}`, { cause: readError });
+    throw new LearningUnattributedError(`${unattributed}${detail}`, { cause: readError });
   }
   return receipt;
 }

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { activePrincipleLines, principleRepositories } from "./active-principles.ts";
 import { captureCommand, dispatchApiAnswer, getOk } from "./commands.ts";
 import { effectiveMode, type Principles, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
@@ -95,21 +94,14 @@ async function principleText(value: Principles, config: ProxyConfig, scope: stri
 export async function readJudgeInstructions(
   config: ProxyConfig,
   project: string,
-  records: readonly ProxyEntry[],
+  _records: readonly ProxyEntry[],
   asOf?: string,
-  repository?: string
+  _repository?: string
 ) {
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
   const cut = asOf === undefined ? Infinity : Date.parse(asOf);
   if (Number.isNaN(cut)) throw new Error("The instructions need a valid evidence cut");
-  const repositoryFor = principleRepositories(records, cut);
-  const scope = repository?.toLowerCase();
-  const learned = activePrincipleLines(records, cut).filter((entry) => {
-    if (entry.project !== undefined && entry.project !== project) return false;
-    const repo = repositoryFor(entry);
-    return repo === undefined || repo === scope;
-  });
   const skill = await bundledInstructions("SKILL.md");
   const holds = await bundledInstructions("references/never-decide.md");
   const instructions = {
@@ -120,7 +112,6 @@ export async function readJudgeInstructions(
       ? await principleText(override, config, local?.principles ? `projects.${project}.` : "", asOf)
       : undefined,
     always_ask: config.always_ask,
-    learned,
   };
   const revision = hash(
     JSON.stringify({

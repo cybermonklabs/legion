@@ -24,7 +24,10 @@ For a parent wake or an owner start, stop or status message, use `skill://owner-
 
 2. **Read the facts and the hold list.** Read the facts packet and `skill://owner-proxy/references/never-decide.md`. Check which pieces the packet withholds. Read every requested document at its listed version and inspect the named code. For a pull request, read the whole diff for holds, then assess the owner's files and the linked Dispatch decision. For a deployment, examine the run, its preview and the reviewed change it deploys. Use tool reads that exclude the pieces listed in `skill://owner-proxy/references/acts.md`.
 
-3. **Find principles and earlier answers.** Invoke `skill://dispatch-decision-support` with the neutral question and issue key. For a sealed Dispatch question, look up the issue or document title at the cutoff before the ask arrived. Read the returned repository principle lines and the owner's nearest answered decisions before judging. If it returns no evidence, read the root and applicable component `ARCHITECTURE.md` files and use `dispatch search --project <PROJECT> --query '<terms>'` to find and open pertinent answers by the owner. A missing architecture file leaves the other sources available. Read the applicable config `instructions`, `principles` and the active principle lines in the ledger.
+3. **Find principles and earlier answers.** Invoke `skill://dispatch-decision-support` with the neutral question and issue key or project.
+   For a sealed question, use the issue or document title at the cutoff before the ask arrived.
+   Read the applicable lines of the project's `spec-<SYSTEM>.md` documents and the owner's own answers and reviews at that cutoff.
+   Read the applicable configured `instructions` and `principles`.
 
 4. **Record the first verdict.** Apply the mandatory hold categories and any matching `always_ask` prose after the evidence read. A new authorization in a mandatory hold category goes to the owner even if a prior answer covers it. Apply the deployment rule in `skill://owner-proxy/references/acts.md` after checking holds. For the other kinds, use the facts and principles you have read to decide. Record `verdict_before` with the judged revision, evidence links and its SHA-256 hash. Confirm its read-back before opening the asker's argument or recommended option.
 

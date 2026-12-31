@@ -1,22 +1,20 @@
 import { isDeepStrictEqual } from "node:util";
 import type { SourceEvent } from "../kinds/registry.ts";
-import { activePrincipleLines } from "./active-principles.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { ATTRIBUTION } from "./judge-model.ts";
 import {
+  dispatchActTime,
   isCompletedRepairAlias,
   isRepairCheckpoint,
-  dispatchActTime,
-  latestDispatchAct,
   type LearningRecord,
+  latestDispatchAct,
   matchesConfirmedDispatchAnswer,
   matchesRepairedDispatchAnswer,
   sourceConfirmedDispatchRepair,
 } from "./learning-confirmation.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 
-export { activePrincipleLines } from "./active-principles.ts";
 export { matchesConfirmedDispatchAnswer } from "./learning-confirmation.ts";
 
 export function answerText(value: unknown): string | undefined {
@@ -119,8 +117,6 @@ export function dispatchLesson(
       return;
     trigger = "correction";
     corrects = source.id;
-  } else if (previous.some((entry) => entry.type === "verdict" && entry.sample === true)) {
-    return;
   }
   const block = answerText(answer.id);
   const link = block && /^[a-z0-9-]+$/i.test(block) ? `${ref}#b-${block}` : ref;
@@ -161,9 +157,6 @@ export function learningAnswer(entry: ProxyEntry, owner: string): boolean {
   );
 }
 
-export function reportablePrinciples(records: readonly ProxyEntry[]) {
-  return activePrincipleLines(records).filter((entry) => entry.destination === "report");
-}
 export function admitsDispatchRepairCorrection(
   answer: LearningRecord,
   records: readonly LearningRecord[],
@@ -171,19 +164,31 @@ export function admitsDispatchRepairCorrection(
 ) {
   if (answer.trigger !== "correction" || answer.source !== "dispatch") return true;
   const source = records.find(({ id }) => id === answer.corrects);
-  if (!source || (source.type !== "review_repaired" && !isRepairCheckpoint(source))) return true;
+  if (!source) return false;
+  if (source.type === "confirmed") return true;
   const checkpoint = isRepairCheckpoint(source)
     ? source
     : records.find((row) => isRepairCheckpoint(row) && isCompletedRepairAlias(source, row));
   if (!checkpoint) return false;
-  const original = records.find(({ id, type }) => id === checkpoint.repair_of && type === "confirmed");
+  const original = records.find(
+    ({ id, type }) => id === checkpoint.repair_of && type === "confirmed"
+  );
   const prior = asObject(answer.previous_answer);
   const event = Number(answer.answer_event_id ?? answer.event_id);
   return Boolean(
-    original && prior && typeof answer.item === "string" &&
-    answer.item === original.item && answer.kind === original.kind && answer.project === original.project &&
-    isDeepStrictEqual(answer.revision, original.revision) && Number.isSafeInteger(event) &&
-    sourceConfirmedDispatchRepair(checkpoint, original, records.find(({ id }) => id === checkpoint.attempt_id)) &&
-    matchesRepairedDispatchAnswer(checkpoint, prior, event, answer.item, owner)
+    original &&
+      prior &&
+      typeof answer.item === "string" &&
+      answer.item === original.item &&
+      answer.kind === original.kind &&
+      answer.project === original.project &&
+      isDeepStrictEqual(answer.revision, original.revision) &&
+      Number.isSafeInteger(event) &&
+      sourceConfirmedDispatchRepair(
+        checkpoint,
+        original,
+        records.find(({ id }) => id === checkpoint.attempt_id)
+      ) &&
+      matchesRepairedDispatchAnswer(checkpoint, prior, event, answer.item, owner)
   );
 }

@@ -1,78 +1,227 @@
-import { constants } from "node:fs";
-import { lstat, mkdir, open } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { asObject } from "./json.ts";
-import { withPrinciplesFileLock } from "./learning-file.ts";
+import type { FileHandle } from "node:fs/promises";
+import type { ProxyConfig } from "./config.ts";
+import {
+  readReportRows,
+  readReportText,
+  runReportPath,
+  withRunReport,
+} from "./run-report-storage.ts";
 
-export function runReportPath(): string {
-  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  return join(state, "legion", "owner-proxy", "reports.jsonl");
+export {
+  type DailyPublicationJournal,
+  withDailyPublicationDelivery,
+} from "./daily-publication-journal.ts";
+export { runReportPath } from "./run-report-storage.ts";
+
+export interface DailyRunReport {
+  type: "daily_report";
+  stream: string;
+  day: string;
+  at: string;
+  acts: number;
+  act_keys: string[];
+  correction_entry_ids: string[];
+  feedback_event_ids?: number[];
+  body: string;
+  owner: string;
+  session?: string;
+  destination?: string;
 }
 
-export function appendRunReport(record: Record<string, unknown>): Promise<void> {
-  return writeRunReport(record);
+export function dailyReportStream(config: Pick<ProxyConfig, "path" | "owner">) {
+  return JSON.stringify([config.path, config.owner.email.toLowerCase()]);
+}
+
+async function readDailyReports(file: FileHandle, stream: string) {
+  const reports: DailyRunReport[] = [];
+  for (const row of await readReportRows(file)) {
+    if (row?.type !== "daily_report" || row.stream !== stream) continue;
+    const correctionEntryIds = row.correction_entry_ids ?? [];
+    const feedbackEventIds = row.feedback_event_ids ?? [];
+    if (
+      typeof row.day !== "string" ||
+      typeof row.at !== "string" ||
+      typeof row.body !== "string" ||
+      typeof row.owner !== "string" ||
+      !Array.isArray(row.act_keys) ||
+      !row.act_keys.every((key) => typeof key === "string") ||
+      row.acts !== row.act_keys.length ||
+      !Array.isArray(correctionEntryIds) ||
+      !correctionEntryIds.every((id) => typeof id === "string") ||
+      !Array.isArray(feedbackEventIds) ||
+      !feedbackEventIds.every((id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0)
+    )
+      throw new Error(`Invalid daily report in ${runReportPath()}`);
+    reports.push({
+      type: "daily_report",
+      stream,
+      day: row.day,
+      at: row.at,
+      body: row.body,
+      owner: row.owner,
+      session: typeof row.session === "string" ? row.session : undefined,
+      acts: row.acts,
+      act_keys: row.act_keys,
+      correction_entry_ids: correctionEntryIds,
+      feedback_event_ids: feedbackEventIds,
+      destination: typeof row.destination === "string" ? row.destination : undefined,
+    });
+  }
+  return reports;
+}
+
+export function readDailyRunReports(stream: string): Promise<DailyRunReport[]> {
+  return withRunReport(true, (file) => readDailyReports(file, stream));
+}
+
+export function saveDailyRunReport(report: DailyRunReport): Promise<DailyRunReport> {
+  return withRunReport(true, async (file) => {
+    const previous = (await readDailyReports(file, report.stream)).find(
+      (row) => row.day === report.day
+    );
+    if (previous) return previous;
+    await file.writeFile(`${JSON.stringify(report)}\n`);
+    await file.sync();
+    return report;
+  });
+}
+
+export interface DailyRunReview {
+  day: string;
+  body: string;
+  destination?: string | null;
+  to?: string;
+}
+
+function dailyRunReview(row: Record<string, unknown>): DailyRunReview {
+  const { day, body, destination, to } = row;
+  if (
+    typeof day !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !Number.isFinite(Date.parse(day)) ||
+    typeof body !== "string" ||
+    (destination !== undefined && destination !== null && typeof destination !== "string") ||
+    (to !== undefined && (typeof to !== "string" || !Number.isFinite(Date.parse(to))))
+  )
+    throw new Error(`Invalid daily review in ${runReportPath()}`);
+  return { day, body, destination, to };
+}
+
+function legacyReviewBelongsToLedger(
+  row: Record<string, unknown>,
+  entryIds?: ReadonlySet<string>,
+  owner?: string
+): boolean {
+  if (
+    !entryIds ||
+    owner === undefined ||
+    row.stream !== undefined ||
+    row.owner !== owner ||
+    typeof row.body !== "string"
+  )
+    return false;
+  const sections = [...row.body.matchAll(/^## Review ([0-7][0-9A-HJKMNP-TV-Z]{25})$/gm)];
+  return sections.length > 0 && sections.every(([, id]) => entryIds.has(id ?? ""));
+}
+
+export function readDailyRunReviews(
+  stream: string,
+  entryIds?: ReadonlySet<string>,
+  owner?: string
+): Promise<DailyRunReview[]> {
+  return withRunReport(true, async (file) => {
+    const byDay = new Map<string, DailyRunReview>();
+    const legacyByDay = new Map<string, DailyRunReview | null>();
+    for (const row of await readReportRows(file)) {
+      if (row?.type !== "daily_review") continue;
+      if (row.stream === stream) {
+        const review = dailyRunReview(row);
+        if (!byDay.has(review.day)) byDay.set(review.day, review);
+      } else if (legacyReviewBelongsToLedger(row, entryIds, owner)) {
+        const review = dailyRunReview(row);
+        legacyByDay.set(review.day, legacyByDay.has(review.day) ? null : review);
+      }
+    }
+    for (const [day, review] of legacyByDay) {
+      if (review && !byDay.has(day)) byDay.set(day, review);
+    }
+    return [...byDay.values()];
+  });
+}
+
+export function saveDailyRunReview(
+  identity: Omit<DailyRunReview, "body"> & { stream: string; owner: string },
+  entryIds: ReadonlySet<string>,
+  render: () => string | undefined
+): Promise<string | undefined> {
+  return withRunReport(true, async (file) => {
+    const reviews = (await readReportRows(file)).filter(
+      (row) => row?.type === "daily_review" && row.day === identity.day
+    );
+    const previous = reviews.find((row) => row?.stream === identity.stream);
+    if (previous) return dailyRunReview(previous).body;
+    const legacyBodies = reviews.flatMap((row) =>
+      row && legacyReviewBelongsToLedger(row, entryIds, identity.owner)
+        ? [dailyRunReview(row).body]
+        : []
+    );
+    const body = legacyBodies.length === 1 ? legacyBodies[0] : render();
+    if (body === undefined) return;
+    await file.writeFile(`${JSON.stringify({ type: "daily_review", ...identity, body })}\n`);
+    await file.sync();
+    return body;
+  });
+}
+
+export function withDailyReportDelivery<T>(deliver: () => Promise<T>): Promise<T> {
+  return withRunReport(false, deliver, `${runReportPath()}.delivery.lock`);
+}
+
+export async function appendRunReport(record: Record<string, unknown>): Promise<void> {
+  await withRunReport(true, async (file) => {
+    const { size } = await file.stat();
+    if (size > 0) {
+      const last = Buffer.alloc(1);
+      await file.read(last, 0, 1, size - 1);
+      if (last[0] !== 10) await readReportText(file);
+    }
+    await file.writeFile(`${JSON.stringify(record)}\n`);
+  });
+}
+
+function runFailureType(record: Record<string, unknown>): unknown {
+  if (
+    record.type === "report" &&
+    record.kind === "proxy" &&
+    record.state === "committed_unattributed" &&
+    record.failure_type === "dispatch_committed_unattributed"
+  ) {
+    return record.failure_type;
+  }
+  return record.type;
 }
 
 export function appendRunReportOnce(
   record: { type: string; failure_key: string } & Record<string, unknown>
 ): Promise<void> {
-  return writeRunReport(record, record);
+  return withRunReport(true, async (file) => {
+    const rows = await readReportRows(file);
+    const type = runFailureType(record);
+    if (
+      rows.some(
+        (row) => row && runFailureType(row) === type && row.failure_key === record.failure_key
+      )
+    )
+      return;
+    await file.writeFile(`${JSON.stringify(record)}\n`);
+    await file.sync();
+  });
 }
 
-async function writeRunReport(
-  record: Record<string, unknown>,
-  unique?: { type: string; failure_key: string }
-): Promise<void> {
-  const path = runReportPath();
-  const directory = dirname(path);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const parent = await lstat(directory);
-  if (!parent.isDirectory() || parent.uid !== process.getuid?.() || parent.mode & 0o022) {
-    throw new Error(`Unsafe owner proxy report directory: ${directory}`);
-  }
-  const file = await open(
-    path,
-    (unique ? constants.O_RDWR : constants.O_WRONLY) |
-      constants.O_APPEND |
-      constants.O_CREAT |
-      constants.O_NOFOLLOW |
-      constants.O_NONBLOCK,
-    0o600
-  );
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.uid !== parent.uid || stat.nlink !== 1) {
-      throw new Error(`Unsafe owner proxy report file: ${path}`);
-    }
-    if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    if (!unique) {
-      await file.writeFile(`${JSON.stringify(record)}\n`);
-      return;
-    }
-    await withPrinciplesFileLock(path, async () => {
-      const previous = await file.readFile("utf8");
-      const lines = previous.split("\n");
-      for (const [index, line] of lines.entries()) {
-        let row: Record<string, unknown> | null;
-        try {
-          row = asObject(JSON.parse(line));
-        } catch {
-          continue;
-        }
-        if (row?.type === unique.type && row.failure_key === unique.failure_key) {
-          if (index === lines.length - 1) {
-            await file.writeFile("\n");
-            await file.sync();
-          }
-          return;
-        }
-      }
-      const prefix = previous && !previous.endsWith("\n") ? "\n" : "";
-      await file.writeFile(`${prefix}${JSON.stringify(record)}\n`);
-      await file.sync();
-    });
-  } finally {
-    await file.close();
-  }
+export function appendActRunReport(key: string, record: Record<string, unknown>): Promise<void> {
+  return withRunReport(true, async (file) => {
+    if ((await readReportRows(file)).some((row) => row?.key === key)) return;
+    await file.writeFile(`${JSON.stringify({ ...record, key })}\n`);
+    await file.sync();
+  });
 }

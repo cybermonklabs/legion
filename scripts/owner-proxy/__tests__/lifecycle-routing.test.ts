@@ -31,6 +31,7 @@ const baseConfig: ProxyConfig = {
   projects: { SANDBOX: { kinds: { deployments: "decide" } } },
   always_ask: [],
   sample: 0,
+  learning: "off",
   shadow_minimum_answers: { approvals: 20, questions: 20, code_owner_reviews: 10, deployments: 10 },
   review_at: "03:00Z",
   due: {

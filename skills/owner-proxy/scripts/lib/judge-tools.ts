@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { decisionContext } from "./judge-context.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import type { JudgeFacts } from "./judge-packet.ts";
+import type { DecisionQualification } from "./learning-decision-evidence.ts";
 
 interface ReaderInput {
   item: JudgedItem;
@@ -10,6 +11,7 @@ interface ReaderInput {
   checkout: string;
   model: string;
   deadline: number;
+  qualification?: DecisionQualification;
 }
 
 interface ToolResult {
@@ -91,12 +93,23 @@ export default function judgeTools(host: JudgeHost): void {
     "dispatch_decision_support",
     "Start a fresh reader using the installed Dispatch decision support skill, and read its linked decisions and principles.",
     async () => {
-      const { item, owner, checkout, model, deadline }: ReaderInput =
+      const { item, owner, checkout, model, deadline, qualification }: ReaderInput =
         file("decision-request.json")();
       const timeoutMs = deadline - Date.now() - 1_000;
       if (timeoutMs <= 0) throw new Error("The judge has no time left for decision support");
       const facts: JudgeFacts = file("facts.json")();
-      return decisionContext(item, facts, owner, checkout, { directory: root, model, timeoutMs });
+      const { principles } = file("instructions.json")();
+      const spec =
+        typeof principles?.source === "string" && principles.source.startsWith("dispatch://")
+          ? principles
+          : undefined;
+      return decisionContext(item, facts, owner, checkout, {
+        directory: root,
+        model,
+        timeoutMs,
+        qualification,
+        spec,
+      });
     },
     "owner_proxy_facts"
   );
