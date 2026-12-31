@@ -132,7 +132,7 @@ func TestSIGTERMWithBlockedWholeAnswerDrainsBeforeStopGrace(t *testing.T) {
 		t.Errorf("process exit after SIGTERM = %s, want less than %s", elapsed, stopGrace)
 	}
 	process.checkSettledAtShutdown(t, database, artifactID)
-	if !strings.Contains(process.Output.String(), `msg="dispatch: settle documents with requests still in flight"`) {
+	if !process.loggedLine(logLine("dispatch: settle documents with requests still in flight")) {
 		t.Error("document settlement did not begin while the whole answer held HTTP drain")
 	}
 	t.Logf("whole-answer bound=%s, unsent socket queue=%d bytes, header-to-exit=%s, SIGTERM-to-exit=%s, exit=%d", wholeBound, queued, time.Since(headerAt), time.Since(signalled), process.Cmd.ProcessState.ExitCode())

@@ -59,6 +59,7 @@ go_library(
         "snapshot.go",
         "socket_buffer.go",
         "socketqueues.go",
+        "split.go",
         "stall.go",
         "starting_member.go",
         "statistics.go",
