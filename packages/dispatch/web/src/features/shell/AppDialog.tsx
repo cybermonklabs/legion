@@ -21,17 +21,21 @@ export interface AppDialogProps
   > {
   readonly "data-testid"?: string;
   readonly initialFocusRef?: RefObject<HTMLElement | null>;
+  readonly keepMounted?: boolean;
   readonly label: string;
   readonly onClose: () => void;
+  readonly open?: boolean;
   readonly popupRef?: (popup: HTMLElement | null) => void;
   readonly restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export function AppDialog({
   initialFocusRef,
+  keepMounted,
   label,
   onClose,
   onKeyDown,
+  open = true,
   popupRef,
   restoreFocusTo,
   ...popup
@@ -41,7 +45,7 @@ export function AppDialog({
   useEffect(() => {
     if (openedWith === undefined) loadPanelParts().catch(() => {});
   }, [openedWith]);
-  const dialog = usePackageDialog({ initialFocusRef, onClose, restoreFocusTo });
+  const dialog = usePackageDialog({ initialFocusRef, onClose, open, restoreFocusTo });
   const hold = dialog.popup.ref;
   const ref = useCallback(
     (node: HTMLElement | null) => {
@@ -51,6 +55,7 @@ export function AppDialog({
     [hold, popupRef]
   );
   if (openedWith === undefined) {
+    if (!open && !keepMounted) return null;
     return (
       <EarlyDialogPopup
         {...popup}
@@ -66,6 +71,7 @@ export function AppDialog({
   return (
     <Dialog {...dialog.root}>
       <DialogPopup
+        keepMounted={keepMounted}
         {...popup}
         {...dialog.popup}
         aria-label={label}

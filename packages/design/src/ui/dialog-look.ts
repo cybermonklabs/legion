@@ -1,6 +1,6 @@
 import { MODAL_LAYER } from "./layers";
 
-export type DialogPlacement = "center" | "top" | "top-card" | "left" | "right" | "bottom";
+export type DialogPlacement = "center" | "top" | "top-card" | "left" | "right" | "bottom" | "full";
 const PLACEMENTS: Record<DialogPlacement, string> = {
   center:
     "max-h-dvh border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
@@ -10,6 +10,7 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
   left: "max-h-dvh border-r inset-y-0 left-0 w-full shadow-2xl",
   right: "max-h-dvh border-l inset-y-0 right-0 w-full shadow-2xl",
   bottom: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg",
+  full: "inset-0",
 };
 
 export type DialogWidth = "sm" | "md" | "lg" | "2xl";
@@ -33,7 +34,7 @@ const SIDE_WIDTHS: Record<DialogWidth, string> = {
 };
 
 function widthOf(placement: DialogPlacement, width: DialogWidth) {
-  if (placement === "bottom") return "";
+  if (placement === "bottom" || placement === "full") return "";
   if (placement === "left" || placement === "right") return SIDE_WIDTHS[width];
   return (placement === "top" ? WIDE_WIDTHS : WIDTHS)[width];
 }
