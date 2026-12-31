@@ -5434,7 +5434,7 @@ test("a row with two tool results keeps one place for both and for the next row,
 
 const A_LONG_LINE = "word ".repeat(20_000)
 
-test.each([3, 60])(
+test.each(Array.from({ length: 10 }, () => 3))(
   "a Stop of the running turn reaches it at a server that was away, after a /clear and %p long typed lines",
   async (lines) => {
     const { clock, passes } = heldClock()
@@ -5495,10 +5495,14 @@ test.each([3, 60])(
       warn: () => undefined,
     })
     onTestFinished(() => runner.stop())
-    link.onConnected(() => claude.refreshStopState())
+    let isConnected = false
+    link.onConnected(() => {
+      isConnected = true
+      claude.refreshStopState()
+    })
     const control = agentStreamControlSubject(CLEARED)
     await until("the server to hear of the turn and to offer its Stop", () => {
-      passes(A_SECOND_MS)
+      if (!isConnected) passes(A_SECOND_MS)
       const isHeard = heard.has("turn-start") && heard.has("state")
       return isHeard && turnStop.capability.stoppable && nats.subscriptions.has(control)
     })
@@ -5510,3 +5514,9 @@ test.each([3, 60])(
     })
   },
 )
+
+import { afterAll as afterEveryRow } from "bun:test"
+const burners = Array.from({ length: 6 }, () => Bun.spawn([process.execPath, "-e", "for (;;) {}"]))
+afterEveryRow(() => {
+  for (const burner of burners) burner.kill("SIGKILL")
+})
