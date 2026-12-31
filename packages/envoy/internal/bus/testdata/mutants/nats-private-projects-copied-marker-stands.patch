@@ -3,11 +3,11 @@
 # must fail: TestASyncMarksAgainWhereTheLeaderCannotReadTheMarker
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -306,6 +306,7 @@
+@@ -326,6 +326,7 @@
  			case entry.Key() == PrivateProjectsSyncedKey:
  				standing.marker = entry.Revision()
  				if slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
 +					standing.marked = true
  					continue
  				}
- 				block, err := p.client.StoredHeaderBlock(ctx, listed.State.Name, entry.Revision())
+ 				block, err := askLeader(ctx, p.kv, func(_ []byte, err error) bool { return !notTheLeaders(err) },

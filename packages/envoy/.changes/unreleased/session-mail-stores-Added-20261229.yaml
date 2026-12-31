@@ -14,6 +14,9 @@ body: |-
   Stored lists retain the bounded `came_back` project history through renewals, ends and handovers.
   A renewed list keeps the identity of its first write beside its own write id, and a handover keeps
   the identity of the list that it repeats.
+  A read that a server without a leader answers first is asked again for up to a second.
+  Dispatch writes the key of a private project again, over its own number, where the stream's leader
+  lists it and cannot read it, so the listener and session mail can read the whole list again.
 time: 2026-12-29T09:00:00Z
 custom:
   Issue: INFRA-8632
