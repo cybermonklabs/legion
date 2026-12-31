@@ -318,6 +318,7 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   interface RowAttribution {
     readonly messageId?: string
+    readonly cardOf?: string
     readonly ended: (error: unknown) => void
     readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
@@ -492,6 +493,7 @@ export function modSession(options: ModSessionOptions): ModSession {
           ended: (error) => {
             if (card !== undefined) fail(card, error)
           },
+          ...(dispatchMessageId === undefined ? {} : { cardOf: dispatchMessageId }),
           saveAttempt: mayWrite,
           save: async () => undefined,
         })
@@ -520,6 +522,8 @@ export function modSession(options: ModSessionOptions): ModSession {
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
       if (row === undefined) return { saved: false }
+      if (arrived.phase === "before-write")
+        await hostRecordsProof("before-write", { dispatchMessageId: row.messageId ?? row.cardOf })
       if (arrived.phase === "before-write") {
         if (row.saveAttempt === undefined) return { saved: false }
         if (row.uuid !== undefined) {
@@ -686,3 +690,4 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
   }
 }
+

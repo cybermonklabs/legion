@@ -21,12 +21,13 @@ export type HostRecordsProofOperation =
   | "after-confirmRow"
   | "after-append"
   | "command-start"
+  | "before-write"
   | "mod-before-next"
   | "mod-after-next"
 export interface HostRecordsProofPoint {
   readonly binding?: Binding
   readonly uuid?: string
-  readonly dispatchMessageId?: string
+  readonly dispatchMessageId?: string | undefined
   readonly identity?: HandledIdentity | undefined
   readonly row?: RowReference | undefined
   readonly recordIds?: readonly string[]
@@ -205,3 +206,4 @@ export function provenFileRecords(binding: Binding, store: HostFileRecords): Hos
     },
   }
 }
+
