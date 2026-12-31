@@ -37,7 +37,7 @@ func agentOrder(t *testing.T) (*manager, shimwire.LauncherStart, []string, strin
 }
 
 func heldRunner(m *manager, run func(context.Context, agentrun.Host, agentrun.Daemon) error) {
-	m.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
 		return run(ctx, host, daemon)
 	}
 }

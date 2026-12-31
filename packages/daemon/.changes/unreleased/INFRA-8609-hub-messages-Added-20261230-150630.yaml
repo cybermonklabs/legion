@@ -3,7 +3,7 @@ body: |-
   A program that joined an agent of the launcher can also send it messages, from people and from other agents.
   A message goes into the turn that runs or starts a turn, once for all its tries, also when the launcher starts again in between.
   Everyone who joined sees each message with its writer, and whether the agent has it, whether a stopped turn dropped it, or whether it was refused.
-  After a person's stop, a full context or a refusal of the model, no turn starts by itself.
+  After a person's stop, a full context or a refusal of the model, no message starts a turn by itself.
   They also see the lines of Claude Code's subagents, the output of a command while it runs, and when the conversation is compacted.
   When a background job of Codex ends after its turn, the agent gets a turn with its result.
   A message can also be one of the program's own commands, such as `/compact`.

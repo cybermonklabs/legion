@@ -32,7 +32,7 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+			c, a := connect(t, loads, steeringMeta(t), newRecorder())
 			s := newSession(t, c, a, "ses-1", "")
 			done := make(chan error, 1)
 			go func() { done <- s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("take this")}, nil) }()
@@ -76,7 +76,7 @@ func TestARefusalForGoodHasAName(t *testing.T) {
 		} {
 			t.Run(method+" "+reason, func(t *testing.T) {
 				t.Parallel()
-				c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+				c, a := connect(t, loads, steeringMeta(t), newRecorder())
 				done := make(chan error, 1)
 				go func() { done <- call(c.Session("joined-1")) }()
 				m := a.next(method)
@@ -103,14 +103,6 @@ func TestACallTheCallerStoppedReadsAsCancelled(t *testing.T) {
 		wait string
 	}{
 		{
-			name: "Resume",
-			wait: acp.AgentMethodSessionResume,
-			call: func(_ *testing.T, c *Conn, _ *Session, ctx context.Context) error {
-				_, err := c.Resume(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
-				return err
-			},
-		},
-		{
 			name: "Load",
 			wait: acp.AgentMethodSessionLoad,
 			call: func(_ *testing.T, c *Conn, _ *Session, ctx context.Context) error {
@@ -128,7 +120,7 @@ func TestACallTheCallerStoppedReadsAsCancelled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+			c, a := connect(t, loads, steeringMeta(t), newRecorder())
 			s := newSession(t, c, a, "ses-1", "")
 
 			ctx, cancel := context.WithCancel(t.Context())
@@ -154,19 +146,19 @@ func TestACallTheCallerStoppedReadsAsCancelled(t *testing.T) {
 // The control: the same calls, answered by the agent, carry no cancellation.
 func TestControlAnAnsweredCallIsNotCancelled(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+	c, a := connect(t, loads, steeringMeta(t), newRecorder())
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Resume(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
+		_, err := c.Load(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
 		done <- err
 	}()
-	m := a.next(acp.AgentMethodSessionResume)
+	m := a.next(acp.AgentMethodSessionLoad)
 	a.replyError(m.ID, -32002, "Session not found: ses-1", `{"sessionId":"ses-1"}`)
 	err := <-done
 	if errors.Is(err, context.Canceled) {
-		t.Fatalf("an answered Resume read as cancelled: %v", err)
+		t.Fatalf("an answered Load read as cancelled: %v", err)
 	}
 	if !errors.Is(err, ErrNoSession) {
-		t.Fatalf("Resume = %v, want ErrNoSession", err)
+		t.Fatalf("Load = %v, want ErrNoSession", err)
 	}
 }

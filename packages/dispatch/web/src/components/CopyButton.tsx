@@ -22,6 +22,9 @@ export function CopyButton({
   copiedMark = false,
   failureIn,
   label,
+  look = "value",
+  role,
+  statusIn,
   value,
   what,
 }: {
@@ -30,11 +33,19 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
+  look?: "row" | "value";
+  role?: "menuitem";
+  statusIn?: Element | null;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
   const tooltips = useTooltips();
-  const look = tooltips ? `${linkText} ${linkHoverText}` : `${pageMutedText} ${pageRowAct}`;
+  const words =
+    look === "row"
+      ? "hover:underline"
+      : tooltips
+        ? `${linkText} ${linkHoverText}`
+        : `${pageMutedText} ${pageRowAct}`;
   const { copy, reset, status } = useCopyFeedback();
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
@@ -50,8 +61,9 @@ export function CopyButton({
   const box =
     children === undefined
       ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 text-xs font-medium select-text`;
-  const failureHost = typeof status === "object" && failureIn ? failureIn : null;
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 text-xs"} font-medium select-text`;
+  const statusHost =
+    typeof status === "object" && failureIn != null ? failureIn : (statusIn ?? null);
   const marked = copiedMark && status === "copied";
   const tone =
     status === "copied"
@@ -70,7 +82,7 @@ export function CopyButton({
       <span
         aria-live="polite"
         className={
-          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
+          marked ? "sr-only" : `${statusHost == null ? "ml-1 " : ""}text-xs font-medium ${tone}`
         }
         data-copy-status={status === "copied" ? "copied" : "failed"}
       >
@@ -82,7 +94,7 @@ export function CopyButton({
           <>
             Copy failed -{" "}
             <code
-              className={`select-all font-mono${tooltips ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
+              className={`select-all font-mono${tooltips && statusIn == null ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
             >
               {status.failed}
             </code>
@@ -96,7 +108,7 @@ export function CopyButton({
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}
-        className={`${box} ${look} ${className ?? ""}`}
+        className={`${box} ${words} ${className ?? ""}`}
         onClick={(event) => {
           if (!tooltips && trail.current !== null) return;
           const text = typeof value === "string" ? value : value(event);
@@ -110,6 +122,7 @@ export function CopyButton({
           copy(text);
           returnFocus(trail.current);
         }}
+        role={role}
         title={tooltips ? name : undefined}
         type="button"
       >
@@ -153,7 +166,7 @@ export function CopyButton({
           )}
         </svg>
       </button>
-      {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
+      {statusHost == null ? statusNote : createPortal(statusNote, statusHost)}
     </>
   );
 }

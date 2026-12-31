@@ -310,27 +310,23 @@ func TestALauncherToldToEndStaysUntilTheAgentsProcessesAreGone(t *testing.T) {
 	}
 }
 
-// TestAStopDoesNotWaitForASlowDisk holds the runner in the save of its journal, as a disk does whose
-// sync does not return: the file that the save writes first is a pipe that nobody reads.
-func TestAStopDoesNotWaitForASlowDisk(t *testing.T) {
+// TestAStopDoesNotWaitForARunnerThatIsHeld holds the runner right after the save of a turn's start,
+// under its lock: while the hold file is there, the daemon's Changed does not return.
+func TestAStopDoesNotWaitForARunnerThatIsHeld(t *testing.T) {
 	t.Parallel()
 	a := newStrayRig(t)
 	conversation := a.conversation(t)
-	saving := filepath.Join(a.state, agentJournalDir, "state.json.new")
-	if err := unix.Mkfifo(saving, 0o600); err != nil {
+	hold := filepath.Join(a.state, agentJournalDir) + heldChangedSuffix
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if pipe, err := os.OpenFile(saving, os.O_RDONLY|unix.O_NONBLOCK, 0); err == nil {
-			_ = pipe.Close()
-		}
-	})
+	t.Cleanup(func() { _ = os.Remove(hold) })
 	asked := a.ask(t, strayGeneration, conversation, "Do it.")
 	if err := asked.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if read, err := asked.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("the runner answered (%d bytes, %v), so its save did not hold it and this test shows nothing", read, err)
+		t.Fatalf("the runner answered (%d bytes, %v), so nothing held it and this test shows nothing", read, err)
 	}
 	a.orderStop(strayGeneration, time.Minute)
 	if !testwait.Holds(writersStopWithin, testwait.Poll, func() bool { return len(stillAlive(t, a.agent)) == 0 }) {
@@ -633,10 +629,10 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_WRLCK); err != nil {
 		t.Skipf("this kernel gives no lease on a file (%v), so nothing here can hold the start of a command", err)
 	}
+	// Go keeps one processor for a start until it is over, and its garbage collection waits for that too.
+	// So the launcher can stand still from here on, and the test waits for none of its answers.
+	held := time.Now()
 	a.conn.send(shimwire.AgentSecretsEnrollment{ID: "enroll", Generation: strayGeneration, EnrollmentID: "enrollment"})
-	if got, ok := a.conn.reply().(shimwire.AgentSecretsEnrollmentResult); !ok || !got.OK {
-		t.Fatalf("the enrollment was answered %#v", got)
-	}
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return lease(unix.F_GETLEASE, 0) != unix.F_WRLCK }) {
 		t.Fatalf("the renewer was never started; the launcher's log:\n%s", a.log.String())
 	}
@@ -651,8 +647,8 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(a.launcher, syscall.SIGCONT) })
-	if lease(unix.F_GETLEASE, 0) == unix.F_UNLCK {
-		t.Fatal("the lease broke before the stop had run for its whole bound, so this test shows nothing")
+	if took := time.Since(held); took > 44*time.Second {
+		t.Fatalf("%s went by, and the kernel breaks the lease after 45 seconds, so the command can have started and this test shows nothing", took)
 	}
 	lease(unix.F_SETLEASE, unix.F_UNLCK)
 	a.waitForLines(t, "command")

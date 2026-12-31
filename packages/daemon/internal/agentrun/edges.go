@@ -135,9 +135,10 @@ type State struct {
 // A report or a wait that came while no turn ran counts for the next turn, and when that turn fails, it
 // gets no new try.
 //
-// SendReport passes a saved report on, as its file has it. It returns the final answer, of Dispatch or
-// of the daemon itself, and an error while there is none. The runner passes the report on again until
-// there is one, and asks for no task before that.
+// SendReport passes a saved report on, as its file has it, or a shimwire.UnreadableReport when the file
+// cannot be read. It returns the final answer, of Dispatch or of the daemon itself, and an error while
+// there is none. The runner passes the report on again until there is one, and asks for no task before
+// that. A shimwire.RefusedReport tells the daemon of an answer that only the dispatch command got.
 //
 // DeclareWait passes a saved wait on. It returns Dispatch's final answer, and an error while there
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
@@ -192,11 +193,12 @@ type Daemon interface {
 //
 // Background gives the ID and the Name of each background job that runs, always in the same order. When the
 // program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
-// be missing until that turn ends. A program that tells the agent itself gives none.
+// be missing until that turn ends. A job with Blocks has ended, and no Signal has said so yet. A program that
+// tells the agent itself gives none.
 //
-// Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
-// runner. Place says where the model can see a message there, whoever put it there, and gives the zero
-// Place when it cannot. Both can come at any time, also several at once.
+// Shows gives each place where the conversation, as the program keeps it on the disk, shows this prompt of
+// the runner, the oldest first. Place says where the model can see a message there, whoever put it there,
+// and gives the zero Place when it cannot. Both can come at any time, also several at once.
 type Program interface {
 	Skills() (host, directory string)
 	Command() Command
@@ -210,7 +212,7 @@ type Program interface {
 	Background() []Job
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
-	Shows(conversation string, sought Sought) (bool, error)
+	Shows(conversation string, sought Sought) ([]Place, error)
 	Place(conversation string, sought Sought) (Place, error)
 }
 
@@ -283,14 +285,18 @@ type Job struct {
 const StoppedNote = "The stop ended your background "
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
-// took under this ID, or for Place the row of this ID. With Blocks, it is a message with exactly this
-// content, which came after Since and before Until, each in another millisecond: a conversation keeps
-// no shorter time, so a message in the same millisecond can be from the other side of the limit. More
-// says that other blocks can follow. A zero Until sets no limit.
+// took under this ID, or for Place the row of this ID, and Blocks only say which part of the row it is.
+// Without an ID, it is a message with exactly these Blocks, which came after Since and before Until, each in
+// another millisecond: a conversation keeps no shorter time, so a message in the same millisecond can be
+// from the other side of the limit. More says that other blocks can follow. A zero Until sets no limit.
+//
+// With Seen, Shows gives only the places after which a request to the model came. The runner sets it for a
+// message that it put into a turn that ran, so only a program that takes such a message reads it.
 type Sought struct {
 	ID     string
 	Blocks []acp.ContentBlock
 	More   bool
+	Seen   bool
 	Since  time.Time
 	Until  time.Time
 }
@@ -307,9 +313,14 @@ func (s Sought) At(message time.Time) bool {
 // the row holds other messages too, this one is the Blocks blocks of it from Block on, and else Blocks
 // is 0.
 type Place struct {
-	Row     string
-	Later   int
-	Message string
-	Block   int
-	Blocks  int
+	Row     string `json:"row,omitempty"`
+	Later   int    `json:"-"`
+	Message string `json:"message,omitempty"`
+	Block   int    `json:"block,omitempty"`
+	Blocks  int    `json:"blocks,omitempty"`
+}
+
+func (p Place) touches(other Place) bool {
+	return p.Row != "" && p.Row == other.Row && (p.Blocks == 0 || other.Blocks == 0 ||
+		p.Block < other.Block+other.Blocks && other.Block < p.Block+p.Blocks)
 }

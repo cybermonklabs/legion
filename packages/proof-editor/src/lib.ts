@@ -77,6 +77,7 @@ import {
   assertCreatable,
   type BlockSchema,
   creatableDomParser,
+  createsImageLinks,
   type HostBlockRenderer,
   writingClipboardMarkdown,
 } from "./block-schema";
@@ -114,7 +115,11 @@ import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import type { NativeLinkPath } from "./editor/schema/linked-image";
+import {
+  type NativeLinkPath,
+  withoutImageLinkRules,
+  withoutImageLinks,
+} from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -205,6 +210,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
   noneInHeaderCells,
@@ -468,10 +474,13 @@ function installSelfHealingParser(ctx: Ctx): void {
 
 function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   const schema = ctx.get(schemaCtx);
-  schema.cached.domParser = creatableDomParser(schema, blockSchema);
+  const keepsImageLinks = createsImageLinks(blockSchema);
+  const domParser = creatableDomParser(schema, blockSchema);
+  schema.cached.domParser = keepsImageLinks ? domParser : withoutImageLinkRules(domParser);
   const parse = ctx.get(parserCtx);
   ctx.set(parserCtx, (markdown) => {
-    const doc = parse(markdown);
+    const parsed = parse(markdown);
+    const doc = keepsImageLinks ? parsed : withoutImageLinks(parsed);
     assertCreatable(blockSchema, doc.content);
     return doc;
   });
@@ -638,9 +647,8 @@ async function theConstruction(
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
-    // A paste or a drop of a copy of a record's marked words does not bring its mark
-    // (./record-mark-copies.ts), and a paste during a composition goes in once it ends
-    // (./composition-paste.ts)
+    // ./record-mark-copies.ts decides whether a pasted or dropped copy of a record's marked words
+    // brings its mark, and a paste during a composition goes in once it ends (./composition-paste.ts)
     .use(recordMarkCopiesPlugin)
     .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
@@ -648,6 +656,7 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)

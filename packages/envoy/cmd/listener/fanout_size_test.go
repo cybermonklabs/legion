@@ -50,7 +50,7 @@ func TestRoleForwardFinishedBodyIncludesTheStoredFields(t *testing.T) {
 			}
 			forward := func(text string) contracts.Envelope {
 				send := roleSend{item: build(text)}
-				attempt := send.forwarded()
+				attempt := send.forwardedTo(holder)
 				attempt.HolderEpoch = envelopeHolderEpoch(claim.HolderEpoch())
 				return attempt
 			}

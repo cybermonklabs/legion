@@ -39,6 +39,7 @@ type viewer struct {
 	answers map[string]json.RawMessage
 	refused map[string]*acp.RequestError
 	lines   []string
+	kinds   []string
 	states  []string
 	closed  bool
 }
@@ -108,6 +109,7 @@ func (v *viewer) listen() {
 			v.answers[string(message.ID)] = message.Result
 			v.states = append(v.states, "answer "+string(message.ID))
 		default:
+			v.kinds = append(v.kinds, kindOf(v.r.t, message.Params))
 			if text := told(v.r.t, message.Params); text != "" {
 				v.lines = append(v.lines, text)
 			}
@@ -120,6 +122,19 @@ func (v *viewer) listen() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.closed = true
+}
+
+func kindOf(t *testing.T, params json.RawMessage) string {
+	t.Helper()
+	var line struct {
+		Update struct {
+			Kind string `json:"sessionUpdate"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(params, &line); err != nil {
+		t.Error(err)
+	}
+	return line.Update.Kind
 }
 
 func told(t *testing.T, params json.RawMessage) string {
@@ -758,6 +773,10 @@ type asks struct {
 }
 
 func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
+
+func answersAtOnce(program agentrun.Program) agentrun.Program {
+	return asks{program, func() error { return nil }}
+}
 
 func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {
 	const silent, answers = "the program: silent", "the program: answers"
