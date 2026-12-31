@@ -949,7 +949,8 @@ func TestBacklogStopAChildThatMissedItsStopsEndsAsTheirDeliveryLeavesIt(t *testi
 		// held is the 1-based number of the stop whose actor and sequence hold the child; zero is the last.
 		// Dispatch stops work only at a move into backlog, icebox or triage from a status outside them
 		// (api/core issue_stop_fanout.go stopCauseOf), so a person's icebox after a session's backlog
-		// makes no new stop: the session's stop holds, and the session's todo clears it.
+		// makes no new stop: the session's stop holds, and the session's todo clears it. A move between
+		// parked statuses taken as a fresh stop is the fault this case must catch.
 		for _, order := range []struct {
 			name  string
 			stops []stop
