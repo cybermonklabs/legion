@@ -1,15 +1,6 @@
 package versions
 
-import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
-)
-
-// TakeIssueSlotForTest is takeIssueSlot for the package's external tests.
-func TakeIssueSlotForTest(ctx context.Context, tx pgx.Tx, wait LockWait, artifactID string) error {
-	return takeIssueSlot(ctx, tx, wait, artifactID)
-}
+import "context"
 
 // PlanRow is plan's planRow for the package's external tests. Form is "whole", "delta" or "file".
 type PlanRow struct {

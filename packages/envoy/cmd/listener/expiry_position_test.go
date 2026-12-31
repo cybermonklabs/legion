@@ -35,6 +35,7 @@ func TestALossIsToldWhereTheRelayStartsAnewDuringTheJudgement(t *testing.T) {
 	rig.requireOwed(t, "before it is handed over", lost)
 	first := rig.attach(t, answerReceived)
 	first.receive(t, 1)
+	rig.awaitStartJudged(t)
 	look, err := rig.relays.lookAtOneExpiry(testwait.Context(t), rig.sessionID)
 	if err != nil || look.answer == nil || look.answer.Relay == nil || look.answer.Position.Consumer != 1 || look.answer.Position.FloorConsumer != 0 {
 		t.Fatalf("UNKNOWN: the look at the consumer is %+v (%v), want one delivery that waits for its answer at a relay here", look, err)
@@ -83,7 +84,7 @@ func TestALossIsToldAfterAFrontGapWhoseAnswerCameBeforeItsWrite(t *testing.T) {
 	awaitAcked(t, rig.consumers, rig.sessionID, first)
 	testwait.Receive(t, "the write of the front's gap to reach the record", write.Held())
 	write.Release()
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	standIn.close()
 	rig.relays.setOwned(false)
 
@@ -147,7 +148,7 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 	t.Parallel()
 	probe := &bucketWriteProbe{}
 	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
-	rig.join(t, expirySession)
+	rig.joinAs(t, expirySession, expiryReturn{confirms: true})
 	lost := rig.store(t, rig.inbox())
 	rig.setClock(rig.storedAt(t, lost).Add(20 * time.Hour))
 	read, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
@@ -424,9 +425,11 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 				err = rig.relays.reconcileExpiry(testwait.Context(t), rig.sessionID, known)
 			} else {
 				var slept atomic.Bool
+				awake := make(chan struct{})
 				probe.set(func() {
 					probe.beforeSend = func(_, key string) error {
 						if key == rig.sessionID && slept.CompareAndSwap(false, true) {
+							defer close(awake)
 							return callbackStep(t, sleep)
 						}
 						return nil
@@ -435,6 +438,8 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 				if err = row.judge(t, rig); !slept.Load() {
 					t.Fatal("UNKNOWN: the judgement wrote nothing, so the machine did not sleep in it")
 				}
+				// A write returns once its time is over, also while the sleep in it goes on, and a stop reports no such write.
+				testwait.Receive(t, "the sleep inside the write to end", awake)
 			}
 			if err != nil {
 				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)

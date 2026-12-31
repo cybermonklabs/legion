@@ -237,14 +237,14 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 //     of the log, where few events are before the cut, a test of the events at the cut, and near
 //     its end, where few are after it, a test of the events after it.
 //
-// Each of these indexes but events_comment_receipts holds created_at, and a scan of the item's own
-// reads each event's row for its type or its payload anyway, so the tests outside the subquery read the rows a test inside it would. An
-// order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
-// subquery it cannot flatten. So a read of the newest event at the cut or the first after it
-// (commentsShadow, messagesShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
-// CommentBodiesNotGivenStatement) fetches each of the item's state events, a few for each item,
-// and sorts them, where with the tests inside, a scan of the index in id order could stop at the
-// first event that passes the test of the cut.
+// A scan of the item's own index reads each event's row for its type or its payload anyway, so the
+// tests outside the subquery read the rows a test inside it would. An order and a limit outside it
+// do not stop that scan early: PostgreSQL pushes neither into a subquery it cannot flatten. So a
+// read of the newest event at the cut or the first after it (commentsShadow, messagesShadow,
+// asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement, CommentBodiesNotGivenStatement)
+// fetches each of the item's state events, a few for each item, and sorts them, where with the
+// tests inside, a scan of the index in id order could stop at the first event that passes the test
+// of the cut.
 func ownEvents(key, id, types string, dated bool) string {
 	proof := ""
 	if dated {
