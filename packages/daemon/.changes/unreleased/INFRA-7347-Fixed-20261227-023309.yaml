@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The answer loop finds a stopped role's newest conversation from a role topic that names its project, `notifications.role.<PROJECT>.<role>`, as it does from the old form `notifications.role.<role>`.
+  It dropped such a hand-off before, because it looked for a role named `<PROJECT>.<role>`.
+  It drops a hand-off whose role topic names another project.
+  `internal/daemon` does not start the answer loop, so no running daemon changes.
+time: 2026-12-27T02:33:09Z
+custom:
+    Issue: INFRA-7347
