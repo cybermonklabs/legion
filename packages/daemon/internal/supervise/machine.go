@@ -649,6 +649,7 @@ type Machine struct {
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	cancelRow             int64
+	startTree             string
 	startStopped          bool
 	startGeneration       uint64
 	cutStartNoProcess     uint64
@@ -924,7 +925,15 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			m.deps.BeforeStartCut(ctx, request)
 		}
 		cut, err := m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt,
-			func() error { return judgeStanding(ctx, claimOf(ev), false) })
+			func() error {
+				if m.leftTree(request, m.startTree) {
+					return errTreeLeft
+				}
+				return judgeStanding(ctx, claimOf(ev), false)
+			})
+		if errors.Is(err, errTreeLeft) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -2901,7 +2910,7 @@ func (m *Machine) launchFailureCause(err error) FailureCause {
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
-	m.cancelStart, m.cancelRow, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, false, 0
+	m.cancelStart, m.cancelRow, m.startTree, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, m.claim.Tree, false, 0
 	m.startMu.Unlock()
 	return starting, func() {
 		m.startMu.Lock()

@@ -3909,7 +3909,7 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 		if stands != nil {
 			ending = supervise.Standing(ctx, stands)
 		}
-		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{})
+		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{Tree: tree})
 		if err != nil {
 			return err
 		}
@@ -3949,7 +3949,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	if err != nil {
 		return "", false, err
 	}
-	if !held.RunsNothing() {
+	if !held.RunsNothing() && held.Tree != issue.Tree {
 		return fmt.Sprintf("%s:%s in tree %s", token, held.State, held.Tree), false, nil
 	}
 	return "", true, nil
@@ -3971,7 +3971,7 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if machine.View().Claim.Tree != payload.Tree {
 		return nil
 	}
-	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Reason: payload.Reason,
+	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason,
 		CutsTurn: payload.CutsTurn, Release: payload.Release})
 	if err != nil {
 		return err

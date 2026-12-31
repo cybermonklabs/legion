@@ -252,6 +252,7 @@ type RequestReady struct {
 
 type RequestEnd struct {
 	Claim          claim.Token
+	Tree           string
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
