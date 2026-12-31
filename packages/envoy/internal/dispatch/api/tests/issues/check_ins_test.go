@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -520,12 +521,14 @@ func promptThread(t *testing.T, f checkInFixture) (thread, prompt string) {
 	return thread, prompt
 }
 
-// settled waits until the outbox has taken up every event of the issue.
-func settled(t *testing.T, f checkInFixture) {
+func published(t *testing.T, f checkInFixture, event int64) {
 	t.Helper()
-	testwait.Until(t, "the outbox to publish every event of "+f.Issue, func() (int64, bool) {
-		left := apitest.CountRows(t, f.Database, `select count(*) from events where issue_key = $1 and published_at is null`, f.Issue)
-		return left, left == 0
+	testwait.Until(t, fmt.Sprintf("the outbox to publish event %d", event), func() (bool, bool) {
+		var done bool
+		if err := f.Database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, event).Scan(&done); err != nil {
+			t.Fatalf("read whether event %d is published: %v", event, err)
+		}
+		return done, done
 	})
 }
 
@@ -554,19 +557,17 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	if err := f.Database.Pool.QueryRow(t.Context(), `select event_id from check_in_reminders where id = $1::uuid`, reminded.Reminder.ID).Scan(&reminderEvent); err != nil {
 		t.Fatalf("read the reminder's event: %v", err)
 	}
-	// A sentinel that does reach the second agent: once a copy of it came, any copy of the
-	// reminder, which was written before it, would have come too.
+	published(t, f, reminderEvent)
 	sentinel := f.reply(t, thread, "Sentinel for [@Other](dispatch://agent/"+apitest.AnswersOther+").", "bob")
-	settled(t, f)
 	sentinelEvent := eventOf(t, f, "comment.created", "id", sentinel)
-	testwait.Until(t, "a copy of the sentinel on the second agent's subject", func() (map[string]int, bool) {
+	published(t, f, sentinelEvent)
+	testwait.Until(t, "a copy of the sentinel on the stream and its send to the second agent", func() (map[string]int, bool) {
 		about := copies.about(t, sentinelEvent)
+		streamed := false
 		for subject := range about {
-			if strings.Contains(subject, apitest.AnswersOther) {
-				return about, true
-			}
+			streamed = streamed || !strings.HasPrefix(subject, "send:")
 		}
-		return about, false
+		return about, streamed && about["send:"+apitest.AnswersOther] > 0
 	})
 	about := copies.about(t, reminderEvent)
 	for subject := range about {
@@ -593,8 +594,8 @@ func TestAnOwnerCommentWithThePromptReachesBoth(t *testing.T) {
 	f.turnOn(t, thread, apitest.AnswersSession, "bob")
 
 	comment := f.reply(t, thread, prompt, "bob")
-	settled(t, f)
 	event := eventOf(t, f, "comment.created", "id", comment)
+	published(t, f, event)
 	testwait.Until(t, "a copy of bob's comment on the second agent's subject", func() (map[string]int, bool) {
 		about := copies.about(t, event)
 		for subject := range about {
