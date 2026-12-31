@@ -1753,6 +1753,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge admission says until its registration ends that the entry may be missing (`edgeAdmissions.admitUnstored`), so a refused registration counts it as a sign of a newer one (`narrowRecorded`).
   A role claim counts as newer only once it has landed: it then counts as the edge admission's next turn (`edgeAdmissions.admitClaim`), or, where a registration of the session is under way there, once that has ended (`edgeAdmissions.admitClaimedMeanwhile`).
   One that is refused does neither.
+  A newer registration that lands while a refusal releases a role keeps the role: the refusal reads the entry first and releases no role whose project a newer entry names.
+  It releases only a claim that nobody wrote since the judgement read it (`store.Registry.ReleaseUnrenewedRoleClaims`), and gives it back, with the grant and the epoch it had, where the entry, read after the release, is a newer one that names the role's project (`releaseJudgedRoles`, `cmd/listener/private_projects.go`).
+  Another session gets the role only where the newer registration lands between the first read and the release, and the other session claims the role before it is given back.
+  A newer registration that lands while a refusal removes a topic keeps the topic: the refusal stores it again where the entry, read after the removal, is a newer one that names its project, also where another writer has changed the row since.
+  A topic that an unsubscribe through the same listener has named since stays out (`keepNewerTopics`, `cmd/listener/private_projects.go`, and `store.TopicRemoval`).
   A refused registration reads the entry once more after it gave a role or a topic back (`releaseJudgedRoles`, `keepNewerTopics`, `cmd/listener/private_projects.go`), and takes it again where the entry no longer names the project: another refused registration can have narrowed the entry in between, and found nothing to take.
   Before the 503 `private_projects_unknown` answer a listener that is not an edge checks who may register the session, by the session's record and, where that names no key or cannot be read, by its entry.
   It refuses a caller that may not with 403, or with 503 `known_record_unreadable` where the entry does not name a caller with a broker token.
