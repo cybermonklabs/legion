@@ -114,10 +114,15 @@ var (
 )
 
 // The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
-// as hidden and leaves the refusal to the handler, which a repeat doesn't reach.
+// as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
+// missing row. An answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row
+// that doesn't exist does too, and any difference would tell the two apart.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
-	if missing := s.missingTargetAnswer(mounted); missing != nil &&
-		(access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))) {
+	if missing := s.missingTargetAnswer(mounted); missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
+		if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.handler != nil {
+			missing = prepared.handler
+		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		missing(w, r)
 		return false
 	}
@@ -141,6 +146,10 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		s.RefuseAnswerNotKept(w, r, route, held, err.Error())
 	}
 	return false
+}
+
+func hidesPathTarget(r *http.Request) bool {
+	return access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))
 }
 
 // viewerHidingRows is the caller's own view, and whether any row is hidden from it.
