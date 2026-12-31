@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -319,14 +321,7 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-			apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
-			apitest.SeedExec(t, w.Db, "make the refusal", `create function refuse_write() returns trigger language plpgsql as $$
-				begin
-					if nextval('refused_writes') <= 1 then raise exception 'planted fault'; end if;
-					return new;
-				end $$`)
-			apitest.SeedExec(t, w.Db, "refuse the first write", `create trigger refuse_write before insert on going_plan_landings
-				for each row execute function refuse_write()`)
+			refuseFirstWrites(t, w, 1)
 			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "",
 				func(a *core.AgentListener) { *core.AgentListenerRowTimeForTest(a) = tc.rowTime })
 			path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
@@ -342,6 +337,35 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommandBarWaitsLongerBeforeEachTryOfAWriteUpToFiveSeconds(t *testing.T) {
+	t.Parallel()
+	served := clocktest.New(time.Now())
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Clock: served})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	pauses := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
+	refuseFirstWrites(t, w, len(pauses))
+	written := w.PlannerCarriesOutAside(t, time.Hour)
+	for i, pause := range pauses {
+		served.AwaitArmedAt(t, fmt.Sprintf("the pause of %v after refused write %d", pause, i+1), served.Now().Add(pause))
+		served.Advance(pause)
+	}
+	testwait.Receive(t, "the planner to carry out the change", written)
+	w.RequireClosedOnce(t, path, issue)
+}
+
+func refuseFirstWrites(t *testing.T, w testserver.CommandWitness, count int) {
+	t.Helper()
+	apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
+	apitest.SeedExec(t, w.Db, "make the refusal", fmt.Sprintf(`create function refuse_write() returns trigger language plpgsql as $$
+		begin
+			if nextval('refused_writes') <= %d then raise exception 'planted fault'; end if;
+			return new;
+		end $$`, count))
+	apitest.SeedExec(t, w.Db, "refuse the first writes", `create trigger refuse_write before insert on going_plan_landings
+		for each row execute function refuse_write()`)
 }
 
 func TestThePlannerReadsAsItsPerson(t *testing.T) {
