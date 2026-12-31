@@ -21,7 +21,9 @@ import (
 // the mark.
 func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTask(t *testing.T) {
 	t.Parallel()
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), leftInReviewing)
+	left := leftInReviewing
+	left.leftUncounted = true
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
 	pool := r.st.Pool()
 	for _, statement := range []string{
 		`create table boot_upgrade_outbox (id bigserial primary key, issue text, kind text not null, op text, role text, claim text, news text)`,

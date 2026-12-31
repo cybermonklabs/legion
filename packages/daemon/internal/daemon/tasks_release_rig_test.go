@@ -35,6 +35,8 @@ const releaseBeforeEntry = 20261130235917
 
 const releaseTitle = "Task left mid-walk at the upgrade"
 
+const releaseBeforeStartTotals = `{"generation": 0, "live": false, "fromZero": 0}`
+
 type leftIssue struct {
 	source            string
 	task              string
@@ -42,6 +44,7 @@ type leftIssue struct {
 	place             int
 	failed            bool
 	finishedUncounted bool
+	leftUncounted     bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -220,46 +223,52 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 			"sha": r.repo.Head(t, "main")}, http.StatusCreated, nil)
 	}
 
+	started, raised := time.Now().Add(-3*time.Hour).Truncate(time.Microsecond), time.Now().Add(-time.Hour).Truncate(time.Microsecond)
 	for i, role := range left.steps[:left.place-1] {
 		verdict := ""
 		if role == "tester" {
 			verdict = "pass"
 		}
+		task := r.releaseBeforeTask(i + 1)
 		exec(fmt.Sprintf("the %s's row of %s", role, key), `insert into phases (issue, role, claim, handoff_commit, rounds, pass, verdict,
-			summary, last_handoff, completed_at, step_task, step_place)
-			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', $7, $8)`,
-			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1)
+			summary, last_handoff, completed_at, entry, entry_task, entry_raised_at, entry_from, entry_given_task, entry_given_entry,
+			entry_given_generation, step_task, step_place)
+			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', 1, $9, $10, $11, $9, 1, 1, $7, $8)`,
+			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1, task, started, r.enteredFrom(i+1))
 		if left.finishedUncounted {
 			continue
 		}
-		exec(fmt.Sprintf("the %s's run of %s", role, key), `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
-			values ($1, $2, 'step', $3, 1, $4, now() - interval '3 hours', 'ended', jsonb_build_object('id', $5::text, 'task', $2::text,
-				'step', $3::integer, 'kind', 'step', 'role', $6::text, 'type', $7::text, 'agent', $4::text, 'generation', 1,
-				'started_at', now() - interval '3 hours'))`,
-			key, left.task, i+1, string(r.token(claim.Role(role))),
-			workflow.StepID(key, 1, record.StepPlace{Task: left.task, Kind: record.PlaceStep, Place: i + 1}, 1), role, string(stepTypes[role]))
+		r.seedRun(i+1, "ended", started)
 	}
 	working := left.role()
+	task := r.releaseBeforeTask(left.place)
 	exec("the "+string(working)+"'s row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
-		last_handoff, entry, entry_task, entry_raised_at, step_task, step_place)
-		values ($1, $2, $3, '', 0, '', '', '', 1, $4, now() - interval '1 hour', $5, $6)`,
-		key, string(working), string(r.token(working)), r.releaseBeforeTask(), left.task, left.place)
+		last_handoff, entry, entry_task, entry_raised_at, entry_from, entry_given_task, entry_given_entry, entry_given_generation,
+		step_task, step_place)
+		values ($1, $2, $3, '', 0, '', '', '', 1, $4, $7, $8, $4, 1, 1, $5, $6)`,
+		key, string(working), string(r.token(working)), task, left.task, left.place, raised, r.enteredFrom(left.place))
+	if !left.leftUncounted {
+		r.seedRun(left.place, "open", raised)
+	}
 
 	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
 		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", "", any(nil)
+		entry := 0
 		if role == working && left.failed {
 			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out", "never_registered", time.Now().Add(-30*time.Minute)
+		} else if role == working {
+			entry = 1
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
-			tree_epoch, plugin_contract, failure, failure_cause, failed_at)
-			values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11, $12, $13)`,
+			tree_epoch, plugin_contract, failure, failure_cause, failed_at, given_entry, served_entry)
+			values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11, $12, $13, $14, $14)`,
 			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, cause, failedAt)
+			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, cause, failedAt, entry)
 		writePrompt(t, r.cfg, token)
 		r.keepSessionFile(key, session)
 	}
@@ -274,22 +283,46 @@ func (r *leftIssueRig) token(role claim.Role) claim.Token {
 	return token
 }
 
-func (r *leftIssueRig) releaseBeforeTask() string {
+func (r *leftIssueRig) seedRun(place int, run string, started time.Time) {
 	r.t.Helper()
 	left := r.left
+	role := left.steps[place-1]
+	agent := string(r.token(claim.Role(role)))
+	if _, err := r.st.Pool().Exec(context.Background(), `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run,
+		record, start_totals)
+		values ($1, $2, 'step', $3, 1, $4, $5, $6, jsonb_build_object('id', $7::text, 'task', $2::text, 'step', $3::integer, 'kind', 'step',
+			'role', $8::text, 'type', $9::text, 'agent', $4::text, 'generation', 1, 'started_at', $5::timestamptz), $10::jsonb)`,
+		r.key, left.task, place, agent, started, run,
+		workflow.StepID(r.key, 1, record.StepPlace{Task: left.task, Kind: record.PlaceStep, Place: place}, 1), role, string(stepTypes[role]),
+		releaseBeforeStartTotals); err != nil {
+		r.t.Fatalf("write the %s run of the %s's step %d of %s in the columns of the release before: %v", run, role, place, r.key, err)
+	}
+}
+
+func (r *leftIssueRig) enteredFrom(place int) string {
+	if place == 1 {
+		return string(phase.Admitted)
+	}
+	return string(stepPhases[r.left.steps[place-2]])
+}
+
+func (r *leftIssueRig) releaseBeforeTask(place int) string {
+	r.t.Helper()
+	left := r.left
+	role, at := claim.Role(left.steps[place-1]), stepPhases[left.steps[place-1]]
 	dir := r.issueDir()
-	if left.role() == claim.RoleReviewer {
+	if role == claim.RoleReviewer {
 		var err error
 		if dir, err = workspace.ReviewLocation(sandbox.TreeRoot, r.issueRepo(), r.key); err != nil {
 			r.t.Fatal(err)
 		}
 	}
 	steps := make([]string, len(left.steps))
-	for i, role := range left.steps {
-		steps[i] = strconv.Itoa(i+1) + " " + role
+	for i, name := range left.steps {
+		steps[i] = strconv.Itoa(i+1) + " " + name
 	}
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. Step %d of %d: %s. Steps: %s then Legion's retro and merge. Resume the existing phase work.",
-		claim.IssueBranch(r.key), dir, releaseTitle, r.key, left.stands(), left.task, left.place, len(left.steps), left.role(), strings.Join(steps, ", "))
+		claim.IssueBranch(r.key), dir, releaseTitle, r.key, at, left.task, place, len(left.steps), role, strings.Join(steps, ", "))
 }
 
 func (r *leftIssueRig) watchOutbox() {
