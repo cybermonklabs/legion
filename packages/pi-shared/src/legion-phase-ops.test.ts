@@ -3663,7 +3663,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
   const { ops, routes } = runtime({ ...implementer, role: "architect" });
   const puts: unknown[] = [];
-  const answer = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
+  const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
     puts.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json({

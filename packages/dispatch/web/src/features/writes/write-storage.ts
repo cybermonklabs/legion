@@ -10,6 +10,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import {
+  endingOfRequest,
   isKeyOfAnotherRequest,
   keySpent,
   leftOpenBy,
@@ -157,9 +158,13 @@ export function refusalFrom(
   key: string,
   carried: SentRequest | null,
   now: number,
-  unseen?: Unseen
+  unseen?: Unseen,
+  planned: SentRequest | null = carried
 ): Error {
-  const refusal = rebuiltRefusal(kept, key, carried, now, unseen);
+  const refusal = endingOfRequest(
+    rebuiltRefusal(kept, key, carried, now, unseen, planned),
+    planned
+  );
   const open = isKeyOfAnotherRequest(refusal) ? "elsewhere" : unseen;
   return open === undefined ? refusal : leftOpenBy(refusal, open);
 }
@@ -169,7 +174,8 @@ function rebuiltRefusal(
   key: string,
   carried: SentRequest | null,
   now: number,
-  unseen: Unseen | undefined
+  unseen: Unseen | undefined,
+  planned: SentRequest | null
 ): Error {
   switch (kept.kind) {
     case "interrupted":
@@ -177,7 +183,7 @@ function rebuiltRefusal(
       if (keySpent(carried, key, now)) return new SendExpiredError(carried);
       if (carried !== null) return stoppedErrorFor(carried);
       if (unseen === "elsewhere") return new SendAnewError();
-      return kept.kind === "interrupted" ? new SendInterruptedError() : new SendStoppedError();
+      return kept.kind === "interrupted" ? new SendInterruptedError() : stoppedErrorFor(planned);
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
     case "error":

@@ -168,7 +168,7 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
-  readonly alreadyDone?: (refusal: unknown) => boolean;
+  readonly alreadyDone?: false | ((refusal: unknown) => boolean);
   readonly retryWords?: RetryWords;
   readonly refusalNote?: string;
 }
@@ -1019,7 +1019,8 @@ export class Writes {
       kept.key,
       this.#carried.get(kept.key) ?? null,
       now,
-      entry.write.unseen
+      entry.write.unseen,
+      kept.keyed ? kept.request : null
     );
     const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
     this.#entries.set(entry.write.id, entry);
@@ -1121,9 +1122,9 @@ export class Writes {
         : undefined;
     const alreadyDone = kinds.get(entry.write.kind)?.alreadyDone;
     const attempt: Attempt<unknown> = (bounds) =>
-      alreadyDone === undefined
-        ? entry.attempt(bounds)
-        : removedEvenIfGone(entry.attempt(bounds), alreadyDone);
+      typeof alreadyDone === "function"
+        ? removedEvenIfGone(entry.attempt(bounds), alreadyDone)
+        : entry.attempt(bounds);
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
@@ -1183,7 +1184,7 @@ export class Writes {
             const fellBack = this.#fallBack(entry, refusal);
             if (fellBack && !held) {
               if (!stop.signal.aborted) return decided();
-              refusal = endingOf(new SendStoppedError(), entry.write.unseen);
+              refusal = endingOf(new SendStoppedError(), entry.write.unseen, entry.request);
             }
             if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
             else {

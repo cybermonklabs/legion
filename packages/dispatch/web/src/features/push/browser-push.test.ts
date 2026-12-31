@@ -6,7 +6,7 @@ import { disablePush } from "./browser-push";
 
 test("each device that is turned off is removed under a key of its own", async () => {
   mock.module("/push-label.js", () => ({}));
-  const page: { dispatchPushLabel?: unknown } = globalThis;
+  const page = globalThis as { dispatchPushLabel?: unknown };
   page.dispatchPushLabel = { read: async () => null, write: async () => {} };
   const remove = spyOn(api, "deletePushSubscription").mockResolvedValue(undefined as never);
   const subscriptionAt = (endpoint: string) =>

@@ -159,7 +159,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
       (value) => ({ made: value }),
       (error: unknown) => ({
         refused: isPreconditionFailed(error),
-        stopped: error instanceof SendStoppedError,
+        stopped: error instanceof SendStoppedError ? error.message : undefined,
       })
     );
   try {
@@ -189,8 +189,15 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
     }).toEqual({
       landed: { made: { saved: true } },
       lostAnswer: { made: answer(" Beta ").answer },
-      otherSave: { refused: true, stopped: false },
-      readFailed: { refused: false, stopped: true },
+      otherSave: { refused: true, stopped: undefined },
+      readFailed: {
+        refused: false,
+        stopped:
+          "Dispatch has not confirmed this change: it may have been made. Retry sends it again. " +
+          "If you retry within 24 hours of the first try, Dispatch makes this change only once. " +
+          "After 24 hours, a Retry is a new write, so check first that nobody has made a newer " +
+          "change.",
+      },
       reads: 3,
       saves: [request, request, request, request],
     });

@@ -405,6 +405,7 @@ describe("DispatchClient's writes", () => {
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
       "acceptCommentDelivery",
+      "reportUnsubscribeRequest",
       "reportWorkflowRun",
       "sendRoute",
       "writePersonWait",
@@ -436,6 +437,18 @@ describe("DispatchClient's writes", () => {
     expect(first).toMatch(IDEMPOTENCY_KEY_PATTERN);
     expect(repeat).toBe(first as string);
     expect(next).not.toBe(first as string);
+  });
+
+  test("ask again for the report of an unsubscribe under its key when the first answer is lost, and take a 204", async () => {
+    const { fetchImpl, sent } = scripted([reset(), new Response(null, { status: 204 })], {
+      judged: beforeTheLayer,
+    });
+
+    await client(fetchImpl, pacing().retry).reportUnsubscribeRequest("session-1", "dispatch-7");
+
+    const [first, repeat] = sent.map(({ headers }) => headers["Idempotency-Key"]);
+    expect(first).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(repeat).toBe(first as string);
   });
 
   test("a stopped caller ends a person's wait", async () => {

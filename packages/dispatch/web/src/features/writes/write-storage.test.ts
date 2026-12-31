@@ -5,6 +5,7 @@ import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, type SentRequest, type WriteMethod } from "../../api/client";
 import {
   endedWithoutVerdict,
+  endingOf,
   notConfirmedRowNote,
   retriesUnderItsKey,
   retryNote,
@@ -386,8 +387,15 @@ test("a kept DELETE that went under its key promises one change until the key is
   const kept = keptRefusal(new SendStoppedError());
   const spent = refusalFrom(kept, KEY, carried, spentAt);
   const live = refusalFrom(kept, KEY, carried, spentAt - 1);
+  const elsewhere = refusalFrom(kept, KEY, carried, spentAt - 1, "elsewhere");
+  const untold = refusalFrom(kept, KEY, null, spentAt - 1, undefined, carried);
+  const interrupted = keptRefusal(new SendInterruptedError());
+  const neverOut = refusalFrom(interrupted, KEY, null, spentAt - 1, undefined, carried);
   expect(spent).toBeInstanceOf(SendExpiredError);
   expect(retriesUnderItsKey(live)).toBe(true);
+  expect(untold.message).toBe(
+    "Dispatch has not confirmed this change: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change."
+  );
   const noteOf = (stopped: Error) => ({
     row: notConfirmedRowNote(
       { change: true, keyed: true, label: "Agent token token-1 revoked", made: "saved" },
@@ -399,14 +407,31 @@ test("a kept DELETE that went under its key promises one change until the key is
     "Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.";
   const anew =
     "The first try is 24 hours old or more, so a Retry is a new write. Check first that nobody has made a newer change.";
-  expect({ live: noteOf(live), spent: noteOf(spent) }).toEqual({
+  const twice =
+    "A Retry can make this change a second time, so check first that nobody has made a newer change.";
+  expect({
+    elsewhere: noteOf(elsewhere),
+    live: noteOf(live),
+    "never out": stoppedWriteNote("the revoke", "made", { method: "DELETE", stopped: neverOut }),
+    spent: noteOf(spent),
+    untold: noteOf(untold),
+  }).toEqual({
+    elsewhere: {
+      row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${twice}`,
+      surface: `Dispatch has not confirmed the revoke: it may have been made. ${twice}`,
+    },
     live: {
       row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${once}`,
       surface: `Dispatch has not confirmed the revoke: it may have been made. ${once}`,
     },
+    "never out": `Not sent: this page was closed before the revoke went out. ${once}`,
     spent: {
       row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${anew}`,
       surface: `Dispatch has not confirmed the revoke: it may have been made. ${anew}`,
+    },
+    untold: {
+      row: `Not confirmed: Agent token token-1 revoked — it may have been saved. ${once}`,
+      surface: `Dispatch has not confirmed the revoke: it may have been made. ${once}`,
     },
   });
 });
@@ -513,14 +538,14 @@ test("a change under a key says it can be made twice where a send of it stands o
   expect({
     "a refusal before the key was looked up": retryNote(
       true,
-      endingOf(unlooked(), "under-key"),
+      endingOf(unlooked(), "under-key", KEYED),
       "saved",
       undefined,
       true
     ),
     "a stop after a send without a key": retryNote(
       true,
-      endingOf(new SendStoppedError(), "elsewhere"),
+      endingOf(new SendStoppedError(), "elsewhere", KEYED),
       "saved",
       undefined,
       true

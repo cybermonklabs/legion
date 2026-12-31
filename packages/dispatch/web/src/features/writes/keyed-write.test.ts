@@ -18,6 +18,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
+  type Unseen,
   writeUnderKey,
 } from "./keyed-write";
 
@@ -100,16 +101,19 @@ test("a key spent before the write began carries its first attempt and stops the
   expect(refusal).toBeInstanceOf(SendExpiredError);
 });
 
+const UNKEYED_PUT: SentRequest = { method: "PUT", path: "/api/v2/settings/delivery" };
+
 async function verdictAfter(
   failures: readonly Error[],
-  carried: SentRequest | null = null
+  carried: SentRequest | null = null,
+  request: SentRequest = UNKEYED_PUT
 ): Promise<boolean> {
   jest.useFakeTimers();
   try {
     let attempts = 0;
     const ended = writeUnderKey(
       ({ sent }) => {
-        sent?.({ method: "PUT", path: "/api/v2/projects/CORE/access" });
+        sent?.(request);
         const failure = failures[Math.min(attempts, failures.length - 1)];
         attempts += 1;
         return Promise.reject(failure);
@@ -133,13 +137,18 @@ async function verdictAfter(
 test("a refusal after an attempt the page had no answer to is no verdict that nothing was made", async () => {
   const badInput = () =>
     new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" });
-  const lost = () =>
-    new NetworkError("/api/v2/projects/CORE/access", new TypeError("Failed to fetch"));
+  const lost = () => new NetworkError(UNKEYED_PUT.path, new TypeError("Failed to fetch"));
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
 
   expect(await verdictAfter([badInput()])).toBe(true);
   expect(await verdictAfter([lapsed(), lapsed()])).toBe(true);
   expect(await verdictAfter([lost(), badInput()])).toBe(false);
+  expect(
+    await verdictAfter([lost(), badInput()], null, {
+      method: "PUT",
+      path: "/api/v2/projects/CORE/access",
+    })
+  ).toBe(true);
   expect(
     await verdictAfter([
       new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
@@ -163,14 +172,13 @@ test("a refusal after an attempt the page had no answer to is no verdict that no
 
 test("a refusal in a try after an earlier try sent under the key is no verdict that nothing was made", async () => {
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
-  const carried: SentRequest = { method: "PUT", path: "/api/v1/asks/ask-1/snooze" };
   expect(
     await verdictAfter(
       [new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" })],
-      carried
+      UNKEYED_PUT
     )
   ).toBe(false);
-  expect(await verdictAfter([lapsed(), lapsed()], carried)).toBe(false);
+  expect(await verdictAfter([lapsed(), lapsed()], UNKEYED_PUT)).toBe(false);
 });
 
 test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and retries an ordinary 503", async () => {
@@ -349,7 +357,7 @@ test.each([
   }
 );
 
-async function stoppedAfterALostAnswer(request: WriteRequest): Promise<Error> {
+async function stoppedAfterALostAnswer(request: WriteRequest, unseen?: Unseen): Promise<Error> {
   jest.useFakeTimers();
   try {
     const stop = new AbortController();
@@ -359,7 +367,7 @@ async function stoppedAfterALostAnswer(request: WriteRequest): Promise<Error> {
         return Promise.reject(new NetworkError(request.path, new TypeError("Failed to fetch")));
       },
       keyMinted(Date.now()),
-      { carried: null, signal: stop.signal }
+      { carried: null, signal: stop.signal, unseen }
     ).catch((error: unknown) => error);
     await settle();
     stop.abort();
@@ -372,10 +380,10 @@ async function stoppedAfterALostAnswer(request: WriteRequest): Promise<Error> {
 }
 
 test("a stopped PUT or DELETE promises one change only where it went under its key", async () => {
-  const noteOf = async (method: "DELETE" | "PUT", path: string) =>
+  const noteOf = async (method: "DELETE" | "PUT", path: string, unseen?: Unseen) =>
     stoppedWriteNote("the change", "made", {
       method,
-      stopped: await stoppedAfterALostAnswer({ method, path }),
+      stopped: await stoppedAfterALostAnswer({ method, path }, unseen),
     });
   const oneChange =
     "Dispatch has not confirmed the change: it may have been made. Retry sends it again. If you " +
@@ -384,16 +392,25 @@ test("a stopped PUT or DELETE promises one change only where it went under its k
   const noPromise =
     "Dispatch has not confirmed the change: it may have been made. A Retry sends the same change " +
     "again, which is the same however often it is made.";
+  const twice =
+    "Dispatch has not confirmed the change: it may have been made. A Retry can make this change a " +
+    "second time, so check first that nobody has made a newer change.";
   expect({
     "a deletion": await noteOf("DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"),
     "a setting whose route reads no key": await noteOf("PUT", "/api/v2/settings/delivery"),
     "a v1 setting": await noteOf("PUT", "/api/v1/me/state/CORE-1"),
     "an access row": await noteOf("PUT", "/api/v2/projects/CORE/access"),
+    "an access row that also went under an earlier key": await noteOf(
+      "PUT",
+      "/api/v2/projects/CORE/access",
+      "elsewhere"
+    ),
   }).toEqual({
     "a deletion": oneChange,
     "a setting whose route reads no key": noPromise,
     "a v1 setting": noPromise,
     "an access row": oneChange,
+    "an access row that also went under an earlier key": twice,
   });
 });
 

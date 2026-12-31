@@ -2600,6 +2600,61 @@ test("a block cut and pasted elsewhere keeps its id in the edit's save", async (
   }
 });
 
+test("an edit whose answer was lost and whose repeat is answered KEY_COMMITTED ends as saved and reads the comments again", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
+  const answers = [
+    new NetworkError("/api/v2/comments/comment-1/body", new TypeError("Failed to fetch")),
+    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }),
+  ];
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation(
+    async (request, bounds) => {
+      bounds.sent?.(request);
+      throw answers.shift();
+    }
+  );
+  const queryClient = newQueryClient();
+  const comments = new QueryObserver(queryClient, {
+    initialData: ["Original"],
+    queryFn: async () => ["Updated"],
+    queryKey: ["comments", "CORE-1"],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = comments.subscribe(() => {});
+  const onSent = jest.fn();
+  const { view } = renderComposer({
+    edit: { body: "Original", id: "comment-1" },
+    onSent,
+    queryClient,
+  });
+
+  try {
+    await tick(0);
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    await user.clear(field);
+    await user.click(field);
+    await user.paste("Updated");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await tick(0);
+    expect(saveCommentBody).toHaveBeenCalledTimes(1);
+    expect(onSent).not.toHaveBeenCalled();
+    await jump(1_000);
+    expect(saveCommentBody).toHaveBeenCalledTimes(2);
+    expect(new Set(saveCommentBody.mock.calls.map(([, bounds]) => bounds.key)).size).toBe(1);
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(comments.getCurrentResult().data).toEqual(["Updated"]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    stop();
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+    queryClient.clear();
+    realClock();
+  }
+});
+
 test("a failed send keeps its draft and retries", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment")

@@ -2992,7 +2992,9 @@ export class DispatchClient {
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
     const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
-    await this.#json("PUT", path, { actor: { kind: "session", id: sessionID } });
+    await this.#write("PUT", path, WRITE_ROWS.reportUnsubscribeRequest, {
+      actor: { kind: "session", id: sessionID },
+    });
   }
 
   async writePersonWait(

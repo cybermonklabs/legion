@@ -390,6 +390,9 @@ export const WRITE_ROWS = {
       }),
     })
   ),
+  reportUnsubscribeRequest: /* @__PURE__ */ lazySchema("WRITE_ROWS.reportUnsubscribeRequest", () =>
+    z.undefined()
+  ),
   writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
     writeObject({ id: z.string() })
   ),

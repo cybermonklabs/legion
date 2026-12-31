@@ -32,7 +32,7 @@ export const unsubscribeWrite = {
   detail: () => null,
   kind: defineWriteKind<null>({
     adopts: adoptEarlierWrite,
-    alreadyDone: () => false,
+    alreadyDone: false,
     kept: (value): value is null => value === null,
     name: "unsubscribe",
     refusalNote: UNSUBSCRIBE_NOT_TAKEN,

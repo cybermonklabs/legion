@@ -67,10 +67,12 @@ function checkFailure(refusal: Error): string {
 
 function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
   const change = request !== undefined && !alwaysUnderKey(request.method);
-  if (refusal instanceof SendInterruptedError) return notSentRowNote({ ...row, change }, refusal);
+  const words = retryWords(row);
+  if (refusal instanceof SendInterruptedError) {
+    return notSentRowNote({ ...row, change, words }, refusal);
+  }
   const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   if (endedWithoutVerdict(refusal)) {
-    const words = retryWords(row);
     const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
     return notConfirmedRowNote({ ...row, change, lastAnswer, words }, refusal);
   }
