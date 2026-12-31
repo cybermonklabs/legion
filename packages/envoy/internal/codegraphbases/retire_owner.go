@@ -552,7 +552,7 @@ type retirementRequest struct {
 	// FinalPass asks the native reader for its terminal verdict over Records,
 	// its own first-read records (ruling 189a item 1).
 	FinalPass   bool                   `json:"finalPass,omitempty"`
-	Records     []json.RawMessage      `json:"records,omitempty"`
+	Records     []json.RawMessage      `json:"records,omitzero"`
 	Publication *retirementPublication `json:"publication,omitempty"`
 }
 

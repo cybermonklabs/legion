@@ -471,6 +471,66 @@ func TestRetirementRouteSendsOnlySandboxOnlyPathsToTheSandbox(t *testing.T) {
 	assertLegacyIndex(t, index, false)
 }
 
+// Ruling 189a item 1: when the native reader leaves every path to the
+// in-sandbox reader, its final pass is over zero first-read records and the
+// request still carries "records":[]; a request that is not a final pass
+// carries no records key.
+func TestRetirementRouteSendsEmptyRecordsOnAnAllSandboxFinalPass(t *testing.T) {
+	for _, name := range []string{"nil-records", "empty-records"} {
+		t.Run(name, func(t *testing.T) {
+			c, checkout, index, evidence, native := retirementRouteWithNative(t, "match",
+				retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope)),
+				func(first, _ *retirementStatus) {
+					first.SandboxOnly = []string{"indexed.go", "linked/outside.go"}
+					first.Records = nil
+					if name == "empty-records" {
+						first.Records = []json.RawMessage{}
+					}
+				})
+			retirementRouteRetire(t, c, checkout)
+			fields := func(body []byte) map[string]json.RawMessage {
+				t.Helper()
+				var got map[string]json.RawMessage
+				if err := json.Unmarshal(body, &got); err != nil {
+					t.Fatalf("request %s: %v", body, err)
+				}
+				return got
+			}
+			if len(native.requests) != 2 || native.requests[0].FinalPass || !native.requests[1].FinalPass {
+				t.Fatalf("native requests = %+v, want a first pass and a final pass", native.requests)
+			}
+			first, err := json.Marshal(native.requests[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if records, ok := fields(first)["records"]; ok {
+				t.Errorf("native first-pass request %s has records %s, want no records key", first, records)
+			}
+			final, err := json.Marshal(native.requests[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if records, ok := fields(final)["records"]; !ok {
+				t.Errorf("native final-pass request %s has no records key, want \"records\":[]", final)
+			} else if string(records) != `[]` {
+				t.Errorf("native final-pass request %s has records %s, want []", final, records)
+			}
+			lines := retirementRouteRequestLines(t, evidence)
+			if len(lines) != 1 {
+				t.Fatalf("in-sandbox requests = %q, want exactly one", lines)
+			}
+			sandbox := fields([]byte(lines[0]))
+			if records, ok := sandbox["records"]; ok {
+				t.Errorf("in-sandbox request %s has records %s, want no records key", lines[0], records)
+			}
+			if paths := string(sandbox["paths"]); paths != `["indexed.go","linked/outside.go"]` {
+				t.Errorf("in-sandbox request paths = %s, want every manifest path", paths)
+			}
+			assertLegacyIndex(t, index, false)
+		})
+	}
+}
+
 // Ruling 189 item 4 and amendment 189c item 2: on valid evidence MATCH needs
 // the native final pass and the in-sandbox reader to match; a terminal
 // MISMATCH from either reader is MISMATCH (ruling 164), which cancels the

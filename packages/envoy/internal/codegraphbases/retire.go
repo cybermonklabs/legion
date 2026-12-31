@@ -646,7 +646,7 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 	if final == nil {
 		next := request
 		next.FinalPass = true
-		next.Records = first.Records
+		next.Records = append([]json.RawMessage{}, first.Records...)
 		next.Publication = first.Publication
 		if phase == retirementPhaseNativeFinal {
 			next.Cursor = cursor
