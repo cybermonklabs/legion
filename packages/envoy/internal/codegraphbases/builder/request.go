@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,20 +57,20 @@ type Request struct {
 
 // Validate checks the inputs needed by kind before any builder client starts.
 func (r Request) Validate(kind jobspec.Kind) error {
-	switch kind {
-	case jobspec.List:
+	switch {
+	case !slices.Contains(jobspec.Kinds(), kind):
+		return fmt.Errorf("unknown builder kind %q", kind)
+	case kind == jobspec.List:
 		if r.Repo != "" || r.RepositoryID != 0 || r.Engine.Hash != "" || r.Engine.Release != "" || r.Engine.Settings != nil {
 			return errors.New("list is tenant-wide and requires no repository or engine")
 		}
 		if !canonicalUUID(r.Run) || r.Sources.Revision < 0 {
 			return errors.New("list needs a canonical run UUID and a nonnegative source list revision")
 		}
-	case jobspec.Update, jobspec.Full, jobspec.InitializeIndex, jobspec.FetchProbe, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire:
+	default:
 		if _, err := codegraphbases.IndexObjectName(r.Repo, r.RepositoryID, r.Engine.Hash); err != nil {
 			return fmt.Errorf("repository and engine: %w", err)
 		}
-	default:
-		return fmt.Errorf("unknown builder kind %q", kind)
 	}
 	if r.Attempt < 1 {
 		return errors.New("attempt must be positive")
