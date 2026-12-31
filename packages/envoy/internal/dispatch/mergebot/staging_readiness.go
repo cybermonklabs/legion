@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
-	_, ready, judged, _ = b.notReadyAtConclusion(ctx, s, 0)
-	return ready, judged
-}
-
 func departureIssue(member Member, head string, rank mergewindow.DeliveryRank) string {
 	if claimMatchesStagedHead(member, head, rank) {
 		return landingIssueKey(rank)
@@ -44,7 +39,9 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
 	if err != nil {
-		return nil, false, true, false
+		b.log().Warn("dispatch: merge bot: the window input was not read at the run's end; the run waits for the next pass",
+			"repo", s.Repo, "staging", s.ID, "error", err)
+		return nil, false, false, false
 	}
 	if input != seen.evaluation.InputFingerprint {
 		return nil, false, false, false

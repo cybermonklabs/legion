@@ -30,6 +30,12 @@ type MergeNotSent struct{ Reason string }
 
 func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
+// MergeNotApplied means GitHub answered the merge call without acting on it, as for bad
+// credentials, a missing permission or a rate limit.
+type MergeNotApplied struct{ Reason string }
+
+func (e *MergeNotApplied) Error() string { return "GitHub did not act on the merge call: " + e.Reason }
+
 // CheckPostNotSent means the failure occurred before the check-create request reached GitHub.
 type CheckPostNotSent struct{ Cause error }
 
@@ -112,12 +118,14 @@ type MergeLayer struct {
 }
 
 // MergeFailurePlan records each planned head and its progress. Posted counts resolved entries, including merged heads with no failure run ID.
+// CallEndedAt is the database time at which the merge call that failed returned.
 type MergeFailurePlan struct {
 	Heads       []string      `json:"heads,omitempty"`
 	Reason      string        `json:"reason,omitempty"`
 	Posted      int           `json:"posted,omitempty"`
 	AttemptedAt *time.Time    `json:"attempted_at,omitempty"`
 	RunIDs      map[int]int64 `json:"run_ids,omitempty"`
+	CallEndedAt *time.Time    `json:"call_ended_at,omitempty"`
 }
 
 type MergeAction struct {
@@ -184,8 +192,8 @@ type LandStore interface {
 	RecordDirectMerge(ctx context.Context, id int64, commit string) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
+	RecordMergeCallEnd(ctx context.Context, id int64) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
-	ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []MergeLayer, reason string) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
@@ -200,6 +208,7 @@ type LandStore interface {
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
-	RecordLandingDeparture(context.Context, StagingLeft) error
+	RecordLandingDepartures(context.Context, []StagingLeft) error
+	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

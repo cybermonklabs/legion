@@ -3,13 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,12 +24,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *server }
+type MergeBotTeller struct {
+	s        *server
+	comments PullRequestComments
+}
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
+// PullRequestComments reads and writes the comments of a pull request on GitHub.
+type PullRequestComments interface {
+	Comments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error)
+	Comment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error)
+}
+
 func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{Server: &core.Server{Deps: deps}}}
+	t := &MergeBotTeller{s: &server{Server: &core.Server{Deps: deps}}}
+	if deps.GitHub != nil {
+		t.comments = appPullRequestComments{deps.GitHub}
+	}
+	return t
+}
+
+// WithPullRequestComments makes t write the comment of a member with no issue through comments.
+func (t *MergeBotTeller) WithPullRequestComments(comments PullRequestComments) *MergeBotTeller {
+	t.comments = comments
+	return t
+}
+
+type appPullRequestComments struct{ c *githubapp.Client }
+
+func (a appPullRequestComments) Comments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	token, err := a.c.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return nil, err
+	}
+	return a.c.ListIssueCommentsSince(ctx, token, owner, name, number, time.Time{})
+}
+
+func (a appPullRequestComments) Comment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	token, _, err := a.c.RepositoryPullRequestsToken(ctx, owner, name)
+	if err != nil {
+		return githubapp.IssueComment{}, err
+	}
+	return a.c.CreateIssueComment(ctx, token, owner, name, number, body)
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
@@ -49,6 +94,9 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	if quiet {
+		if err := t.tellPullRequest(ctx, tx, left); err != nil {
+			return false, err
+		}
 		err := tx.Commit(ctx)
 		return err == nil, err
 	}
@@ -87,6 +135,38 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	return true, nil
 }
 
+func (t *MergeBotTeller) tellPullRequest(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
+	if left.IssueKey != "" || left.Reason == mergebot.LeftFromFork {
+		return nil
+	}
+	if t.comments == nil {
+		return errors.New("the merge bot has no GitHub writer for the comment on a pull request with no issue")
+	}
+	mode, err := mergebotstore.StagingModeTx(ctx, tx, left)
+	if err != nil {
+		return err
+	}
+	body, err := mergeBotTellBody(left, mode)
+	if err != nil {
+		return err
+	}
+	first, _, _ := strings.Cut(body, "\n")
+	comments, err := t.comments.Comments(ctx, left.Repo, left.Number)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(comments, func(c githubapp.IssueComment) bool { return strings.HasPrefix(c.Body, first+"\n") })
+	var comment githubapp.IssueComment
+	if i >= 0 {
+		comment = comments[i]
+	} else if comment, err = t.comments.Comment(ctx, left.Repo, left.Number, body); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`,
+		left.Repo, left.Number, left.Head, left.Staging, "github:"+strconv.FormatInt(comment.ID, 10))
+	return err
+}
+
 func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
@@ -106,7 +186,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
 	case mergebot.LeftUnknown:
-		reason = "this unit failed when tested alone on main. The cause is unknown"
+		reason = "this unit failed, and no run proved its cause. It runs once more alone on main: it merges if that run passes, and leaves if it fails"
 	case mergebot.LeftStalled:
 		reason = "this staging did not finish within its time limit"
 	case mergebot.LeftStaleStack:
@@ -114,9 +194,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftNotReady:
 		reason = "it was not ready when the merge bot read it again"
 	case mergebot.LeftFailedAlone:
-		reason = "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause"
+		reason = "its staging held only it, or only its stack's layers, and its failure names no other cause"
 	case mergebot.LeftLayerBelow:
 		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
+	case mergebot.LeftRefused:
+		reason = "GitHub refused its merge"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -124,7 +206,12 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\nFiles:\n"
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		} else {
+			body += "Run: none (no commit was built)\n"
+		}
+		body += "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -148,6 +235,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
+	case mergebot.LeftRefused:
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "GitHub's reason:\n"
 	case mergebot.LeftOwnFailure:
 		if left.Run > 0 || left.BuildPush > 0 {
 			body += mergeBotTellRunLine(left)

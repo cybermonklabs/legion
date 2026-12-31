@@ -327,6 +327,10 @@ const (
 	// layer cannot stay in a group without the layer it stands on. The departure's Test names
 	// that layer as "#<number>". It holds no head out of a later group.
 	LeftLayerBelow = "layer_below_left"
+	// LeftRefused is a member whose merge GitHub refused for a reason of that pull request, such
+	// as a withdrawn approval. The departure's Test holds GitHub's reason. It holds no head out of
+	// a later group.
+	LeftRefused = "refused"
 	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
 	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
 	// StagingLeft.Staging, and it is recorded once for each head.
@@ -371,10 +375,6 @@ type Staging struct {
 type StagingHold struct {
 	BaseSHA string
 	Count   int
-}
-
-func (h StagingHold) Holds(base string) bool {
-	return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)
 }
 
 // StagingCooldown is a retry deadline and its database-time eligibility result.

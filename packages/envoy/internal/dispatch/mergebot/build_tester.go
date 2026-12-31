@@ -593,7 +593,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	}
 	switch read.State {
 	case BuildPassed:
-		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
+		return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Passed: true}))
 	case BuildFailed:
 		cause, err := t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache)
 		if err != nil {
@@ -602,7 +602,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return b.endBuildFailure(ctx, s, push, cause, dbNow)
 	case BuildNoResult:
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
-		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, []int{}, PushRunsAgain)
+		return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, NoResult: true, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}}))
 	}
 	return read.Moved, nil
 }
@@ -632,38 +632,10 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 }
 
 func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, cause Cause, dbNow time.Time) (bool, error) {
-	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: max(push.N, 1), GroupSHA: s.SHA, At: dbNow}, cause)
-	switch verdict {
-	case CauseLands:
-		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
-	case CauseRunsAgain:
-		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, []int{}, PushRunsAgain)
-	case CauseLeaves:
-		var left []StagingLeft
-		for _, number := range record.Named {
-			if m, ok := memberNumber(s.Members, number); ok {
-				target := namingTarget(cause, number)
-				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label, nil)
-				l.Log = target.Log
-				left = append(left, l)
-			}
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, left, nil)
+	prior, err := b.priorUnknown(ctx, s)
+	if err != nil {
+		return false, err
 	}
-	halves := splitStaging(s.Members)
-	if len(halves) < 2 {
-		if cause.Unknown == "" && !cause.Complete {
-			numbers := make([]int, len(s.Members))
-			for i, m := range s.Members {
-				numbers[i] = m.Number
-			}
-			return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", "), nil), nil)
-		}
-		reason, namesOnlyMembers := cause.Unknown, cause.UnknownNamesOnlyMembers
-		if reason == "" {
-			reason, namesOnlyMembers = "the failed targets do not identify a unique responsible member of this unit", true
-		}
-		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s), b.departureIssueChanges(s)))
-	}
-	return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
+	o := DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Cause: cause, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}, PriorUnknown: prior})
+	return b.applyGroupOutcome(ctx, s, push, o)
 }
