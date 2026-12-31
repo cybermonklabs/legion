@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DAILY_REVIEW_PROMPT } from "../../../skills/owner-proxy/scripts/lib/daily-review-evidence.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { parseModelReply } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import {
@@ -10,7 +11,10 @@ import {
   readRevisionJudgement,
 } from "../../../skills/owner-proxy/scripts/lib/judge-model.ts";
 import { finalJudgeEntry } from "../../../skills/owner-proxy/scripts/lib/judge-records.ts";
-import { judgeInStages } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
+import {
+  judgeInStages,
+  REVISION_PROMPT,
+} from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
 import * as judgement from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
@@ -35,6 +39,28 @@ const verifiedFact = { supported: true, novel: true, explains_revision: true };
 async function unexpectedVerification(): Promise<never> {
   throw new Error("The proposal should be refused before semantic verification");
 }
+
+test("the first prompt ranks approved Spec lines above architecture precedent", async () => {
+  const skill = await Bun.file(
+    new URL("../../../skills/owner-proxy/SKILL.md", import.meta.url)
+  ).text();
+  const expected = [
+    "Use and cite a decision in force when it conflicts with an approved Spec line or fallback guidance.",
+    "Where an approved Spec line and an ARCHITECTURE.md precedent differ, use and cite the approved Spec line.",
+    "Use the configured principles and the repository's root and component ARCHITECTURE.md files as guidance only if the project has no approved Spec.",
+    "Where the project has an approved Spec, use ARCHITECTURE.md excerpts from decision support as precedent and cite the ones you rely on.",
+  ];
+  expect(judgement.FIRST_PROMPT).toContain(expected.join("\n"));
+  expect(skill.replaceAll("`", "")).toContain(expected.map((line) => `   ${line}`).join("\n"));
+});
+
+test("the first prompt includes the full daily review instructions", () => {
+  expect(judgement.FIRST_PROMPT).toContain(DAILY_REVIEW_PROMPT);
+});
+
+test("the revision prompt asks revised acts to retain their daily review", () => {
+  expect(REVISION_PROMPT).toContain("When revising an act, preserve its review field.");
+});
 
 test("a GitHub item with an external packet uses the same staged judge work", () => {
   const input = {
@@ -379,8 +405,38 @@ test.each([
     isProxy: true,
   },
   {
+    name: "the exact current final line followed by LF",
+    body: `Proceed.\n\n${expectedAttribution}\n`,
+    isProxy: true,
+  },
+  {
+    name: "the exact current final line followed by CRLF",
+    body: `Proceed.\r\n\r\n${expectedAttribution}\r\n`,
+    isProxy: true,
+  },
+  {
+    name: "a final line with an added space before LF",
+    body: `Proceed.\n\n${expectedAttribution} \n`,
+    isProxy: false,
+  },
+  {
+    name: "a final line with a prefix before LF",
+    body: `Proceed.\n\n> ${expectedAttribution}\n`,
+    isProxy: false,
+  },
+  {
+    name: "an exact disclosure followed by another line",
+    body: `Proceed.\n\n${expectedAttribution}\nAdditional text.\n`,
+    isProxy: false,
+  },
+  {
     name: "the historical attribution and act footer",
     body: "Proceed.\n\nThe owner's proxy wrote this.\n\nOwner proxy act 01KD9J2GFY9H0C8E9RX35QBGR8 (judge SMOKE-297).",
+    isProxy: true,
+  },
+  {
+    name: "the historical attribution and act footer followed by CRLF",
+    body: "Proceed.\r\n\r\nThe owner's proxy wrote this.\r\n\r\nOwner proxy act 01KD9J2GFY9H0C8E9RX35QBGR8 (judge SMOKE-297).\r\n",
     isProxy: true,
   },
   {
@@ -414,6 +470,33 @@ test("act parsers preserve valid daily review evidence and omit malformed review
   const malformed = { ...raw, review: { ...review, confidence: 2 } };
   expect(parseVerdict(malformed, [])).not.toHaveProperty("review");
   expect(judgement.parseLateVerdict(malformed, [], late)).not.toHaveProperty("review");
+});
+
+test("an accepted late act cannot drop the first verdict's daily review", async () => {
+  const review = {
+    reason: "lesson" as const,
+    situation: "The request extends the queue policy.",
+    asker: "The service maintainer",
+    uncertainty: "The cited correction may only apply to one service.",
+    impact: 4,
+    confidence: 0.6,
+    owner_words: evidence,
+  };
+  const span = "The second project opted out after the original request.";
+  const result = await judgeInStages({
+    initial: async () => ({ ...before, review }),
+    persistBefore: async () => {},
+    readArgument: async () => span,
+    final: async () => ({
+      verdict: after,
+      new_fact: "The second project no longer consents.",
+      new_fact_span: span,
+    }),
+    verifyNewFact: async () => ({ ...verifiedFact, span }),
+  });
+  expect(result.verdict_before).toEqual({ ...before, review });
+  expect(result.verdict).toEqual({ ...after, review });
+  expect(result.new_fact_span).toBe(span);
 });
 
 test.each([

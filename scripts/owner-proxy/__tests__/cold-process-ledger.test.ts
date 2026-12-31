@@ -28,10 +28,10 @@ test("a fresh judge accepts the mixed ledger and diagnoses each corrupted row", 
     );
     const result = Bun.spawnSync(
       [process.execPath, probe.pathname, skill.pathname, "--judge-only", receipt],
-      { stderr: "pipe", stdout: "pipe", timeout: 20_000 }
+      { env: { ...process.env, TMPDIR: directory }, stderr: "pipe", stdout: "pipe", timeout: 4_500 }
     );
     expect(result.exitCode, `${result.stdout.toString()}\n${result.stderr.toString()}`).toBe(0);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-}, 25_000);
+});

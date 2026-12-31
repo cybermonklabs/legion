@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { decisionReadAnswer } from "./decision-read-answer.ts";
+import {
+  type DecisionQualification,
+  qualifiedDecisionEvidence,
+} from "./decision-read-qualification.ts";
 import { dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
@@ -11,6 +15,8 @@ import {
   DECISION_READ_FAILURE_FILE,
   type DecisionEvidence,
   evidenceList,
+  LINKED_PRINCIPLE_READS_FILE,
+  linkedPrincipleCatalog,
 } from "./judge-reader-tools.ts";
 import { RequiredReadFailed } from "./judge-runtime.ts";
 
@@ -23,6 +29,7 @@ interface ReaderOptions {
   asOf?: string;
   readDispatch?: typeof dispatchGet;
   jobSession?: string;
+  qualification?: DecisionQualification;
 }
 
 export interface DecisionContext {
@@ -31,7 +38,13 @@ export interface DecisionContext {
   records: DecisionEvidence[];
 }
 
-const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and dated principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. An owner decision comes from the owner's direct answer or comment. Omit delegated acts, including acts whose owner login matches. A comment qualifies when it states or changes a decision. Omit open thoughts and requests for facts. Note when a later decision explicitly replaces an earlier decision. Return only the validated JSON list.`;
+const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure.
+Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read. If a configured Spec version is withheld, use the returned approved_version when present.
+When the request includes linked_principles, open the relevant approved documents by their versioned source through decision_linked_principle. Open at least one before returning evidence. Quote the applicable lines and use each document's returned source and approved_at date for principle records.
+Read repository architecture through decision_architecture. Return relevant ARCHITECTURE.md excerpts as dated principle records with the source link and revision. Describe them as precedent in context and set same_question to false.
+Follow artifact:// continuations with read. Use repository and project scope when there is no issue.
+An owner decision comes from the owner's direct answer or comment. Omit delegated acts, including acts whose owner login matches. A comment qualifies when it states or changes a decision. Omit open thoughts and requests for facts. Note when a later decision explicitly replaces an earlier decision.
+Return only the validated JSON list.`;
 
 async function questionLookup(work: DispatchItem, cut: string, get = dispatchGet) {
   if (work.issue) {
@@ -86,6 +99,16 @@ export async function decisionContext(
     const comment = /\/comment\/([0-9a-f-]{36})$/.exec(link)?.[1];
     if (comment) required.add(`/api/v1/comments/${comment}`);
   }
+  const qualification = options.qualification;
+  if (qualification) {
+    await writeFile(join(directory, "qualification.json"), JSON.stringify(qualification), {
+      mode: 0o600,
+    });
+  }
+  const instructionPath = options.jobSession ? join(options.directory, "instructions.json") : "";
+  const linkedPrinciples = instructionPath
+    ? linkedPrincipleCatalog(await Bun.file(instructionPath).json())
+    : [];
   const reader = judgeModel({
     ...options,
     directory,
@@ -95,26 +118,43 @@ export async function decisionContext(
       env: {
         OWNER_PROXY_READER_CUT: cut,
         OWNER_PROXY_READER_CHECKOUT: checkout,
+        OWNER_PROXY_READER_REVISION:
+          "repository" in work && typeof work.revision === "string" ? work.revision : "",
         OWNER_PROXY_READER_OWNER: owner,
         OWNER_PROXY_READER_ASK: "id" in work ? work.id : "",
         OWNER_PROXY_READER_JOB_SESSION: options.jobSession ?? "",
         OWNER_PROXY_READER_REQUIRED: JSON.stringify([...required]),
+        OWNER_PROXY_READER_INSTRUCTIONS: instructionPath,
       },
     },
   });
-  const reply = await reader.prompt(JSON.stringify(request)).finally(async () => {
-    await reader.close();
-    if (options.jobSession) {
-      const failure = Bun.file(join(options.directory, DECISION_READ_FAILURE_FILE));
-      if (await failure.exists()) {
-        const receipt: unknown = await failure.json();
-        const reason = stringField(receipt, "reason");
-        if (field(receipt, "unreadable") === true) throw new UnreadableDispatchFact(reason);
-        throw new RequiredReadFailed(reason);
+  const reply = await reader
+    .prompt(
+      JSON.stringify({
+        ...request,
+        ...(linkedPrinciples.length ? { linked_principles: linkedPrinciples } : {}),
+      })
+    )
+    .finally(async () => {
+      await reader.close();
+      if (options.jobSession) {
+        const failure = Bun.file(join(options.directory, DECISION_READ_FAILURE_FILE));
+        if (await failure.exists()) {
+          const receipt: unknown = await failure.json();
+          const reason = stringField(receipt, "reason");
+          if (field(receipt, "unreadable") === true) throw new UnreadableDispatchFact(reason);
+          throw new RequiredReadFailed(reason);
+        }
       }
-    }
-  });
-  const records = evidenceList(reply);
+    });
+  if (
+    linkedPrinciples.length &&
+    !(await Bun.file(join(directory, LINKED_PRINCIPLE_READS_FILE)).exists())
+  )
+    throw new Error("The decision reader omitted the required linked principles read");
+  const records = evidenceList(reply).filter(
+    (record) => !qualification || qualifiedDecisionEvidence(record, qualification, cut)
+  );
   const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))
     .trimEnd()
     .split("\n")

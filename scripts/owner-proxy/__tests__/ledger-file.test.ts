@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { createLedger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { fileBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-file.ts";
@@ -51,8 +51,10 @@ const wake = newEntry({
   at: `${next}T01:00:00.000Z`,
 });
 
+const ledgerDirectories = temporaryDirectories("owner-proxy-ledger");
+
 function tempPath(): string {
-  return join(mkdtempSync(join(tmpdir(), "owner-proxy-ledger-")), "record.md");
+  return join(ledgerDirectories(), "record.md");
 }
 
 test("a reopened ledger keeps the manual cover's owner and project cutoffs", async () => {

@@ -106,7 +106,7 @@ const work: JudgeWork = {
 };
 const readName = `ARCHITECTURE.md in ${repo}`;
 const resolveOrigin = "remote get-url origin";
-const resolveRevision = `rev-list -1 --before=${cutoff} HEAD`;
+const resolveRevision = `rev-list -1 --before=${cutoff} refs/remotes/origin/HEAD`;
 const enumerateTree = `ls-tree -rtz --full-tree ${revision}`;
 
 function approvedSpecRoutes() {

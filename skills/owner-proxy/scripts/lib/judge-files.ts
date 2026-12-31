@@ -276,7 +276,12 @@ export async function prepareJudgeInputs(
   directory: string,
   job: JudgeJob,
   config: ProxyConfig,
-  records: ProxyEntry[]
+  records: ProxyEntry[],
+  qualify?: (
+    config: ProxyConfig,
+    records: readonly ProxyEntry[],
+    work: JudgeJob["work"]
+  ) => Promise<unknown>
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
   if (facts.cannotRead) return { item, facts };
@@ -293,10 +298,9 @@ export async function prepareJudgeInputs(
       repo,
       checkout: job.checkout,
       cutoff: decisionAsOf,
-      revision:
-        item.kind === "code_owner_reviews" && typeof item.revision === "string"
-          ? item.revision
-          : undefined,
+      ...(item.kind === "code_owner_reviews" && {
+        pullRequest: { item: item.item, revision: item.revision },
+      }),
     };
   }
   const repository = repo
@@ -322,7 +326,9 @@ export async function prepareJudgeInputs(
     : undefined;
   const scope: InstructionScope = { repository, issueSpec };
   let guidanceReceipt: Awaited<ReturnType<typeof writeJudgeInstructions>>;
+  let qualification: unknown;
   try {
+    qualification = await qualify?.(config, records, job.work);
     guidanceReceipt = await writeJudgeInstructions(
       directory,
       config,
@@ -357,6 +363,7 @@ export async function prepareJudgeInputs(
         owner: config.owner.email,
         ownerGitHub: config.owner.github,
         coverStoppedAt: manualCoverStoppedAt(item, records),
+        qualification,
         proxyReviewIds: records.flatMap((row) =>
           row.kind === "code_owner_reviews" &&
           row.item === item.item &&

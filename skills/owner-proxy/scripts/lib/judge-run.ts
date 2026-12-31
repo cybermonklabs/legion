@@ -1,6 +1,7 @@
-import { appendFile, readFile, rm } from "node:fs/promises";
+import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
+import { dispatchGet } from "./dispatch-ask.ts";
 import { newEntry } from "./entry.ts";
 import {
   type InstructionSeal,
@@ -22,7 +23,7 @@ import {
   requireSavedQuestionFacts,
 } from "./judge-files.ts";
 import { rereadInstructionDecisions } from "./judge-instruction-decisions.ts";
-import { finalJudgeMode } from "./judge-instructions.ts";
+import { finalJudgeMode, JudgeInstructionsChanged } from "./judge-instructions.ts";
 import {
   FIRST_PROMPT,
   type JudgeModelSession,
@@ -31,7 +32,11 @@ import {
   verifyRevisionFact,
 } from "./judge-model.ts";
 import { decisionEvidenceCut } from "./judge-packet.ts";
-import { PersistentJudgeReadFailure, UnreadableJudgeFact } from "./judge-read-failures.ts";
+import {
+  PersistentJudgeReadFailure,
+  UnreadableJudgeFact,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
 import { recordedJudgeSample, recordJudgeRetry } from "./judge-records.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
 import {
@@ -40,7 +45,13 @@ import {
   LateStageUnavailable,
   REVISION_PROMPT,
 } from "./judge-stages.ts";
-import { readFirstJudgement, withAttribution } from "./judge-verdict.ts";
+import {
+  InvalidJudgement,
+  JUDGE_FAILURE_FILE,
+  type JudgeFailureReceipt,
+  readFirstJudgement,
+  withAttribution,
+} from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
@@ -52,7 +63,7 @@ import {
 import { LedgerConflictError, openLedger } from "./ledger.ts";
 import { appendVerdict } from "./record.ts";
 
-function unreadableCitation(error: unknown): Extract<JudgeVerdict, { verdict: "cannot_judge" }> {
+function unreadableJudgement(error: unknown): Extract<JudgeVerdict, { verdict: "cannot_judge" }> {
   if (!(error instanceof UnreadableJudgeFact || error instanceof PersistentJudgeReadFailure))
     throw error;
   return { verdict: "cannot_judge", cannot_judge_reason: error.message, evidence: [] };
@@ -70,6 +81,7 @@ async function runJudge(job: JudgeJob) {
   const directory = judgeDirectory(session);
   const fields = judgeFields(job);
   const logPath = join(directory, "reads.jsonl");
+  const failurePath = join(directory, JUDGE_FAILURE_FILE);
   const records = await readRecords();
   const claim = records.findLast((entry) => matchesWork(entry, work));
   if (
@@ -107,6 +119,7 @@ async function runJudge(job: JudgeJob) {
     );
   };
   try {
+    await rm(failurePath, { force: true });
     if (stopIsCurrent(records)) {
       await cancel();
       return;
@@ -118,18 +131,17 @@ async function runJudge(job: JudgeJob) {
     }
     requireTime();
     let initialReads = stringField(first, "initial_reads");
-    if (
-      first &&
-      work.kind === "questions" &&
-      stringField(first.verdict_before, "verdict") !== "cannot_judge"
-    ) {
+    const firstVerdict = stringField(first?.verdict_before, "verdict");
+    if (first && work.kind === "questions" && firstVerdict !== "cannot_judge") {
       const arrived = work.revision_arrived ?? work.arrived;
       if (!arrived) throw new Error("The saved question has no readable arrival");
       requireSavedQuestionFacts(initialReads, arrived);
     }
-    const mayPrompt = !first || stringField(first.verdict_before, "verdict") === "act";
+    const mayPrompt = !first || firstVerdict === "act";
+    const needsInstructions =
+      mayPrompt || (first?.instructions_revision !== undefined && firstVerdict === "hold");
     const inputs = work.packetDir
-      ? await (mayPrompt
+      ? await (needsInstructions
           ? prepareJudgeInputs(directory, job, config, records)
           : readJudgeFacts(job))
       : undefined;
@@ -139,6 +151,7 @@ async function runJudge(job: JudgeJob) {
       (inputs && "guidanceReceipt" in inputs ? inputs.guidanceReceipt : undefined) ?? {};
     const guidanceReceipt = {
       ...readReceipt,
+      ...(first?.no_configured_specs === true ? { no_configured_specs: true } : {}),
       ...(isStrings(savedMissing) ? { missing_approved_specs: savedMissing } : {}),
       ...(typeof savedArchitecture === "string" ? { missing_architecture: savedArchitecture } : {}),
     };
@@ -152,11 +165,22 @@ async function runJudge(job: JudgeJob) {
       : sealInstructions(guidanceRevision, []);
     const replayCut =
       job.replayGuidance !== undefined && inputs ? decisionEvidenceCut(inputs.item) : undefined;
-    const readCurrent = (sources: readonly string[]) =>
-      rereadInstructionDecisions(
+    const readCurrent = (sources: readonly string[], finalRead = false) => {
+      const active = readActiveConfig();
+      const reader = instructionDecisionRead(active, work, replayCut);
+      return rereadInstructionDecisions(
         sources,
-        instructionDecisionRead(readActiveConfig(), work, replayCut)
+        finalRead
+          ? {
+              ...reader,
+              readDispatch: (path, cut) =>
+                withJudgeRead(active, work, `Final cited decision ${path}`, () =>
+                  dispatchGet(path, cut)
+                ),
+            }
+          : reader
       );
+    };
     let firstDecision = latestDecisionRead(initialReads);
     let revisedDecision: ReturnType<typeof latestDecisionRead>;
     let revisedVerdict: JudgeVerdict | undefined;
@@ -211,7 +235,7 @@ async function runJudge(job: JudgeJob) {
             await resolveVerdictCitations(verdict.evidence, firstDecision, config, work)
           );
         } catch (error) {
-          return unreadableCitation(error);
+          return unreadableJudgement(error);
         }
         return verdict;
       },
@@ -263,10 +287,12 @@ async function runJudge(job: JudgeJob) {
             guidanceRevision,
             readCurrent
           ).catch((error: unknown) => {
-            throw new LateStageUnavailable(unreadableCitation(error).cannot_judge_reason);
+            throw new LateStageUnavailable(unreadableJudgement(error).cannot_judge_reason);
           });
           if (!current)
-            throw new LateStageUnavailable("The instructions changed after the first judgement");
+            throw new JudgeInstructionsChanged(
+              "The instructions changed after the first judgement"
+            );
         }
         if (
           firstDecision?.records.some(
@@ -275,7 +301,7 @@ async function runJudge(job: JudgeJob) {
           ) &&
           !firstSeal.cited_decisions?.length
         ) {
-          throw new LateStageUnavailable("The saved verdict did not seal its cited decision");
+          throw new JudgeInstructionsChanged("The saved verdict did not seal its cited decision");
         }
         const file = Bun.file(logPath);
         const previous = (await file.exists()) ? (await file.text()).length : 0;
@@ -324,7 +350,7 @@ async function runJudge(job: JudgeJob) {
     const { verdict: proposed, ...prior } = result;
     let verdict = proposed;
     let seal = firstSeal;
-    if (revisedVerdict && verdict === revisedVerdict) {
+    if (revisedVerdict && (verdict === revisedVerdict || result.new_fact)) {
       try {
         const revisions = await resolveVerdictCitations(
           verdict.evidence,
@@ -337,18 +363,28 @@ async function runJudge(job: JudgeJob) {
           ...revisions,
         ]);
       } catch (error) {
-        verdict = unreadableCitation(error);
+        verdict = unreadableJudgement(error);
       }
     }
-    const mode = await finalJudgeMode(
-      activeConfig,
-      work,
-      latestRecords,
-      seal.instructions_revision,
-      guidanceRevision,
-      inputs && "scope" in inputs ? inputs.scope : undefined,
-      { seal, readCurrent }
-    );
+    let mode = seal.instructions_revision
+      ? effectiveMode(activeConfig, latestRecords, work.kind, work.project)
+      : "shadow";
+    if (verdict.verdict !== "cannot_judge") {
+      try {
+        mode = await finalJudgeMode(
+          activeConfig,
+          work,
+          latestRecords,
+          seal.instructions_revision,
+          guidanceRevision,
+          inputs && "scope" in inputs ? inputs.scope : undefined,
+          { seal, readCurrent: (sources) => readCurrent(sources, true) },
+          job.replayGuidance ? { asOf: replayCut, guidance: job.replayGuidance } : undefined
+        );
+      } catch (error) {
+        verdict = unreadableJudgement(error);
+      }
+    }
     if (mode === "off") {
       await cancel();
       return;
@@ -393,6 +429,15 @@ async function runJudge(job: JudgeJob) {
       return;
     }
     readActiveConfig();
+    const failure: JudgeFailureReceipt = {
+      failure_class: error instanceof InvalidJudgement ? "invalid_judgement" : "transient",
+      reason: error instanceof Error ? error.message : String(error),
+    };
+    await writeFile(failurePath, JSON.stringify(failure), { mode: 0o600 }).catch(
+      (receiptError: unknown) => {
+        console.error("Could not save the judge failure receipt:", receiptError);
+      }
+    );
     await recordJudgeRetry(ledger, job, latest, records, error, finished);
     throw error;
   }

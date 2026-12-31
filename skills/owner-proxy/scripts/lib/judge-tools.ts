@@ -2,13 +2,18 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { captureCommand, ghAnswer } from "./commands.ts";
 import { decisionReadHistoryKey } from "./decision-read-answer.ts";
+import type { DecisionQualification } from "./decision-read-qualification.ts";
 import { dispatchGet, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { decisionContext } from "./judge-context.ts";
 import { readDispatchThread, readGitHubJudgementReviews } from "./judge-established-evidence.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
 import { PersistentJudgeReadFailure, withJudgeRead } from "./judge-read-failures.ts";
-import { DECISION_READ_PHASE, recordDecisionReadFailure } from "./judge-reader-tools.ts";
+import {
+  DECISION_READ_PHASE,
+  linkedPrincipleCatalog,
+  recordDecisionReadFailure,
+} from "./judge-reader-tools.ts";
 import {
   loadActiveJudgeConfig,
   loadJudgeJob,
@@ -26,6 +31,7 @@ interface ReaderInput {
   model: string;
   as_of?: string;
   deadline: number;
+  qualification?: DecisionQualification;
 }
 
 async function readGitHub(path: string): Promise<unknown> {
@@ -119,7 +125,7 @@ export default function judgeTools(host: JudgeHost): void {
     }
   };
   async function readDecisionSupport() {
-    const { item, owner, checkout, model, deadline, as_of }: ReaderInput =
+    const { item, owner, checkout, model, deadline, as_of, qualification }: ReaderInput =
       file("decision-request.json")();
     const timeoutMs = deadline - Date.now() - 1_000;
     if (timeoutMs <= 0) throw new Error("The judge has no time left for decision support");
@@ -144,6 +150,7 @@ export default function judgeTools(host: JudgeHost): void {
               decisionReadHistoryKey
             ),
             jobSession: job.session,
+            qualification,
           }),
         undefined,
         (error) =>
@@ -209,7 +216,11 @@ export default function judgeTools(host: JudgeHost): void {
   register(
     "owner_proxy_instructions",
     "Read the owner's instructions and configured principles for this project, with the proxy's judgment guidance.",
-    file("instructions.json"),
+    () => {
+      const instructions = file("instructions.json")();
+      const linked = linkedPrincipleCatalog(instructions);
+      return linked.length ? { ...instructions, linked_principles: linked } : instructions;
+    },
     "owner_proxy_facts"
   );
   register(

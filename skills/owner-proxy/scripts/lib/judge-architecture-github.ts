@@ -14,10 +14,16 @@ const remoteDeadlineMs = 30_000;
 const responseByteLimit = 16 * 1024 * 1024;
 const blobByteLimit = 1024 * 1024;
 
+export interface ArchitecturePullRequest {
+  item: string;
+  revision: unknown;
+}
+
 export async function readGitHubArchitecture(
   repository: string,
   cut?: string,
-  pinned?: string
+  pinned?: string,
+  pullRequest?: ArchitecturePullRequest
 ): Promise<ArchitectureFile[]> {
   const started = performance.now();
   const read = async (source: string, suffix: string): Promise<unknown> => {
@@ -52,14 +58,45 @@ export async function readGitHubArchitecture(
   };
 
   const identity = await read("the repository identity", "");
-  const branch = stringField(identity, "default_branch");
+  let branch = stringField(identity, "default_branch");
   if (stringField(identity, "full_name").toLowerCase() !== repository || !branch) {
     throw new UnreadableJudgeFact(`GitHub did not confirm the expected repository ${repository}`);
   }
-  let snapshot = pinned;
+  if (pullRequest) {
+    const url = URL.parse(pullRequest.item);
+    const [, itemRepository, number] =
+      /^\/([^/]+\/[^/]+)\/pull\/([1-9]\d*)$/.exec(url?.pathname ?? "") ?? [];
+    if (
+      url?.origin !== "https://github.com" ||
+      itemRepository?.toLowerCase() !== repository ||
+      !number ||
+      !Number.isSafeInteger(Number(number)) ||
+      typeof pullRequest.revision !== "string" ||
+      !gitObject.test(pullRequest.revision)
+    ) {
+      throw new UnreadableJudgeFact(
+        `Cannot bind the architecture read to a pull request in ${repository}`
+      );
+    }
+    const review = await read("the pull request's base branch", `/pulls/${number}`);
+    const base = field(review, "base");
+    branch = stringField(base, "ref");
+    if (
+      field(review, "number") !== Number(number) ||
+      stringField(field(base, "repo"), "full_name").toLowerCase() !== repository ||
+      !branch
+    ) {
+      throw new UnreadableJudgeFact(
+        `GitHub did not confirm the pull request's base branch in ${repository}`
+      );
+    }
+    if (stringField(field(review, "head"), "sha") !== pullRequest.revision)
+      throw new Error(`The pull request head moved before the architecture read in ${repository}`);
+  }
+  let snapshot = pullRequest ? undefined : pinned;
   if (!snapshot) {
     const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
-    const ref = await read("the default branch head", `/git/ref/heads/${encodedBranch}`);
+    const ref = await read("the architecture branch head", `/git/ref/heads/${encodedBranch}`);
     const object = field(ref, "object");
     const head = stringField(object, "sha");
     if (
@@ -68,7 +105,7 @@ export async function readGitHubArchitecture(
       !gitObject.test(head)
     ) {
       throw new UnreadableJudgeFact(
-        `GitHub did not confirm the default branch head in ${repository}`
+        `GitHub did not confirm the architecture branch head in ${repository}`
       );
     }
     snapshot = head;

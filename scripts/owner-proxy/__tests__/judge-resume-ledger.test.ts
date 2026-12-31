@@ -447,7 +447,7 @@ exec ${quote(realFlock)} "$@"
   });
 });
 
-test.each([
+test.concurrent.each([
   { expired: true, cold: false, name: "an expired hold with a saved packet retries" },
   { expired: true, cold: true, name: "an expired hold with missing packets retries" },
   { expired: false, cold: true, name: "an in-time hold with missing packets stays valid" },
@@ -533,7 +533,7 @@ test.each([
   });
 });
 
-test.each([
+test.concurrent.each([
   {
     verdict: "act",
     action: "request_changes",
@@ -579,7 +579,7 @@ test.each([
   });
 });
 
-test.each([
+test.concurrent.each([
   {
     verdict: "act",
     action: "approve",
@@ -903,7 +903,7 @@ test("a bound argument packet refuses an unsupported action list", async () => {
   });
 });
 
-test.each([
+test.concurrent.each([
   { name: "a late empty selection releases a sealed question as a retry", selected: [] },
   {
     name: "two choices on a choose-one question release the claim as a retry",

@@ -104,6 +104,97 @@ parentPort.postMessage(await decisionContext(work, facts, "owner@example.test", 
   }
 });
 
+test("decision support withholds a generated answer without a sampled disagreement", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-reader-qualification-"));
+  const cut = "2026-01-02T00:00:00.000001Z";
+  const at = "2026-01-01T00:00:00.000001Z";
+  const owner = "owner@example.test";
+  const direct = "01333333-1111-4222-8333-444444444444";
+  const agreeing = "02333333-1111-4222-8333-444444444444";
+  const disagreeing = "03333333-1111-4222-8333-444444444444";
+  const answer = (text: string) => ({ user: owner, at, selected: [], text });
+  const answers = {
+    [direct]: answer("Compare migration costs."),
+    [agreeing]: answer("This agrees with the proxy."),
+    [disagreeing]: answer("Keep the replica for four days."),
+  };
+  const evidence = (id: keyof typeof answers) => ({
+    kind: "answer" as const,
+    link: `dispatch://TEST-7/ask/${id}`,
+    date: at,
+    quotes: [answers[id].text],
+    same_question: false,
+    context: "An answer about migration.",
+  });
+  try {
+    const launcher = join(directory, "omp");
+    const search = `/api/v1/search/results?q=migration&kind=ask&as_of=${encodeURIComponent(cut)}`;
+    await writeFile(
+      launcher,
+      `#!${process.execPath}
+import { createInterface } from "node:readline";
+const actualSpawn = Bun.spawn;
+Bun.spawn = (options, ...rest) => {
+  if (options?.cmd?.[0] !== "dispatch") return Reflect.apply(actualSpawn, Bun, [options, ...rest]);
+  if (JSON.stringify(options.cmd) !== ${JSON.stringify(JSON.stringify(["dispatch", "api", "--path", search]))})
+    throw new Error("Unexpected Dispatch invocation: " + options.cmd.join(" "));
+  const answers = ${JSON.stringify(answers)};
+  const results = Object.entries(answers).map(([id, answer]) => ({ kind: "ask", id, snippet: answer.text, ask: { id, answer } }));
+  return { stdout: new Response(JSON.stringify({ results })).body, stderr: new Response("").body, exited: Promise.resolve(0), kill() {} };
+};
+const flags = Bun.argv.slice(2);
+const { default: activate } = await import(flags[flags.indexOf("--extension") + 1]);
+const tools = new Map();
+activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  for (const name of ["dispatch-decision-support", "using-dispatch"])
+    await tools.get("decision_read_skill").execute("test-read", { uri: "skill://" + name });
+  const result = await tools.get("decision_dispatch_read").execute("test-read", { path: "/api/v1/search/results?q=migration&kind=ask" });
+  await Bun.write("qualification-tool-result.json", result.content[0].text);
+  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{type: "text", text: ${JSON.stringify(JSON.stringify([evidence(direct), evidence(agreeing), evidence(disagreeing)]))}}] } }));
+  console.log(JSON.stringify({ type: "prompt_result", id: message.id, status: "completed" }));
+}
+`,
+      { mode: 0o700 }
+    );
+    const module = new URL(
+      "../../../skills/owner-proxy/scripts/lib/judge-context.ts",
+      import.meta.url
+    );
+    const context = await runInPrivateJudgeWorker<DecisionContext>(
+      `import { decisionContext } from ${JSON.stringify(module.href)};
+const { directory, owner, cut, qualification } = workerData;
+const work = { item: "dispatch://TEST-42/ask/04333333-1111-4222-8333-444444444444", id: "04333333-1111-4222-8333-444444444444", issue: "TEST-42", project: "TEST", kind: "approvals", revision: null, arrived: cut, documents: [] };
+parentPort.postMessage(await decisionContext(work, {subject: "Compare migration plans", evidence: []}, owner, directory, {directory, asOf: cut, model: "test-model", timeoutMs: 4000, qualification}));`,
+      privateJudgeEnvironment(directory, { OWNER_PROXY_OMP: launcher }),
+      {
+        directory,
+        owner,
+        cut,
+        qualification: {
+          generated: [agreeing, disagreeing],
+          disagreements: { [disagreeing]: answers[disagreeing] },
+        },
+      }
+    );
+    const visible = JSON.parse(
+      await readFile(
+        join(directory, "decision-support", context.session, "qualification-tool-result.json"),
+        "utf8"
+      )
+    );
+    expect(visible.results).toEqual([
+      expect.objectContaining({ id: direct, snippet: answers[direct].text }),
+      { withheld: true },
+      expect.objectContaining({ id: disagreeing, snippet: answers[disagreeing].text }),
+    ]);
+    expect(context.records).toEqual([evidence(direct), evidence(disagreeing)]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 const readerModel = process.env.OWNER_PROXY_TEST_READER_MODEL;
 const readerTimeoutMs = readerModel ? 210_000 : 10_000;
 const uuidSlug = "01111111-1111-4222-8333-444444444445";
@@ -152,38 +243,52 @@ test.each([
       },
     };
     try {
+      const dispatch = join(directory, "dispatch");
       await writeFile(
-        join(directory, "dispatch"),
+        dispatch,
         `#!${process.execPath}
 import { appendFileSync } from "node:fs";
-if (Bun.argv[2] === "whoami" || Bun.argv[Bun.argv.indexOf("--path") + 1] === "/api/v1/whoami") {
-  console.log(JSON.stringify({ kind: "agent", owner: "owner@example.test" }));
-  process.exit(0);
-}
-const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost");
-const asOf = url.searchParams.get("as_of");
-const routes = ${JSON.stringify(paths)};
-if (url.pathname === "/api/v1/search") {
-  appendFileSync(${JSON.stringify(join(directory, "queries.jsonl"))}, JSON.stringify(url.searchParams.get("q")) + "\\n");
-  console.log(JSON.stringify({results:[]}));
-} else if (url.pathname.endsWith("/comments")) {
-  console.log("[]");
-} else if (url.pathname === "/api/v1/me/answers") {
-  console.log(JSON.stringify({answers:[]}));
-} else if (url.pathname === "/api/v1/me/reviews") {
-  console.log(JSON.stringify({reviews:[]}));
-} else if (Object.hasOwn(routes, url.pathname) &&
-    (!url.pathname.startsWith("/api/v1/asks/") || !asOf ||
-      asOf === "2026-01-02T00:00:00Z" || asOf === "2026-01-02T00:00:00.000000Z")) {
-  const value = routes[url.pathname];
-  if (asOf !== "2026-01-01T23:59:59.999999Z") {
-    if (value.title) value.title = ${JSON.stringify(marker)};
-    if (value.name) value.name = ${JSON.stringify(marker)};
+function answer(args) {
+  if (args[0] === "whoami" || args[args.indexOf("--path") + 1] === "/api/v1/whoami")
+    return { kind: "agent", owner: "owner@example.test" };
+  const url = new URL(args[args.indexOf("--path") + 1], "http://localhost");
+  const asOf = url.searchParams.get("as_of");
+  const routes = ${JSON.stringify(paths)};
+  if (url.pathname === "/api/v1/search") {
+    appendFileSync(${JSON.stringify(join(directory, "queries.jsonl"))}, JSON.stringify(url.searchParams.get("q")) + "\\n");
+    return { results: [] };
   }
-  console.log(JSON.stringify(value));
-} else {
+  if (url.pathname.endsWith("/comments")) return [];
+  if (url.pathname === "/api/v1/me/answers") return { answers: [] };
+  if (url.pathname === "/api/v1/me/reviews") return { reviews: [] };
+  if (Object.hasOwn(routes, url.pathname) &&
+      (!url.pathname.startsWith("/api/v1/asks/") || !asOf ||
+        asOf === "2026-01-02T00:00:00Z" || asOf === "2026-01-02T00:00:00.000000Z")) {
+    const value = routes[url.pathname];
+    if (asOf !== "2026-01-01T23:59:59.999999Z") {
+      if (value.title) value.title = ${JSON.stringify(marker)};
+      if (value.name) value.name = ${JSON.stringify(marker)};
+    }
+    return value;
+  }
   throw new Error("Unexpected fixture route: " + url.pathname);
 }
+
+export function installDispatchFixture() {
+  const spawn = Bun.spawn.bind(Bun);
+  Bun.spawn = (options, ...rest) => {
+    const cmd = Array.isArray(options) ? options : options.cmd;
+    if (cmd?.[0] !== "dispatch") return spawn(options, ...rest);
+    return {
+      stdout: new Blob([JSON.stringify(answer(cmd.slice(1))) + "\\n"]).stream(),
+      stderr: new Blob().stream(),
+      exited: Promise.resolve(0),
+      kill() {},
+    };
+  };
+}
+
+if (import.meta.main) console.log(JSON.stringify(answer(Bun.argv.slice(2))));
 `,
         { mode: 0o700 }
       );
@@ -193,6 +298,8 @@ if (url.pathname === "/api/v1/search") {
         await writeFile(
           launcher,
           `#!${process.execPath}
+import { installDispatchFixture } from ${JSON.stringify(dispatch)};
+installDispatchFixture();
 const flags = Bun.argv.slice(2);
 const { default: activate } = await import(flags[flags.indexOf("--extension") + 1]);
 const tools = new Map();
@@ -215,8 +322,10 @@ for await (const line of console) {
         );
       const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
       const command = `
+      import { installDispatchFixture } from ${JSON.stringify(dispatch)};
       import { decisionContext } from ${JSON.stringify(join(lib, "judge-context.ts"))};
       import { describeDispatchItem, dispatchArgument, dispatchFacts } from ${JSON.stringify(join(lib, "judge-packet.ts"))};
+      installDispatchFixture();
       const item = await describeDispatchItem(${JSON.stringify(`dispatch://${fixture.scope}/ask/${askId}`)});
       const facts = await dispatchFacts(item, "owner@example.test");
       if (JSON.stringify(facts).includes(${JSON.stringify(marker)}))
@@ -227,7 +336,7 @@ for await (const line of console) {
       });
       console.log(JSON.stringify({ ...result, facts, argument: await dispatchArgument(item) }));
     `;
-      const child = Bun.spawnSync([process.execPath, "--eval", command], {
+      const child = Bun.spawn([process.execPath, "--eval", command], {
         env: {
           ...process.env,
           PATH: `${directory}:${process.env.PATH}`,
@@ -237,8 +346,13 @@ for await (const line of console) {
         stdout: "pipe",
         timeout: readerTimeoutMs + 5_000,
       });
-      expect(child.exitCode, child.stderr.toString()).toBe(0);
-      const result = JSON.parse(child.stdout.toString());
+      const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(exitCode, stderr).toBe(0);
+      const result = JSON.parse(stdout);
       expect(result.argument).toContain(marker);
       expect(result.facts.subject).toBe("Answer the Dispatch question.");
       if (!fixture.issue) expect(result.facts.cannotRead).toContain("Cannot read");
@@ -270,8 +384,7 @@ for await (const line of console) {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  },
-  readerTimeoutMs + 10_000
+  }
 );
 
 test("decision history uses until and historical source reads use as_of", () => {

@@ -19,13 +19,14 @@ import type { JudgeWork } from "./judge-work.ts";
 const artifactId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const documentRef =
   /^dispatch:\/\/([A-Z][A-Z0-9]*)(-\d+)?(?:\/(?:artifact\/([^/@?#]+)|spec))?(?:@v([1-9]\d*))?$/;
+const linkedSpec =
+  /(?:^|[\s(<])(dispatch:\/\/(?:[A-Z][A-Z0-9]*(?:-\d+)?\/artifact\/[a-zA-Z0-9._-]+|[A-Z][A-Z0-9]*-\d+\/spec))(?:@v[1-9]\d*)?(?:#[a-zA-Z0-9_-]+)?(?=$|[\s)>])/g;
 
-async function documentPrinciples(
-  source: string,
-  config: ProxyConfig,
-  cut?: string,
-  work?: JudgeWork
-) {
+type TrackGuidanceRead = <T>(read: string, run: () => Promise<T>) => Promise<T>;
+
+export class JudgeInstructionsChanged extends Error {}
+
+async function documentPrinciples(source: string, cut?: string, track?: TrackGuidanceRead) {
   const [, project, issueNumber, reference, pinned] = documentRef.exec(source) ?? [];
   const issue = issueNumber ? project + issueNumber : null;
   if (!project || (!reference && !issue))
@@ -39,7 +40,7 @@ async function documentPrinciples(
   };
   const read = <T>(path: string, decode: (answer: unknown) => T) => {
     const run = async () => decode(await dispatchGet(path, cut));
-    return work ? withJudgeRead(config, work, `principles ${source} ${path}`, run) : run();
+    return track ? track(`principles ${source} ${path}`, run) : run();
   };
   const root = issue ? `/api/v1/issues/${issue}` : `/api/v1/projects/${project}`;
   const identity = reference && decodeURIComponent(reference);
@@ -86,11 +87,11 @@ async function principleText(
   value: Principles,
   config: ProxyConfig,
   cut?: string,
-  work?: JudgeWork
+  track?: TrackGuidanceRead
 ) {
   if (value.text !== undefined)
     return { source: `${config.path}#principles.text`, text: value.text };
-  if (value.document !== undefined) return documentPrinciples(value.document, config, cut, work);
+  if (value.document !== undefined) return documentPrinciples(value.document, cut, track);
   const source = resolve(dirname(config.path), value.path);
   const read = async () => {
     const text = await Bun.file(source)
@@ -104,10 +105,11 @@ async function principleText(
       throw new UnreadableDispatchFact(`The required principles are unreadable at ${source}`);
     return text;
   };
-  return { source, text: work ? await withJudgeRead(config, work, source, read) : await read() };
+  return { source, text: track ? await track(source, read) : await read() };
 }
 
 export interface JudgeGuidanceReceipt {
+  no_configured_specs?: true;
   missing_approved_specs?: string[];
   missing_architecture?: string;
 }
@@ -147,79 +149,116 @@ export async function readJudgeInstructions(
   asOf?: string,
   scope?: InstructionScope,
   work?: JudgeWork,
-  replayGuidance?: JudgeReplayGuidance
+  replayGuidance?: JudgeReplayGuidance,
+  finalRead = false
 ) {
   const { issueSpec } = scope ?? {};
   const local = config.projects[project];
   const override = local?.principles ?? config.principles;
-  const { documents, missing } = await readJudgeSpecGuidance(config, project, {
-    guidanceAt: replayGuidance?.guidanceAt ?? asOf ?? new Date().toISOString(),
+  const guidanceAt = replayGuidance?.guidanceAt ?? asOf ?? new Date().toISOString();
+  const track: TrackGuidanceRead = (read, run) =>
+    work ? withJudgeRead(config, work, finalRead ? `Final ${read}` : read, run) : run();
+  const { documents, missing, specArtifacts } = await readJudgeSpecGuidance(config, project, {
+    guidanceAt,
     work,
+    finalRead,
     replayPins: replayGuidance?.replayPins,
     includeBlocks: issueSpec !== undefined,
   });
   const candidate = documents.length ? undefined : scope?.repository;
-  const repository = typeof candidate === "function" ? await candidate() : candidate;
-  const readArchitecture = () =>
-    repository ? readRepositoryArchitecture(repository) : Promise.resolve([]);
-  const architecture =
-    documents.length || !repository
-      ? []
-      : work
-        ? await withJudgeRead(
-            config,
-            work,
-            `ARCHITECTURE.md in ${repository.repo}`,
-            readArchitecture
-          )
-        : await readArchitecture();
+  const repository =
+    typeof candidate === "function"
+      ? await (finalRead ? track(`repository mapping for ${project}`, candidate) : candidate())
+      : candidate;
+  const architecture = repository
+    ? await track(`ARCHITECTURE.md in ${repository.repo}`, () =>
+        readRepositoryArchitecture(
+          finalRead && !replayGuidance ? { ...repository, cutoff: guidanceAt } : repository
+        )
+      )
+    : [];
+  const principles =
+    documents.length === 0 && override
+      ? await principleText(override, config, asOf, track)
+      : undefined;
+  const linkedRefs =
+    principles && "artifact" in principles
+      ? [...new Set(Array.from(principles.text.matchAll(linkedSpec), ([, ref]) => ref))]
+      : [];
+  const linked =
+    linkedRefs.length &&
+    principles &&
+    "artifact" in principles &&
+    typeof principles.artifact === "string"
+      ? await readJudgeSpecGuidance(config, project, {
+          guidanceAt,
+          work,
+          finalRead,
+          linked: { refs: linkedRefs, fromArtifact: principles.artifact },
+        })
+      : undefined;
   const receipt: JudgeGuidanceReceipt = {
+    ...(!config.specs[project]?.length ? { no_configured_specs: true } : {}),
     ...(missing.length ? { missing_approved_specs: missing } : {}),
     ...(repository && documents.length === 0 && architecture.length === 0
       ? { missing_architecture: repository.repo }
       : {}),
   };
   const instructions = {
-    skill: await Bun.file(join(import.meta.dir, "../../SKILL.md")).text(),
-    mandatory_holds: await Bun.file(
-      join(import.meta.dir, "../../references/never-decide.md")
-    ).text(),
-    instructions: local?.instructions ?? config.instructions,
+    skill: await track("owner-proxy skill", () =>
+      Bun.file(join(import.meta.dir, "../../SKILL.md")).text()
+    ),
+    mandatory_holds: await track("owner-proxy mandatory holds", () =>
+      Bun.file(join(import.meta.dir, "../../references/never-decide.md")).text()
+    ),
     guidance: documents.map(({ ref, artifact, version, markdown }) => ({
       ref,
       artifact,
       version,
       markdown,
     })),
+    spec_artifacts: [...new Set([...specArtifacts, ...(linked?.specArtifacts ?? [])])],
+    instructions: local?.instructions ?? config.instructions,
     missing_approved_specs: missing,
     ...receipt,
     ...(architecture.length ? { architecture } : {}),
-    principles:
-      documents.length === 0 && override
-        ? await principleText(override, config, asOf, work)
-        : undefined,
+    principles,
+    ...(linked?.documents.length
+      ? {
+          linked_principles: linked.documents.map(
+            ({ ref, artifact, version, markdown, approvedAt }) => ({
+              ref,
+              artifact,
+              version,
+              source: `dispatch://${ref.split("/")[2]}/artifact/${artifact}@v${version}`,
+              markdown,
+              approved_at: approvedAt,
+            })
+          ),
+        }
+      : {}),
+    ...(issueSpec && documents.length
+      ? { issue_spec_review: issueSpecReview(issueSpec, documents) }
+      : {}),
     always_ask: config.always_ask,
   };
   const revision = createHash("sha256")
     .update(
       JSON.stringify({
         format: 2,
-        instructions,
-        config: [config.path, config.changed_at],
-        learned_sources: documents.map(({ learnedSources }) => learnedSources),
+        instructions: {
+          ...instructions,
+          ...(override?.text !== undefined && instructions.principles
+            ? { principles: { text: override.text } }
+            : {}),
+        },
+        learned_sources: [...documents, ...(linked?.documents ?? [])].map(
+          ({ learnedSources }) => learnedSources
+        ),
       })
     )
     .digest("hex");
-  return {
-    revision,
-    receipt,
-    instructions: {
-      ...instructions,
-      ...(issueSpec && documents.length
-        ? { issue_spec_review: issueSpecReview(issueSpec, documents) }
-        : {}),
-    },
-  };
+  return { revision, receipt, instructions };
 }
 
 export async function writeJudgeInstructions(
@@ -254,30 +293,26 @@ export async function finalJudgeMode(
   judged: string | undefined,
   materialized: string | undefined,
   scope: InstructionScope | undefined,
-  authority: { seal: InstructionSeal; readCurrent: ReadDecisionRevisions }
+  authority: { seal: InstructionSeal; readCurrent: ReadDecisionRevisions },
+  replay?: { asOf?: string; guidance: JudgeReplayGuidance }
 ) {
   const mode = effectiveMode(config, records, work.kind, work.project);
-  if (mode !== "decide") return mode;
-  if (
-    work.mode === "shadow" ||
-    !judged ||
-    authority.seal.instructions_revision !== judged ||
-    (authority.seal.guidance_revision ?? judged) !== materialized
-  )
-    return "shadow";
-  try {
-    const { revision } = await readJudgeInstructions(
-      config,
-      work.project,
-      records,
-      undefined,
-      scope,
-      work
-    );
-    return (await instructionSealMatches(authority.seal, revision, authority.readCurrent))
-      ? "decide"
-      : "shadow";
-  } catch {
-    return "shadow";
-  }
+  if (mode === "off") return mode;
+  if (!judged || !materialized) return "shadow";
+  const { seal, readCurrent } = authority;
+  if (seal.instructions_revision !== judged || (seal.guidance_revision ?? judged) !== materialized)
+    throw new JudgeInstructionsChanged("The saved seal does not match the instructions read");
+  const { revision } = await readJudgeInstructions(
+    config,
+    work.project,
+    records,
+    replay?.asOf,
+    scope,
+    work,
+    replay?.guidance,
+    true
+  );
+  if (!(await instructionSealMatches(seal, revision, readCurrent)))
+    throw new JudgeInstructionsChanged("The instructions changed after the first judgement");
+  return work.mode === "shadow" ? "shadow" : mode;
 }

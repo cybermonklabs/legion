@@ -58,10 +58,8 @@ export async function startJudge(
 ): Promise<RunningJudge> {
   const work = readWork(input);
   const standalone = work.entry_id === null;
-  if (
-    (work.kind === "approvals" || work.kind === "questions") &&
-    work.project !== dispatchAskTarget(work.item).project
-  ) {
+  const dispatch = work.kind === "approvals" || work.kind === "questions";
+  if (dispatch && work.project !== dispatchAskTarget(work.item).project) {
     throw new Error("The work project does not match the ask reference");
   }
   if (ledgerOverride !== undefined && !standalone)
@@ -75,7 +73,23 @@ export async function startJudge(
   const latest = history.at(-1);
   if (
     !standalone &&
-    (work.kind === "approvals" || work.kind === "questions") &&
+    dispatch &&
+    latest?.type === "retry" &&
+    work.revision_arrived === undefined &&
+    typeof latest.revision_arrived === "string" &&
+    sameRequestArrival(latest.revision_arrived, work.arrived)
+  ) {
+    const found = history.findLast(({ type }) => type === "found");
+    if (
+      found &&
+      found.revision_arrived === undefined &&
+      sameRequestArrival(found.arrived, work.arrived)
+    )
+      work.revision_arrived = latest.revision_arrived;
+  }
+  if (
+    !standalone &&
+    dispatch &&
     ((latest?.revision_arrived !== undefined &&
       !sameRequestArrival(latest.revision_arrived, work.revision_arrived)) ||
       (latest?.request_seq !== undefined && latest.request_seq !== work.request_seq))

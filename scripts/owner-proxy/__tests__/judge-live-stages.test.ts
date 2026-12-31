@@ -111,6 +111,7 @@ const fixtures: {
   alwaysAsk?: string[];
   lateFailureReason?: string;
   retryReason?: string;
+  firstFailure?: "no tools" | "malformed JSON" | "reader SIGKILL";
   wording?: "omitted" | "blank";
   standalone?: boolean;
   changeDuringFacts?: "edit" | "hand-back";
@@ -321,6 +322,15 @@ const fixtures: {
     lateHold: false,
     retryReason,
   })),
+  ...(["no tools", "malformed JSON", "reader SIGKILL"] as const).map((firstFailure) => ({
+    name: `first response failure: ${firstFailure}`,
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: false,
+    firstFailure,
+    emptyDecisionReader: true,
+    inMemoryPacketReads: true,
+  })),
   {
     name: "unreadable late packet",
     currentTitle: title,
@@ -330,7 +340,7 @@ const fixtures: {
   },
 ];
 
-test.each(fixtures)(
+test.concurrent.each(fixtures)(
   "a real judge saves a sealed verdict before handling $name",
   async (fixture) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-live-stage-"));
@@ -625,6 +635,7 @@ let turn = 0;
 let sealedReply;
 const firstTools = ${JSON.stringify(firstTools)};
 const scenario = ${JSON.stringify(fixture.name)};
+const firstFailure = ${JSON.stringify(fixture.firstFailure)};
 for await (const line of console) {
   const request = JSON.parse(line);
   let reply;
@@ -685,12 +696,19 @@ for await (const line of console) {
   } else {
     const first = ++turn === 1;
     const readings = new Map();
-    if (first || request.message.includes("owner_proxy_facts")) {
+    if (first && firstFailure === "no tools") {
+      reply = ${JSON.stringify(modelAnswer)};
+    } else if (first || request.message.includes("owner_proxy_facts")) {
       if (!request.message.includes(firstTools.join(", ")))
         throw new Error("The verdict prompt omitted the ordered first reads");
       for (const name of firstTools) {
-        const { content } = await tools.get(name).execute();
-        readings.set(name, content[0].text);
+        try {
+          const { content } = await tools.get(name).execute();
+          readings.set(name, content[0].text);
+        } catch (error) {
+          if (firstFailure !== "reader SIGKILL" || name !== "dispatch_decision_support") throw error;
+          await Bun.write(${JSON.stringify(marker)}, "reader tool failed and the judge continued");
+        }
       }
     } else if (request.message.includes("dispatch_decision_support")) {
       await tools.get("dispatch_decision_support").execute();
@@ -772,7 +790,8 @@ for await (const line of console) {
       }
     }
   }
-  console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(reply)}]}}));
+  const text = firstFailure === "malformed JSON" ? "{" : JSON.stringify(reply);
+  console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text}]}}));
   console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
 }
 `,
@@ -784,6 +803,7 @@ for await (const line of console) {
           `#!/bin/sh
 for flag in "$@"; do
   if [ "$flag" = --skills=dispatch-decision-support,using-dispatch ]; then
+    ${fixture.firstFailure === "reader SIGKILL" ? "kill -KILL $$" : ""}
     IFS= read -r prompt || exit 1
     printf '%s\\n' '{"skill":"dispatch-decision-support","path":"SKILL.md"}' \\
       '{"skill":"using-dispatch","path":"SKILL.md"}' > skills.jsonl || exit 1
@@ -873,7 +893,17 @@ try {
   const running = await startClaim(found.id);
   const result = await running.completion;
   const rows = await ledger.readDays();
-  if (${fixture.wording !== undefined}) {
+  if (${fixture.firstFailure !== undefined}) {
+    const root = judgeDirectory(running.session);
+    const receipt = Bun.file(join(root, "judge-failure.json"));
+    const failure = await receipt.exists() ? await receipt.json() : undefined;
+    console.log(JSON.stringify({
+      result,
+      rows,
+      failure,
+      readsExist: await Bun.file(join(root, "reads.jsonl")).exists(),
+    }));
+  } else if (${fixture.wording !== undefined}) {
     console.log(JSON.stringify({ result, rows }));
   } else if (${fixture.rejectHold !== undefined || fixture.retryReason !== undefined}) {
     const released = rows.at(-1);
@@ -898,8 +928,8 @@ try {
         approval || change || fixture.standalone
           ? [process.execPath, cli, "judge", "--config", config, "--item", item, "--ledger", ledger]
           : [process.execPath, "--eval", code];
-      function invoke() {
-        return Bun.spawnSync(command, {
+      async function invoke() {
+        const process = Bun.spawn(command, {
           env: privateJudgeEnvironment(directory, {
             XDG_STATE_HOME: directory,
             OWNER_PROXY_OMP: launcher,
@@ -908,8 +938,14 @@ try {
           stderr: "pipe",
           timeout: 24_000,
         });
+        const [exitCode, stdout, stderr] = await Promise.all([
+          process.exited,
+          new Response(process.stdout).arrayBuffer(),
+          new Response(process.stderr).arrayBuffer(),
+        ]);
+        return { exitCode, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
       }
-      const child = invoke();
+      const child = await invoke();
       if (fixture.wording) {
         expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
         const rows = await openLedger(ledger).readDays();
@@ -949,7 +985,7 @@ try {
           verdict_before_hash: rows[1].verdict_before_hash,
         });
         await Bun.write(retried, "starting again");
-        const next = invoke();
+        const next = await invoke();
         expect(next.exitCode, `${next.stdout.toString()}\n${next.stderr.toString()}`).toBe(0);
         const { entry } = JSON.parse(next.stdout.toString());
         expect(entry).toMatchObject({ verdict: "hold", hold_reason: hold.hold_reason });
@@ -957,6 +993,30 @@ try {
         return;
       }
       expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
+      if (fixture.firstFailure) {
+        const { result, rows, failure, readsExist } = JSON.parse(child.stdout.toString());
+        expect(result.exitCode).toBe(1);
+        expect(rows.map(({ type }: { type: string }) => type)).toEqual([
+          "found",
+          "judging",
+          "retry",
+        ]);
+        const reason = rows.at(-1)?.reason;
+        if (fixture.firstFailure === "no tools") {
+          expect(readsExist).toBe(false);
+          expect(reason).toMatch(/required first read owner_proxy_facts/);
+        }
+        if (fixture.firstFailure === "reader SIGKILL") {
+          expect(await Bun.file(marker).text()).toBe("reader tool failed and the judge continued");
+          expect(reason).toBe("Could not complete the decision support reader");
+        }
+        expect(failure).toEqual({
+          failure_class:
+            fixture.firstFailure === "reader SIGKILL" ? "transient" : "invalid_judgement",
+          reason,
+        });
+        return;
+      }
       if (fixture.retryReason) {
         const { result, second, rows } = JSON.parse(child.stdout.toString());
         const repeated = fixture.name === "refused late response";
@@ -1070,7 +1130,7 @@ try {
         });
         if (approvalScenario === "hand-back-after-verdict") {
           await Bun.write(transition, "handed back after first verdict");
-          const next = invoke();
+          const next = await invoke();
           expect(next.exitCode, `${next.stdout.toString()}\n${next.stderr.toString()}`).toBe(0);
           const second = JSON.parse(next.stdout.toString()).entry;
           expect(second).toMatchObject({

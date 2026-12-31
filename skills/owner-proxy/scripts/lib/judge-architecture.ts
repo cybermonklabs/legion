@@ -1,5 +1,8 @@
 import { captureCommand } from "./commands.ts";
-import { readGitHubArchitecture } from "./judge-architecture-github.ts";
+import {
+  type ArchitecturePullRequest,
+  readGitHubArchitecture,
+} from "./judge-architecture-github.ts";
 import {
   type ArchitectureFile,
   architectureFile,
@@ -13,14 +16,22 @@ export interface JudgeArchitectureSource {
   checkout: string;
   cutoff: string;
   revision?: string;
+  pullRequest?: ArchitecturePullRequest;
 }
 
 const repositoryPattern = /^[a-z\d][a-z\d-]*\/(?!\.{1,2}$)[a-z\d_.-]+$/i;
 const githubOrigin =
   /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#]+\/[^/?#]+)\/?$/i;
 
+export function githubRepositoryFromOrigin(origin: string): string | undefined {
+  return githubOrigin
+    .exec(origin.trim())?.[1]
+    ?.replace(/\.git$/i, "")
+    .toLowerCase();
+}
+
 export async function readRepositoryArchitecture(
-  { repo, checkout, cutoff, revision: pinned }: JudgeArchitectureSource,
+  { repo, checkout, cutoff, revision: pinned, pullRequest }: JudgeArchitectureSource,
   git = async (args: string[]) => {
     const result = await captureCommand(["git", "-C", checkout, ...args], {
       timeoutMs: 10_000,
@@ -35,18 +46,28 @@ export async function readRepositoryArchitecture(
     throw new Error(`Cannot establish the repository for architecture guidance: ${repo}`);
   if (!Number.isFinite(Date.parse(cutoff)) || (pinned !== undefined && !gitObject.test(pinned)))
     throw new Error(`No readable architecture revision for ${repo}`);
+  if (pullRequest) {
+    const files = await readGitHubArchitecture(repository, cutoff, undefined, pullRequest);
+    return files.sort(comparePaths);
+  }
 
   const remote = await git(["remote", "get-url", "origin"]).catch(() => "");
-  const origin = githubOrigin
-    .exec(remote.trim())?.[1]
-    ?.replace(/\.git$/i, "")
-    .toLowerCase();
-  if (origin !== repository) {
+  if (githubRepositoryFromOrigin(remote) !== repository) {
     const files = await readGitHubArchitecture(repository, cutoff, pinned);
     return files.sort(comparePaths);
   }
 
-  const snapshot = pinned ?? (await git(["rev-list", "-1", `--before=${cutoff}`, "HEAD"])).trim();
+  const snapshot =
+    pinned ??
+    (
+      await git(["rev-list", "-1", `--before=${cutoff}`, "refs/remotes/origin/HEAD"]).catch(
+        () => ""
+      )
+    ).trim();
+  if (!snapshot) {
+    const files = await readGitHubArchitecture(repository, cutoff);
+    return files.sort(comparePaths);
+  }
   if (!gitObject.test(snapshot)) throw new Error(`No readable architecture revision for ${repo}`);
   const entries = await git(["ls-tree", "-rtz", "--full-tree", snapshot]);
   const files: ArchitectureFile[] = [];

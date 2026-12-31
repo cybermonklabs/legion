@@ -15,7 +15,7 @@ interface ApprovedSpec {
 }
 
 const blockLink =
-  /dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?\/(?:artifact\/[a-zA-Z0-9._-]+|spec)@v[1-9]\d*#b-[a-zA-Z0-9_-]+/g;
+  /dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?\/(?:artifact\/[a-zA-Z0-9._-]+@v[1-9]\d*|spec(?:@v[1-9]\d*)?)#b-[a-zA-Z0-9_-]+(?=$|[\s)<>"'`\]}]|[.,!?;:](?=$|\s))/g;
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 
 export function issueSpecReview(issue: DocumentText, documents: readonly ApprovedSpec[]) {
@@ -46,11 +46,13 @@ export function issueSpecReview(issue: DocumentText, documents: readonly Approve
         throw new UnreadableJudgeFact(
           `Dispatch returned an unreadable approved block for ${ref}@v${version}`
         );
-      const suffix = `@v${version}#${id.startsWith("b-") ? id : `b-${id}`}`;
+      const anchor = `#${id.startsWith("b-") ? id : `b-${id}`}`;
+      const suffix = `@v${version}${anchor}`;
       const link = root + suffix;
       if (aliases.has(link)) throw new UnreadableJudgeFact(`Duplicate approved block at ${link}`);
       aliases.set(link, link);
       aliases.set(ref + suffix, link);
+      if (ref === `dispatch://${scope}/spec`) aliases.set(ref + anchor, link);
       approved_provisions.push({ link, quote: bytes.subarray(from, to).toString().trim() });
     }
   }
