@@ -302,6 +302,11 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     });
   for (const path of [`${child}/comments`, `${child}/messages`])
     expect(served(writes, path).status).toBe(200);
+  expect(served(writes, `${child}/handoffs`)).toEqual({ status: 200, body: [] });
+  expect(served(writes, "/api/v2/issues/DEMO-30/handoffs?limit=200&offset=0")).toEqual({
+    status: 200,
+    body: { items: [], total: 0, limit: 200, offset: 0 },
+  });
   for (const path of [
     `${version}?download=true`,
     `${version}?blocks=true&download=true`,
@@ -354,6 +359,114 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     [`${child}/comments?order=activity`, 404, "REBUILD_NOT_CAPTURED"],
   ]);
 });
+
+test.each([
+  ["whose writes are answered", true],
+  ["whose writes are not answered", false],
+])(
+  "a case %s answers a captured handoff read at the address dispatch handoff-read asks",
+  async (_, answered) => {
+    const rows = ["review", "plan", "plan"].map((phase, index) => ({
+      id: `handoff-${3 - index}`,
+      phase,
+      version: 3 - index,
+    }));
+    const body = { ...rows[2], body: "The captured handoff." };
+    const refusal = { error: "no such issue", code: "NOT_FOUND" };
+    const newestReview = { ...rows[0], body: "The captured newest review." };
+    const reads = [
+      capturedAnswer("/api/v1/issues/DEMO-21/handoffs/review/latest", newestReview),
+      {
+        ...capturedAnswer("/api/v1/issues/DEMO-21/handoffs/test/latest", {
+          error: "issue DEMO-21 has no test handoff",
+          code: "HANDOFF_NOT_FOUND",
+        }),
+        status: 404,
+      },
+      { ...capturedAnswer("/api/v1/issues/DEMO-23/handoffs/plan/latest", refusal), status: 404 },
+      capturedAnswer("/api/v1/issues/DEMO-21/handoffs", rows),
+      capturedAnswer("/api/v1/handoffs/handoff-1", body),
+      capturedAnswer("/api/v1/issues/DEMO-22/handoffs", null),
+      capturedAnswer("/api/v1/issues/DEMO-25/handoffs", [rows[2], { ...rows[1], phase: "review" }]),
+      { ...capturedAnswer("/api/v1/issues/DEMO-23/handoffs", refusal), status: 404 },
+      embeddedSchema,
+    ];
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads,
+      withheld: ["/api/v1/issues/DEMO-24/handoffs", "/api/v1/issues/DEMO-26/handoffs/plan/latest"],
+      at,
+      session: "ses-owner",
+      ...(answered ? { writes: replay(reads, { at }) } : {}),
+      onFault: unexpectedFault,
+    });
+    const read = async (path: string) => {
+      const answer = await fetch(new URL(path, server.url));
+      return [answer.status, await answer.json()];
+    };
+    try {
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?limit=2&offset=1")).toEqual([
+        200,
+        { items: rows.slice(1), total: 3, limit: 2, offset: 1 },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?phase=plan&limit=1")).toEqual([
+        200,
+        { items: [rows[1]], total: 2, limit: 1, offset: 0 },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-22/handoffs")).toEqual([
+        200,
+        { items: [], total: 0, limit: 50, offset: 0 },
+      ]);
+      expect(await read("/api/v2/handoffs/handoff-1")).toEqual([200, body]);
+      const newest = (issue: string, phase: string) =>
+        `/api/v2/issues/${issue}/handoffs?phase=${phase}&sort=-version&limit=1&include=body`;
+      expect(await read(newest("DEMO-21", "review"))).toEqual([
+        200,
+        { items: [newestReview], total: 1, limit: 1, offset: 0 },
+      ]);
+      expect(await read(newest("DEMO-25", "plan"))).toEqual([
+        200,
+        { items: [body], total: 1, limit: 1, offset: 0 },
+      ]);
+      for (const none of [
+        newest("DEMO-21", "test"),
+        newest("DEMO-21", "implement"),
+        newest("DEMO-22", "plan"),
+      ]) {
+        expect(await read(none)).toEqual([200, { items: [], total: 0, limit: 1, offset: 0 }]);
+      }
+      expect(await read(newest("DEMO-23", "plan"))).toEqual([404, refusal]);
+      expect(await read("/api/v2/issues/DEMO-23/handoffs?limit=200&offset=0")).toEqual([
+        404,
+        refusal,
+      ]);
+      for (const path of [
+        "/api/v2/issues/DEMO-24/handoffs",
+        "/api/v2/handoffs/handoff-9",
+        "/api/v2/issues/DEMO-21/handoffs?sort=version",
+        "/api/v2/issues/DEMO-21/handoffs?include=body",
+        "/api/v2/issues/DEMO-21/handoffs?phase=review&sort=-version&limit=2&include=body",
+        newest("DEMO-21", "plan"),
+        newest("DEMO-26", "plan"),
+      ]) {
+        expect(await read(path)).toMatchObject([404, { code: "REBUILD_NOT_CAPTURED" }]);
+      }
+    } finally {
+      await server.stop(true);
+    }
+    const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8").trim().split("\n");
+    expect(lines.map((line) => JSON.parse(line)).filter((line) => !line.captured)).toMatchObject([
+      { path: "/api/v2/issues/DEMO-24/handoffs", withheld: true },
+      { path: "/api/v2/handoffs/handoff-9" },
+      { path: "/api/v2/issues/DEMO-21/handoffs?sort=version" },
+      { path: "/api/v2/issues/DEMO-21/handoffs?include=body" },
+      { path: expect.stringContaining("/api/v2/issues/DEMO-21/handoffs?phase=review") },
+      { path: expect.stringContaining("/api/v2/issues/DEMO-21/handoffs?phase=plan") },
+      { path: expect.stringContaining("/api/v2/issues/DEMO-26/handoffs"), withheld: true },
+    ]);
+  }
+);
 
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();
