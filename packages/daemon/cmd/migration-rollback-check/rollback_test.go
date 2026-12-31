@@ -1462,7 +1462,13 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("record %d names a version this commit does not embed", record.version)
 			}
-			gitRepository(t, claimsReader, map[string]string{record.path: all[i].SQL})
+			// The fixture puts the file where this commit embeds it, not where the record says, so a record that names
+			// another path fails here before it can accept its own fixture.
+			path := daemon + "/internal/store/migrations/" + all[i].Name
+			if record.path != path {
+				t.Fatalf("record %d names %s, want %s, the file that this commit embeds", record.version, record.path, path)
+			}
+			gitRepository(t, claimsReader, map[string]string{path: all[i].SQL})
 			record.previous = []string{commitAt(t, "HEAD~1")}
 			useRecords(t, record)
 			t.Setenv("LEGION_TEST_PG_DSN", "")
