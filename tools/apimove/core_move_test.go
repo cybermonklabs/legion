@@ -244,3 +244,49 @@ func TestCoreMoveRendersSameNamedDestinationImportsInOneFile(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreMoveSeparatesGeneratedImportAliasesInOneFile(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	const core = "internal/dispatch/api/core"
+	const placement = "declaration\tfile\ttoday's package\tproposed package\treason\n" +
+		"CoreRead\tfixture.go\tapi/core\tapi/core/documents\tcore document read\n" +
+		"SubjectRead\tfixture.go\tapi/core\tapi/documents\tdocuments read\n" +
+		"SearchRead\tfixture.go\tapi/core\tapi/search/apidocuments\tsearch read\n" +
+		"First\tfixture.go\tapi/core\tapi/legion\tlegion caller\n" +
+		"Second\tfixture.go\tapi/core\tapi/legion\tlegion caller\n"
+	dir := t.TempDir()
+	root := filepath.Join(dir, core)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, source := range map[string]string{
+		"go.mod": "module example.com/fixture\n\ngo 1.23\n",
+		core + "/fixture.go": `package core
+func CoreRead() int { return 1 }
+func SubjectRead() int { return 2 }
+func SearchRead() string { return "search" }
+func First() int { return SubjectRead() }
+func Second() string { return SearchRead() }
+func Kept() {}
+`,
+		"placement.tsv": placement,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var diagnostics strings.Builder
+	if err := run([]string{"-api", root, "-placement", filepath.Join(dir, "placement.tsv"),
+		"-mapping", filepath.Join(dir, "mapping.tsv"), "-apply"}, &diagnostics); err != nil {
+		t.Fatalf("apply: %v\n%s", err, &diagnostics)
+	}
+	out, err := os.ReadFile(filepath.Join(dir, "internal/dispatch/api/legion", "fixture.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/documents\"", "/api/search/apidocuments\""} {
+		if !strings.Contains(string(out), path) {
+			t.Errorf("moved file lacks import ending in %q:\n%s", path, out)
+		}
+	}
+}

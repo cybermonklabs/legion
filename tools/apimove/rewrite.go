@@ -29,6 +29,7 @@ type rewriter struct {
 	twinReport []string
 	// packageNames holds, by name, the paths of the packages that the api package imports.
 	packageNames map[string]map[string]bool
+	fileImports  map[fragmentFile]*fragmentImports
 }
 
 func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewriter, error) {
@@ -369,23 +370,45 @@ func (rw *rewriter) serverMethods() bool {
 	return rw.movingServer() || rw.wrapper || rw.server != nil && rw.p.sourceLabel() == "core"
 }
 
+type fragmentFile struct {
+	source *file
+	dest   string
+}
+
+type fragmentImports struct {
+	reserved  map[string]bool
+	generated map[string]string
+}
+
+func (rw *rewriter) importsForFile(source *file, dest string) *fragmentImports {
+	key := fragmentFile{source, dest}
+	if imports := rw.fileImports[key]; imports != nil {
+		return imports
+	}
+	imports := &fragmentImports{reserved: map[string]bool{}, generated: map[string]string{}}
+	for node := range ast.Preorder(source.ast) {
+		if id, ok := node.(*ast.Ident); ok {
+			imports.reserved[id.Name] = true
+		}
+	}
+	if rw.fileImports == nil {
+		rw.fileImports = map[fragmentFile]*fragmentImports{}
+	}
+	rw.fileImports[key] = imports
+	return imports
+}
+
 func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 	result := renderedDecl{source: d, imports: map[string]string{}}
 	piece := &fragmentRewrite{
 		rewriter: rw, d: d, result: &result, pkg: rw.dest[d],
-		reserved: make(map[string]bool), omitted: make(map[*ast.Ident]bool),
+		imports: rw.importsForFile(d.file, rw.dest[d]), omitted: make(map[*ast.Ident]bool),
 		coreTypes: make(map[*ast.Ident]bool), coreValues: make(map[types.Object]bool),
 		coreExpressions: make(map[*ast.SelectorExpr]bool),
 		coreCallees:     make(map[types.Object]bool), coreFunctions: make(map[*ast.Ident]bool),
 		wrapperLiterals: make(map[*ast.Ident]bool),
 		wrapperReturns:  make(map[*ast.ReturnStmt]*types.Signature),
 	}
-	ast.Inspect(d.file.ast, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			piece.reserved[id.Name] = true
-		}
-		return true
-	})
 	for _, spec := range d.file.ast.Imports {
 		var obj types.Object
 		if spec.Name != nil {
@@ -393,9 +416,11 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 		} else {
 			obj = rw.p.info.Implicits[spec]
 		}
-		if name, ok := obj.(*types.PkgName); ok && (d.imports[name.Name()] || name.Name() == ".") &&
-			name.Imported().Path() != rw.packagePath(rw.dest[d]) {
-			result.imports[name.Name()] = name.Imported().Path()
+		if name, ok := obj.(*types.PkgName); ok {
+			piece.imports.reserved[name.Name()] = true
+			if (d.imports[name.Name()] || name.Name() == ".") && name.Imported().Path() != rw.packagePath(rw.dest[d]) {
+				result.imports[name.Name()] = name.Imported().Path()
+			}
 		}
 	}
 	piece.readCallbacks()
@@ -445,7 +470,7 @@ type fragmentRewrite struct {
 	d               *decl
 	result          *renderedDecl
 	pkg             string
-	reserved        map[string]bool
+	imports         *fragmentImports
 	omitted         map[*ast.Ident]bool
 	coreTypes       map[*ast.Ident]bool
 	coreValues      map[types.Object]bool
@@ -498,6 +523,10 @@ func (f *fragmentRewrite) importName(hint, path string) string {
 			return alias
 		}
 	}
+	if alias := f.imports.generated[path]; alias != "" {
+		f.result.imports[alias] = path
+		return alias
+	}
 	relative, apiPackage := strings.CutPrefix(path, f.p.apiPath()+"/")
 	if parent, leaf, nested := strings.Cut(relative, "/"); apiPackage && nested && leaf == hint && f.takenPackageName(hint, path) {
 		hint = parent + exported(leaf)
@@ -505,17 +534,17 @@ func (f *fragmentRewrite) importName(hint, path string) string {
 	base := "apiMove" + exported(hint)
 	alias := hint
 	if apiPackage && f.takenPackageName(hint, path) {
-		// A package of the api move whose name another package of the api imports already
-		// takes keeps a name of its own in every file, so that two declarations of one file
-		// cannot give the one name to both.
+		// Qualify the alias when another package uses the preferred name.
 		alias = "api" + hint
 	}
-	if f.reserved[alias] || f.result.imports[alias] != "" {
+	if f.imports.reserved[alias] {
 		alias = base
 	}
-	for i := 2; f.reserved[alias] || f.result.imports[alias] != ""; i++ {
+	for i := 2; f.imports.reserved[alias]; i++ {
 		alias = base + strconv.Itoa(i)
 	}
+	f.imports.reserved[alias] = true
+	f.imports.generated[path] = alias
 	f.result.imports[alias] = path
 	return alias
 }
