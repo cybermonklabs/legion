@@ -202,61 +202,45 @@ var errReleasedImportWaits = errors.New("the task import waits for the end of a 
 func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, generation uint64) (store.ReleaseEnd, error) {
 	return store.ReadOnly(ctx, w.pool, "read end evidence for the released task process", func(ctx context.Context, tx pgx.Tx) (store.ReleaseEnd, error) {
 		var end store.ReleaseEnd
-		type release struct {
-			id      int64
-			started time.Time
-			ended   bool
-			at      *time.Time
-			raw     []byte
-		}
-		rows, err := tx.Query(ctx, `select r.id, r.started_at, coalesce(r.ended_by = $2 and r.ended_at is not null, false),
-				coalesce(r.finished_at, r.ended_at), r.result
-			from project_releases r
-			join processed_events l on l.source = $3 and l.event_id = $4 and l.processed_at <= r.started_at
-			where r.project = $1 order by r.id`,
-			c.Project, store.ProjectReleaseEndedByBoot, terminalSource, launchEventID(c.Token, generation))
+		releases, err := store.ProjectReleasesAfterLaunchTx(ctx, tx, c.Project, terminalSource, launchEventID(c.Token, generation))
 		if err != nil {
 			return end, err
 		}
-		releases, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (release, error) {
-			var r release
-			return r, row.Scan(&r.id, &r.started, &r.ended, &r.at, &r.raw)
-		})
-		if err != nil {
-			return end, err
-		}
-		var listing release
-		for _, r := range releases {
-			var result api.ProjectReleaseResult
-			if len(r.raw) > 0 {
-				if err := json.Unmarshal(r.raw, &result); err != nil {
-					return end, fmt.Errorf("read the result of project release %d: %w", r.id, err)
-				}
+		var listing store.ProjectRelease
+		for _, release := range releases {
+			view, err := api.ProjectReleaseResponseOf(release)
+			if err != nil {
+				return end, err
 			}
 			if end.Stop == store.ReleaseStopNone {
-				held := slices.IndexFunc(result.Claims, func(held api.ReleasedClaim) bool {
+				held := slices.IndexFunc(view.Result.Claims, func(held api.ReleasedClaim) bool {
 					return held.Token == c.Token && held.Issue == c.Issue && held.Role == c.Role && held.Session == c.Session
 				})
 				if held < 0 {
 					continue
 				}
-				end.Stop, listing = releaseStopOf(result.Claims[held].Ended), r
+				end.Stop, listing = releaseStopOf(view.Result.Claims[held].Ended), release
 				if end.Stop == store.ReleaseStopOther {
 					return end, nil
 				}
 			}
-			if !r.ended || r.at == nil || !slices.ContainsFunc(result.Sandboxes, func(pod api.ReleasedSandbox) bool {
-				return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue && pod.Deleted()
-			}) {
+			if release.EndedBy != store.ProjectReleaseEndedByBoot || release.EndedAt.IsZero() ||
+				!slices.ContainsFunc(view.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
+					return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue && pod.Deleted()
+				}) {
 				continue
 			}
-			if r.id != listing.id {
-				started, err := store.IssueStartedAfterTx(ctx, tx, c.Issue, terminalSource, listing.started)
+			if release.ID != listing.ID {
+				started, err := store.IssueStartedAfterTx(ctx, tx, c.Issue, terminalSource, listing.StartedAt)
 				if err != nil || started {
 					return end, err
 				}
 			}
-			end.At = r.at
+			at := release.FinishedAt
+			if at.IsZero() {
+				at = release.EndedAt
+			}
+			end.At = &at
 			return end, nil
 		}
 		return end, nil
