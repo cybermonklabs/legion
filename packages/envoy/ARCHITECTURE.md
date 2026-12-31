@@ -89,11 +89,28 @@ The four share one module, which pins their dependency versions, and one image; 
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
   A listener fixture advances its selected lifecycle clock only between completed signed calls and socket checks, with instance-qualified observations; an abandoned check makes further advancement unsafe.
 
-- `envoy-admin` reports session mail and asks the read service to give handled mail again.
-  It reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
+- `envoy-admin` reports session mail, asks the read service to give handled mail again, and moves a session to the native path.
+  For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
   `internal/sessionmail` alone says whether a request may have taken effect, since only the code that sends it knows whether it went out.
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.
   `deploy/session-mail.md` gives the operator's commands and the alarm and restore procedures.
+
+- A move of a session to the native path (`envoy-admin session move`) runs in steps, and each step stands in the session's record of moves before the command acts on it.
+  A run that is cut, or whose write or request comes through late, leaves the session on one side or in an open move that the next run ends: a write names the revision that it read, and a request for a path names the move and the link of the path that it leaves.
+  While a move is open nobody serves the session, and its mail is kept.
+  The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
+  The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
+  A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
+  `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
+  The command writes the record alone: it reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
+  The place is the last message that the server has confirmed for the session.
+  A place past the end of the log is none: a log with one copy that is lost starts again at 1, under the same consumer.
+  Where the consumer owes nothing, it is the log's last number, since the confirmed one can lie below the log's first message.
+  That holds only while the listener saw the session within 69 hours: the log drops a message after 72, a dropped one no longer counts as owed, and the stored time can be 2 hours late.
+  The consumer's count comes from its server's copy of the log, so the command also reads the last message on each topic at the leader.
+  A listener that restarts a delivery deletes the consumer and makes it anew within 10 seconds, so before the command closes a move on the old path, it takes a consumer for gone only after a second look 15 seconds later.
+  It counts and names topics, and prints no message text and no text of a refusal that it did not write itself.
+  `deploy/session-move.md` is the operator's page.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
@@ -1999,7 +2016,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role subject whose claim is invalid still reports `no_holder` about that subject.
   Publisher-owned copies, including the four per-session service forms and listener forwards on the three-token agent subject, deliberately keep their recipient topics and stay outside this comparison, and there the envelope's role topic, or failing that its role mark, names the role.
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
-  Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
+  Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`, whose one table of the forms is `listenerwire/native`'s; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
 - `ENVOY_LEGION_KEY_POLICY=enforce` also decides who writes the registry of Legion's agents (`PUT /v1/legion/agents`, `/v1/legion/agents/sessions/{id}` and `/v1/legion/projects/{project}`): a Legion daemon's own broker token alone, and only for its own project.
   Every other caller is refused, and the registry keeps what it holds.
