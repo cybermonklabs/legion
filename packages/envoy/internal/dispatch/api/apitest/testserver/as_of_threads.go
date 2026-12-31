@@ -88,6 +88,7 @@ func (w *AsOfThreadWorld) ReadNow(t *testing.T, target string) any {
 type EventReads struct {
 	apitest.ListReadStatements
 	ForbiddenRelations []string
+	LogScans           bool
 }
 
 func (r *EventReads) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
@@ -122,6 +123,9 @@ func (r *EventReads) ReadAtTheCut(t *testing.T, handler http.Handler, database *
 		temporary, _ := apitest.PlanSpills(t, plan)
 		took.Temporary += temporary
 		for _, scan := range explaintest.ScanReads(t, plan) {
+			if r.LogScans {
+				t.Logf("SCANS %s: %s rows=%.0f", target, scan.Relation, scan.RowsRead)
+			}
 			if slices.Contains(r.ForbiddenRelations, scan.Relation) {
 				t.Fatalf("GET %s as of the cut plans a scan of %s, a relation written by a disabled lengthen trigger: %s", target, scan.Relation, scan.Node)
 			}
