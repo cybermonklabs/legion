@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -50,17 +49,15 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals      context.Context
-	stopSignals  context.CancelFunc
-	lines        eventline.StopWindow
-	grace        time.Duration
-	marks        []eventline.Option
-	holdLines    bool
-	serveFailure bool
-	holdStop     bool
-	ctx          context.Context
-	cancel       context.CancelFunc
-	cancelWork   context.CancelCauseFunc
+	signals     context.Context
+	stopSignals context.CancelFunc
+	lines       eventline.StopWindow
+	grace       time.Duration
+	marks       []eventline.Option
+	holds       testHolds
+	ctx         context.Context
+	cancel      context.CancelFunc
+	cancelWork  context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -91,6 +88,8 @@ type startupState struct {
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
 	attributor                *delivery.Attributor
+	intakeLimits              delivery.IntakeLimits
+	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string
@@ -115,7 +114,6 @@ type startupState struct {
 	keepWarm               *embed.AzureClient
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
-	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
 	shares                 *accesslog.Shares
@@ -177,6 +175,7 @@ type startupWakes struct {
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
+	fileText                                          api.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

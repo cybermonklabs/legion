@@ -1,0 +1,16 @@
+# nats-people-passed-deadline-handed-out-first: an answer whose time has passed is used before it is stored.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_deadline_that_has_passed/shared
+# package: ./internal/cipher/hold/
+# must fail: TestHoldGateEnforcesNotHeldUntil
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -238,7 +238,7 @@
+ // The hold gate refuses a person by it, and this client stores an answer that it refuses before handing it out:
+ // an answer that takes a person's access away must reach the other copies of the broker first.
+ func (c *Client) NotHeldDeadline(until, asOf time.Time) DeadlineState {
+-	if !until.IsZero() && (until.Equal(asOf) || !until.After(c.now())) {
++	if !until.IsZero() && until.Equal(asOf) {
+ 		return DeadlinePassed
+ 	}
+ 	return DeadlineStands

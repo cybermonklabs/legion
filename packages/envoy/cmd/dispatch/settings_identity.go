@@ -19,7 +19,7 @@ var _ = declareSettingGroup(settingGroup{
 				"using constant-time comparison. The document WebSocket refuses the shared token, which acts for no person. Dispatch " +
 				"ignores whitespace at the ends of the value. At startup it rejects adjacent separators, including " +
 				"CRLF, and repeated values. It gives the entry position, not the value. A match on an older value " +
-				"logs `dispatch: request authenticated with a previous shared agent token` at WARN. The line gives " +
+				"logs `dispatch: request authenticated with a previous shared agent token` at WARNING. The line gives " +
 				"`entry` (the 1-based position of the configured value the bearer matched), `address`, `user_agent` " +
 				"and `path`, not the token. `DISPATCH_TRUSTED_PROXY_RANGES` controls how Dispatch finds the caller address. " +
 				fmt.Sprintf("Dispatch logs at most once per address and User-Agent every %g minutes. ", auth.PreviousTokenLogWindow.Minutes()) +

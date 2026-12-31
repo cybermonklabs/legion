@@ -1042,7 +1042,7 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{false, true} {
 		t.Run(fmt.Sprintf("with the rule on %t", on), func(t *testing.T) {
-			rig := newRuleRig(t, on)
+			rig := testserver.NewRuleRig(t, on)
 			parent := rig.File(t, "Parent patched with an option", "in_progress", "")
 			child := rig.File(t, "Child the option would move", "todo", parent)
 			write := apitest.PatchOf(parent, map[string]any{"status": "done", "include_children": true})

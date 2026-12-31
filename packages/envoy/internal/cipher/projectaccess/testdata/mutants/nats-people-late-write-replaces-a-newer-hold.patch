@@ -1,0 +1,15 @@
+# nats-people-late-write-replaces-a-newer-hold: a late write replaces the hold of a newer answer.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALateWriteDoesNotReplaceANewerAnswer/held
+--- a/packages/envoy/internal/cipher/store/person_standing.go
++++ b/packages/envoy/internal/cipher/store/person_standing.go
+@@ -13,8 +13,7 @@
+ 	where person_member_kind.as_of < excluded.as_of`
+ 
+ const keepPersonStandingSQL = `insert into person_standing (person, held, answered_at, not_held_until) values ($1, $2, $3, $4)
+-	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until
+-	where person_standing.answered_at < excluded.answered_at`
++	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until`
+ 
+ func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error) {
+ 	if held == nil {

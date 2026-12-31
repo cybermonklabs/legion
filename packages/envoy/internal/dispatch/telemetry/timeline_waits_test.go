@@ -135,9 +135,9 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 		{"makes each hand-off that joins no visit a visit of its own", "TL-22", []string{
 			"n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits)", "1"}},
 	} {
-		changedView(t, store, "stage_visits", control.replacements...)
+		changedView(t, store, "stage_visit_lists", control.replacements...)
 		if got := visits(control.issue); got == shipped[control.issue] {
-			t.Errorf("control: events.stage_visits that %s still gives %s's visits", control.what, control.issue)
+			t.Errorf("control: events.stage_visit_lists that %s still gives %s's visits", control.what, control.issue)
 		}
 	}
 }

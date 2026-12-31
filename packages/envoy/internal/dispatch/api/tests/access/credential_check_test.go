@@ -20,6 +20,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1305,6 +1307,12 @@ func requireUpgradeRefused(t *testing.T, served *api.ServerForTest, upgrade *hel
 	if got := apitest.ResponseCode(t, &httptest.ResponseRecorder{Body: bytes.NewBuffer(body)}); upgrade.response.StatusCode != status || got != code {
 		t.Fatalf("%s was answered %d %s, want %d %s", what, upgrade.response.StatusCode, body, status, code)
 	}
+	if named := upgrade.response.Header.Values(core.TokenExpiresHeaderForTest); status == http.StatusUnauthorized && len(named) != 0 {
+		t.Errorf("%s was refused %s and still named its token's expiry %v, want none", what, code, named)
+	}
+	if named := upgrade.response.Header.Values("Dispatch-Caller"); status == http.StatusUnauthorized && len(named) != 0 {
+		t.Errorf("%s was refused %s and still named its caller %v, want none", what, code, named)
+	}
 	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(served)); len(open) != 0 {
 		t.Fatalf("%s was refused with %d live sockets registered, want none", what, len(open))
 	}
@@ -1408,6 +1416,45 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWai
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsRoomReadWaits(t *testing.T) {
 	t.Parallel()
 	documentUpgradeRefusedAtExpiry(t, "artifacts", "room read")
+}
+
+// TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsPlanReadWaits holds only
+// managedPlanRoom after the sight and room gates. Removing the socket check after that read
+// loses the expired credential's 401.
+func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsPlanReadWaits(t *testing.T) {
+	t.Parallel()
+	const check, life = time.Second, 4 * time.Second
+	database := storetest.Open(t)
+	at := testserver.DatabaseNow(t, database.Pool).Add(time.Minute)
+	held := apitest.NewHeldStatement(t, "\n\t\tselect "+docs.ArtifactColumns+" from artifacts"+docs.ArtifactDeletionJoin+" where id = $1\n\t")
+	var reading context.Context
+	var captured atomic.Bool
+	held.When = func(ctx context.Context, _ *pgx.Conn) bool {
+		if !held.Armed.Load() || !captured.CompareAndSwap(false, true) {
+			return false
+		}
+		reading = ctx
+		return true
+	}
+	pinned := databaseClockAt(t, database, at)
+	pair := testserver.NewCheckPairOn(t, database, pinned, check, held)
+	artifact := pair.CreateSpec(t)
+	id, secret := pair.Mint(t, map[string]any{
+		"name": "the plan admission token", "scopes": []string{model.ScopePerson},
+		"expires_at": at.Add(life).Format(time.RFC3339Nano),
+	})
+	held.Armed.Store(true)
+	opened := pair.B.Clock.Now()
+	upgrade := dialHeld(t, pair.B.WsURL("/ws/doc/"+artifact+"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion())), apitest.WithBearer(secret))
+	testwait.Receive(t, "the managed-plan admission read", held.Reached)
+	setTokenExpiry(t, pair.Database, tokenKinds[0], id, at)
+	next := opened.Add(life)
+	testserver.SocketChecksResolve(t, pair.B.Served, pair.B.Clock, pair.B.Reads, opened.Add(check), next, check, nil, "the expired token's plan admission")
+	pair.B.Clock.Set(next)
+	testwait.Receive(t, "the plan admission's cancellation by its credential check", reading.Done())
+	held.Let()
+	testwait.Receive(t, "the plan admission's refusal", upgrade.answered)
+	requireUpgradeRefused(t, pair.B.Served, upgrade, http.StatusUnauthorized, "TOKEN_EXPIRED", "the expired token's plan admission")
 }
 
 func documentUpgradeRefusedAtExpiry(t *testing.T, table, read string) {
