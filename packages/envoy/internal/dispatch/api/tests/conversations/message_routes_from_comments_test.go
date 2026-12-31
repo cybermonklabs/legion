@@ -1213,7 +1213,8 @@ func TestAPostToOneAgentWhoseTextNamesAnotherIsThatAgentsMessageOnEveryRoute(t *
 // message's or a New thread. The reply goes to the agent that the
 // thread's first post was sent to, in its own delivery or else the mode of the newest one between the
 // two, and is sent as a message is. A thread whose first post was sent to nobody so keeps such a reply to itself, as do an
-// empty mentions list and an agent's own reply.
+// empty mentions list and an agent's own reply. A line that the issue's tree writes under the same post, or in response to
+// a reply there, goes only to the agent that its text names.
 func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
@@ -1234,6 +1235,10 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 	}
 	oldMessage := func(t *testing.T) string { return rig.issuePost(t, movedPost).id }
 	newThread := start(map[string]any{"body": "Can this ship?", "delivery": "btw", "mentions": one})
+	replied := func(t *testing.T) string {
+		t.Helper()
+		return start(map[string]any{"body": "And the slow checks?", "reply_to": newThread(t)})(t)
+	}
 	answered := func(t *testing.T) string {
 		t.Helper()
 		head := newThread(t)
@@ -1258,6 +1263,7 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 	for _, row := range []struct {
 		name   string
 		head   func(t *testing.T) string
+		member string
 		input  map[string]any
 		sentTo string
 		mode   string
@@ -1272,6 +1278,11 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 			input: map[string]any{"body": "[@T](dispatch://agent/" + apitest.StrangerSession + ") knows."}, sentTo: toS, mode: "btw", others: []string{toT}},
 		{name: "a text that names another agent, and a delivery", head: newThread,
 			input: map[string]any{"body": "[@T](dispatch://agent/" + apitest.StrangerSession + ") knows.", "delivery": "steer"}, sentTo: toS, mode: "steer", others: []string{toT}},
+		{name: "a line under a New thread", head: newThread, member: "under"},
+		{name: "a line under an old message", head: oldMessage, member: "under"},
+		{name: "a line in response to a reply", head: replied, member: "responds_to"},
+		{name: "a line whose text names the thread's agent", head: newThread, member: "under",
+			input: map[string]any{"body": "[@S](dispatch://agent/" + apitest.DirectSession + ") and now?"}, mode: "steer", others: []string{toS}},
 		{name: "an empty mentions list", head: newThread, input: map[string]any{"mentions": []any{}}},
 		{name: "an agent as the writer", head: newThread, input: map[string]any{"actor": apitest.SessionActorOf(apitest.StrangerSession)}},
 		{name: "a message in an ask's thread", head: inAnAsksThread},
@@ -1284,6 +1295,10 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			input := map[string]any{"body": "And now?", "reply_to": row.head(t)}
+			if row.member != "" {
+				input[row.member] = "dispatch://" + rig.Issue + "/comment/" + input["reply_to"].(string)
+				delete(input, "reply_to")
+			}
 			maps.Copy(input, row.input)
 			created := sendAs(t, rig.Handler, comments, input)
 			if created.Code != http.StatusCreated {
