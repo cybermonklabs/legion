@@ -25,7 +25,10 @@ exports_files(
 )
 
 exports_files(
-    ["BUILD.bazel", "defs.bzl"],
+    [
+        "BUILD.bazel",
+        "defs.bzl",
+    ],
     visibility = ["//bazel/casecap:__pkg__"],
 )
 
