@@ -77,14 +77,12 @@ type taskCheckState struct {
 	scopeStampMismatch bool
 }
 
-// PublishedPullChecks records the checks that apply to each pull and the checks that apply
-// at the revision without a pull. A nil revision scope means it was not published.
-// The event cursor binds both scopes to the stored check set.
+// PublishedPullChecks records which published states belong to each pull.
+// The event cursor binds the projection to the containing check state set.
 type PublishedPullChecks struct {
 	EventSeq            int64            `json:"event_seq"`
 	VerificationVersion int              `json:"verification_version"`
 	Pulls               []PullCheckScope `json:"pulls"`
-	RevisionChecks      []string         `json:"revision_checks"`
 }
 
 type PullCheckScope struct {
@@ -1169,7 +1167,7 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 }
 
 // A revision-only launch can name a pull through the work it was taken to
-// attest, or use the repository and head of a producer that reported without one.
+// attest. Only its recorded inputs at that revision can supply pull authority.
 func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *report.Placement, head string, visit func(string, *TaskPull, int)) bool {
 	if head == "" {
 		return false
@@ -1183,15 +1181,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	visitPull := func(named *report.ResultPullRequest) bool {
-		pull := w.Pull(named.Repository, named.Number)
-		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
-			return false
-		}
-		visit(w.pullCheckRepository(pull), pull, pull.Number)
-		return true
-	}
-	hasProducer, matchedPull, matchedHead, known := false, false, false, true
+	hasProducer, matched, known := false, false, true
 	for _, edge := range a.Inputs {
 		if !edge.Attests {
 			continue
@@ -1212,47 +1202,19 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		if input.Report.Commit != head {
 			continue
 		}
-		if named := ResultPullRequest(input); named != nil {
-			matchedPull = true
-			known = visitPull(named) && known
-		} else if reportLaunch(input, repo) == nil {
+		pull := w.ReportedPull(input)
+		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
 			known = false
-		} else {
-			matchedHead = true
+			continue
 		}
+		matched = true
+		visit(w.pullCheckRepository(pull), pull, pull.Number)
 	}
-	if !known {
-		return false
-	}
-	if matchedPull {
-		return true
-	}
-	if matchedHead || !hasProducer {
+	if !hasProducer && known {
 		visit(repo, nil, 0)
 		return true
 	}
-	if head != placement.Revision {
-		return false
-	}
-	for _, edge := range a.Inputs {
-		if edge.Attests {
-			continue
-		}
-		input := w.Attempt(edge.Attempt)
-		if reportLaunch(input, repo) == nil || !PlanTask(input.Definition).ProducesWork() || input.Report.Commit != head {
-			continue
-		}
-		if named := ResultPullRequest(input); named != nil {
-			matchedPull = true
-			known = visitPull(named) && known
-		} else {
-			matchedHead = true
-		}
-	}
-	if known && !matchedPull && matchedHead {
-		visit(repo, nil, 0)
-	}
-	return known && (matchedPull || matchedHead)
+	return matched && known
 }
 
 // ReviewInputPull finds the current pull named by the review's attested producer results.
@@ -1387,15 +1349,13 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 			return
 		}
 		var ids []string
-		var known bool
 		if number > 0 {
+			var known bool
 			ids, known = w.taskPullChecks(set, facts, pull, number)
-		} else {
-			ids, known = w.testingRevisionChecks(facts)
-		}
-		if !known {
-			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
-			return
+			if !known {
+				scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
+				return
+			}
 		}
 		pending, failure, names := testingCheckVerdicts(set, ids)
 		waiting, failed = waiting || pending, failed || failure
@@ -1439,18 +1399,6 @@ func (w *TaskWorkflow) attestedPullOwners(a *TaskAttempt, pull *TaskPull) []stri
 		}
 	}
 	return owners
-}
-
-func (w *TaskWorkflow) testingRevisionChecks(facts taskCheckState) ([]string, bool) {
-	scope := facts.pullChecks
-	if scope == nil || scope.RevisionChecks == nil {
-		return nil, len(facts.pullRequests) == 0 && (scope == nil || len(scope.Pulls) == 0)
-	}
-	if w.verificationArtifact != "" && (facts.checkArtifact != w.verificationArtifact ||
-		scope.VerificationVersion != w.verificationVersion) {
-		return nil, false
-	}
-	return scope.RevisionChecks, true
 }
 
 func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool, notPassed []string) {
