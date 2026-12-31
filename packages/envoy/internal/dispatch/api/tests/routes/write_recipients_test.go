@@ -734,6 +734,9 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 	apitest.SeedExec(t, f.db, "give the parent to its architect", `update issues set route = 'role:' || $2 where key = $1`, parent, role)
 	apitest.SeedExec(t, f.db, "put the issue below the parent", `update issues set parent_key = $2 where key = $1`, f.issue, parent)
 	apitest.SeedExec(t, f.db, "make HIDE private", `update projects set visibility = 'private' where key = 'HIDE'`)
+	apitest.SeedExec(t, f.db, "record where each session worked", `insert into session_projects (session_id, project_key) values ($1, 'HIDE'), ($2, 'RECIP')`,
+		hiddenSession, seenSession)
+	apitest.SeedExec(t, f.db, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	f.mu.Lock()
 	f.interests = map[string][]string{
 		hiddenSession: {"notifications.dispatch.issue." + parent + ".>"},
