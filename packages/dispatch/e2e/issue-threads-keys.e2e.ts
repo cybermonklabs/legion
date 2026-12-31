@@ -937,10 +937,15 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
 
   const draft = "half a reply";
+  const reply = threadsPane(page).getByRole("textbox", { name: "Reply" });
+  const search = page.locator(THREADS.root).locator("[data-control='search-box']");
   await page.keyboard.press("r");
+  await expect(reply, "r put no caret in the clock's reply box").toBeFocused();
   await page.keyboard.type(draft);
+  await expect(reply).toHaveValue(draft);
   await clickWords("clock")(page, THREADS, seeded);
   await page.keyboard.press("f");
+  await expect(search, "f put no caret in the search box").toBeFocused();
   await page.keyboard.type("checkpoints");
   await expect
     .poll(() => firstRows(page, THREADS, 3), "the search for checkpoints left only the checkpoint")
@@ -977,6 +982,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   expect(loads, "o loaded a page").toEqual([]);
   expect(await page.evaluate(() => performance.timeOrigin), "o reloaded the page").toBe(origin);
   await page.keyboard.press("f");
+  await expect(search, "f put no caret in the search box").toBeFocused();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Backspace");
   await page.keyboard.press("Escape");
@@ -984,7 +990,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await page.keyboard.press("k");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
   await expect(
-    threadsPane(page).getByRole("textbox", { name: "Reply" }),
+    reply,
     "the half-written reply of the clock was lost after o to another thread and back"
   ).toHaveValue(draft);
 
@@ -997,10 +1003,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await expect(threadsPane(page).getByText("Mirror reply 48").first()).toBeVisible();
   await expect(threadsRow(page, replyRowId(far)), "the list draws the far thread").toHaveCount(0);
   await page.keyboard.press("r");
-  await expect(
-    threadsPane(page).getByRole("textbox", { name: "Reply" }),
-    "r put no caret in the reply box of the far thread"
-  ).toBeFocused();
+  await expect(reply, "r put no caret in the reply box of the far thread").toBeFocused();
 });
 
 // SLOW(>=2s): it seeds four threads and opens three of them from the keyboard.
