@@ -58,10 +58,12 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
       {
         context: {
           block: "",
+          blocks: [],
           issue: "DEMO-1",
           issues: [],
           path: "/issues/DEMO-1",
           project: "DEMO",
+          selection: "",
           session: "",
         },
         level: "standard",

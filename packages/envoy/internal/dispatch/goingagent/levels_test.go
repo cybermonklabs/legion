@@ -135,7 +135,7 @@ func TestAPeriodReportsWhatItSpent(t *testing.T) {
 		case request.Kind == agentwire.KindDecision:
 			clock.advance(2 * time.Second)
 			return agentwire.CallAnswer{Status: 200, Decision: &agentwire.DecisionAnswer{Answers: decided(nil, nil, request.Decision).Answers, Tokens: 11}}, nil
-		case request.Read != "":
+		case readOf(request) != "":
 			clock.advance(3 * time.Second)
 			return agentwire.CallAnswer{Status: 200, Body: []byte(`{"key":"DEMO-1"}`)}, nil
 		case request.Row != nil:
@@ -163,7 +163,7 @@ func TestAPeriodReportsWhatItSpent(t *testing.T) {
 	}
 	row := work.request(agentwire.KindRoute)
 	row.Row = &agentwire.PlanRow{Plan: 1, Row: 0}
-	if refusal := work.write(ctx, row, 1); refusal != nil {
+	if refusal := work.write(ctx, row, time.Time{}, 1); refusal != nil {
 		t.Fatal(refusal)
 	}
 	want := agentwire.Budget{WorkingMS: 20000, Tokens: 23, ModelMS: 10000, PaceMS: 3000, ToolMS: 7000}

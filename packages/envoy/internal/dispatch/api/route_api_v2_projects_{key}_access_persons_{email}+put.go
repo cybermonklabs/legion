@@ -24,6 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:  "persons", Kind: core.KindItemForAPI, Key: "{email}",
 		Refusals:    projectAccessWriteRefusals(accessListFullRefusal),
 		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Add a person to the list of", Words: goingPersonWords},
 	}
 })

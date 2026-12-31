@@ -1,0 +1,328 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { screen, within } from "@testing-library/react";
+
+import { realClock, tick } from "../../../__tests__/fake-clock";
+import { api } from "../../../api/client";
+import type { DispatchUser } from "../../../api/types";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import {
+  type Bar,
+  box,
+  flush,
+  openBar,
+  planRowElement,
+  planSeen,
+  runView,
+  showPlan,
+  typeWords,
+  writes,
+} from "./plan-bar-fixture";
+import { changePlan, planRow } from "./plan-fixture";
+import type { PlanRow } from "./run-api";
+import { resetKeptRun } from "./run-store";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  realClock();
+  resetKeptRun();
+});
+
+const raised: PlanRow = planRow(0, {
+  after: {
+    due_date: "2027-01-09",
+    labels: ["rota", "sextant"],
+    priority: 1,
+    status: "in_progress",
+  },
+  arguments: {
+    due_date: "2027-01-09",
+    expected_sequence: 4,
+    issue: "DEMO-15",
+    labels_add: ["sextant"],
+    priority: 1,
+    status: "in_progress",
+  },
+  before: {
+    due_date: null,
+    labels: ["rota"],
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    status: "todo",
+  },
+  fields: ["due_date", "labels", "priority", "status"],
+  tool: "dispatch_issue_update",
+});
+
+const assigned: PlanRow = planRow(1, {
+  after: { assignee: "ada@example.com" },
+  arguments: { assignee: "ada@example.com", issue: "DEMO-15" },
+  before: { assignee: null },
+  fields: ["assignee"],
+  tool: "dispatch_issue_update",
+});
+
+function reviewed(bar: Bar): readonly unknown[] {
+  return writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review");
+}
+
+function row(at: number) {
+  return within(planRowElement(at));
+}
+
+async function openEditors(bar: Bar, at: number): Promise<void> {
+  await bar.user.click(row(at).getByRole("button", { name: `Edit the values of row ${at + 1}` }));
+  await flush();
+}
+
+async function pick(bar: Bar, at: number, field: string, choice: string): Promise<void> {
+  await bar.user.click(row(at).getByRole("combobox", { name: field }));
+  await flush();
+  await bar.user.click(await screen.findByRole("option", { name: choice }));
+  await flush();
+}
+
+async function retype(bar: Bar, at: number, field: string, words: string): Promise<void> {
+  const box = row(at).getByRole("textbox", { name: field });
+  await bar.user.clear(box);
+  await bar.user.type(box, words);
+  await flush();
+}
+
+async function enterFromField(bar: Bar): Promise<void> {
+  await bar.user.keyboard("{Enter}");
+  await flush();
+  expect(reviewed(bar)).toEqual([]);
+  expect(document.activeElement).toBe(box());
+  await bar.user.keyboard("{Enter}");
+  await flush();
+}
+
+test("a row opens a picker or a field for each value it proposes, each holding that value", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    expect(row(0).queryByRole("combobox", { name: "Status" })).toBeNull();
+    await openEditors(bar, 0);
+    expect(row(0).getByRole("combobox", { name: "Status" }).textContent).toContain("In progress");
+    expect(row(0).getByRole("combobox", { name: "Priority" }).textContent).toContain("P1");
+    expect(row(0).getByLabelText<HTMLInputElement>("Due date").value).toBe("2027-01-09");
+    expect(row(0).getByRole<HTMLInputElement>("textbox", { name: "Labels to add" }).value).toBe(
+      "sextant"
+    );
+    expect(row(0).queryByRole("textbox", { name: /issue|sequence/iu })).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Enter approves with every value the person changed, as the arguments the row writes", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    await openEditors(bar, 0);
+    await pick(bar, 0, "Status", "Needs review");
+    await pick(bar, 0, "Priority", "No priority");
+    await retype(bar, 0, "Labels to add", "sextant, compass");
+    expect(planRowElement(0).textContent).toContain("Needs review");
+    expect(planRowElement(0).textContent).toContain("compass");
+    await enterFromField(bar);
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [
+          {
+            row: 0,
+            tick: true,
+            values: { labels_add: ["sextant", "compass"], priority: null, status: "needs_review" },
+          },
+        ],
+      }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a components row picks where its components come from, and asks for the ids or the reason that needs", async () => {
+  const unattached = planRow(0, {
+    after: { components: { mode: "none", reason: "Process work" } },
+    arguments: { components: { mode: "none", reason: "Process work" }, issue: "DEMO-15" },
+    before: { components: { ids: ["web"], mode: "explicit" } },
+    fields: ["components"],
+    tool: "dispatch_issue_update",
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([unattached]));
+    await openEditors(bar, 0);
+    expect(row(0).getByRole("combobox", { name: "Components from" }).textContent).toContain("None");
+    expect(row(0).getByRole<HTMLInputElement>("textbox", { name: "Why no component" }).value).toBe(
+      "Process work"
+    );
+    await pick(bar, 0, "Components from", "Named components");
+    expect(row(0).queryByRole("textbox", { name: "Why no component" })).toBeNull();
+    expect(row(0).getByText("Name a component, or pick Inherited or None.")).toBeTruthy();
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(reviewed(bar)).toEqual([]);
+    await retype(bar, 0, "Components", "web, api");
+    await enterFromField(bar);
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [
+          { row: 0, tick: true, values: { components: { ids: ["web", "api"], mode: "explicit" } } },
+        ],
+      }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a value the server would refuse says what to write and holds Approve", async () => {
+  const moved = planRow(0, {
+    after: { parent: "DEMO-1" },
+    arguments: { issue: "DEMO-15", parent: "DEMO-1" },
+    before: { parent: null },
+    fields: ["parent"],
+    tool: "dispatch_issue_update",
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([moved]));
+    await openEditors(bar, 0);
+    await retype(bar, 0, "Parent", "the footnotes issue");
+    expect(row(0).getByText("Write the parent as a key, such as DEMO-12.")).toBeTruthy();
+    await enterFromField(bar);
+    expect(reviewed(bar)).toEqual([]);
+    await retype(bar, 0, "Parent", "DEMO-7");
+    await enterFromField(bar);
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({ rows: [{ row: 0, tick: true, values: { parent: "DEMO-7" } }] }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the assignee picker lists the people of Dispatch, and Unassigned clears the assignee", async () => {
+  const people = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "ada@example.com" },
+    { login: "grace@example.com" },
+  ] as DispatchUser[]);
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([assigned]));
+    await openEditors(bar, 1);
+    await pick(bar, 1, "Assignee", "grace@example.com");
+    expect(planRowElement(1).textContent).toContain("grace@example.com");
+    await pick(bar, 1, "Assignee", "Unassigned");
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({ rows: [{ row: 1, tick: true, values: { assignee: null } }] }),
+    ]);
+  } finally {
+    people.mockRestore();
+    bar.restore();
+  }
+});
+
+test("a value of a new issue opens beside its title, and goes with the title", async () => {
+  const filed = planRow(0, {
+    after: { priority: 2, title: "Parse footnotes" },
+    arguments: { priority: 2, project: "DEMO", title: "Parse footnotes" },
+    before: null,
+    class: "create_plain",
+    fields: ["issue"],
+    issue: undefined,
+    item: "DEMO",
+    tool: "dispatch_issue",
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([filed]));
+    await openEditors(bar, 0);
+    expect(row(0).queryByRole("textbox", { name: "Title" })).toBeNull();
+    await bar.user.click(row(0).getByRole("combobox", { name: "Priority" }));
+    await flush();
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "P0",
+      "P1",
+      "P2",
+      "P3",
+    ]);
+    await bar.user.click(screen.getByRole("option", { name: "P0" }));
+    await flush();
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({ rows: [{ row: 0, tick: true, values: { priority: 0 } }] }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a correction that drops an edited value names the value it did not keep", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    await openEditors(bar, 0);
+    await pick(bar, 0, "Priority", "P0");
+    await typeWords(bar, "leave the priority alone");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await showPlan(
+      bar,
+      changePlan([planRow(0, { after: { status: "in_progress" }, fields: ["status"] })], {
+        run: "run-2",
+      }),
+      "run-2"
+    );
+    await tick(700, 100);
+    expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
+      "Not kept: you had changed the priority of “Change ‘Export the board as CSV’ DEMO-15”."
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a value changed while a correction ends the run is the value the corrected plan carries", async () => {
+  const bar = openBar();
+  const hold = Promise.withResolvers<void>();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    await openEditors(bar, 0);
+    await pick(bar, 0, "Priority", "P0");
+    bar.answers.set("PUT /api/v2/going-runs/run-1/state", async () => {
+      await hold.promise;
+      return {};
+    });
+    await typeWords(bar, "and say why");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await pick(bar, 0, "Priority", "P2");
+    hold.resolve();
+    await flush();
+    await showPlan(bar, changePlan([raised], { run: "run-2" }), "run-2");
+    await tick(700, 100);
+    expect(row(0).getByRole("combobox", { name: "Priority" }).textContent).toContain("P2");
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/plan-review")).toEqual([
+      expect.objectContaining({ rows: [{ row: 0, tick: true, values: { priority: 2 } }] }),
+    ]);
+  } finally {
+    hold.resolve();
+    bar.restore();
+  }
+});

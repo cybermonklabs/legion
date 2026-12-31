@@ -654,6 +654,10 @@ execute fixture_going_plan_writes(:'plan_run') \g /dev/null
 \echo '# captured at cae6f56f (source: internal/dispatch/api/going_plan_caller.go:37; standalone SQL capture on an isolated database)'
 select 'going-plan-writes', 'exclusive', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
 rollback;
+select pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended('going_plan_writes:' OPERATOR(pg_catalog.||) :'plan_run'::pg_catalog.text, 0)) \g /dev/null
+\echo '# captured at f6787aee (the session take that the write guard in internal/dispatch/api/core/going_plan_caller.go sends; standalone SQL capture)'
+select 'going-plan-writes', 'exclusive', 'session', 'run=' || :'plan_run', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 
 -- 3d5945b4 internal/dispatch/api/issue_patch.go:1277, the link lock of one GitHub issue that an
 -- import's create and a PATCH of external links take

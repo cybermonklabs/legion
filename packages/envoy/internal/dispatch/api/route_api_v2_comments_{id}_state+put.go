@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -34,6 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for an id no comment has and, before every rule over what the comment holds, for a comment the caller may " +
 			"not read, which changes nothing: one of a project it does not read, or of an agent's conversation that " +
 			"the conversation's rule does not let it read.",
+		Going:    goingapi.Declared{Row: "Set the state of"},
 		Handler:  (&server{Server: s}).putCommentStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{

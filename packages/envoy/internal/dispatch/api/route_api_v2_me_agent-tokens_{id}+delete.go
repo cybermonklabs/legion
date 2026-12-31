@@ -26,6 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         v2TokenIDs(),
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, agentTokenMissingRefusal},
 		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes an agent token"},
 	}
 })

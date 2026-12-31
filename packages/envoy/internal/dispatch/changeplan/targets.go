@@ -22,6 +22,20 @@ func (p *planner) target(asked intent) error {
 	if asked.this {
 		add(p.request.Issue)
 	}
+	if asked.selected {
+		if len(p.selected) == 0 && len(p.targets) == 0 {
+			return ask("I cannot find the issues you selected. Which issues do you mean?")
+		}
+		if len(p.unseen) != 0 {
+			if err := p.source.Note(p.ctx, selectedUnseenNote(p.unseen)); err != nil {
+				return err
+			}
+		}
+		for _, key := range p.selected {
+			p.issues[key] = p.ticked[key]
+			add(key)
+		}
+	}
 	if len(asked.fields) == 0 {
 		return nil
 	}
@@ -38,7 +52,7 @@ func (p *planner) target(asked intent) error {
 		asked.described, asked.children = others, asked.children || parent
 	}
 	pointed := len(p.targets) != 0
-	if len(p.named) == 0 && p.request.Issue == "" {
+	if len(p.named) == 0 && p.request.Issue == "" && !asked.selected {
 		asked.children = false
 	}
 	if !pointed && !asked.children && !asked.described {
@@ -53,6 +67,9 @@ func (p *planner) target(asked intent) error {
 	}
 	if asked.children {
 		parents := p.named
+		if asked.selected {
+			parents = slices.Concat(parents, slices.DeleteFunc(slices.Clone(p.selected), func(key string) bool { return slices.Contains(parents, key) }))
+		}
 		if page := p.request.Issue; page != "" && (asked.this || len(parents) == 0) && !slices.Contains(parents, page) {
 			parents = append(slices.Clone(parents), page)
 		}

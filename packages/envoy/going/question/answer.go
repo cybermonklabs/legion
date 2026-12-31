@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"maps"
@@ -41,6 +42,7 @@ const (
 	peoplePages     = 5
 	rosterPage      = 200
 	rosterPages     = 5
+	rosterPasses    = 3
 )
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
@@ -76,23 +78,17 @@ func (a *answer) readMe(ctx context.Context) error {
 		return nil
 	}
 	a.me = strings.ToLower(*me.Person)
-	for offset := 0; offset < peoplePages*peoplePage; offset += peoplePage {
-		var people list[userRead]
-		label := "Read the people"
-		if offset > 0 {
-			label += fmt.Sprintf(", from row %d", offset+1)
-		}
-		_, found, err := a.get(ctx, label, "/api/v2/users?"+query(map[string]string{"limit": strconv.Itoa(peoplePage), "offset": strconv.Itoa(offset)}), &people)
-		if err != nil {
-			return err
-		}
-		for _, person := range people.Items {
-			if strings.EqualFold(person.Login, a.me) && person.Name != nil {
-				a.meName = strings.TrimSpace(*person.Name)
-			}
-		}
-		if !found || a.meName != "" || offset+len(people.Items) >= people.Total || len(people.Items) == 0 {
-			break
+	mine := func(rows []userRead) bool {
+		return slices.ContainsFunc(rows, func(person userRead) bool { return strings.EqualFold(person.Login, a.me) })
+	}
+	people, err := readPages(ctx, a, pageList[userRead]{label: "Read the people", path: "/api/v2/users", limit: peoplePage, pages: peoplePages,
+		key: func(person userRead) string { return strings.ToLower(person.Login) }, enough: mine}, paged[userRead]{})
+	if err != nil {
+		return err
+	}
+	for _, person := range people.rows {
+		if strings.EqualFold(person.Login, a.me) && person.Name != nil {
+			a.meName = strings.TrimSpace(*person.Name)
 		}
 	}
 	a.facts = append(a.facts, fmt.Sprintf(`The person asking is %s. "Me", "my" and "I" in the question mean that person.`, a.person()))
@@ -135,32 +131,35 @@ type hit struct {
 }
 
 type answer struct {
-	run         Run
-	request     Request
-	page        *issueRead
-	projects    []projectRead
-	projectsAll int
-	hits        []hit
-	look        firstLook
-	issues      map[string]issueRead
-	cites       []citation
-	cited       map[string]int
-	facts       []string
-	blocks      []going.BlockData
-	shaped      bool
-	lists       map[string]listed
-	roster      []rosterRow
-	listed      bool
-	missed      bool
-	missedReads []string
-	counted     string
-	none        bool
-	answering   []string
-	general     map[string]bool
-	claimTitles map[string]string
-	me          string
-	meName      string
-	catalogued  bool
+	run          Run
+	request      Request
+	page         *issueRead
+	projects     []projectRead
+	projectsAll  int
+	projectsRead paged[projectRead]
+	hits         []hit
+	look         firstLook
+	issues       map[string]issueRead
+	cites        []citation
+	cited        map[string]int
+	facts        []string
+	blocks       []going.BlockData
+	shaped       bool
+	lists        map[string]listed
+	roster       []rosterRow
+	listed       bool
+	missed       bool
+	missedReads  []string
+	counted      string
+	none         bool
+	answering    []string
+	unjudged     bool
+	uncalled     []string
+	general      map[string]bool
+	claimTitles  map[string]string
+	me           string
+	meName       string
+	catalogued   bool
 }
 
 func newAnswer(run Run, request Request) *answer {
@@ -236,19 +235,12 @@ func (a *answer) citeIssue(issue issueRead, body string) string {
 }
 
 func (a *answer) gather(ctx context.Context) error {
-	looked, err := a.lookAtSubject(ctx)
-	if err != nil {
-		return err
-	}
-	settled := a.settle(ctx)
+	settled := a.lookAtSubject(ctx)
 	a.run.Hold()
 	read := a.readFirst(ctx)
-	found, settleErr := settled()
-	if err := looked(); err != nil {
+	found, err := settled()
+	if err != nil {
 		return err
-	}
-	if settleErr != nil {
-		return settleErr
 	}
 	if read != nil {
 		return read
@@ -311,27 +303,6 @@ func (a *answer) gather(ctx context.Context) error {
 	return a.readOutside(ctx)
 }
 
-// settle starts the request's Settle beside the first reads, and the function it returns waits for
-// it. A request with no Settle answers.
-func (a *answer) settle(ctx context.Context) func() (Settled, error) {
-	if a.request.Settle == nil {
-		return func() (Settled, error) { return Settled{Answers: true}, nil }
-	}
-	type result struct {
-		found Settled
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		found, err := a.request.Settle(ctx)
-		done <- result{found, err}
-	}()
-	return func() (Settled, error) {
-		got := <-done
-		return got.found, got.err
-	}
-}
-
 // readFirst reads what every question about Dispatch needs first: the issue of the page it was
 // asked on, and a search for its words.
 func (a *answer) readFirst(ctx context.Context) error {
@@ -356,23 +327,12 @@ func (a *answer) readFirst(ctx context.Context) error {
 }
 
 func (a *answer) readProjects(ctx context.Context, pages int) error {
-	for range pages {
-		label, path := "Read the projects", "/api/v2/projects?limit="+strconv.Itoa(projectsPage)
-		if held := len(a.projects); held > 0 {
-			label += fmt.Sprintf(", from row %d", held+1)
-			path += "&offset=" + strconv.Itoa(held)
-		}
-		var read list[projectRead]
-		_, found, err := a.get(ctx, label, path, &read)
-		if err != nil {
-			return err
-		}
-		a.projects = append(a.projects, read.Items...)
-		a.projectsAll = max(a.projectsAll, read.Total)
-		if !found || len(read.Items) == 0 || len(a.projects) >= read.Total {
-			break
-		}
+	read, err := readPages(ctx, a, pageList[projectRead]{label: "Read the projects", path: "/api/v2/projects", limit: projectsPage, pages: pages,
+		key: func(project projectRead) string { return project.Key }}, a.projectsRead)
+	if err != nil {
+		return err
 	}
+	a.projectsRead, a.projects, a.projectsAll = read, read.rows, max(read.total, len(read.rows))
 	return nil
 }
 
@@ -410,28 +370,22 @@ type rosterRow struct {
 }
 
 func (a *answer) readRoster(ctx context.Context) error {
-	var roster []rosterRow
-	whole := false
-	for offset := 0; offset < rosterPages*rosterPage && !whole; offset += rosterPage {
-		label := "Read the agent roster"
-		if offset > 0 {
-			label += fmt.Sprintf(", from row %d", offset+1)
-		}
-		read, err := a.run.Get(ctx, label, "/api/v2/agents?"+query(map[string]string{"limit": strconv.Itoa(rosterPage), "offset": strconv.Itoa(offset)}))
-		if err != nil {
-			return err
-		}
-		var page list[rosterRow]
-		if read.Status != http.StatusOK || decode(read.Body, &page) != nil {
-			a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
-			return nil
-		}
-		roster = append(roster, page.Items...)
-		whole = len(page.Items) == 0 || offset+len(page.Items) >= page.Total
+	read, err := readPages(ctx, a, pageList[rosterRow]{label: "Read the agent roster", path: "/api/v2/agents", limit: rosterPage, pages: rosterPages,
+		key: func(row rosterRow) string { return row.SessionID }}, paged[rosterRow]{})
+	if err != nil {
+		return err
 	}
-	a.roster = roster
+	if read.unread && len(read.rows) == 0 {
+		a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
+		return nil
+	}
+	if !read.whole {
+		a.facts = append(a.facts, "Dispatch could not read the whole agent roster, as sessions started or ended while it read it or it holds more sessions than Dispatch reads. The sessions below are live or unresponsive as said, "+
+			"but the roster may miss some: never say that a session is gone, and say in a few words that the roster may be incomplete when the question is about an agent.")
+	}
+	a.roster = read.rows
 	on := map[string]bool{}
-	for _, row := range roster {
+	for _, row := range read.rows {
 		on[row.SessionID] = true
 		line := fmt.Sprintf("The agent session %q (%s) is %s, last seen %s", row.Title, row.SessionID, row.State, seenAt(row.LastSeen, a.request.Now))
 		if row.LastActivity != nil && *row.LastActivity != "" {
@@ -441,7 +395,7 @@ func (a *answer) readRoster(ctx context.Context) error {
 	}
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
 		issue := a.issues[key]
-		if whole && issue.Claim != nil && issue.Claim.Actor.Kind == "session" && !on[issue.Claim.Actor.ID] {
+		if read.whole && issue.Claim != nil && issue.Claim.Actor.Kind == "session" && !on[issue.Claim.Actor.ID] {
 			a.facts = append(a.facts, fmt.Sprintf("The agent session %s holds the claim of %s, but it is gone: it no longer runs.", issue.Claim.Actor.ID, key))
 		}
 	}
@@ -462,7 +416,10 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	found, err := a.run.Decide(ctx, state, questions)
+	found, err := a.decideRead(ctx, state, questions, doChoose)
+	if errors.Is(err, errNoCall) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -1065,7 +1022,7 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 		a.look.scope = a.projectOfWords()
 	}
 	if a.look.scope == pickOther && !grouped && a.projectsAll > len(a.projects) {
-		if err := a.readProjects(ctx, projectPagesAll-len(a.projects)/projectsPage); err != nil {
+		if err := a.readProjects(ctx, projectPagesAll); err != nil {
 			return false, err
 		}
 		a.look.scope = a.projectOfWords()
@@ -1171,33 +1128,27 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 		values.Set("state", "open")
 	}
 	out := listed{of: what + " " + scopeWords(project)}
-	for page := range listPages {
-		values.Set("limit", strconv.Itoa(listPage))
-		values.Set("offset", strconv.Itoa(page*listPage))
-		var body struct {
-			Items []map[string]any `json:"items"`
-			Total int              `json:"total"`
-		}
-		shown := label
-		if page > 0 {
-			shown = fmt.Sprintf("%s, from row %d", label, page*listPage+1)
-		}
-		read, found, err := a.get(ctx, shown, base+"?"+values.Encode(), &body)
-		if err != nil {
-			return out, err
-		}
-		if !found {
-			return out, nil
-		}
-		out.rows = append(out.rows, body.Items...)
-		out.steps = append(out.steps, read.Step)
-		out.total = max(out.total, body.Total)
-		if len(out.rows) >= body.Total || len(body.Items) == 0 {
-			out.whole = true
-			break
+	read, err := readPages(ctx, a, pageList[map[string]any]{label: label, path: base, values: values, limit: listPage, pages: listPages, key: rowKey}, paged[map[string]any]{})
+	if err != nil || len(read.steps) == 0 {
+		return out, err
+	}
+	out.rows, out.steps, out.total, out.whole = read.rows, read.steps, max(read.total, len(read.rows)), read.whole
+	return out, nil
+}
+
+func rowKey(row map[string]any) string {
+	for _, name := range []string{"key", "id", "session_id", "login", "slug", "number"} {
+		switch held := row[name].(type) {
+		case string:
+			if held != "" {
+				return name + " " + held
+			}
+		case json.Number:
+			return name + " " + held.String()
 		}
 	}
-	return out, nil
+	encoded, _ := json.Marshal(row)
+	return string(encoded)
 }
 
 // count asks the server how many rows a filtered list holds, with a read of one row.

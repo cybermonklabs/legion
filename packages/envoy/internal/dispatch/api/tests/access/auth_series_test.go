@@ -872,7 +872,7 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 		t.Errorf("the roster's request was observed with %.3f s, want at least the %s the test held its visibility read", observed, apitest.AccessHeld)
 	}
 
-	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, "/api/v2/agents")})
 	if err != nil || answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), "First fixture") {
 		t.Fatalf("the agent's roster read = %+v, %v; want 200 with the session", answer, err)
 	}

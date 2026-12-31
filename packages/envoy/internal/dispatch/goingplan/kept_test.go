@@ -167,7 +167,7 @@ func TestAKeptChangeRefusesABodyMemberItsRowDoesNotShow(t *testing.T) {
 		`{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"title":"New title","design_gates":[]}}`,
 		`{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"done","include_children":true}}`,
 		`{"method":"PUT","path":"/api/v2/issues/DEMO-1/claim","body":{"actor":{"kind":"session","id":"s-1"}}}`,
-		`{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New","spec":"Words the card does not show."}}`,
+		`{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New","force":true}}`,
 	} {
 		if _, err := Observe(ctx, lookups, callRow(t, 0, arguments)); err == nil || !strings.Contains(err.Error(), "would not see") {
 			t.Errorf("%s was shown (%v), want it refused for the member the person would not see", arguments, err)
@@ -188,5 +188,9 @@ func TestAKeptChangeRefusesABodyMemberItsRowDoesNotShow(t *testing.T) {
 	var after map[string]any
 	if json.Unmarshal(made.After, &after) != nil || after["assignee"] != nil {
 		t.Errorf("an unassigned new issue shows %s, want no assignee", made.After)
+	}
+	specified, err := Observe(ctx, lookups, callRow(t, 0, `{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New","spec":"Words the row shows."}}`))
+	if err != nil || !strings.Contains(string(specified.After), `"spec":"Words the row shows."`) {
+		t.Errorf("a new issue with a spec shows %s (%v), want the spec on its row", specified.After, err)
 	}
 }

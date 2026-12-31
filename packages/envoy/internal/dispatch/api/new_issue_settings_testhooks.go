@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *server) newIssueOverride() (core.NewIssueSettings, bool) {
-	if set := s.Hooks.NewIssueOverride.Load(); set != nil {
-		return *set, true
-	}
-	return core.NewIssueSettings{}, false
-}
-
 type newIssueSettingsInput struct {
 	Label   string `json:"label" required:"true"`
 	Session string `json:"session" required:"true"`

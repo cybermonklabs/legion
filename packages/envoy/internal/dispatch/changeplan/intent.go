@@ -30,7 +30,7 @@ type intent struct {
 	create                         bool
 	fields                         map[string]bool
 	this, children, described, all bool
-	relies, beyond                 bool
+	relies, beyond, selected       bool
 	perhapsDescribed, mixed        bool
 	titled                         bool
 	strongly                       map[string]bool
@@ -39,6 +39,15 @@ type intent struct {
 func (i intent) changes() bool { return i.create || len(i.fields) != 0 }
 
 func (p *planner) intent() (intent, error) {
+	state, questions := p.intentAsk()
+	found, err := p.decide(state, questions)
+	if err != nil {
+		return intent{}, err
+	}
+	return p.readIntent(found)
+}
+
+func (p *planner) intentAsk() (map[string]any, map[string]agentloop.Question) {
 	questions := map[string]agentloop.Question{
 		"this":      noul("Does `request` point at the open page's issue without its key, with words such as this, it, here or this issue?"),
 		"children":  noul("Does `request` ask to change or move the sub-issues or children that an issue has already, as a group, without naming each of them by key? Answer no when it only asks to put issues under another one."),
@@ -61,10 +70,19 @@ func (p *planner) intent() (intent, error) {
 	for _, key := range p.unknown {
 		questions["key:"+key] = noul("Does `request` use `%s` as the key of an issue that it asks about, and not as the name of a standard, a product, a version or another thing?", key)
 	}
-	found, err := p.decide(map[string]any{}, questions)
-	if err != nil {
-		return intent{}, err
+	state := map[string]any{}
+	if len(p.request.Selected) != 0 {
+		state["selected_issues"] = p.tickedShown()
+		this := "these, them, those, this, the selected ones, the ticked ones or all of them"
+		if p.request.Issue != "" {
+			this = "these, them, those, the selected ones, the ticked ones or all of them, and not with this, it or this issue, which mean the open page's issue"
+		}
+		questions["selected"] = noul("The person ticked the issues in `selected_issues` in a list on the page. Does `request` point at them without their keys, with words such as %s? A label, a status, a priority or a person in `request` can say what to set on them, which is not a description of other issues. Answer no when it names the issues it asks about by key, title or description and does not also point at the ticked ones.", this)
 	}
+	return state, questions
+}
+
+func (p *planner) readIntent(found answers) (intent, error) {
 	for _, key := range p.unknown {
 		if found.yes("key:" + key) {
 			return intent{}, askError{question: Unfound(key)}
@@ -76,6 +94,7 @@ func (p *planner) intent() (intent, error) {
 		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure && !found.yes(question.Drafts),
 		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), strongly: map[string]bool{},
 	}
+	asked.selected = found.yes("selected") && (len(p.named) == 0 || found["selected"].Noul > clearly)
 	if p.request.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {
 		asked.described = false
 	}

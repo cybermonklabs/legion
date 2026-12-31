@@ -51,6 +51,7 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		script := current.Load()
 		var asked struct {
+			State     json.RawMessage
 			Questions map[string]agentloop.Question
 		}
 		body, err := io.ReadAll(r.Body)
@@ -62,6 +63,11 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 		}
 		if err != nil {
 			t.Errorf("decode the decision request: %v", err)
+		}
+		if script.Shown != nil {
+			script.Shown.Lock()
+			script.Shown.States = append(script.Shown.States, string(asked.State))
+			script.Shown.Unlock()
 		}
 		if script.Held != nil && (script.HoldOn == "" || bytes.Contains(body, []byte(script.HoldOn))) {
 			select {
@@ -101,6 +107,7 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 			if _, offered := options[answer.Choice]; !offered {
 				t.Errorf("%s offers no %q: %v", id, answer.Choice, options)
 			}
+			answer.Probabilities = map[string]float64{answer.Choice: 1}
 			answers[id] = answer
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-test", "answers": answers,

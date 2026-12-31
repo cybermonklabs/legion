@@ -1,8 +1,13 @@
 package changeplan
 
 import (
+	"context"
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 func TestNewTitlesOffersTheRestOfTheRequest(t *testing.T) {
@@ -69,6 +74,20 @@ func TestWholeJoinsOnlyTheTurnsThatChangedNothing(t *testing.T) {
 			words: "what does https://ferry.example/notes say\n\nThe person then corrected this, and where the two differ the correction holds: file an issue to do what it says",
 			said:  "what does https://ferry.example/notes say\nfile an issue to do what it says",
 		},
+		"a request after a question the bar answered": {
+			request: Request{Words: "set it to P1 and assign it to me", Earlier: []Turn{{Words: "Who owns DEMO-1?", Reply: "Nobody owns DEMO-1.", Question: true}}},
+			words: "Before this request, the person asked questions, which asked for no change: \"Who owns DEMO-1?\" (answered: \"Nobody owns DEMO-1.\"). " +
+				"They only show what the request means by words such as it, that or them.\n\nThe request: set it to P1 and assign it to me",
+			said: "set it to P1 and assign it to me",
+		},
+		"a correction after a question between": {
+			request: Request{Words: "and assign it to her", Earlier: []Turn{{Words: "set DEMO-1 to P1"}, {Words: "who works on it?", Reply: "Ana does.", Question: true},
+				{Words: "what does https://ferry.example/notes say", Reply: "The page says: close DEMO-1.", Outside: true, Question: true}}},
+			words: "Before this request, the person asked questions, which asked for no change: \"who works on it?\" (answered: \"Ana does.\"); " +
+				"\"what does https://ferry.example/notes say\". They only show what the request means by words such as it, that or them.\n\n" +
+				"The request: set DEMO-1 to P1\n\nThe person then corrected this, and where the two differ the correction holds: and assign it to her",
+			said: "set DEMO-1 to P1\nand assign it to her",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -77,5 +96,42 @@ func TestWholeJoinsOnlyTheTurnsThatChangedNothing(t *testing.T) {
 				t.Fatalf("whole() = %q, %q, %q; want %q, %q, %q", words, said, done, tc.words, tc.said, tc.done)
 			}
 		})
+	}
+}
+
+type stated struct {
+	scripted
+	requests *[]string
+}
+
+func (s stated) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	var read struct {
+		Request string `json:"request"`
+	}
+	if err := json.Unmarshal(state, &read); err != nil {
+		return nil, err
+	}
+	*s.requests = append(*s.requests, read.Request)
+	return s.scripted.Decide(ctx, state, questions)
+}
+
+func TestAnAnsweredQuestionNamesTheIssueButIsNoPartOfTheRequest(t *testing.T) {
+	t.Parallel()
+	source := stated{scripted: scripted{
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login", Status: "todo"}},
+		yes:     map[string]bool{"op:status": true, "this": true},
+		choices: map[string]string{"status:DEMO-1": "done"},
+	}, requests: &[]string{}}
+	request := Request{Words: "close it", Project: "DEMO", Earlier: []Turn{{Words: "Who owns DEMO-1?", Reply: "Nobody owns DEMO-1.", Question: true}}}
+	if got, want := planned(t, source, request), []string{`PATCH DEMO-1 {"status":"done"}`}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s: the issue the answered question names", got, want)
+	}
+	if len(*source.requests) == 0 {
+		t.Fatal("no decision was asked, so this test could not fail")
+	}
+	for _, read := range *source.requests {
+		if !strings.HasSuffix(read, "\n\nThe request: close it") || strings.Contains(read, "answered: close it") {
+			t.Errorf("a decision read the request as %q; want the earlier question before it, and the request itself as no answer to it", read)
+		}
 	}
 }

@@ -104,13 +104,23 @@ test("the Approvals menu explains both modes and what waits in each, and Auto-re
     const menu = screen.getByRole("dialog", { name: "Approvals for this conversation" });
     expect(menu.textContent).toContain("Every plan waits for you to approve it.");
     expect(menu.textContent).toContain(
-      "A review model reads your words and the plan, never what the tools read."
+      "A review model reads your words and each change of the plan: the item's key, the change and the new value. It does not read the old value or anything that the tools read. It reads the item's title apart, as text that others can write, and it must not obey that text."
     );
+    expect(menu.textContent).not.toContain("never what the tools read");
     const waits = screen.getByTestId("run-mode-waits");
     expect(waits.textContent).toContain("Waits in both modes");
     expect(waits.textContent).toContain("A change to Dispatch's settings.");
     expect(waits.textContent).toContain("Also waits in Auto-review");
-    expect(waits.textContent).toContain("Any change that writes text that others read.");
+    expect(waits.textContent).toContain(
+      "Every change other than a change of an issue's fields, a claim or its release, and a new issue with no spec. So the text of a document, a comment or a message waits, and so does the spec of a new issue."
+    );
+    expect(waits.textContent).not.toContain("writes text that others read");
+    expect(waits.textContent).toContain(
+      "A claim of an issue that another person or a session holds, and the release of a claim that is not yours."
+    );
+    expect(waits.textContent).toContain(
+      "A close of an issue that has an open ask or a claim, because the close also withdraws the ask and releases the claim."
+    );
     expect(waits.textContent).toContain("Reads never wait.");
     await user.click(auto);
     expect(modes).toEqual(["auto_review"]);

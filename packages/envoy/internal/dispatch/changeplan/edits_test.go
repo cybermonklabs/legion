@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 func TestADocumentEditIsPlacedWhereTheWordsSay(t *testing.T) {
@@ -65,5 +67,30 @@ func TestTheWordsOfADocumentEditAreWrittenOnlyWhereTheyAreNotQuoted(t *testing.T
 	_, got = plannedListed(t, unplaced, Request{Words: "In the spec of DEMO-7, add “" + columnSentence + "”", Issue: "DEMO-7", Project: "DEMO"})
 	if want := []string{"Where in the spec of DEMO-7 should it go: at the start, at the end, or after one of its headings, “Board columns” or “Goals”?"}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestAWriteNeverFillsTheSessionItsCallIsMadeIn(t *testing.T) {
+	t.Parallel()
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Row: "Comment on", Words: map[string]string{"body": "comment"},
+			Query: []goingapi.Parameter{{Name: "session", Schema: json.RawMessage(`{"type":"string"}`)}},
+			Body:  json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}`)},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := hearing(commenting("touch:query:session"), `{"body":"`+commentSaid+`","query:session":"s-1"}`)
+	outcome, err := PlanChosen(t.Context(), source, Request{Words: "comment that it shipped on Monday", Issue: "DEMO-1", Project: "DEMO"}, catalogue)
+	if err != nil || outcome.Proposal == nil {
+		t.Fatalf("plan = %+v (%v), want the comment", outcome, err)
+	}
+	if arguments := string(outcome.Proposal.Changes[0].Arguments); strings.Contains(arguments, "session") {
+		t.Errorf("the call is %s; want no session, which the server gives the call it makes as the person", arguments)
+	}
+	for _, questions := range *source.asked {
+		if _, asked := questions["touch:query:session"]; asked {
+			t.Error("a judgment was asked whether the words give the session of the call")
+		}
 	}
 }

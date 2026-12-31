@@ -82,7 +82,7 @@ export function GoingOnPage({
           drawn: drawn.length,
           edits: live.edits,
           onOpen: () => {
-            askOpenRun(id);
+            askOpenRun(id, "bar");
             onOpen();
           },
           phase: live.phase,
@@ -104,7 +104,7 @@ export function GoingOnPage({
       kind={kind}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
       onOpen={() => {
-        askOpenRun(id);
+        askOpenRun(id, "bar");
         onOpen();
       }}
       title={titleOf(run, mine?.typed ?? "")}

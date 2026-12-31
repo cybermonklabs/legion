@@ -15,7 +15,7 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
-import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
+import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import {
   type ApprovalMode,
   LEVEL_BOUNDS,
@@ -25,6 +25,7 @@ import {
 import type { EndAction } from "../run-states";
 import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
+import { rowEditors } from "./plan-edits";
 import {
   approveHeld,
   type Choices,
@@ -59,6 +60,7 @@ import {
   keepChoices,
   keepDraft,
   keepRun,
+  keptChoices,
   keptRun,
   keptRuns,
   markGone,
@@ -127,6 +129,7 @@ export interface PlanBarInput {
   readonly line: FirstLine;
   readonly login: string | undefined;
   readonly onReturn: (typed: string) => void;
+  readonly opens: OpenPlace;
   readonly place: RunPlace;
   readonly typed: string;
   readonly words: string;
@@ -245,6 +248,10 @@ function askedOf(ticket: Ticket): Asked {
   return { at: ticket.at, continues: sentBy(ticket), said: ticket.said };
 }
 
+function runLineOr(run: ChangeRun | undefined, line: LineOf): LineOf {
+  return run?.line === "ask" || run?.line === "do" ? run.line : line;
+}
+
 function freshFacts(): TurnFacts {
   return { ...NO_FACTS, since: sentCount + 1 };
 }
@@ -347,18 +354,29 @@ function choiceName({ on, row }: NotKept): string {
         .replaceAll("”", "’")}”`;
 }
 
+function editedWords(one: NotKept, name: string): string {
+  const fields = Object.keys(one.edit ?? {});
+  const title = one.edit?.title;
+  if (one.row.class === "create_plain" && fields.length === 1 && title !== undefined) {
+    return `you had changed the title of ${name} to “${title}”`;
+  }
+  const labels = rowEditors(one.row, undefined)
+    .filter((editor) => fields.includes(editor.field))
+    .map((editor) => (editor.field === "body" ? "words" : editor.label.toLowerCase()));
+  return labels.length === 0
+    ? `you had changed ${name}`
+    : `you had changed the ${labels.join(" and the ")} of ${name}`;
+}
+
 function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   if (notKept.length === 0) return undefined;
   const said = notKept.map((one) => {
     const name = choiceName(one);
     if (one.untick) return `you had unticked ${name}`;
-    if (one.row.class === "create_plain") {
-      return `you had changed the title of ${name} to “${one.edit ?? ""}”`;
-    }
     if (one.values !== undefined) {
       return `you had changed ${Object.keys(one.values).map(valueName).join(", ")} in ${name}`;
     }
-    return `you had changed the words of ${name}`;
+    return editedWords(one, name);
   });
   return `Not kept: ${said.join("; ")}.`;
 }
@@ -1153,9 +1171,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         return;
       }
       const keep = ended.undoable || was === "result" || was === "question";
+      const choices =
+        request.choices === undefined || ending === undefined
+          ? request.choices
+          : (keptChoices(ending) ?? request.choices);
       if (ending !== undefined && !ended.undoable) forgetRun(ending);
       start({
         ...request,
+        choices,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
         lostPlan: was === "review",
         typed: ticket.typed,
@@ -1271,7 +1294,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const open = (kept: StoredRun) => whenDrawn(() => openKept(kept));
 
-  const askedOpen = useSyncExternalStore(subscribeOpenAsk, openRunAsked);
+  const askedOpen = useSyncExternalStore(subscribeOpenAsk, () => openRunAsked(input.opens));
   const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
   const openWanted = useRef<StoredRun | undefined>(undefined);
   openWanted.current = toOpen !== undefined && toOpen.id !== id ? toOpen : undefined;
@@ -1357,7 +1380,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   if (shown === undefined) {
     return {
       box: undefined,
-      foot: undefined,
+      foot: onTop === row ? undefined : row,
       handOff: undefined,
       head: undefined,
       kept:
@@ -1478,7 +1501,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                           choices: carryable(),
                           place: shown.place,
                           continues: failure.action === "new" ? undefined : id,
-                          line: ticket.line,
+                          line: runLineOr(run, ticket.line),
                           said: failure.action === "new" ? whole : resent,
                           words:
                             failure.action === "new" ? everyTurn : (run?.words ?? ticket.words),
@@ -1543,7 +1566,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 choices: carryable(),
                 place: shown.place,
                 continues: undefined,
-                line: ticket.line,
+                line: runLineOr(run, ticket.line),
                 said: whole,
                 words: everyTurn,
               }),

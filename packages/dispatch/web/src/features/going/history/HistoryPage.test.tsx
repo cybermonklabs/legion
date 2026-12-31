@@ -363,10 +363,12 @@ test("a conversation continues in the side panel from its newest turn, with the 
       place: {
         context: {
           block: "",
+          blocks: [],
           issue: "DEMO-15",
           issues: [],
           path: "/issues/DEMO-15",
           project: "DEMO",
+          selection: "",
           session: "",
         },
         scope: undefined,

@@ -56,6 +56,7 @@ type Work struct {
 	model   atomic.Int64
 	pace    atomic.Int64
 	tool    atomic.Int64
+	calls   atomic.Int64
 	unsaved atomic.Bool
 
 	mu      sync.Mutex
@@ -69,6 +70,7 @@ type Work struct {
 // wait to be saved until its first model step.
 func NewWork(a *Agent, run agentwire.ClaimedRun) *Work {
 	w := &Work{a: a, run: run}
+	w.calls.Store(int64(run.BudgetUsed.Calls))
 	w.unsaved.Store(true)
 	for _, saved := range run.History {
 		w.step = max(w.step, saved.Step)
@@ -167,6 +169,9 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	if w.run.Replied {
 		return agentwire.StateDone, nil
 	}
+	if w.run.Kind == agentwire.RunNewIssue {
+		return w.file(ctx)
+	}
 	switch {
 	case w.run.Line == agentwire.LineAsk, w.run.Line == "" && w.run.Kind == "":
 		return w.answerSettled(ctx)
@@ -183,16 +188,15 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 }
 
 func (w *Work) carryOut(ctx context.Context) (string, error) {
+	var ends time.Time
 	if w.run.LastClaim {
-		var stop context.CancelFunc
-		ctx, stop = context.WithTimeout(ctx, w.a.lastClaimTime())
-		defer stop()
+		ends = time.Now().Add(w.a.lastClaimTime())
 	}
 	first := w.step + 1
 	for i, row := range w.run.Rows {
 		request := w.request(agentwire.KindRoute)
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
-		refusal := w.write(ctx, request, len(w.run.Rows)-i)
+		refusal := w.write(ctx, request, ends, len(w.run.Rows)-i)
 		switch {
 		case refusal == nil || refusal.Code == apicode.AgentRowSkipped.FrameName():
 		case refusal.Code == apicode.AgentRowWaits.FrameName():
@@ -209,12 +213,19 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left int) *agentwire.Error {
+func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends time.Time, left int) *agentwire.Error {
 	started := w.a.now()
 	defer w.took(&w.tool, started)
+	if !ends.IsZero() && !time.Now().Before(ends) {
+		request.Last, request.Untried = true, true
+		keeping, stop := context.WithTimeout(ctx, storeTime)
+		defer stop()
+		_, refusal := w.call(keeping, request)
+		return refusal
+	}
 	tries, final := ctx, ctx
-	if end, bounded := ctx.Deadline(); w.run.LastClaim && bounded {
-		share := time.Until(end) / time.Duration(left)
+	if !ends.IsZero() {
+		share := time.Until(ends) / time.Duration(left)
 		var stopTries, stopFinal context.CancelFunc
 		tries, stopTries = context.WithTimeout(ctx, share/2)
 		defer stopTries()
@@ -229,6 +240,11 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left in
 		request.WithinMS = 0
 		if end, bounded := calling.Deadline(); bounded {
 			request.WithinMS = max(time.Until(end).Milliseconds(), 1)
+		}
+		if request.Last && request.WithinMS > 0 {
+			var stop context.CancelFunc
+			calling, stop = context.WithTimeout(ctx, time.Duration(request.WithinMS)*time.Millisecond+storeTime)
+			defer stop()
 		}
 		_, refusal := w.call(calling, request)
 		if refusal == nil || !passing(refusal) || request.Last {
@@ -252,13 +268,30 @@ func passing(refusal *agentwire.Error) bool {
 	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
-func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
+func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
 		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
+		asked.Selected = page.Issues
+		selection, err := w.selection(ctx, page)
+		if err != nil {
+			return changeplan.Request{}, err
+		}
+		if selection != "" {
+			asked.Selection, asked.Blocks = selection, page.Blocks
+		}
 	}
 	for _, turn := range w.run.Earlier {
-		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside})
+		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside,
+			Question: turn.Question})
+	}
+	return asked, nil
+}
+
+func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
+	asked, err := w.asked(ctx)
+	if err != nil {
+		return "", err
 	}
 	var catalogue goingapi.Catalogue
 	if w.a.Catalogue != nil {
@@ -268,10 +301,26 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case outcome.Proposal == nil && outcome.NoChange && answered:
+	if outcome.Proposal == nil && outcome.NoChange && answered {
 		return agentwire.StateDone, nil
-	case outcome.Proposal == nil:
+	}
+	return w.keep(ctx, outcome)
+}
+
+func (w *Work) file(ctx context.Context) (string, error) {
+	asked, err := w.asked(ctx)
+	if err != nil {
+		return "", err
+	}
+	outcome, err := changeplan.File(ctx, w, asked)
+	if err != nil {
+		return "", err
+	}
+	return w.keep(ctx, outcome)
+}
+
+func (w *Work) keep(ctx context.Context, outcome changeplan.Outcome) (string, error) {
+	if outcome.Proposal == nil {
 		return agentwire.StateDone, w.Reply(ctx, outcome.Question)
 	}
 	if err := w.saveSources(ctx); err != nil {

@@ -80,3 +80,42 @@ func TestReadLineAsksNoDecisionOfAKeyOrAQuotedPhrase(t *testing.T) {
 		}
 	}
 }
+
+func TestAskLineReadsInOneDecisionWhatReadLineReadsInTwo(t *testing.T) {
+	t.Parallel()
+	source := scripted{yes: map[string]bool{"op:status": true, "asks": true}}
+	decide := func(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+		found, err := source.Decide(ctx, state, questions)
+		if _, asks := questions["wants"]; asks {
+			found["wants"] = agentloop.Decision{Choice: question.LineDo, Probabilities: map[string]float64{question.LineDo: 0.8, question.LineAsk: 0.2}}
+		}
+		return found, err
+	}
+	request := Request{Words: "close DEMO-4 and say why it slipped", Project: "DEMO"}
+	var kept survivals
+	apart := ReadLine(t.Context(), decide, request, kept.survive)
+	ask := AskLine(request)
+	state, err := json.Marshal(ask.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := decide(t.Context(), state, ask.Questions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	together := ask.Read(found)
+	if together.Writes == nil || apart.Writes == nil || *together.Writes != *apart.Writes || together.Asked == nil || apart.Asked == nil ||
+		together.Asked.Wants[question.LineDo] != apart.Asked.Wants[question.LineDo] || together.Asked.Asks != apart.Asked.Asks {
+		t.Fatalf("one decision reads %+v, want what two read: %+v", together, apart)
+	}
+	if ask.State["request"] != request.Words || ask.State["this_project"] != "DEMO" {
+		t.Errorf("the line's state is %v, want the words and the page's project", ask.State)
+	}
+	delete(found, "op:status")
+	if partial := ask.Read(found); partial.Writes != nil || partial.Asked == nil {
+		t.Errorf("answers that miss a question of the writes read as %+v, want the writes unread and the line's own read", partial)
+	}
+	if words := AskLine(Request{Words: "DEMO-4"}); len(words.Questions) != 0 || !words.Read(nil).Finds {
+		t.Errorf("a key asks %v, want no question and words to find", words.Questions)
+	}
+}

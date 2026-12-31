@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -26,6 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(DISPATCH_SPEC_ROOTS), its body naming each text and its rule" +
 			". 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Ask for approval of", Words: map[string]string{"include_verification": "with its verification"}},
 		Handler:  (&server{Server: s}).requestArtifactApprovalV2,
 		Resource: "approval-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: approvalRequestInput{}, Optional: true},

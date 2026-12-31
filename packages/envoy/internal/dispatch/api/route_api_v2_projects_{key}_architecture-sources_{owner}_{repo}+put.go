@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,6 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"as it stands and writes nothing, the access check and the reset included. Answers 200 the source: " +
 			architectureSourceText + ". Needs the settings scope, as every write of a setting does (403 " +
 			"OAUTH_SCOPE_REQUIRED otherwise). 404 PROJECT_NOT_FOUND for a project that does not exist.",
+		Going:    goingapi.Declared{Row: "Add an architecture source to", Words: goingSourceWords},
 		Handler:  (&server{Server: s}).putArchitectureSourceV2,
 		Resource: "architecture-sources", Kind: core.KindItemForAPI, Key: "{owner}/{repo}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putArchitectureSourceInput{}},

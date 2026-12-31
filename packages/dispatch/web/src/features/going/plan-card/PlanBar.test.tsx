@@ -106,14 +106,14 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
   }
 });
 
-test("other words put the Do row on top unchosen, where Enter opens the first hit", async () => {
+test("other words put the first hit on top, with Do below it, where Enter opens the hit", async () => {
   const bar = openBar({ hits: [astrolabe] });
   try {
     await typeWords(bar, "astrolabe history");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[0]?.getAttribute("aria-selected")).toBe("false");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.id).toBe("search-option-issue-DEMO-3");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.map((one) => one.id)).toContain(DO_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -171,20 +171,20 @@ async function pasteWords(bar: Bar, words: string): Promise<void> {
   await bar.user.paste(words);
 }
 
-test("an issue whose title is the words leads the hits and is chosen", async () => {
+test("an issue whose title is the words leads the hits and is chosen, with Do below it", async () => {
   const bar = openBar({ hits: [astrolabe, drawer] });
   try {
     await typeWords(bar, "close the sextant drawer");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[1]?.textContent).toContain("DEMO-4");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.textContent).toContain("DEMO-4");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.findIndex((one) => one.id === DO_ROW)).toBeGreaterThan(0);
   } finally {
     bar.restore();
   }
 });
 
-test("an exact issue title arriving after the Do row led takes the choice, and Enter opens it", async () => {
+test("an exact issue title arriving after the Do row led takes the top and the choice, and Enter opens it", async () => {
   const bar = openBar({ hits: [drawer] });
   try {
     await pasteWords(bar, "close the sextant drawer");
@@ -192,9 +192,9 @@ test("an exact issue title arriving after the Do row led takes the choice, and E
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     await tick(600, 50);
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[1]?.textContent).toContain("DEMO-4");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.textContent).toContain("DEMO-4");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.findIndex((one) => one.id === DO_ROW)).toBeGreaterThan(0);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -212,9 +212,7 @@ test("a Do row picked with an arrow key stays picked while hits arrive", async (
     expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     await tick(600, 50);
-    const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs").map(wordsOf)).toEqual([
@@ -225,7 +223,7 @@ test("a Do row picked with an arrow key stays picked while hits arrive", async (
   }
 });
 
-test("an action whose name starts with the words leads over the Do row, and Enter picks it", async () => {
+test("an action whose name starts with the words leads, with Do below it, and Enter picks it", async () => {
   const unregister = appKeymap.register("global", [
     {
       effect: "moves nothing",
@@ -239,9 +237,9 @@ test("an action whose name starts with the words leads over the Do row, and Ente
   try {
     await typeWords(bar, "move the focus");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe(DO_ROW);
-    expect(options[1]?.id).toBe("search-option-action-global-focus-pane");
-    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.id).toBe("search-option-action-global-focus-pane");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.findIndex((one) => one.id === DO_ROW)).toBeGreaterThan(0);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -252,18 +250,17 @@ test("an action whose name starts with the words leads over the Do row, and Ente
   }
 });
 
-test("a question never gets a Do row: with answers it gets Ask on top, without them no step row", async () => {
+test("a question puts Ask on top with answers and the first hit without them, and Do stays below", async () => {
   for (const [asks, first] of [
-    [true, "Ask: who owns the astrolabe"],
-    [false, undefined],
+    [true, "search-option-ask"],
+    [false, "search-option-issue-DEMO-3"],
   ] as const) {
     const bar = openBar({ asks, hits: [astrolabe] });
     try {
       await typeWords(bar, "who owns the astrolabe");
-      const options = screen.getAllByRole("option");
-      expect(options.some((one) => one.textContent?.includes("Do:"))).toBe(false);
-      if (first === undefined) expect(options[0]?.id).not.toBe(DO_ROW);
-      else expect(options[0]?.textContent).toContain(first);
+      const options = screen.getAllByRole("option").map((one) => one.id);
+      expect(options[0]).toBe(first);
+      expect(options.indexOf(DO_ROW)).toBeGreaterThan(0);
     } finally {
       bar.restore();
     }
@@ -930,17 +927,17 @@ test("a question marks the Ask line on top, and Enter hands it to the panel", as
   }
 });
 
-test("searched words keep Ask on top unmarked: Enter opens the first hit, and one arrow up marks Ask", async () => {
+test("searched words put the first hit on top: Enter opens it, and the arrows reach Ask below", async () => {
   const bar = openBar({ asks: true, hits: [astrolabe] });
   try {
     await bar.user.click(box());
     await bar.user.paste("astrolabe");
     await flush();
-    expect(screen.getAllByRole("option")[0]?.id).toBe("search-option-ask");
+    const options = screen.getAllByRole("option").map((one) => one.id);
+    expect(options[0]).toBe("search-option-issue-DEMO-3");
     expect(box()).toHaveAttribute("aria-activedescendant", "search-option-issue-DEMO-3");
-    await bar.user.keyboard("{ArrowUp}");
-    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-ask");
-    await bar.user.keyboard("{ArrowDown}{Enter}");
+    expect(options.indexOf("search-option-ask")).toBeGreaterThan(0);
+    await bar.user.keyboard("{Enter}");
     await flush();
     expect(bar.onClose).toHaveBeenCalled();
     expect(runsStarted(bar)).toEqual([]);

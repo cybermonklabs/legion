@@ -3559,6 +3559,37 @@ test("a body drawn with chips keeps the punctuation after a chip against it, on 
   }
 });
 
+test("a chip that a possessive follows draws its key without the title and keeps the 's against it", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-1",
+    project: "DEMO",
+    status: "in_progress",
+    title: "Board redesign",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="The table shows each of [DEMO-1](/issues/DEMO-1)'s open sub-issues."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.title).toBe("Board redesign"));
+    expect(chip.querySelector('[data-testid="item-chip-title"]')).toBeNull();
+    const line = chip.closest("[data-chip-line]");
+    expect(line?.textContent).toBe("DEMO-1In progress's");
+    expect(view.container.textContent).toBe(
+      "The table shows each of DEMO-1In progress's open sub-issues."
+    );
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
 test("a time link draws as a time showing its words with the full date on hover, and a bad one as its words", async () => {
   await warmMarkdownRenderer();
   const view = render(

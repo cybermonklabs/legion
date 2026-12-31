@@ -2,8 +2,10 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import type { RunContext } from "../plan-card/run-api";
 import type { RunLevel } from "../RunControls";
 import {
   ASKER,
@@ -15,16 +17,19 @@ import {
   panelBox,
   planned,
   runsStarted,
+  type Shell,
   searchBox,
 } from "./panel-fixture";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
 const CONTEXT = {
   block: "",
+  blocks: [],
   issue: "DEMO-1",
   issues: [],
   path: "/issues/DEMO-1",
   project: "DEMO",
+  selection: "",
   session: "",
 };
 
@@ -425,6 +430,67 @@ test("the panel's head links to History", async () => {
   }
 });
 
+function selectOnThePage(words: readonly string[], from: number, to: number): void {
+  const article = document.createElement("article");
+  article.setAttribute(DOCUMENT_REF_ATTRIBUTE, "dispatch://DEMO-1/spec");
+  screen.getByTestId("page").append(article);
+  const blocks = words.map((text, at) => {
+    const paragraph = document.createElement("p");
+    paragraph.setAttribute(BLOCK_ID_ATTRIBUTE, `r${at + 1}`);
+    paragraph.textContent = text;
+    return paragraph;
+  });
+  article.append(...blocks);
+  const first = blocks[0]?.firstChild;
+  const last = blocks.at(-1)?.firstChild;
+  if (first == null || last == null) throw new Error("the page holds no selected text");
+  const range = document.createRange();
+  range.setStart(first, from);
+  range.setEnd(last, to);
+  act(() => {
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+}
+
+async function askFromThePanel(shell: Shell, words: string): Promise<RunContext> {
+  await shell.user.click(panelBox());
+  await shell.user.paste(words);
+  await shell.user.keyboard("{Enter}");
+  await flush();
+  return (runsStarted(shell).at(-1) as { context: RunContext }).context;
+}
+
+test("a question from the panel carries the text selected on the page and its blocks, and the page opened from the panel replaces them", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    selectOnThePage(["The ferry leaves at noon.", "It returns at dusk."], 4, 10);
+    expect(within(panel()).getByTestId("going-panel-chip").textContent).toMatch(
+      /^the selection “ferry leaves at noon\. ?It returns”$/u
+    );
+    const selected = await askFromThePanel(shell, "file this");
+    expect(selected.blocks).toEqual(["dispatch://DEMO-1/spec#b-r1", "dispatch://DEMO-1/spec#b-r2"]);
+    expect(selected.block).toBe("dispatch://DEMO-1/spec#b-r1");
+    expect(selected.selection.replace(/\s+/gu, " ")).toMatch(
+      /^ferry leaves at noon\. ?It returns$/u
+    );
+    await answered(shell, "run-2", "Filed DEMO-7.");
+    await shell.user.click(within(panel()).getByRole("link", { name: /DEMO-7/u }));
+    await flush();
+    const moved = await askFromThePanel(shell, "what holds this up");
+    expect(moved.path).toBe("/issues/DEMO-7");
+    expect(moved.blocks).toEqual([]);
+    expect(moved.block).toBe("");
+    expect(moved.selection).toBe("");
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    shell.restore();
+  }
+});
+
 test("a follow-up keeps the earlier question and its answer above it, and brings the new question into view", async () => {
   const shell = openShell();
   const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -572,6 +638,60 @@ test("after a reload the panel opens again with every turn of its conversation",
     expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
     await followUp(shell, "who holds it");
     expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("after a reload the panel's conversation opens in the panel, not in a bar opened before sign-in is known", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    await followUp(first, "which waits longest");
+    await answered(first, "run-2", "DEMO-7 waits longest.");
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    bar: false,
+    saved: [
+      changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
+      changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
+    ],
+    signedIn: false,
+    tab: stored,
+  });
+  try {
+    await flush();
+    await shell.user.click(screen.getByRole("button", { name: "Open the bar" }));
+    await flush();
+    shell.signIn();
+    await flush();
+    expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
+    const bar = screen.getByRole("dialog", { name: "Search" });
+    expect(within(bar).queryByTestId("plan-run")).toBeNull();
+    expect(searchBox().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Continue after a Stop goes on with the question as a question, not as a change", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Stop" }));
+    await flush();
+    await give(shell, "run-1", "end", { offers: ["continue"], state: "stopped" });
+    await shell.user.click(within(panel()).getByRole("button", { name: "Continue" }));
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+      { context: CONTEXT, continues: "run-1", level: "standard", line: "ask", words: ASKED },
+    ]);
   } finally {
     shell.restore();
   }

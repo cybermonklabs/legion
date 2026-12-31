@@ -56,6 +56,10 @@ func (a *answer) unsupported(ctx context.Context, text string) ([]claim, error) 
 	var refused []claim
 	claims := a.claims(text)
 	for _, said := range claims[:min(len(claims), claimsAsked)] {
+		if !a.spare(0) {
+			refused = append(refused, said)
+			continue
+		}
 		state, err := json.Marshal(claimState{Claims: []claim{said}})
 		if err != nil {
 			return nil, err

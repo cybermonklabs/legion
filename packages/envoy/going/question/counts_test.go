@@ -26,12 +26,8 @@ func manyIssues(from, count int) string {
 
 func opsRun(total int, written ...string) *fakeRun {
 	run := ferryRun(written...)
-	run.reads["/api/v2/projects?limit=200"] = `{"items":[{"key":"OPS","name":"Operations"},{"key":"FERRY","name":"Ferry"}],"total":2}`
-	for page := range 4 {
-		rows := fmt.Sprintf(`{"items":[%s],"total":%d}`, manyIssues(page*200+1, 200), total)
-		run.reads[fmt.Sprintf("/api/v2/issues?limit=200&offset=%d", page*200)] = rows
-		run.reads[fmt.Sprintf("/api/v2/issues?limit=200&offset=%d&project=OPS", page*200)] = rows
-	}
+	run.reads["/api/v2/projects?limit=200&offset=0"] = `{"items":[{"key":"OPS","name":"Operations"},{"key":"FERRY","name":"Ferry"}],"total":2}`
+	run.lists = append(run.lists, servedList("/api/v2/issues", []string{"", "project=OPS"}, rowsOf(1, total, issueRow)))
 	for _, filters := range []string{"", "&open=true", "&project=OPS", "&open=true&project=OPS"} {
 		run.reads["/api/v2/issues?limit=1&offset=0"+filters] = fmt.Sprintf(`{"items":[],"total":%d}`, total)
 	}
@@ -47,8 +43,8 @@ func TestACountOfACutListIsTheServersCountAndNeverTheRowsRead(t *testing.T) {
 	if !strings.Contains(facts, "931") || !strings.Contains(facts, "the server's count") {
 		t.Errorf("the facts hold no server count of the issues:\n%s", facts)
 	}
-	if strings.Contains(facts, ": 800.") {
-		t.Errorf("the facts state the 800 rows read as the count:\n%s", facts)
+	if strings.Contains(facts, ": 797.") {
+		t.Errorf("the facts state the 797 rows read as the count:\n%s", facts)
 	}
 }
 

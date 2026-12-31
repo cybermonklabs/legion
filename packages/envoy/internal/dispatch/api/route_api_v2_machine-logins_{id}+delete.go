@@ -37,6 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         &core.IdRoute{Reason: "a machine login id"},
 		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
 		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes a machine login"},
 	}
 })

@@ -287,3 +287,66 @@ test("on a phone the bar's run head gives its title the whole first line, and it
     bar.restore();
   }
 });
+
+test("a code block wider than the answer marks each side it can still scroll to", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", {
+      text: 'A counter:\n\n```ts\nconst counts = new Map<string, number>([["a", 1]]);\n```',
+    });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await flush();
+    const pre = runView().querySelector<HTMLElement>("[data-plan-words] pre");
+    if (pre === null) throw new Error("the answer draws no code block");
+    const scrolledTo = (left: number) => {
+      Object.defineProperties(pre, {
+        clientWidth: { configurable: true, value: 345 },
+        scrollLeft: { configurable: true, value: left },
+        scrollWidth: { configurable: true, value: 560 },
+      });
+      pre.dispatchEvent(new Event("scroll"));
+      return pre.dataset.more;
+    };
+    expect(scrolledTo(0)).toBe("right");
+    expect(scrolledTo(100)).toBe("left right");
+    expect(scrolledTo(215)).toBe("left");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an answer that streams in many pieces watches the size of its words with one observer", async () => {
+  const before = globalThis.ResizeObserver;
+  let made = 0;
+  const watching = new Set<object>();
+  globalThis.ResizeObserver = class {
+    disconnect() {
+      watching.delete(this);
+    }
+    observe(target: Element) {
+      if (!target.hasAttribute("data-plan-words")) return;
+      made += 1;
+      watching.add(this);
+    }
+    unobserve() {}
+  } as unknown as typeof ResizeObserver;
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "Two " });
+    await flush();
+    const first = made;
+    for (const piece of ["are ", "open ", "now."]) {
+      await give(bar, "run-1", "text", { text: piece });
+    }
+    await flush();
+    expect(runView().querySelector("[data-plan-words]")?.textContent).toBe("Two are open now.");
+    expect(made).toBe(first);
+    expect(watching.size).toBe(1);
+  } finally {
+    bar.restore();
+    globalThis.ResizeObserver = before;
+  }
+});

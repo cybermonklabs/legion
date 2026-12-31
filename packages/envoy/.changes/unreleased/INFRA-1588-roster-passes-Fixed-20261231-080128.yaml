@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The command bar no longer calls a live agent session gone, or misses a row of a list, when rows leave or join a list while it reads the list's pages. In a question, the agent roster, the people, the projects, the issues, the asks and every list of the bar's catalogue are read so that each page after the first starts at the last row of the page before it. A reading counts only where that row is still first, no row comes twice and the total holds; otherwise the list is read again, at most three times, and each reading keeps its own page limit. A list that changes at each reading is given as part of the list, and a roster not read whole names no session gone. The agent's read_roster tool also names no session gone when it could not read the roster whole.
+time: 2026-12-31T08:01:28Z
+custom:
+  Issue: INFRA-1588

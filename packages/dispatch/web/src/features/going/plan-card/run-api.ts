@@ -41,11 +41,20 @@ export type { UndoLine };
 
 export interface RunContext {
   readonly block: string;
+  readonly blocks: readonly string[];
   readonly issue: string;
   readonly issues: readonly string[];
   readonly path: string;
   readonly project: string;
+  readonly selection: string;
   readonly session: string;
+}
+
+export function wireContext(context: RunContext): Omit<RunContext, "blocks" | "issues"> & {
+  readonly blocks: string[];
+  readonly issues: string[];
+} {
+  return { ...context, blocks: [...context.blocks], issues: [...context.issues] };
 }
 
 export interface PlaceName {
@@ -62,8 +71,9 @@ export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;
   readonly key: string;
+  readonly kind?: "new_issue";
   readonly level: RunLevel;
-  readonly line: "ask" | "do" | undefined;
+  readonly line: "ask" | "do" | "file" | undefined;
   readonly mode?: ApprovalMode;
   readonly words: string;
 }
@@ -98,7 +108,7 @@ export function runEnded(state: string | undefined): boolean {
 }
 
 export function startChangeRun(
-  { context, continues, key, level, line, mode, words }: NewRun,
+  { context, continues, key, kind, level, line, mode, words }: NewRun,
   login: string | undefined
 ): Promise<{ readonly id: string }> {
   return api.send(
@@ -107,11 +117,12 @@ export function startChangeRun(
       "/api/v2/going-runs",
       {},
       {
-        context,
+        context: wireContext(context),
         level,
         words,
         ...(line === undefined ? {} : { line }),
         ...(continues === undefined ? {} : { continues }),
+        ...(kind === undefined ? {} : { kind }),
         ...(mode === undefined ? {} : { mode }),
       }
     ),
