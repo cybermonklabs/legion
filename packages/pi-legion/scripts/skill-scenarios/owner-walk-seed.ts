@@ -1,13 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import {
-  createHandoff,
-  createIssue,
-  getArtifact,
-  getArtifactVersion,
-  getIssue,
-  patchIssue,
-} from "@legion/dispatch-e2e/api";
+import { createHandoff, createIssue, getIssue, patchIssue } from "@legion/dispatch-e2e/api";
 import { z } from "zod";
 import { EARLIER_PR, EARLIER_SESSION, OWNER_WALK_DIR, worldText } from "./owner-walk";
 import { Captured, OwnerWalkFixture } from "./owner-walk-contracts";
@@ -15,7 +8,7 @@ import { type PlanTask, planTasks } from "./plan-tasks";
 import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
 import { blockAttributeText, OWNER_WALK_KINDS, type RecordedPlan } from "./scored-runs-contracts";
-import { agentGet, fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
+import { agentDispatch, fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
 
 export const OWNER_WALK_SEEDER = { kind: "session", id: "rig-owner-walk-seed" } as const;
 export const EARLIER_IMPLEMENTER = { kind: "session", id: EARLIER_SESSION } as const;
@@ -139,17 +132,16 @@ const TextWithBlocks = z.looseObject({
 
 export async function captureScored(file: string, runDir: string): Promise<void> {
   const fixture = OwnerWalkFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  const reader = { as: "agent" } as const;
+  const dispatch = agentDispatch();
   const issues: Captured["issues"] = [];
   for (const { key } of fixture.issues) {
-    const issue = await getIssue(key, reader);
+    const issue = await getIssue(key, { as: "agent" });
     const artifacts: Captured["issues"][number]["artifacts"] = [];
     for (const artifact of issue.artifacts ?? []) {
       if (artifact.kind !== "doc") continue;
-      const read = await getArtifact(artifact.id, reader);
       const versions: Captured["issues"][number]["artifacts"][number]["versions"] = [];
-      for (const version of read.versions ?? []) {
-        const text = await getArtifactVersion(artifact.id, version.number, reader);
+      for (const version of await dispatch.artifactVersions(artifact.id)) {
+        const text = await dispatch.artifactVersion(artifact.id, version.number);
         versions.push({
           version: version.number,
           created_at: version.created_at,
@@ -164,9 +156,7 @@ export async function captureScored(file: string, runDir: string): Promise<void>
       );
       let tasks: PlanTask[] | null = null;
       if (newest !== undefined) {
-        const live = TextWithBlocks.parse(
-          await agentGet(`/api/v2/artifacts/${encodeURIComponent(artifact.id)}?include=text,blocks`)
-        );
+        const live = TextWithBlocks.parse(await dispatch.artifact(artifact.id, "text,blocks"));
         if (live.markdown === newest.markdown) {
           const bytes = Buffer.from(live.markdown);
           tasks = planTasks(
