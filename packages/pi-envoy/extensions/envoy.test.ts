@@ -11097,16 +11097,8 @@ describe("envoy OMP extension", () => {
   });
 
   test("a heartbeat's role check in a fork-over-fork gap leaves the role to the second fork's reclaim", async () => {
-    const {
-      fixture,
-      live,
-      roleTool,
-      handedBack,
-      registrations,
-      tick,
-      gate,
-      nextRegistration,
-    } = await gatedRoleFixture("heartbeat-fork-gap", "ses_hb", { claimAtStart: "by the model" });
+    const { fixture, live, roleTool, handedBack, registrations, tick, gate, nextRegistration } =
+      await gatedRoleFixture("heartbeat-fork-gap", "ses_hb", { claimAtStart: "by the model" });
     const held = gate("legion-controller");
     const claimed = roleTool.execute("", { role: "legion-controller" });
     await held.reached;
@@ -12062,7 +12054,8 @@ describe("envoy OMP extension", () => {
     const role = "release-captain";
     const { fixture, live, roleTool, holders, instanceID } = await gatedRoleFixture(
       "claim-record-names-its-process",
-      "ses_cr"
+      "ses_cr",
+      { claimAtStart: "by the model" }
     );
     expect((await roleTool.execute("", { role })).isError).toBeFalsy();
     expect(
