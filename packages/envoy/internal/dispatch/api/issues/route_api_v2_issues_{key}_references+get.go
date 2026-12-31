@@ -20,11 +20,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"documents /api/v1 answers as members. mentions_out and mentions_in are the mentions of " +
 			"GET /api/v2/issues/{key}/reference-summary, each way: a node that a link of another kind joins to the issue in " +
 			"either direction is in neither, a node linked both ways is a row of mentions_out alone, with also_references " +
-			"true, and the order is by the node's newest link, newest first. Each list has one row for each node, a block or a part counted as " +
-			"its document or item; the issue and its own content are in no list, nor is a node that only a " +
+			"true, and the order is by the node's newest link in either direction, newest first. Each list has one row for each node, " +
+			"a block or a part counted as its document or item; the issue and its own content are in no list, nor is a node that only a " +
 			"structural edge joins to the issue, such as its parent or a child. " +
 			"A caller that sent Dispatch-Trees: 1 is also " +
-			"given name_tree on each row: its name as the tree a reader is shown. Each other list is in the order of the node's " +
+			"given name_tree on each row: its name as the tree a reader is shown. artifact is a document's row on links and " +
+			"members, and null on every other row. Each other list is in the order of the node's " +
 			"kind, then its id. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}, total the " +
 			"rows of the list. A node the caller may not read, of any kind, answers as one that no node holds: it is no " +
 			"row of any list and counts in no total, and as the parent or the issue_key that a row's node names, it is " +

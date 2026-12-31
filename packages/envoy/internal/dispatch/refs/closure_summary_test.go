@@ -21,7 +21,7 @@ import (
 // fails its loader and may not fail the count.
 func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := WithResultNodes(context.Background())
 	database := storetest.Open(t)
 	seedSummaryStates(t, ctx, database.Pool)
 	rows := summaryCensusRows(t, ctx, database.Pool)
@@ -58,7 +58,7 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 		}
 	}
 	for _, kind := range ResolvableKinds() {
-		if kind != ResultNodeKind && !kinds[kind] {
+		if !kinds[kind] {
 			t.Errorf("no node of the kind %s loads for any reader, so nothing holds its identity to its loader", kind)
 		}
 	}
@@ -73,8 +73,9 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 
 // TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn holds the order of ClosureSummary and
 // ClosureMentions, the newest link of each node first and nodes of one time by id, to planted times
-// that run against the ids, and the rule that a node which does not load fails the answers that hold
-// it alone, while every answer counts it.
+// that run against the ids, a node linked both ways by its newest link of the two, and
+// the rule that a node which does not load fails the answers that hold it alone, while every answer
+// counts it.
 func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -89,12 +90,15 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 			('00000000-0000-4000-8000-00000000000a', 'ACME-1', 'ACME', 'own', 'own', 'doc', '` + decodableAuthor + `')`},
 		{"its version", `insert into artifact_versions (artifact_id, number, authors) values ('00000000-0000-4000-8000-00000000000a', 1, '[` + decodableAuthor + `]')`},
 	}
-	for n := 1; n <= 6; n++ {
+	for n := 1; n <= 9; n++ {
 		statements = append(statements, struct{ what, statement string }{"a comment", `insert into comments (id, issue_key, author, body)
 			values ('` + id(n) + `', 'ACME-2', '` + decodableAuthor + `', 'comment')`})
 	}
 	link := func(n int, kind, toKind, to, age string) string {
 		return `('comment', '` + id(n) + `', '` + toKind + `', '` + to + `', '` + kind + `', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+	}
+	linkOut := func(n int, age string) string {
+		return `('artifact', '00000000-0000-4000-8000-00000000000a', 'comment', '` + id(n) + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
 	statements = append(statements, struct{ what, statement string }{"the links", `insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ` + strings.Join([]string{
 		link(1, "mentions", "issue", "ACME-1", "9 hours"),
@@ -103,6 +107,8 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		link(4, "mentions", "issue", "ACME-1", "2 hours"),
 		link(5, "mentions", "issue", "ACME-1", "8 hours"), link(5, "mentions", "artifact", "ACME-1/own", "1 hour"),
 		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "blocks", "artifact", "ACME-1/own", "99 hours"),
+		link(7, "mentions", "issue", "ACME-1", "-1 hours"),
+		linkOut(7, "90 hours"), linkOut(8, "20 hours"), linkOut(9, "10 hours"),
 	}, ", ")})
 	seedInOneTransaction(t, ctx, database.Pool, "mentions by time", statements)
 	setCommentAuthor(t, ctx, database.Pool, id(1), undecodableAuthor)
@@ -115,6 +121,10 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		return ids
 	}
 	newest := []string{id(5), id(4), id(2), id(3)}
+	both, _, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, false, 0, 1, text.Origins{})
+	if err != nil || !slices.Equal(ids(both), []string{id(7)}) || !both[0].AlsoReferences {
+		t.Errorf("the first mention out is %+v (%v), want %s: its link in is the newest of all, and its link out the oldest", both, err, id(7))
+	}
 	_, in, err := ClosureSummary(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, 4, text.Origins{})
 	if err != nil {
 		t.Fatalf("the summary fails for a node past its rows: %v", err)

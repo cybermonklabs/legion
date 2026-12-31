@@ -32,6 +32,27 @@ func readSummaryPart[T any](t *testing.T, client referencesAccessClient, reader,
 	return answer
 }
 
+// linkBothWays writes what the seed of c-access lacks for the summary, as the first reader. A document
+// of each of two issues under X serves a requirement of X, and the second reader may not read one of
+// the two issues. X's own comment mentions a third document that serves X, and one of S that mentions
+// X, so each of those is linked both ways.
+func linkBothWays(t *testing.T, full referencesAccessArm) {
+	t.Helper()
+	x := "dispatch://" + full.world.Key("X")
+	child := apitest.CreateAdvancingIssue(t, full.client.handler, map[string]any{
+		"project": apitest.ReferencesAccessPublicProject, "title": "The public issue whose parent is X", "parent": full.world.Key("X"), "force": true,
+	}, "alice").Key
+	serves := ":::check{#k1 serves=\"" + x + "/spec#b-xneed\"}\nIt serves X.\n:::\n"
+	upload := func(key, name, content string) string {
+		t.Helper()
+		return "dispatch://" + key + "/artifact/" + apitest.UploadDocument(t, full.client.handler, "/api/v1/issues/"+key, name, content).Artifact.Slug
+	}
+	upload(child, "serves-x.md", serves)
+	upload(full.world.Key("child of X"), "serves-x.md", serves)
+	apitest.CreateReferenceAPIComment(t, full.client.handler, full.world.Key("X"),
+		"See "+upload(child, "serves-x-too.md", serves)+" and "+upload(full.world.Key("S"), "mentions-x.md", "It mentions "+x+".\n")+".")
+}
+
 // requireSummaryOfTheWholeList holds GET /api/v2/issues/{key}/reference-summary and the pages of
 // the relations mentions_out and mentions_in to the whole lists links and linked_from, for each
 // reader: every row set on purpose, in the whole list's order; every mention once, on the pages
@@ -79,18 +100,19 @@ func requireSummaryOfTheWholeList(t *testing.T, full referencesAccessArm) {
 						continue
 					}
 					row.AlsoReferences = way == 0 && joined[1]
-					if row.AlsoReferences {
-						held["linked both ways"]++
-					}
+					part := []string{"mentions_out", "mentions_in"}[way]
 					if deliberate[of(row)] {
+						part = []string{"links", "linked_from"}[way]
 						wantDeliberate = append(wantDeliberate, row)
 					} else {
 						mentions[of(row)] = row
 					}
+					held[part+" of "+subject]++
+					if row.AlsoReferences {
+						held[part+", linked both ways"]++
+					}
 				}
 				relation := []string{"mentions_out", "mentions_in"}[way]
-				held["set on purpose"] += len(wantDeliberate)
-				held[relation+" of X as "+reader] += len(mentions)
 				if !reflect.DeepEqual(got.Deliberate, wantDeliberate) {
 					t.Errorf("%s: the summary's rows set on purpose beside %s are\n%+v\nwant\n%+v", subject, relation, got.Deliberate, wantDeliberate)
 				}
@@ -121,5 +143,15 @@ func requireSummaryOfTheWholeList(t *testing.T, full referencesAccessArm) {
 			}
 		}
 	}
-	t.Logf("compared %v", held)
+	for _, both := range []string{"links, linked both ways", "mentions_out, linked both ways"} {
+		if held[both] == 0 {
+			t.Errorf("the world holds no row of %s, so the comparison says nothing of one: %v", both, held)
+		}
+	}
+	for _, part := range []string{"linked_from", "mentions_out", "mentions_in"} {
+		first, second := held[part+" of X as "+apitest.ReferencesAccessFirstReader], held[part+" of X as "+apitest.ReferencesAccessSecondReader]
+		if second == 0 || second >= first {
+			t.Errorf("%s of X gives the first reader %d rows and the second %d, so it does not show that a hidden one is left out: %v", part, first, second, held)
+		}
+	}
 }

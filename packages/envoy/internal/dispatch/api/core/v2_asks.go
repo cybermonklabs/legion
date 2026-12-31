@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -48,7 +49,7 @@ func (s *Server) RequireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 	return true
 }
 
-func IssueHeld(ctx context.Context, q Queryer, key string) (bool, error) {
+func IssueHeld(ctx context.Context, q store.Queryer, key string) (bool, error) {
 	if access.HidesIssue(ctx, key) {
 		return false, nil
 	}
