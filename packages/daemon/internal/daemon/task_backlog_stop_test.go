@@ -55,6 +55,12 @@ func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]d
 	return slices.Clone(d.listed), nil
 }
 
+func (d *backlogStopDispatch) reconcileReads() (int, map[string]int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.listings, maps.Clone(d.rowReads)
+}
+
 func (d *backlogStopDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -684,14 +690,14 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 	}{
 		{name: "a person's backlog", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"), actor: "user:a-person",
 			check: func(t *testing.T, want backlogStopView) {
-				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
-					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot || want.Slot {
+					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped with its slot released", backlogStopRoot, want)
 				}
 			}},
 		{name: "a session's backlog", changed: "status", by: backlogStopSession, change: backlogStopTo("backlog"), actor: "session:ses_worker",
 			check: func(t *testing.T, want backlogStopView) {
-				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
-					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+				if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot || want.Slot {
+					t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped with its slot released", backlogStopRoot, want)
 				}
 			}},
 		{name: "a person's backlog, its mover not named by the workflow", changed: "status", by: backlogStopPerson, change: backlogStopTo("backlog"),
@@ -724,6 +730,10 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, !tc.unnamed, func(t *testing.T, rig *backlogStopRig) {
 				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
 				rig.giveUp(t, backlogStopRoot)
+				listings, reads := rig.client.reconcileReads()
+				if listings != 0 || len(reads) != 1 || reads[backlogStopRoot] == 0 {
+					t.Fatalf("the give-up made %d listings and read %v, want it to read only %s", listings, reads, backlogStopRoot)
+				}
 				if tc.by == backlogStopSession {
 					if rows := outboxRowsOfKind(t, rig.w.pool, backlogStopRoot, record.OutboxKindDispatchStatus); rows != 0 {
 						t.Fatalf("the recovered session's backlog queued %d status writes, want none", rows)
