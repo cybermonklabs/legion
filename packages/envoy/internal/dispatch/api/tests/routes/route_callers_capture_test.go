@@ -65,6 +65,7 @@ type callerSend struct {
 	contentType    string
 	header         http.Header
 	bearerActor    bool
+	project        string
 }
 
 func (s callerSend) withBearerActor(session string) callerSend {

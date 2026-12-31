@@ -3264,7 +3264,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.clear(message());
     expect(restore).toHaveAttribute("aria-disabled", "true");
     await user.click(restore);
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(message()).toHaveProperty("value", "");
 
     await user.click(planner);
@@ -3272,7 +3272,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
     expect(await pressArms(() => user.click(restore))).toBe(true);
     expect(message()).toHaveProperty("value", "Keep this.");
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
   } finally {
     page.view.unmount();
@@ -4177,9 +4177,7 @@ test("the header checkbox follows the filters and its count never hides a select
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     expect(within(region).queryByRole("button", { name: /^Select all/ })).not.toBeInTheDocument();
-    const header = within(region).getByRole("checkbox", {
-      name: "Select all matching agents",
-    }) as HTMLInputElement;
+    const header = within(region).getByRole("checkbox", { name: "Select all matching agents" });
     const search = within(region).getByRole("searchbox", { name: "Search agents" });
     expect(within(region).getByText("2 matching")).toBeTruthy();
 
@@ -4199,7 +4197,7 @@ test("the header checkbox follows the filters and its count never hides a select
     expect(
       within(region).getByText("1 of 1 matching selected · 1 more selected outside the filter")
     ).toBeTruthy();
-    expect(header.checked).toBe(true);
+    expect(header).toBeChecked();
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
     expect(
       within(broadcast).getByRole("heading", { name: "Broadcast to 1 of 2 selected" })
@@ -4207,8 +4205,8 @@ test("the header checkbox follows the filters and its count never hides a select
 
     await user.click(header);
     expect(within(region).getByText("1 matching · 1 selected outside the filter")).toBeTruthy();
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(false);
+    expect(header).not.toBeChecked();
+    expect(header).not.toBePartiallyChecked();
     const chips = within(broadcast).getByRole("list", { name: "Selected agents" });
     expect(
       within(chips)
@@ -4218,13 +4216,12 @@ test("the header checkbox follows the filters and its count never hides a select
 
     await user.clear(search);
     await waitFor(() => expect(within(region).getByText("1 of 2 matching selected")).toBeTruthy());
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(true);
+    expect(header).toBePartiallyChecked();
 
     await user.click(within(region).getByRole("button", { name: "Clear selection" }));
     expect(within(region).getByText("2 matching")).toBeTruthy();
-    expect(header.indeterminate).toBe(false);
-    expect(header.checked).toBe(false);
+    expect(header).not.toBeChecked();
+    expect(header).not.toBePartiallyChecked();
     expect(within(region).queryByRole("region", { name: "Broadcast" })).not.toBeInTheDocument();
     expect(
       within(region).queryByRole("button", { name: "Clear selection" })
