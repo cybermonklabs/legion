@@ -2,8 +2,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "listenerclient",
-    srcs = ["listenerclient.go"],
-    importpath = "github.com/sjawhar/envoy/loadtest/listenerclient",
+    srcs = ["client.go"],
+    importpath = "github.com/sjawhar/envoy/listenerclient",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/listenerwire"],
 )
@@ -11,7 +11,9 @@ go_library(
 go_test(
     name = "listenerclient_test",
     size = "small",
-    srcs = ["listenerclient_test.go"],
-    embed = [":listenerclient"],
-    deps = ["//packages/envoy/listenerwire"],
+    srcs = ["client_test.go"],
+    deps = [
+        ":listenerclient",
+        "//packages/envoy/listenerwire",
+    ],
 )
