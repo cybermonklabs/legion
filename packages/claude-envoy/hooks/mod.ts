@@ -316,6 +316,7 @@ function createLink(): SessionLink {
   let socketPath: string | undefined
   let connected = false
   let isAway = false
+  let endKeptSince = 0
   const sessionOver = new AbortController()
   let finished = false
   let started = false
@@ -443,7 +444,9 @@ function createLink(): SessionLink {
       if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
       texts.push(text)
     }
+    const isLateEnd = Date.now() - endKeptSince > 5_000 && queued.slice(0, texts.length).some(({ kind }) => kind === "session-end")
     leaveQueue(texts.length)
+    if (isLateEnd) await sleep(3_000)
     if ((await fetch(MOD_ROUTE_EVENTS, `{"events":[${texts.join(",")}]}`)) === undefined) {
       connected = false
     }
@@ -541,6 +544,7 @@ function createLink(): SessionLink {
       last.index === event.index
     if (isNewerSnapshot) queued.pop()
     queued.push(event)
+    if (event.kind === "session-end") endKeptSince = Date.now()
     if (queued.length > EVENT_QUEUE_MAX) leaveQueue(queued.length - EVENT_QUEUE_MAX)
     announce()
   }
