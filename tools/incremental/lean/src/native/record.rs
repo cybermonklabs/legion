@@ -14,6 +14,7 @@
 //!   are new in each run.
 
 use incremental::message::{Answer, Question};
+use incremental::reason::Missing;
 use incremental::start::{ACCEPTED, Pipes, Seen, Started};
 use incremental::world::digest;
 use std::collections::{BTreeSet, HashSet};
@@ -284,7 +285,10 @@ impl Started for Record {
             vec![(format!("native {}", digest(text.as_bytes())), outside)]
         };
         let names = lists.iter().map(|(name, _)| name.clone()).collect();
-        let missing = missing.map(|why| format!("{unit}: the recorder did not see all that it did: {why}"));
+        let missing = missing.map(|Missing { gap, why }| {
+            let why = format!("{unit}: the recorder did not see all that it did: {why}");
+            Missing { gap, why }
+        });
         Some(Seen { own: mine, lists, names, missing, moved, stamps, knows_root })
     }
 
