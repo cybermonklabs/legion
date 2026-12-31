@@ -552,7 +552,7 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := withJobs(t)
-				r.agent.Steering = tc.steered
+				r.agent.Steering, r.agent.Unshown = tc.steered, tc.steered
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() == "Do it." {
