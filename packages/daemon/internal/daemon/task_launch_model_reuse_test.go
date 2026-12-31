@@ -433,6 +433,247 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 	}
 }
 
+// One agent works the tasks of two roles on one model (plan/validate.go refuses only two models). A session runs as
+// the role its claim had when it started, with that role's prompt and GitHub app. The launch compares that role,
+// cmp.Or(SessionRun.Role, Role), with the role that runSelectedTask resolves for the task, and a task of another role
+// starts in a fresh session of its own, for a ready worker as for one whose session an end kept. A joiner task runs
+// as an implementer, and an owner task of the architect as the architect, so those sessions take them. Before, the
+// launch compared only role types, backends and models, and the reviewer task ran in the implementer's session as the
+// implementer (INFRA-9239 record 33f01ad1, gap 7).
+func TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn(t *testing.T) {
+	t.Parallel()
+	implementing := roleSessionTask("previous", "implementer", "same-worker")
+	for _, tc := range []struct {
+		name        string
+		agent       string
+		role        claim.Role
+		first, next dispatch.WorkflowTask
+		stop, reuse bool
+		want        claim.Role
+	}{
+		{name: "a reviewer task after the implementer's session that an end kept", agent: "same-worker", role: claim.RoleImplementer,
+			first: implementing, next: roleSessionTask("check", "reviewer", "same-worker"), stop: true, want: claim.RoleReviewer},
+		{name: "a reviewer task after the implementer's ready session", agent: "same-worker", role: claim.RoleImplementer,
+			first: implementing, next: roleSessionTask("check", "reviewer", "same-worker"), want: claim.RoleReviewer},
+		{name: "a joiner task in the implementer's ready session", agent: "same-worker", role: claim.RoleImplementer,
+			first: implementing, next: roleSessionTask("join", "joiner", "same-worker"), reuse: true, want: claim.RoleImplementer},
+		{name: "the architect's own acceptance task in its ready session", agent: string(claim.RoleArchitect), role: claim.RoleArchitect,
+			first: roleSessionTask("design", "architect", "owner"), next: roleSessionTask("accept", "acceptance", "owner"), reuse: true, want: claim.RoleArchitect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRoleSessionRig(t, tc.agent, tc.role, tc.first)
+			held := g.m.Claim()
+			if tc.stop {
+				if err := g.m.Handle(g.ctx, supervise.RequestStop{Claim: g.worker, By: supervise.AskedByOperator, Asked: true}); err != nil {
+					t.Fatalf("stop the ready worker on request: %v", err)
+				}
+				testwait.Returns(t, "the stop to settle", g.m.Wait)
+			}
+			mark, stops, prompts := movedTaskMark(g.r.rt), len(g.r.rt.CallsOf("Stop")), len(g.conn.Prompts())
+			const attempt = "8c0d6e1e-4f0b-4b8a-9d11-5a1f4d0a7e21"
+			team := g.take(tc.next.ID, attempt)
+			g.pass(team, tc.next.ID, attempt, tc.next, nil, g.previous)
+			starts, stopped, now := movedTaskStarts(g.r.rt, mark), len(g.r.rt.CallsOf("Stop"))-stops, g.m.Claim()
+			if tc.reuse {
+				if len(starts) != 0 || stopped != 0 || len(g.conn.Prompts()) != prompts+1 || now.Session != held.Session || now.Role != tc.want {
+					t.Fatalf("the %s task %s started %s and stopped %d processes, and the session %q got %d prompts; want the ready session %q of role %s to take it, with nothing started or stopped",
+						tc.next.Role, tc.next.ID, roleSessionStarts(starts), stopped, now.Session, len(g.conn.Prompts())-prompts, held.Session, tc.want)
+				}
+				return
+			}
+			wantStops := 1
+			if tc.stop {
+				wantStops = 0
+			}
+			if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Role != tc.want || starts[0].Spec.ResumeSessionID != "" ||
+				starts[0].Spec.ResumeSessionFile != "" || starts[0].Spec.ResumeSession != "" || stopped != wantStops || len(g.conn.Prompts()) != prompts {
+				t.Fatalf("the %s task after the session %q of role %s started %s, stopped %d processes and gave that session %d prompts; want one fresh Spawn as role %s, %d stops and no prompt",
+					tc.next.Role, held.Session, held.Role, roleSessionStarts(starts), stopped, len(g.conn.Prompts())-prompts, tc.want, wantStops)
+			}
+			if now.Role != tc.want || now.Abandoned.Session != held.Session {
+				t.Fatalf("after the fresh start the claim runs as role %s and abandoned session %q, want role %s and session %q abandoned",
+					now.Role, now.Abandoned.Session, tc.want, held.Session)
+			}
+		})
+	}
+}
+
+// An agent of two roles that works an implementer task, a reviewer task and an implementer task again starts a fresh
+// session at each change of role, and each fresh session runs as its task's role: EndIncompatibleTaskSession gives the
+// claim the new role, so the next comparison holds and no pass replaces the new session again.
+func TestAnAgentOfTwoRolesStartsAFreshSessionAtEachChangeOfRole(t *testing.T) {
+	t.Parallel()
+	g := newRoleSessionRig(t, "same-worker", claim.RoleImplementer, roleSessionTask("previous", "implementer", "same-worker"))
+	others := []dispatch.WorkflowAttempt{g.previous}
+	for i, step := range []struct {
+		attempt string
+		task    dispatch.WorkflowTask
+	}{
+		{"0e3b9a52-1f43-4c55-8a0e-7c2d9b6f1a01", roleSessionTask("check", "reviewer", "same-worker")},
+		{"0e3b9a52-1f43-4c55-8a0e-7c2d9b6f1a02", roleSessionTask("rebuild", "implementer", "same-worker")},
+	} {
+		held := g.m.Claim()
+		mark := movedTaskMark(g.r.rt)
+		team := g.take(step.task.ID, step.attempt)
+		g.pass(team, step.task.ID, step.attempt, step.task, nil, others...)
+		starts, now := movedTaskStarts(g.r.rt, mark), g.m.Claim()
+		want := claim.Role(step.task.Role)
+		if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Role != want || starts[0].Spec.ResumeSessionFile != "" ||
+			starts[0].Spec.ResumeSessionID != "" || now.Role != want || now.Abandoned.Session != held.Session {
+			t.Fatalf("step %d, the %s task after the session %q of role %s, started %s and left the claim as role %s with session %q abandoned; want one fresh Spawn as role %s, the claim of that role, and the earlier session abandoned",
+				i+1, want, held.Session, held.Role, roleSessionStarts(starts), now.Role, now.Abandoned.Session, want)
+		}
+		// The fresh session registers, takes its task, ends its turn and reports, so the next task finds it ready.
+		fresh := now.Generation
+		for _, ev := range []supervise.Event{
+			supervise.RequestRegister{Claim: g.worker, Generation: fresh, Session: fmt.Sprintf("ses-step-%d", i+1),
+				SessionFile: fmt.Sprintf("/sessions/step-%d.jsonl", i+1), PluginContract: api.DaemonAPIVersion()},
+			supervise.RequestReady{Claim: g.worker, Generation: fresh, Session: fmt.Sprintf("ses-step-%d", i+1)},
+		} {
+			if err := g.m.Handle(g.ctx, ev); err != nil {
+				t.Fatalf("step %d, handle %T at generation %d: %v", i+1, ev, fresh, err)
+			}
+		}
+		launch, found, err := g.st.LatestTaskLaunch(g.ctx, custodyTestIssue, step.task.ID, step.attempt)
+		if err != nil || !found {
+			t.Fatalf("the launch of step %d: found %t, %v", i+1, found, err)
+		}
+		launches := []dispatch.WorkflowLaunch{{Number: launch.Launch, Agent: "same-worker", Placement: &g.place}}
+		again := movedTaskMark(g.r.rt)
+		g.pass(team, step.task.ID, step.attempt, step.task, launches, others...)
+		if repeated := movedTaskStarts(g.r.rt, again); len(repeated) != 0 {
+			t.Fatalf("step %d, the next pass of the same task started %s, want none: its fresh session runs as its role", i+1, roleSessionStarts(repeated))
+		}
+		pending := g.m.Claim().Pending
+		if pending == nil || pending.TaskLaunch == nil || *pending.TaskLaunch != launch.TaskLaunch {
+			t.Fatalf("step %d, the fresh session holds %+v, want the task's launch %+v", i+1, pending, launch.TaskLaunch)
+		}
+		session := g.m.Claim().Session
+		for _, ev := range []supervise.Event{
+			supervise.StreamTurnStart{Claim: g.worker, DeliveryID: pending.ID},
+			supervise.StreamTurnEnd{Claim: g.worker},
+			supervise.StreamPromptResult{Claim: g.worker, DeliveryID: pending.ID, AgentInvoked: true},
+		} {
+			if err := g.m.Handle(g.ctx, ev); err != nil {
+				t.Fatalf("step %d, handle %T: %v", i+1, ev, err)
+			}
+		}
+		testwait.Returns(t, "the turn to end", g.m.Wait)
+		others = append(others, dispatch.WorkflowAttempt{ID: step.attempt, TaskKey: step.task.ID, TeamRun: team, Current: true, Definition: step.task,
+			Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: session, Agent: "same-worker", Placement: &g.place}},
+			Report: &report.Receipt{ID: "report-" + step.task.ID, Issue: custodyTestIssue, Run: step.attempt, Launch: launch.Launch,
+				Session: session, Status: report.Accepted}})
+	}
+}
+
+const roleSessionRepo = "acme/widgets"
+
+func roleSessionTask(id, role, agent string) dispatch.WorkflowTask {
+	return dispatch.WorkflowTask{ID: id, Role: role, Agent: agent, Model: "test-provider/model", Repository: roleSessionRepo}
+}
+
+func roleSessionStarts(starts []fake.Call) string {
+	described := make([]string, 0, len(starts))
+	for _, call := range starts {
+		described = append(described, fmt.Sprintf("%s as role %s at generation %d resuming session %q (file %q)",
+			call.Method, call.Spec.Role, call.Spec.Generation, cmp.Or(call.Spec.ResumeSessionID, call.Spec.ResumeSession), call.Spec.ResumeSessionFile))
+	}
+	return fmt.Sprintf("%v", described)
+}
+
+// roleSessionRig is a ready worker of agent key agent, which ran its first task as role.
+type roleSessionRig struct {
+	t        *testing.T
+	ctx      context.Context
+	st       *store.Store
+	r        *issueRig
+	m        *supervise.Machine
+	worker   claim.Token
+	conn     *fake.Conn
+	place    report.Placement
+	previous dispatch.WorkflowAttempt
+	w        *workflowRuntime
+}
+
+func newRoleSessionRig(t *testing.T, agent string, role claim.Role, first dispatch.WorkflowTask) *roleSessionRig {
+	t.Helper()
+	ctx := t.Context()
+	g := &roleSessionRig{t: t, ctx: ctx, st: taskCustodyTestStore(t), r: newIssueRig(t),
+		place: report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: roleSessionRepo}}
+	g.r.sup.store, g.r.sup.deps.Store = g.st, g.st
+	g.r.sup.deps.TaskClaim, g.r.sup.deps.TaskProcessHeld = g.st.HasTaskClaim, g.st.TaskProcessHeld
+	g.r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{first.Model}}}
+	life, err := g.st.OpenTreeLifecycle(ctx, g.r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.worker, err = claim.AgentToken(g.r.project, custodyTestIssue, claim.Agent(taskSlotName(agent))); err != nil {
+		t.Fatal(err)
+	}
+	if g.m, _, err = createPinnedForTest(t, g.r.sup, ctx, supervise.Claim{Token: g.worker, Project: g.r.project, Issue: custodyTestIssue,
+		Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: role, State: supervise.StateQueued}); err != nil {
+		t.Fatal(err)
+	}
+	g.conn = fake.NewConn()
+	g.r.conns.Register(g.worker, g.conn)
+	if err := g.m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: first, Placement: g.place}), supervise.RequestSpawn{Claim: g.worker}); err != nil {
+		t.Fatal(err)
+	}
+	g.r.sayReady(g.worker, g.m)
+	held := g.m.Claim()
+	if err := g.m.Handle(ctx, supervise.StreamAnswered{Claim: g.worker, Generation: held.Generation, Model: first.Model}); err != nil {
+		t.Fatal(err)
+	}
+	if held.State != supervise.StateReady || held.Session == "" || held.SessionRun.Role != role {
+		t.Fatalf("the first worker is %s with session %q, its session running as role %q; want it ready, in a session of role %s", held.State, held.Session, held.SessionRun.Role, role)
+	}
+	g.previous = recordReadyTaskLaunch(t, g.st, held, first, &g.place)
+	g.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	g.w = &workflowRuntime{pool: g.st.Pool(), bootStore: g.st, dispatch: &roleTaskConfirmation{placement: g.place}, dispatchProject: "LEGION",
+		projectID: g.r.project, outbox: &outbox{supervisor: g.r.sup}}
+	return g
+}
+
+func (g *roleSessionRig) take(task, attempt string) string {
+	g.t.Helper()
+	take, err := g.st.ReserveTaskTake(g.ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err := g.st.RecordTaskTake(g.ctx, take, attempt); err != nil {
+		g.t.Fatal(err)
+	}
+	return take.TeamRun
+}
+
+// pass runs one launch pass of the task's attempt, with Dispatch's launches of it and the issue's other attempts.
+func (g *roleSessionRig) pass(team, task, attempt string, definition dispatch.WorkflowTask, launches []dispatch.WorkflowLaunch, others ...dispatch.WorkflowAttempt) {
+	g.t.Helper()
+	current := dispatch.WorkflowAttempt{ID: attempt, TaskKey: task, TeamRun: team, Definition: definition, Current: true, Launches: launches}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: append([]dispatch.WorkflowAttempt{current}, others...)}
+	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: team, Attempt: attempt, ReadinessRevision: 6, LaunchReady: true}
+	g.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := g.w.launchSelectedTask(g.ctx, snapshot, slot); err != nil {
+		g.t.Fatalf("the launch pass of %s: %v", task, err)
+	}
+	testwait.Returns(g.t, "the launch to settle", g.m.Wait)
+}
+
+// roleTaskConfirmation confirms each launch of the issue in the issue's own workspace.
+type roleTaskConfirmation struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	placement report.Placement
+}
+
+func (c *roleTaskConfirmation) ConfirmTaskLaunch(_ context.Context, issue, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != custodyTestIssue || binding.BindingID == "" || binding.TeamRun == "" {
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	return report.Confirmation{Placement: &c.placement}, nil
+}
+
 func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
