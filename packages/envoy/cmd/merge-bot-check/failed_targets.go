@@ -177,6 +177,8 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	shared, sharedErr := executedInputs(in.executed, in.tools)
 	if sharedErr != nil {
 		legDefect("%v", sharedErr)
+	} else if files, missing := checkoutFiles(in.workspace, shared); len(missing) == 0 {
+		file.ExecutedFiles = &files
 	}
 	rules, rulesErr := readRules(in.rules)
 	if rulesErr != nil {
@@ -247,13 +249,16 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if err != nil {
 		legDefect("%v", err)
 	}
-	rcNames, err := bazelrcFileNames(in.workspace)
+	rcNames, rcDirs, err := bazelrcFileNames(in.workspace)
 	if err != nil {
 		legDefect("%v", err)
 	}
 	file.GlobalNames = append(append(slices.Clone(globalNames), names...), rcNames...)
 	slices.Sort(file.GlobalNames)
 	file.GlobalNames = slices.Compact(file.GlobalNames)
+	file.GlobalDirs = append(file.GlobalDirs, rcDirs...)
+	slices.Sort(file.GlobalDirs)
+	file.GlobalDirs = slices.Compact(file.GlobalDirs)
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
 	file.LegDefects = &legDefects
@@ -404,7 +409,7 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	hasTargetMetadata := slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
 		return t.WholeTree || len(t.Defects) != 0
 	})
-	if hasTargetMetadata || file.LegDefects != nil || len(file.BazelOptions) != 0 {
+	if hasTargetMetadata || file.LegDefects != nil || len(file.BazelOptions) != 0 || file.ExecutedFiles != nil {
 		if hasTargetMetadata {
 			if !copied {
 				file.Targets = slices.Clone(file.Targets)
@@ -413,7 +418,7 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 				file.Targets[i].WholeTree, file.Targets[i].Defects = false, nil
 			}
 		}
-		file.LegDefects, file.BazelOptions = nil, nil
+		file.LegDefects, file.BazelOptions, file.ExecutedFiles = nil, nil, nil
 		data, err = json.Marshal(file)
 		if err != nil || len(data)+len("\n") <= limit {
 			return data, file, err
@@ -704,8 +709,10 @@ func moduleFileNames(workspace string) ([]string, error) {
 	return names, nil
 }
 
-func bazelrcFileNames(workspace string) ([]string, error) {
-	var names []string
+// bazelrcFileNames names the files that .bazelrc, and each file it imports, names as option values,
+// and the packages of the checkout's targets that option values label, as --run_under does: Bazel
+// runs such a target with every test, though no test's inputs name its files.
+func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
 	seen := map[string]bool{".bazelrc": true}
 	queue := []string{".bazelrc"}
 	for len(queue) > 0 {
@@ -716,7 +723,7 @@ func bazelrcFileNames(workspace string) ([]string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s is unreadable: %v", file, err)
+			return nil, nil, fmt.Errorf("%s is unreadable: %v", file, err)
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			fields := strings.Fields(line)
@@ -737,8 +744,15 @@ func bazelrcFileNames(workspace string) ([]string, error) {
 					}
 				}
 				for _, value := range values {
-					p, ok := checkoutFileNamed(workspace, strings.Trim(value, `"'`))
-					if !ok || seen[p] {
+					value = strings.Trim(value, `"'`)
+					p, ok := checkoutFileNamed(workspace, value)
+					if !ok {
+						if pkg, ok := checkoutPackageLabeled(workspace, value); ok {
+							dirs = append(dirs, pkg)
+						}
+						continue
+					}
+					if seen[p] {
 						continue
 					}
 					seen[p] = true
@@ -750,7 +764,27 @@ func bazelrcFileNames(workspace string) ([]string, error) {
 			}
 		}
 	}
-	return names, nil
+	return names, dirs, nil
+}
+
+// checkoutPackageLabeled is the package of the checkout that value labels as //pkg:name or //pkg,
+// where pkg holds a BUILD file. The root package is left out, as it would make every file global,
+// and so is a label of another repository.
+func checkoutPackageLabeled(workspace, value string) (string, bool) {
+	rest, ok := strings.CutPrefix(value, "//")
+	if !ok {
+		return "", false
+	}
+	pkg, _, _ := strings.Cut(rest, ":")
+	if pkg == "" || !filepath.IsLocal(pkg) || path.Clean(pkg) != pkg {
+		return "", false
+	}
+	for _, build := range []string{"BUILD.bazel", "BUILD"} {
+		if info, err := os.Stat(filepath.Join(workspace, pkg, build)); err == nil && info.Mode().IsRegular() {
+			return pkg, true
+		}
+	}
+	return "", false
 }
 
 func checkoutFileNamed(workspace, value string) (string, bool) {

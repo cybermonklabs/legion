@@ -377,13 +377,11 @@ func marked(t *testing.T, data []byte, mark string, exit int32) []byte {
 	file.Infrastructure, file.InfrastructureExit = mark, exit
 	if exit != 0 {
 		file.LegDefects = &[]string{fmt.Sprintf("the verdict is FAIL, complete false: BuildFinished exit %d", exit)}
+		file.ExecutedFiles = &[]string{}
 	}
 	data, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if exit != 0 {
-		data = withExecutedFiles(t, data, []string{})
 	}
 	return data
 }
@@ -392,16 +390,15 @@ func marked(t *testing.T, data []byte, mark string, exit int32) []byte {
 // a writer that does not list them does, where files is nil.
 func withExecutedFiles(t *testing.T, data []byte, files []string) []byte {
 	t.Helper()
-	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var file mergebot.FailedTargetsFile
+	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatal(err)
 	}
-	if files == nil {
-		delete(fields, "executed_files")
-	} else {
-		fields["executed_files"] = files
+	file.ExecutedFiles = nil
+	if files != nil {
+		file.ExecutedFiles = &files
 	}
-	data, err := json.Marshal(fields)
+	data, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
 	}

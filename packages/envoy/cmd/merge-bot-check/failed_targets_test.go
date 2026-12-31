@@ -566,6 +566,7 @@ func TestFailedTargetsLimitedDropsOptionalEvidenceBeforeTargets(t *testing.T) {
 	noLegDefects := []string{}
 	file.LegDefects = &noLegDefects
 	file.BazelOptions = []string{"--cpu=k8"}
+	file.ExecutedFiles = &[]string{".github/workflows/ci.yaml"}
 	file.Targets[0].WholeTree = true
 	file.Targets[0].Defects = []string{"external"}
 	data, got, err := limited(file, len(want)+1)

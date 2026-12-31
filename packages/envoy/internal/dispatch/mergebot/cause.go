@@ -19,21 +19,25 @@ const (
 var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
 type FailedTargetsFile struct {
-	Version            int            `json:"version"`
-	Complete           bool           `json:"complete"`
-	TargetsOnly        bool           `json:"targets_only,omitempty"`
-	Reason             string         `json:"reason,omitempty"`
-	Infrastructure     string         `json:"infrastructure,omitempty"`
-	InfrastructureExit int32          `json:"infrastructure_exit,omitempty"`
-	OOMKills           *OOMKills      `json:"oom_kills,omitempty"`
-	OOMControl         string         `json:"oom_control,omitempty"`
-	GlobalNames        []string       `json:"global_names"`
-	GlobalSuffixes     []string       `json:"global_suffixes"`
-	GlobalDirs         []string       `json:"global_dirs"`
-	Packages           []string       `json:"packages"`
-	Targets            []FailedTarget `json:"targets"`
-	BazelOptions       []string       `json:"bazel_options,omitempty"`
-	LegDefects         *[]string      `json:"leg_defects,omitempty"`
+	Version            int       `json:"version"`
+	Complete           bool      `json:"complete"`
+	TargetsOnly        bool      `json:"targets_only,omitempty"`
+	Reason             string    `json:"reason,omitempty"`
+	Infrastructure     string    `json:"infrastructure,omitempty"`
+	InfrastructureExit int32     `json:"infrastructure_exit,omitempty"`
+	OOMKills           *OOMKills `json:"oom_kills,omitempty"`
+	OOMControl         string    `json:"oom_control,omitempty"`
+	GlobalNames        []string  `json:"global_names"`
+	GlobalSuffixes     []string  `json:"global_suffixes"`
+	GlobalDirs         []string  `json:"global_dirs"`
+	Packages           []string  `json:"packages"`
+	// ExecutedFiles is the files of the checkout that the job runs outside Bazel, such as the
+	// scripts and tools ci-executed.json lists. A file with no such list, as a writer before it
+	// writes, cannot show that no member changed one of them.
+	ExecutedFiles *[]string      `json:"executed_files,omitempty"`
+	Targets       []FailedTarget `json:"targets"`
+	BazelOptions  []string       `json:"bazel_options,omitempty"`
+	LegDefects    *[]string      `json:"leg_defects,omitempty"`
 }
 
 type FailedTargetEvidence struct {
@@ -82,23 +86,44 @@ const interruptedExit = 8
 
 var buildServiceExits = []int32{32, 34, 36, 38, 39}
 
-func (f *FailedTargetsFile) noResult(members []MemberChange) bool {
+func (f *FailedTargetsFile) noResult(members []MemberChange, staging bool) bool {
 	if f.TargetsOnly || f.Infrastructure == "" {
 		return false
 	}
 	if f.InfrastructureExit == interruptedExit {
 		return true
 	}
-	if !slices.Contains(buildServiceExits, f.InfrastructureExit) || !f.HasGraph() || f.leavesOutAFailedTarget() ||
+	if !slices.Contains(buildServiceExits, f.InfrastructureExit) || !f.HasGraph() || f.ExecutedFiles == nil || f.leavesOutAFailedTarget() ||
 		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 			return slices.Contains(FailedStatuses, t.Status) && t.UnknownBuildFailure() != "" && !t.BuildServiceFailure()
 		}) {
 		return false
 	}
 	rule := newReachRule(f)
-	return !slices.ContainsFunc(members, rule.touchesGlobal) && !slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
-		return slices.Contains(FailedStatuses, t.Status) && rule.reachedBy(members, t)
-	})
+	executed := make(map[string]bool, len(*f.ExecutedFiles))
+	for _, p := range *f.ExecutedFiles {
+		executed[p] = true
+	}
+	return !slices.ContainsFunc(members, func(m MemberChange) bool { return rule.touchesGlobal(m) || m.changesAny(executed) }) &&
+		!slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+			return slices.Contains(FailedStatuses, t.Status) && rule.reachedBy(members, t, f.byNamedPaths(t, staging))
+		})
+}
+
+// byNamedPaths is whether the members of the failed target t are those whose change reaches the
+// paths its failure names: on a staging, for a test of a version 2 file that reads the whole tree
+// and names such paths. For any other target they are those whose change reaches its inputs.
+func (f *FailedTargetsFile) byNamedPaths(t FailedTarget, staging bool) bool {
+	return staging && f.Version == FailedTargetsVersion && t.WholeTree && len(t.NamedPaths) > 0
+}
+
+func (m MemberChange) changesAny(paths map[string]bool) bool {
+	for _, list := range [][]string{m.Files, m.Added, m.Removed} {
+		if slices.ContainsFunc(list, func(p string) bool { return paths[p] }) {
+			return true
+		}
+	}
+	return false
 }
 
 // LeftOutUnread ends the leg defect the failed-target writer records for a failed target it leaves
@@ -252,7 +277,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion), true
 			continue
 		}
-		noResult := f.noResult(members)
+		noResult := f.noResult(members, staging)
 		marked := f.Infrastructure != "" && !noResult && !f.BuildServiceMark()
 		if marked {
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure), false
@@ -330,7 +355,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				}
 			}
 			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
-			if t.BuildServiceFailure() && !rule.reachedBy(members, t) {
+			if t.BuildServiceFailure() && !rule.reachedBy(members, t, f.byNamedPaths(t, staging)) {
 				ct.BuildService, service = true, true
 				c.Targets = append(c.Targets, ct)
 				continue
@@ -349,26 +374,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				continue
 			}
 			if len(members) != 0 {
-				if staging && f.Version == FailedTargetsVersion && t.WholeTree && len(t.NamedPaths) > 0 {
-					named := rule.namedReach(t)
-					for _, m := range members {
-						if rule.reachesNamed(m, named) {
-							ct.Members = append(ct.Members, m.Number)
-						}
-					}
-				} else {
-					inputs := make(map[string]bool, len(t.Inputs))
-					for _, p := range t.Inputs {
-						inputs[p] = true
-					}
-					for _, m := range members {
-						if rule.reaches(m, inputs) {
-							ct.Members = append(ct.Members, m.Number)
-						}
-					}
-				}
-				slices.Sort(ct.Members)
-				ct.Members = slices.Compact(ct.Members)
+				ct.Members = rule.causers(members, t, f.byNamedPaths(t, staging))
 			}
 			c.Targets = append(c.Targets, ct)
 		}
@@ -570,16 +576,35 @@ func (r reachRule) touchesGlobal(m MemberChange) bool {
 	return false
 }
 
-func (r reachRule) reachedBy(members []MemberChange, t FailedTarget) bool {
-	if len(members) == 0 {
-		return false
+// causers is the members, in order, whose change can have caused the failed target t: with named,
+// those that change a path its failure names, the package of one or a global file; else those
+// whose change reaches its inputs.
+func (r reachRule) causers(members []MemberChange, t FailedTarget, named bool) []int {
+	var found []int
+	if named {
+		paths := r.namedReach(t)
+		for _, m := range members {
+			if r.reachesNamed(m, paths) {
+				found = append(found, m.Number)
+			}
+		}
+	} else {
+		inputs := make(map[string]bool, len(t.Inputs))
+		for _, p := range t.Inputs {
+			inputs[p] = true
+		}
+		for _, m := range members {
+			if r.reaches(m, inputs) {
+				found = append(found, m.Number)
+			}
+		}
 	}
-	if len(t.Inputs) == 0 {
-		return true
-	}
-	inputs := make(map[string]bool, len(t.Inputs))
-	for _, p := range t.Inputs {
-		inputs[p] = true
-	}
-	return slices.ContainsFunc(members, func(m MemberChange) bool { return r.reaches(m, inputs) })
+	slices.Sort(found)
+	return slices.Compact(found)
+}
+
+// reachedBy is whether a member can have caused the failed target t, by the rule causers keeps.
+// A target whose inputs did not read, outside that named rule, cannot show that none did.
+func (r reachRule) reachedBy(members []MemberChange, t FailedTarget, named bool) bool {
+	return len(members) > 0 && (len(t.Inputs) == 0 && !named || len(r.causers(members, t, named)) > 0)
 }
