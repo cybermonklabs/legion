@@ -1293,9 +1293,9 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
-- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
-  waits for its roles; decimals are allowed.
-  A repository cache that is not ready can keep the pod past that bound.
+- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
+  waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
+  Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the

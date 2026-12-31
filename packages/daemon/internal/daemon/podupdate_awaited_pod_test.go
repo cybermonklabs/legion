@@ -422,10 +422,9 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 	})
 }
 
-func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
+func TestTheRoundNamesTheRolesOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	t.Parallel()
 	round := podUpdateRound
-	clock := roundClock{now: podUpdateStart, grace: podUpdateGrace}
 	inPod := supervise.RegisteredPods{Pods: []string{podUpdatePod}}
 	elsewhere := supervise.RegisteredPods{Pods: []string{podUpdateReplacementPod}}
 	unknown := supervise.RegisteredPods{Unknown: true}
@@ -442,48 +441,48 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 			Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: round}, set)
 	}
 	for name, tc := range map[string]struct {
-		claim                                           supervise.Claim
-		posted, waiting, unanswered, unwaited, notAsked bool
+		claim         supervise.Claim
+		posted, inPod bool
 	}{
 		"it waits on the round's pod, with a session registered there": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), inPod),
-			posted: true, unanswered: true, unwaited: true, notAsked: true},
+			posted: true, inPod: true},
 		"it waits on the round's pod, with a session registered there, and answered the round": {
-			claim: answeredIt, posted: true},
+			claim: answeredIt, posted: true, inPod: true},
 		"it waits on the round's pod, with a session registered there, and records no round": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, "", true), inPod),
-			posted: true, unwaited: true},
+			posted: true},
 		"it waits on the round's pod, with a session registered in another pod only": {
 			claim: registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), elsewhere), posted: true},
 		"it waits on the round's pod, with a session, and its set unknown": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), unknown),
-			posted: true, unanswered: true, unwaited: true, notAsked: true},
+			posted: true, inPod: true},
 		"it waits on the round's pod, with no session, registered nowhere": {
 			claim: waitingOn(t, claim.RoleImplementer, podUpdatePod, round, false), posted: true},
 		"it waits on the round's pod, with no session, registered there before": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, false), inPod),
-			posted: true, unanswered: true, unwaited: true, notAsked: true},
+			posted: true, inPod: true},
 		"it waits on the round's pod, with no session, and its set unknown": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, false), unknown),
-			posted: true, unanswered: true, unwaited: true, notAsked: true},
+			posted: true, inPod: true},
 		"it waits on another pod, with a session registered in the round's pod": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdateReplacementPod, round, true), inPod),
-			posted: true, waiting: true, unanswered: true},
+			posted: true, inPod: true},
 		"it waits on another pod, with no session, registered nowhere": {
 			claim: waitingOn(t, claim.RoleImplementer, podUpdateReplacementPod, round, false)},
 		"it waits on another pod, with no session, and its set unknown": {
-			claim: registeredIn(waitingOn(t, claim.RoleImplementer, podUpdateReplacementPod, round, false), unknown), unanswered: true},
+			claim: registeredIn(waitingOn(t, claim.RoleImplementer, podUpdateReplacementPod, round, false), unknown), inPod: true},
 		"it is suspended and waits on no pod, registered in the round's pod": {
-			claim: released(inPod), posted: true, unanswered: true, notAsked: true},
+			claim: released(inPod), posted: true, inPod: true},
 		"it is suspended and waits on no pod, registered in another pod only": {
 			claim: released(elsewhere), posted: true},
 		"it runs in the round's pod, registered there": {
 			claim:  registeredIn(runningIn(t, claim.RoleImplementer, podUpdatePod, round), inPod),
-			posted: true, waiting: true, unanswered: true},
+			posted: true, inPod: true},
 		"it has no session, no process and waits on no pod, registered nowhere": {
 			claim: queued(supervise.RegisteredPods{})},
 		"it has no session, no process and waits on no pod, and its set unknown": {
-			claim: queued(unknown), unanswered: true},
+			claim: queued(unknown), inPod: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			group := []supervise.Claim{tc.claim}
@@ -493,10 +492,7 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 				want   bool
 			}{
 				{"postedClaims", postedClaims(group, round), tc.posted},
-				{"waitingClaims", waitingClaims(group, round, clock), tc.waiting},
-				{"unansweredRoundWorkers", unansweredRoundWorkers(group, round), tc.unanswered},
-				{"unwaitedOnThePod", unwaitedOnThePod(group, round), tc.unwaited},
-				{"notAskedToPush", notAskedToPush(group, round, clock), tc.notAsked},
+				{"roundWorkers", roundWorkers(group, round), tc.inPod},
 			} {
 				if named := len(check.got) == 1; named != check.want {
 					t.Errorf("%s names %v, want the claim named: %t", check.reader, namesOf(check.got), check.want)

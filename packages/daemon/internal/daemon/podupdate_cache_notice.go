@@ -26,6 +26,10 @@ const (
 	openingNeedsRepo  = "the daemon cannot read the replacement repository"
 )
 
+// podOpeningNoticeDelay lets a short wait at a round's opening pass: the controller hears only of
+// one that lasts.
+const podOpeningNoticeDelay = 30 * time.Minute
+
 func (s *supervision) tellPodOpeningHeld(ctx context.Context, issue, pod string, drift runtime.DriftReasons, cause string, wait error, clock roundClock) {
 	if s.plan.enqueue == nil {
 		return
@@ -38,7 +42,7 @@ func (s *supervision) tellPodOpeningHeld(ctx context.Context, issue, pod string,
 		}
 		s.podOpeningHolds[issue] = hold
 	}
-	if clock.now.Sub(hold.since) < clock.grace {
+	if clock.now.Sub(hold.since) < podOpeningNoticeDelay {
 		return
 	}
 	answer := podOpeningHoldAnswer{cause: cause, detail: readError(wait)}

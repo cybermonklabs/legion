@@ -523,7 +523,6 @@
 ["TestAnOwnersLaunchReadsThePlanGuidanceCopy"]	120
 ["TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews"]	120
 ["TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask"]	120
-["TestAnUnreadablePodIsToldOncePastItsBound"]	120
 ["TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed"]	120
 ["TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds"]	120
 ["TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended"]	120
@@ -655,10 +654,7 @@
 ["TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound"]	120
 ["TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing"]	120
 ["TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport"]	120
-["TestPodUpdateBoundCutsTheTurnOfAnAnsweredClaim"]	120
-["TestPodUpdateBoundEveryAnswerEndsTheRoundBeforeTheBound"]	120
 ["TestPodUpdateBoundHoldsEveryMemberOfThePodOrNone"]	120
-["TestPodUpdateBoundKeepsTheTaskOfTheTurnItCutsOffForTheRelaunch"]	120
 ["TestPodUpdateCarriesAnAccountDriftedPodToItsReplacement"]	120
 ["TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer"]	120
 ["TestPodUpdateEarlyReleaseAnAnswerReleasesTheRoundAndSilenceDelaysNothingPastTheBound"]	120
@@ -675,18 +671,13 @@
 ["TestPodUpdateMaxOpenRoundsPodless"]	120
 ["TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides"]	120
 ["TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheReplacement"]	120
-["TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered"]	120
 ["TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead"]	120
 ["TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides"]	120
 ["TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod"]	120
 ["TestPodUpdateResumesAnOpenRoundAfterARestart"]	120
 ["TestPodUpdateRoundListsNameEveryClaim"]	120
-["TestPodUpdateRoundOpenAtTheDeployKeepsItsAnswerAndAsksOnlyTheUnanswered"]	120
-["TestPodUpdateRoundOpenAtTheDeployStartsItsBoundAndItsAskAgain"]	120
 ["TestPodUpdateRoundsPerMinuteSlowSweep"]	120
-["TestPodUpdateSendsTheSameMessageToEveryRole"]	120
 ["TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped"]	120
-["TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound"]	120
 ["TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensionLanded"]	120
 ["TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits"]	120
 ["TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStillRecorded"]	120

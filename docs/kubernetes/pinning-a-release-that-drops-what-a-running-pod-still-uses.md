@@ -26,27 +26,20 @@ So before a project takes such a release, have the roles of each issue whose pod
 Move it to `todo` once the project runs the release and the issue's old pod is gone: a pod records the contract of the daemon that makes it, so a pod that the earlier daemon makes is below the new floor again, and the stop that follows the move to `backlog` runs on its own.
 
 An update round replaces a running issue pod only while a role waits for a new one, after a correction of the issue's repository, or when the project's controller asks ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-The orphan sweep publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
-The round asks no role that failed and no role whose session the daemon ended, and it does not wait for either ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) says which roles it asks).
-The daemon can end the pod once its roles have answered and stopped their turns and background work, or after the round's bound, `pod_update_grace_minutes` after it opened.
-An unavailable repository cache holds the replacement even past that bound if the new pod needs it.
-A turn still running when the daemon replaces the pod ends with it.
+The round asks no role anything.
+It replaces the pod once nothing holds it, with no time limit: no turn runs, no role has begun a task that is still unfinished, no machine of the issue is deciding something, and no role's last activity report names a subagent or background job that runs.
+A role that the launcher runs holds the pod only in a turn and until the launcher sends that turn's end.
+While the round is open, a task that a role has not begun waits for the new pod.
+An unavailable repository cache holds the replacement too if the new pod needs it.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
-Before every replacement the daemon reads the issue's workspace, through a role whose process runs in the pod, or through the pod's launcher where none does, as where the pod is replaced through a role whose relaunch waits on it.
-Where the read finds work that no branch or tag on origin holds, or fails, a round that does not break the pod keeps it and ends with no replacement: the round the project's controller asks for (below), or one that opens for a role that waits because the pod lacks its slot or its review commits (the `roles` kind).
-A kept volume that the issue's next pod mounts is no exception: the round keeps such a pod as it keeps any other.
-Where the pod also differs in a way that breaks it, the daemon replaces the pod whatever the ordinary read finds, and tells the issue's architect what the read found and whether the work is on a kept volume; the read pushes and saves nothing ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-The project's controller opens the same round over one issue's pod with its `legion` tool's `replace_pod` (`POST /legion/v1/issues/pod-update`), under the same limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`), and the round runs as one for a waiting role does, except that it never breaks the pod: it replaces the pod only over a clean read of its workspace, and keeps it where the read finds work that origin does not hold, or fails.
-The request opens its round over a pod an earlier round kept as well, and that round's own read keeps the pod again where it still finds work that origin does not hold, or fails.
+The daemon reads no workspace before the replacement.
+It evicts the pod through the Kubernetes Eviction API with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction; a pod that a disruption budget protects stays until a later sweep's eviction is accepted ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+The project's controller opens the same round over one issue's pod with its `legion` tool's `replace_pod` (`POST /legion/v1/issues/pod-update`), under the same limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`), and the round runs as one for a waiting role does.
 A deployment may grant the controller the exec into its own project's issue pods, which gives it every role's credentials in them and, under `writer_audience`, the session writer token ([Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod)).
 It may also grant it the delete of its own project's Sandboxes, but a Sandbox delete takes the pod's disk with it, unpushed work included.
-A role whose plugin predates `ready_for_update` still gets a message asking it to push its work and finish its turn.
-The bound ends the daemon's wait for that role's answer.
 After replacement the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made ([Contract discipline](contract-discipline.md#contract-discipline)).
-A needed cache that is not ready, a refused replacement, or an unreadable pod can hold a round past its role wait bound.
-The round can also wait while the daemon is still deciding a claim, no role has a process in the pod, or claims record two pods.
-The daemon reports such a round to the controller once as `update-stalled`.
+A refused replacement or an unreadable pod also keeps the round open until a later sweep succeeds.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
 it has no issue workspace and nothing to push, so `PodDrift` answers nothing for it (`internal/runtime/sandbox/drift.go`).
@@ -93,7 +86,7 @@ For the no-reader result and the retained-volume exception, see [A pod no reader
 A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
 A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
-a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
+a round's replacement runs this same path, but only once nothing holds the pod: no turn runs, no role has begun a task that is still unfinished, and no role's report names running background work.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.

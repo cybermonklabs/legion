@@ -1929,23 +1929,20 @@ func TestPodUpdateTellsNobodyOfAPodlessRoundEveryWorkerHasAnswered(t *testing.T)
 	}
 }
 
-func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *testing.T) {
+func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
 	released := make(chan struct{})
-	read := make(chan []supervise.Claim, 1)
+	read := make(chan roundHolds, 1)
 	rig.rt.HoldResume(func() {
 		rig.rt.HoldResume(nil)
-		_, live := rig.s.liveGroup(rig.snapshot())
-		read <- live
+		read <- rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
 		<-released
 	})
 	relaunching := rig.tokens[claim.RoleTester]
@@ -1958,17 +1955,15 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
-	live := testwait.Receive(t, "the live read while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)
+	holds := testwait.Receive(t, "the read of the round's holds while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)
 	release()
 
-	var answered []claim.Role
-	for _, c := range live {
-		if c.UpdateSignalledAt != nil {
-			answered = append(answered, c.Role)
-		}
+	if want := []string{holdName(t, claim.RoleTester)}; !slices.Equal(holds.deciding, want) || !holds.hold() {
+		t.Fatalf("the round's holds name %v deciding, hold=%t; want %v: a machine in a decision keeps the pod", holds.deciding, holds.hold(), want)
 	}
-	if len(answered) != 1 || answered[0] != claim.RoleImplementer {
-		t.Fatalf("the live read counts %v as answered, want the implementer alone: a claim whose machine is deciding has not answered", answered)
+	rig.settleAll()
+	if holds := rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
+		t.Fatalf("the round's holds name %v deciding once every machine has decided, want none", holds.deciding)
 	}
 }
 
