@@ -339,13 +339,16 @@ function deliveryChip(value: unknown): readonly ValueChange[] {
     : [{ after: [text(MODE_LABELS[mode])], before: [], field: "delivery", label: "Delivery" }];
 }
 
+export function cannotUndo(row: PlanRow): boolean {
+  return row.undoable === undefined ? row.class === "send" : !row.undoable;
+}
+
 export function rowView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
   edits: RowEdits
 ): RowView {
-  const drawn = classView(row, plan, edits);
-  return row.undoable === undefined ? drawn : { ...drawn, kept: !row.undoable };
+  return { ...classView(row, plan, edits), kept: cannotUndo(row) };
 }
 
 function classView(
@@ -443,7 +446,6 @@ function classView(
         ...base,
         body: reader.body(row, "The message"),
         chips: deliveryChip(after.delivery),
-        kept: true,
         sentence: [text(`Send a message to ${textOf(after.to) ?? "an agent"} on`), subject],
       };
     case "text": {

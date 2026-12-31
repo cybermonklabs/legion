@@ -51,6 +51,8 @@ const DETERMINERS: Readonly<Record<string, true>> = {
   a: true,
   an: true,
   each: true,
+  eight: true,
+  eleven: true,
   every: true,
   everyone: true,
   everything: true,
@@ -59,10 +61,16 @@ const DETERMINERS: Readonly<Record<string, true>> = {
   her: true,
   his: true,
   my: true,
+  nine: true,
+  one: true,
   our: true,
+  seven: true,
+  six: true,
+  ten: true,
   the: true,
   their: true,
   three: true,
+  twelve: true,
   two: true,
   your: true,
 };
@@ -89,6 +97,7 @@ const STATES: Readonly<Record<string, true>> = {
 
 const ISSUE_KEY = /^[a-z][a-z0-9]*-\d+$/u;
 const PRIORITY = /^p[0-3]$/u;
+const COUNT = /^\d+$/u;
 
 const OPENINGS: readonly (readonly string[])[] = [["please"], ["can", "you"], ["could", "you"]];
 
@@ -114,7 +123,7 @@ function objectFollows(words: readonly string[], verb: number): boolean {
   const object = words[at];
   if (object === undefined) return false;
   if (ISSUE_KEY.test(object) || OBJECT_POINTERS[object] === true) return true;
-  const determiner = DETERMINERS[object] === true || object.endsWith("'s");
+  const determiner = DETERMINERS[object] === true || COUNT.test(object) || object.endsWith("'s");
   return determiner && words[at + 1] !== undefined;
 }
 
