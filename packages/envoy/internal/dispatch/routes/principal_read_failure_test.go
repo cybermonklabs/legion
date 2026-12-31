@@ -152,13 +152,6 @@ func (s sessionsFailingAt) RevokeSessions(ctx context.Context, login string) err
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
-	callback := func(t *testing.T, rig *signInRig, claims map[string]any) *http.Request {
-		t.Helper()
-		rig.issuer.SignInAs(claims)
-		authURL, cookie := rig.start(t, refusalOrigin+"/auth/start")
-		code, state := rig.issuer.Authorize(t, authURL.String())
-		return callbackRequest(code, state, cookie)
-	}
 	signedIn := func(t *testing.T, method, path string, at failingAt) (http.Handler, *http.Request) {
 		t.Helper()
 		sessions := sessionsFailingAt{&memorySessionStore{generations: map[string]int64{linkEmail: 0}}, at}
@@ -220,27 +213,27 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		}},
 		{"the callback exchanges its code", "SIGNIN_UNAVAILABLE", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
-			request := callback(t, rig, personClaims(rigGroup))
+			request := callbackRequest(t, rig, personClaims(rigGroup))
 			end.before(func() { rig.issuer.FailToken(http.StatusServiceUnavailable, "") })
 			return rig.handler, request
 		}},
 		{"the callback records the sign-in", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
-			request := callback(t, rig, personClaims(rigGroup))
+			request := callbackRequest(t, rig, personClaims(rigGroup))
 			return rig.rebuilt(t, func(options *AppContextOptions) {
 				options.People = peopleFailingAt{rig.people, failingAt{"sign in", end}}
 			}), request
 		}},
 		{"the callback makes the session", "SESSION_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
-			request := callback(t, rig, personClaims(rigGroup))
+			request := callbackRequest(t, rig, personClaims(rigGroup))
 			return rig.rebuilt(t, func(options *AppContextOptions) {
 				options.Sessions = sessionsFailingAt{rig.sessions, failingAt{"session", end}}
 			}), request
 		}},
 		{"the callback confirms the account", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newDomainSignInRig(t)
-			request := callback(t, rig, googleClaims("subject-1"))
+			request := callbackRequest(t, rig, googleClaims("subject-1"))
 			return rig.rebuilt(t, func(options *AppContextOptions) {
 				options.People = peopleFailingAt{rig.people, failingAt{"confirm", end}}
 			}), request

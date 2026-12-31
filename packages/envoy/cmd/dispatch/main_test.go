@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -754,6 +755,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 			t.Fatalf("load envoy config: %v", err)
 		}
 		serverURL := envoyConfig.Dispatch.ServerURL
+		giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 		verifier, err := brokerTokenVerifier(boot, storetest.Open(t), serverURL)
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
@@ -1416,7 +1418,8 @@ func TestHealthzBoundsColdOutages(t *testing.T) {
 			if err != nil {
 				t.Fatal("the test database URL does not parse")
 			}
-			var stopped atomic.Bool
+			var stopped outage
+			t.Cleanup(func() { stopped.Store(false) })
 			stalled := make(chan struct{}, 1)
 			upstream := dsn.Host
 			dsn.Host = listenPostgresProxy(t, func(client net.Conn) {
@@ -1482,7 +1485,7 @@ func TestHealthzBoundsColdOutages(t *testing.T) {
 	}
 }
 
-func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
+func blackholePostgres(t *testing.T, upstream string, blackholed *outage) string {
 	t.Helper()
 	return listenPostgresProxy(t, func(client net.Conn) {
 		proxyPostgresConnection(client, upstream, blackholed)
@@ -1518,20 +1521,24 @@ func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration, delayE
 	t.Helper()
 	dials := new(slowPostgresDials)
 	address := listenPostgresProxy(t, func(client net.Conn) {
-		slowPostgresConnection(client, upstream, dialDelay, delayEveryDial, dials)
+		slowPostgresConnection(t.Context(), client, upstream, dialDelay, delayEveryDial, dials)
 	})
 	return address, dials
 }
 
 const maxPostgresFirstMessage = 4 + 10_000
 
-func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
+func slowPostgresConnection(ctx context.Context, client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
 	first := readPostgresFirstMessage(client)
 	switch action := slowPostgresFirstMessage(first); action {
 	case postgresForward, postgresDelay:
 		if delayEveryDial || action == postgresDelay {
-			testwait.Pause(dialDelay)
+			select {
+			case <-time.After(dialDelay):
+			case <-ctx.Done():
+				return
+			}
 			dials.delayed.Add(1)
 		} else {
 			dials.undelayed.Add(1)
@@ -1611,49 +1618,63 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 }
 
-func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
+type outage struct {
+	mu   sync.Mutex
+	over chan struct{}
+}
+
+func (o *outage) Store(on bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch {
+	case on && o.over == nil:
+		o.over = make(chan struct{})
+	case !on && o.over != nil:
+		close(o.over)
+		o.over = nil
+	}
+}
+
+func (o *outage) Load() bool { return o.ending() != nil }
+
+func (o *outage) ending() <-chan struct{} {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.over
+}
+
+func (o *outage) await() {
+	for over := o.ending(); over != nil; over = o.ending() {
+		<-over
+	}
+}
+
+func proxyPostgresConnection(client net.Conn, upstream string, blackholed *outage) {
 	defer client.Close()
-	holdWhileBlackholed(blackholed)
+	blackholed.await()
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
 	}
 	defer server.Close()
 	done := make(chan struct{}, 2)
-	go pumpUntilBlackholed(server, client, blackholed, done)
-	go pumpUntilBlackholed(client, server, blackholed, done)
+	go pumpOutsideAnOutage(server, client, blackholed, done)
+	go pumpOutsideAnOutage(client, server, blackholed, done)
 	<-done
 }
 
-func holdWhileBlackholed(blackholed *atomic.Bool) {
-	for blackholed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<- struct{}) {
+func pumpOutsideAnOutage(dst, src net.Conn, blackholed *outage, done chan<- struct{}) {
 	defer func() { done <- struct{}{} }()
 	buffer := make([]byte, 32*1024)
 	for {
-		if blackholed.Load() {
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		if err := src.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
-			return
-		}
 		read, err := src.Read(buffer)
+		blackholed.await()
 		if read > 0 {
-			holdWhileBlackholed(blackholed)
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
 		}
 		if err != nil {
-			var timeout net.Error
-			if errors.As(err, &timeout) && timeout.Timeout() {
-				continue
-			}
 			return
 		}
 	}
@@ -1721,9 +1742,9 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
-	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
-	if set && lazyTemplates != "1" && lazyTemplates != "filled" {
-		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+	lazyTemplates, lazy := os.LookupEnv(lazyTemplatesEnv)
+	if lazy && lazyTemplates != "1" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
 	}
 	if dispatchTestParallelism > 0 {
@@ -1732,9 +1753,8 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
-	eager := !set || lazyTemplates == "filled"
 	var filled []storetest.Filled
-	if !set {
+	if !lazy {
 		filled = selectedTemplates()
 	}
 	storetest.LetStoresSitIdle()
@@ -1744,7 +1764,7 @@ func TestMain(m *testing.M) {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, eager, filled...)
+			}, !lazy, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
@@ -2727,20 +2747,22 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		writeKeywordFillComments(t, database, 50)
-		const standbyRetry = 500 * time.Millisecond
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
-			"DISPATCH_SEARCH_FILL":                    "off",
-			"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": standbyRetry.String(),
+			"DISPATCH_SEARCH_FILL": "off", "DISPATCH_PPROF_PORT": "0",
 		}})
 		process.waitHealthy(t)
 		awaitRegistryAdmission(t, database, process)
+		process.awaitLoggedLine(t, keywordFillDeferredLine)
+		if filling := process.goroutinesIn(t, functionName(textversions.Run)); len(filling) != 0 {
+			t.Errorf("with DISPATCH_SEARCH_FILL=off the process runs the keyword fill:\n%s", strings.Join(filling, "\n\n"))
+		}
+		if started := process.startedJobs(t); slices.Contains(started, jobs[jobKeywordFill].name) {
+			t.Errorf("with DISPATCH_SEARCH_FILL=off the process started the keyword fill: %q", started)
+		}
 		writeKeywordFillComments(t, database, 50)
-		testwait.Span(t, 3*standbyRetry, "No test state can show that the fill never started. "+
-			"The child process is outside synctest. The off path writes nothing after its deferral "+
-			"line that a later action could read. A fill that starts anyway tries for the hold "+
-			"immediately and retries within one standby interval.")
-		requireNoKeywordFillWrite(t, database, "at the end of the watch")
-		process.awaitLinesQueuedSoFar(t)
+		process.Terminate(t)
+		process.WaitExit(t, "SIGTERM")
+		requireNoKeywordFillWrite(t, database, "after the process with the fill off exited")
 		if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 {
 			t.Fatalf("the process logged the deferral %d times; want once:\n%s", len(lines), process.Output.String())
 		}
@@ -2758,9 +2780,15 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		before := writeKeywordFillComments(t, database, 50)
-		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "on"}})
+		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "on", "DISPATCH_PPROF_PORT": "0"}})
 		process.waitHealthy(t)
 		process.awaitLoggedLine(t, keywordFillTookLine)
+		if filling := process.goroutinesIn(t, functionName(textversions.Run)); len(filling) == 0 {
+			t.Error("the goroutines of a process that fills name no keyword fill, so the read of the process with the fill off shows nothing")
+		}
+		if started := process.startedJobs(t); !slices.Contains(started, jobs[jobKeywordFill].name) {
+			t.Errorf("the jobs of a process that fills name no keyword fill, so the list of the process with the fill off shows nothing: %q", started)
+		}
 		after := writeKeywordFillComments(t, database, 50)
 		textversionstest.AwaitRowsUntil(t, database, append(before, after...), nil)
 		if writes := readKeywordFillWrites(t, database); writes.holds == 0 || writes.rows == 0 || writes.cursors == 0 {
