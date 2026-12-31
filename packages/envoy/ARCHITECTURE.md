@@ -519,6 +519,11 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which says how to update an installed plugin, because a session keeps the `dispatch` command it started with long after a deploy.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
+  Where a package of tests has `module_<subject>.go` or `module_<subject>_test.go` files, the route's rows in that package's lists stand in the file of its subject, and the rows of its request types in `testdata/issue_key_census/<subject>.txt`.
+  A small case table of one test keeps the rows of every subject.
+  A subject is not a route module, which is `api` or `v1legacy` alone.
+  To find it, search the `module_` files for the longest part of the new route's path that they hold: a `/api/v2/broadcasts` route is one of `posts`.
+  Where the files of several subjects hold it, as they do for `/api/v2/issues/{key}/`, choose the subject of what the route reads or writes.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
