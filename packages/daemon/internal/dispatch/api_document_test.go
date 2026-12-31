@@ -23,6 +23,7 @@ const apiDocumentDir = "../../../contracts/schemas/dispatch-openapi-v2"
 type apiDocument struct {
 	paths   map[string]map[string]*apiOperation
 	schemas map[string]*apiSchema
+	named   *namedExceptions
 }
 
 type apiOperation struct {
@@ -155,7 +156,12 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 	var names []string
 	for _, branch := range branches {
 		joined.Type = append(joined.Type, branch.Type...)
-		maps.Copy(joined.Properties, branch.Properties)
+		for name, property := range branch.Properties {
+			if other := joined.Properties[name]; other != nil && !reflect.DeepEqual(other, property) {
+				panic(fmt.Sprintf("the branches of %s have different members %s: compare each branch", resolved.name, name))
+			}
+			joined.Properties[name] = property
+		}
 		joined.Required = slices.DeleteFunc(joined.Required, func(name string) bool { return !slices.Contains(branch.Required, name) })
 		joined.null = joined.null || branch.null
 		names = append(names, branch.name)
@@ -339,6 +345,11 @@ func (d *apiDocument) checkValue(value any, schema *apiSchema, at string, fault 
 		}
 	case map[string]any:
 		of, open := s.additional()
+		for _, name := range s.Required {
+			if _, ok := value[name]; !ok && !d.named.has(notSent, s.name+"."+name) {
+				fault("%s lacks %s, which the document requires", at, name)
+			}
+		}
 		for name, member := range value {
 			switch property := s.Properties[name]; {
 			case property != nil:
@@ -363,6 +374,8 @@ func (d *apiDocument) checkQuery(operation *apiOperation, query url.Values, faul
 			schema, parts := operation.Parameters[at].Schema, []string{value}
 			if s := d.resolve(schema, name); slices.Contains(s.Type, "array") {
 				schema, parts = s.Items, strings.Split(value, ",")
+			} else if len(values) > 1 {
+				fault("the query key %s stands there %d times, and the document has one value", name, len(values))
 			}
 			for _, part := range parts {
 				d.checkValue(queryValue(d.resolve(schema, name), part), schema, "the query key "+name, fault)
@@ -444,15 +457,18 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if value, ok := g.named.rawValue(at); ok {
-		g.compare(value, schema, at+" (raw)", true)
-		return
-	}
 	custom := jsonUnmarshaler
 	if g.write {
 		custom = jsonMarshaler
 	}
 	raw := t.Kind() == reflect.Interface || t != timeType && reflect.PointerTo(t).Implements(custom)
+	if value, ok := g.named.rawValue(at); ok {
+		if raw {
+			g.compare(value, schema, at+" (raw)", true)
+			return
+		}
+		g.fault("%s is %s in Go, which is not raw: delete it from rawValues", at, t)
+	}
 	if !g.write && s.null && !nullable && !raw && !g.named.has(nullReadsAsZero, at) {
 		g.fault("%s can be null in the document, and the Go type %s cannot", at, t)
 	}
@@ -493,11 +509,39 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 	case kind == "array":
 		g.compare(t.Elem(), s.Items, s.name+"[]", false)
 	case t.Kind() == reflect.Map:
+		if len(s.Properties) > 0 {
+			g.fault("%s is %s in Go, and the document names its members: read it into a struct", at, t)
+		}
 		if of, _ := s.additional(); of != nil {
 			g.compare(t.Elem(), of, s.name+"{}", false)
 		}
 	case kind == "object":
 		g.compareFields(t, s)
+	}
+}
+
+func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
+	reason := untilExported
+	switch {
+	case actor:
+		reason = holdsActor
+	case g.named.exported[s.name]:
+		reason = exportedUnused
+	case g.actor:
+		reason = besideActor
+	}
+	g.named.own(t, s.name, reason)
+	for field := range t.Fields() {
+		embedded := field.Type
+		if field.Anonymous && embedded.Kind() == reflect.Pointer {
+			embedded = embedded.Elem()
+		}
+		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); field.Anonymous && name == "" && embedded.Kind() == reflect.Struct &&
+			!strings.HasPrefix(embedded.PkgPath(), envoyModule+"/") {
+			g.own(embedded, s, slices.ContainsFunc(jsonFields(embedded), func(member jsonField) bool {
+				return g.document.holdsActor(s.Properties[member.name], map[string]bool{})
+			}))
+		}
 	}
 }
 
@@ -507,8 +551,9 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 		return
 	}
 	g.seen[visit] = true
-	if !strings.HasPrefix(t.PkgPath(), envoyModule+"/") {
-		g.named.own(t, s.name, g.actor)
+	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/")
+	if !exported {
+		g.own(t, s, s.name == "Actor" || s.name == "ActorInput" || g.document.holdsActor(s.apiSchema, map[string]bool{}))
 	}
 	fields := jsonFields(t)
 	for _, field := range fields {
@@ -520,7 +565,8 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 			}
 			continue
 		}
-		if !g.write && !slices.Contains(s.Required, field.name) && !g.named.has(leftOut, at) {
+		madeFromTheType := exported && field.omitempty
+		if !g.write && !madeFromTheType && !slices.Contains(s.Required, field.name) && !g.named.has(leftOut, at) {
 			g.fault("the document does not require %s: name why it may be absent", at)
 		}
 		g.compare(field.typ, property, at, field.omitempty)

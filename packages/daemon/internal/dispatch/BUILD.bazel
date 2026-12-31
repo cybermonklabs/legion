@@ -128,6 +128,13 @@ go_test_part(
     data = [
         "//packages/contracts:api_documents",
         "//packages/daemon:go_files_tree",
+        "//packages/envoy/dispatchwire:go_files",
+        "//packages/envoy/dispatchwire/events:go_files",
+        "//packages/envoy/dispatchwire/github:go_files",
+        "//packages/envoy/dispatchwire/invocations:go_files",
+        "//packages/envoy/dispatchwire/issues:go_files",
+        "//packages/envoy/dispatchwire/live:go_files",
+        "//packages/envoy/dispatchwire/report:go_files",
         "//packages/envoy/internal/contracts:go_files",
         "//packages/envoy/steprecord:go_files",
     ],
