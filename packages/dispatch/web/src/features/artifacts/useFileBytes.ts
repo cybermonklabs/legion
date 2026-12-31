@@ -3,21 +3,41 @@ import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import type { Artifact, ArtifactVersionContent, Version } from "../../api/types";
+import { fileKind } from "./file-kind";
 import { readFailed } from "./file-words";
 
-export type FileBytes = Extract<ArtifactVersionContent, { blob: Blob }>;
+type FileBytes = Extract<ArtifactVersionContent, { blob: Blob }>;
 
-function fileBytesQuery(artifactId: string | undefined, version: number | undefined) {
+type BytesRead = "bytes" | "media";
+
+const PLAYED = {
+  gcTime: 0,
+  structuralSharing: (previous: unknown, next: unknown) => previous ?? next,
+};
+
+function bytesReadOf(artifact: Artifact, version: Version): BytesRead {
+  const kind = fileKind(artifact, version);
+  return kind === "audio" || kind === "video" ? "media" : "bytes";
+}
+
+function fileBytesQuery(
+  artifactId: string | undefined,
+  version: number | undefined,
+  read: BytesRead
+) {
   return queryOptions({
+    ...(read === "media" ? PLAYED : {}),
     queryFn:
       artifactId === undefined || version === undefined
         ? skipToken
         : async (): Promise<FileBytes> => {
-            const content = await api.getArtifactVersion(artifactId, version);
+            const content = await (read === "media"
+              ? api.getArtifactVersion(artifactId, version, { cache: "no-store" })
+              : api.getArtifactVersion(artifactId, version));
             if (!("blob" in content)) throw new Error("the version answered a document's text");
             return content;
           },
-    queryKey: ["artifact", artifactId, "version", version, "bytes"],
+    queryKey: ["artifact", artifactId, "version", version, read],
   });
 }
 
@@ -26,7 +46,7 @@ export function useFileBytes(
   version: Version,
   { enabled }: { enabled: boolean }
 ) {
-  const options = fileBytesQuery(artifact.id, version.number);
+  const options = fileBytesQuery(artifact.id, version.number, bytesReadOf(artifact, version));
   const query = useQuery({ ...options, enabled });
   return { ...usePageRead(options.queryKey, query), data: query.data };
 }
@@ -43,7 +63,11 @@ export function useFilePageReads(
           undefined
         )
       : artifact?.versions?.find(({ number }) => number === version);
-  const options = fileBytesQuery(artifact?.id, selected?.number);
+  const options = fileBytesQuery(
+    artifact?.id,
+    selected?.number,
+    artifact === undefined || selected === undefined ? "bytes" : bytesReadOf(artifact, selected)
+  );
   const query = useQuery({ ...options, enabled: false });
   const bytes = usePageRead(options.queryKey, query);
   return [

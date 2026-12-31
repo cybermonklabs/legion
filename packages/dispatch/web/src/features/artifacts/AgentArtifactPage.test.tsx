@@ -163,6 +163,7 @@ test.each(
           "image/svg+xml",
           '<svg xmlns="http://www.w3.org/2000/svg"><text>Private map</text></svg>',
         ],
+        ["audio", "tone.wav", "audio/wav", "RIFF"],
       ] as const
     ).flatMap(([kind, name, mime, contents]) =>
       (["bytes refusal", "no answer"] as const).map(
@@ -243,7 +244,9 @@ test.each(
         </QueryClientProvider>
       </MemoryRouter>
     );
+    const player = () => view.container.querySelector("audio");
     const drawn = () => {
+      if (kind === "audio") return player() !== null;
       const copy = view.container.querySelector("[data-file-view-drawn]");
       return kind === "text"
         ? copy?.textContent?.trim() === "hello"
@@ -262,7 +265,7 @@ test.each(
       await act(() =>
         queryClient.refetchQueries({
           exact: true,
-          queryKey: ["artifact", "artifact-1", "version", 2, "bytes"],
+          queryKey: ["artifact", "artifact-1", "version", 2, kind === "audio" ? "media" : "bytes"],
         })
       );
       await afterFrameAndTasks();
@@ -275,6 +278,8 @@ test.each(
       if (retry === undefined || retry === null) throw new Error(`No Retry for "${message}".`);
       return retry;
     };
+    const versionRead: Parameters<typeof api.getArtifactVersion> =
+      kind === "audio" ? ["artifact-1", 2, { cache: "no-store" }] : ["artifact-1", 2];
     const denied = "Dispatch could not read this file (403).";
     const old = `Could not refresh this ${
       surface === "project page" ? "document" : "artifact"
@@ -289,6 +294,8 @@ test.each(
     try {
       await waitFor(() => expect(drawn()).toBe(true), { onTimeout: (error) => error });
       if (title !== undefined) expect(document.title).toBe(title);
+      const loadedPlayer = player();
+      const samePlayer = () => player() === loadedPlayer;
 
       if (ending === "no answer") {
         metadataRead.mockRejectedValue(noAnswer());
@@ -296,6 +303,7 @@ test.each(
         getArtifactVersion.mockRejectedValue(noAnswer());
         await readBytes();
         expect(drawn()).toBe(true);
+        expect(samePlayer()).toBe(true);
         if (title !== undefined) expect(document.title).toBe(title);
         expect(screen.queryAllByText(/^Could not refresh/).map((line) => line.textContent)).toEqual(
           surface === "standalone" ? [] : [old]
@@ -320,7 +328,7 @@ test.each(
         act(() => retry.click());
         await afterFrameAndTasks();
         expect(getArtifactVersion.mock.calls.length).toBe(before.bytes + 1);
-        expect(getArtifactVersion.mock.calls.at(-1)).toEqual(["artifact-1", 2]);
+        expect(getArtifactVersion.mock.calls.at(-1)).toEqual(versionRead);
         expect(metadataRead.mock.calls.length).toBe(before.metadata + 1);
         expect(retry.getAttribute("aria-disabled")).toBe("true");
         expect(drawn()).toBe(true);
@@ -335,6 +343,7 @@ test.each(
           onTimeout: (error) => error,
         });
         expect(drawn()).toBe(true);
+        expect(samePlayer()).toBe(true);
         return;
       }
 
@@ -382,7 +391,7 @@ test.each(
       await waitFor(() => expect(getArtifactVersion.mock.calls.length).toBe(reads.bytes + 1), {
         onTimeout: (error) => error,
       });
-      expect(getArtifactVersion.mock.calls.at(-1)).toEqual(["artifact-1", 2]);
+      expect(getArtifactVersion.mock.calls.at(-1)).toEqual(versionRead);
       expect(metadataRead.mock.calls.length).toBe(reads.metadata);
       await waitFor(() => expect(retry.getAttribute("aria-disabled")).toBe("true"), {
         onTimeout: (error) => error,
@@ -408,3 +417,40 @@ test.each(
     }
   }
 );
+
+test("an audio file whose first read gets no answer says so, and Retry brings the player", async () => {
+  const version = {
+    authors: [],
+    created_at: "2026-12-01T00:00:00Z",
+    mime: "audio/wav",
+    named: false,
+    number: 1,
+    size: 4,
+    summary: null,
+  };
+  const file = { ...artifact, kind: "file" as const, name: "tone.wav", versions: [version] };
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <FileView artifact={file} version={version} />
+    </QueryClientProvider>
+  );
+  try {
+    expect(await screen.findByText(/^Dispatch could not read this file/)).toBeVisible();
+    expect(view.container.querySelector("audio")).toBeNull();
+
+    getArtifactVersion.mockResolvedValue({
+      blob: new Blob(["RIFF"], { type: "audio/wav" }),
+      mime: "audio/wav",
+      version: 1,
+    });
+    act(() => screen.getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(view.container.querySelector("audio")).not.toBeNull());
+    expect(screen.queryByText(/^Dispatch could not read this file/)).toBeNull();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getArtifactVersion.mockRestore();
+  }
+});
