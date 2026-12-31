@@ -3811,7 +3811,15 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           ref_key: "CORE-1/spec",
           session_id: null,
           slug: "spec",
-          versions: [],
+          versions: [
+            {
+              authors: [{ id: "alice", kind: "user" }],
+              created_at: first.created_at,
+              named: false,
+              number: 4,
+              summary: null,
+            },
+          ],
         });
         const getVersion = answerVersionReads();
         const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
@@ -3835,6 +3843,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           const pane = await screen.findByTestId("inbox-pane");
           if (approval) {
             const opener = await within(pane).findByRole("button", { name: "Request changes" });
+            await waitFor(() => expect(opener).not.toHaveAttribute("aria-disabled"));
             act(() => opener.focus());
             await user.keyboard("{Enter}");
             await user.type(

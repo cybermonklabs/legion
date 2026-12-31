@@ -861,7 +861,6 @@ test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch r
 type Landed = <T>(answer: T) => Promise<T>;
 
 interface RereadWrite {
-  readonly inMore?: boolean;
   readonly stored?: Partial<InboxRow>;
   readonly press: (user: UserEvent, host: HTMLElement) => Promise<void>;
   readonly write: (landed: Landed, ask: InboxRow) => { readonly mockRestore: () => void };
@@ -939,7 +938,6 @@ const REREAD_WRITES = {
     write: questionsBack,
   },
   Snooze: {
-    inMore: true,
     press: async (user, host) => {
       await pressFromKeys(user, within(host).getByLabelText("Snooze CORE-1: Which approach?"));
       await user.keyboard("tom{Enter}");
@@ -960,7 +958,6 @@ const REREAD_WRITES = {
     write: answers,
   },
   "Un-snooze": {
-    inMore: true,
     press: (user, host) =>
       pressFromKeys(
         user,
@@ -999,7 +996,6 @@ const REREAD_WRITES = {
       answerAskHandOns().mockImplementation((_id, { asked_of }) => landed({ ...ask, asked_of })),
   },
   "Assign to me": {
-    inMore: true,
     press: (user, host) =>
       pressFromKeys(user, within(host).getByRole("button", { name: "Assign CORE-1 to me" })),
     stored: { issue: { assignee: null, key: "CORE-1", title: "Nobody's issue" } },
@@ -1054,7 +1050,7 @@ test.each([
   async (control, layout, end) => {
     const user = userEvent.setup();
     const restoreWidth = setInboxViewport({ width: INBOX_LAYOUTS[layout] });
-    const { inMore, press, stored, write }: RereadWrite = REREAD_WRITES[control];
+    const { press, stored, write }: RereadWrite = REREAD_WRITES[control];
     const x = issueAsk(stored, null);
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
@@ -1084,9 +1080,6 @@ test.each([
             layout === "the reading view" ? "inbox-reading-view" : "inbox-pane"
           );
       if (host === null) throw new Error("ask-a stands in no row");
-      if (inMore && layout === "the reading view") {
-        await user.click(within(host).getByRole("button", { name: "More" }));
-      }
       await press(user, host);
       await landing.land();
       await act(async () => {

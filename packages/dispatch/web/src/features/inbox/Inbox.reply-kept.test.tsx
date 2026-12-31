@@ -1865,7 +1865,7 @@ const INLINE_REPLIES = [
   },
   {
     place: "an approval request in the reading pane",
-    box: "Reply",
+    box: "Note (optional)",
     of: APPROVAL,
     pane: true,
     send: "Reply",
