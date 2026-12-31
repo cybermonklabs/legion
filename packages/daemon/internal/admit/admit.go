@@ -1078,9 +1078,6 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	}
 	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
-		if hold && stored.Behind(summary.Seq) {
-			return summaryHeld, nil
-		}
 		return summaryNeedsRead, nil
 	}
 	// The issue worker records the stop before this label removal can advance the issue's cursor.
