@@ -1,7 +1,8 @@
 // Package generate makes the requests that the side-by-side run's recorder sends out of a route's
-// declaration and its valid request, and holds what else the recorder alone needs: the names of the ids
-// a request names, and the log of a world's servers. It stands apart from package sidebyside so that a
-// change here rebuilds the route tests, and neither the command nor the shared test fixtures.
+// declaration and its valid request, and holds what else the recorder needs: the names of the ids a
+// request names, and the log of a world's servers, which each side's server keeps too. It stands apart
+// from package sidebyside so that a change here rebuilds the route tests, and neither the command nor the
+// shared test fixtures.
 package generate
 
 import (

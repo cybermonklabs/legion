@@ -6,25 +6,32 @@ import (
 )
 
 // Rule is a way in which two values that are not equal pass, or, with LeftOut, why a value is not
-// compared: a side that holds it another number of times, or as another JSON kind, still differs.
+// compared: a side that holds it another number of times, or as another JSON kind, still differs. The uses
+// of a rule with ByRequest are noted for each request.
 type Rule struct {
 	Name, Why string
 	LeftOut   bool
+	ByRequest bool
 }
 
 // Passed is a place where a rule let two values pass, and how often: a header or a member of the answers of
 // Route, a member of what it published, or a column of Table that it wrote.
 type Passed struct {
-	Rule    string `json:"rule,omitempty"`
-	Why     string `json:"why"`
-	LeftOut bool   `json:"left_out,omitempty"`
-	Place   string `json:"place"`
-	Table   string `json:"table,omitempty"`
-	Route   string `json:"route"`
-	Count   int    `json:"count"`
+	Rule      string `json:"rule,omitempty"`
+	Why       string `json:"why"`
+	LeftOut   bool   `json:"left_out,omitempty"`
+	Place     string `json:"place"`
+	Table     string `json:"table,omitempty"`
+	Route     string `json:"route"`
+	ByRequest bool   `json:"by_request,omitempty"`
+	Request   int    `json:"request,omitempty"`
+	Count     int    `json:"count"`
 }
 
-type passedAt struct{ rule, why, place, route string }
+type passedAt struct {
+	rule, why, place, route string
+	request                 int
+}
 
 type use struct {
 	rule   Rule
@@ -40,7 +47,8 @@ func (u use) at(place string) string {
 
 // Order sorts notes by what they say and then by where.
 func (p Passed) Order(other Passed) int {
-	return cmp.Or(cmp.Compare(p.Rule, other.Rule), cmp.Compare(p.Why, other.Why), cmp.Compare(p.Place, other.Place), cmp.Compare(p.Route, other.Route))
+	return cmp.Or(cmp.Compare(p.Rule, other.Rule), cmp.Compare(p.Why, other.Why), cmp.Compare(p.Place, other.Place), cmp.Compare(p.Route, other.Route),
+		cmp.Compare(p.Request, other.Request))
 }
 
 // Passed answers the places where a rule held, each once.
@@ -63,8 +71,12 @@ func (c *Context) note(rule Rule, table, place string) {
 		return
 	}
 	at := passedAt{rule: rule.Name, why: rule.Why, place: place, route: c.route}
+	if rule.ByRequest {
+		at.request = c.request
+	}
 	if c.passed[at] == nil {
-		c.passed[at] = &Passed{Rule: rule.Name, Why: rule.Why, LeftOut: rule.LeftOut, Place: place, Table: table, Route: c.route}
+		c.passed[at] = &Passed{Rule: rule.Name, Why: rule.Why, LeftOut: rule.LeftOut, Place: place, Table: table, Route: c.route,
+			ByRequest: rule.ByRequest, Request: at.request}
 	}
 	c.passed[at].Count++
 }
@@ -117,9 +129,11 @@ var (
 	aTag         = Rule{Name: "an ETag", Why: "it is no digest of the body beside it on either side, and is matched as a generated id: the bodies differ by what is matched in them, or the answer has none"}
 	aSealedTag   = Rule{Name: "a question map's ETag", Why: "it is sealed under a random nonce: it is authenticated with the side's key and captured associated data, and what it holds is compared as a body's members are"}
 	aLength      = Rule{Name: "a Content-Length", Why: "the two differ by as many bytes as the two bodies do, or one side states none, since only the other's body fits in the server's write buffer of 2048 bytes"}
-	aSettleMark  = Rule{Name: "which transaction clears a settlement's mark", Why: "a save marks its document and the settlement clears the mark, in the save's transaction or in a later one, by which of them " +
-		"gets to the document first. Every write of the mark is compared with its values, and a mark cleared before its save is a difference"}
-	aLoneTime = Rule{Name: "a time's fraction, shown by one time", Why: "one side wrote it to thousandths or millionths of a second where the other wrote more digits. A time of the finer form ends in " +
-		"three zeros once in a thousand, so a place where that side wrote one time does not show whether it writes fewer digits: compare it by hand"}
+	aSettleMark  = Rule{Name: "which transaction clears a settlement's mark", ByRequest: true, Why: "a save marks its document and the settlement clears the mark, in the save's transaction or in a later one, by which of them " +
+		"gets to the document first. Every write of the mark is compared with its values, and so is whether each save's own transaction marks its document; a mark cleared before its save is a difference"}
+	aSplitBatch = Rule{Name: "how many batches of the search index wrote a row", ByRequest: true, Why: "a batch, which is a transaction that takes rows off " + indexQueue + ", takes what the queue holds when it starts, so the items of one request " +
+		"go in one batch or in several. The row is compared as the last batch left it, and every write that another transaction made of it as a write of any table is"}
+	aLoneTime = Rule{Name: "a time's fraction, shown by one reading of a clock", Why: "one side wrote it to thousandths or millionths of a second where the other wrote more digits. A reading of the finer form ends in " +
+		"three zeros once in a thousand, and all times made from it with it, so a place where that side's times come from one reading does not show whether it writes fewer digits: compare it by hand"}
 	aCommitOrder = Rule{Name: "the order of rows that two transactions numbered", Why: "the two sides' transactions took their numbers in another order; rows of one transaction, and events of any, are held to their order"}
 )

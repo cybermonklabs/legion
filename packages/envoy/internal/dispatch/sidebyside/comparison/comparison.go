@@ -1,6 +1,5 @@
 // Package comparison decides whether two builds of Dispatch's server did the same at a request: what each
-// answered, stored and published. The side-by-side run (cmd/dispatch-side-by-side) and the fixture
-// drivers that send one request to two servers call it.
+// answered, stored and published. The side-by-side run (cmd/dispatch-side-by-side) calls it.
 //
 // A Context belongs to one pair of servers and one sequence of requests. It learns which generated id of
 // one side stands for which of the other, and it holds the time each side spent on each request, by which
@@ -101,12 +100,13 @@ type Context struct {
 	quiet   bool
 	passed  map[passedAt]*Passed
 	finest  map[passedAt]*TimeForm
+	formed  map[int]bool
 }
 
 // New starts the comparison of one pair of servers.
 func New() *Context {
 	return &Context{request: AtBoot, ids: map[string]string{}, back: map[string]string{}, steps: map[int64]bool{}, agreed: map[[2]int64]bool{},
-		tokens: map[string]string{}, textSizes: map[[2]string]bool{}, passed: map[passedAt]*Passed{}, finest: map[passedAt]*TimeForm{}}
+		tokens: map[string]string{}, textSizes: map[[2]string]bool{}, passed: map[passedAt]*Passed{}, finest: map[passedAt]*TimeForm{}, formed: map[int]bool{}}
 }
 
 // SetRequest names the route and the index of the request whose answers, rows and envelopes come next.
