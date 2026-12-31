@@ -595,12 +595,20 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 // A window that counts the draft as a pull request that can lift the hold makes the head
 // action_required.
 //
-// A draft whose own GitHub facts are unread can be ready for review. Draft #1 at rank 5 would then
-// rank above #2 and free #10's head, so the window does not confirm the hold beside it.
+// A read can still make a draft lift the hold where its GitHub facts or its stack are unread, so
+// beside such a draft the window does not confirm the hold, and the head is action_required. Draft
+// #1 at rank 5 whose state is unread or whose read is owed may be ready for review: it would then
+// rank above #2, and once the worker answers about #3, free #10's head. Draft #1 at rank 50 whose
+// stack is unread may be a layer of #2's stack: #10's head would then join that stack, and the
+// window does not ask whether a pull request conflicts with its own stack, so #2 would not hold
+// #10. A window that counts only a draft's unread state confirms the hold beside the last two.
 func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 	t.Parallel()
+	owed := time.Unix(1_700_000_000, 0).UTC()
 	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
 	stateUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadState} }
+	readOwed := func(p *mergewindow.PullRequest) { p.ReadOwedSince = &owed }
+	stackUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }
 	type row struct {
 		name  string
 		prs   []mergewindow.PullRequest
@@ -640,8 +648,18 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2",
 		},
 		row{
-			name: "a hold beside an unanswered question and a draft whose GitHub facts are unread", prs: unanswered,
+			name: "a hold beside an unanswered question and a draft whose state is unread", prs: unanswered,
 			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, stateUnread),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft that owes a read", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, readOwed),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft whose stack is unread", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, stackUnread),
 			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
 		},
 	)
@@ -667,9 +685,9 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 			}
 			gotHead, got := judge(append(slices.Clone(r.prs), r.draft)...)
 			if r.lifts {
-				if gotHead.Conclusion == "failure" && gotHead.Title == r.title {
-					t.Fatalf("with draft #%d, whose GitHub facts are unread, #%d's head = failure %q; want the hold not confirmed\nsummary:\n%s",
-						r.draft.Number, r.pull, gotHead.Title, gotHead.Summary)
+				if gotHead.Conclusion != "action_required" {
+					t.Fatalf("with draft #%d, which a read can make lift the hold, #%d's head = %s %q; want action_required, the hold not confirmed\nsummary:\n%s",
+						r.draft.Number, r.pull, gotHead.Conclusion, gotHead.Title, gotHead.Summary)
 				}
 				return
 			}

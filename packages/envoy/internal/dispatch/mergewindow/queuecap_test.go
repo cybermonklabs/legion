@@ -1436,10 +1436,15 @@ func TestQueueCapLogsEachAdmissionWithItsRankReadinessAndReason(t *testing.T) {
 //   - Cap 1, the merge bot on: #1 with its Dispatch issue unread, #2 at rank 10 with its queue place
 //     unread, and draft #9 at rank 30, the layer above #1, with its stack unread. #2 is Free and
 //     its head's check succeeds.
+//   - Cap 1, the merge bot off: ready #1 at rank 10 takes the place, #2 at rank 20 has its required
+//     checks unread, and ready #8 at rank 50 waits for a place, as ready #3 at rank 60 does. Draft #9
+//     at rank 80 is at #8's head, and the worker has not answered whether that head adds a conflict
+//     to #3, which only the draft asks. #8 keeps its wait and its head's check fails.
 //
 // A completion that replays a draft's unread facts as those of a possible holder, lets a draft
-// contend for a place, counts a draft at a shared head, gives a draft a first seat, or lets a draft
-// with an unread stack lend its rank to the layers below it turns the pull request Not judged.
+// contend for a place, counts a draft at a shared head, gives a draft a first seat, lets a draft
+// with an unread stack lend its rank to the layers below it, or counts a draft's unanswered
+// question as one that can change a wait turns the pull request Not judged.
 func TestUnderAQueueCapADraftChangesNoOtherVerdict(t *testing.T) {
 	t.Parallel()
 	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
@@ -1459,8 +1464,12 @@ func TestUnderAQueueCapADraftChangesNoOtherVerdict(t *testing.T) {
 		name   string
 		window func(withDraft bool) mergewindow.Snapshot
 		edges  []edge
-		pull   int
-		free   bool
+		// unanswered is each question the worker has not answered: whether landing change adds
+		// a conflict to protected.
+		unanswered []edge
+		pull       int
+		free       bool
+		waits      bool
 	}{
 		{name: "the merge bot off, a draft whose rank is unread at a ready pull request's head", pull: 2, free: true,
 			window: func(withDraft bool) mergewindow.Snapshot {
@@ -1505,15 +1514,42 @@ func TestUnderAQueueCapADraftChangesNoOtherVerdict(t *testing.T) {
 				s.Bot = takes(1, 2)
 				return s
 			}},
+		{name: "the merge bot off, a draft whose own question has no answer at the head of a pull request that waits", pull: 8, waits: true,
+			unanswered: []edge{{headOf(8), headOf(3)}},
+			window: func(withDraft bool) mergewindow.Snapshot {
+				prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 10)), pull(2, issueAt("ACME", 20), unreadChecks),
+					pull(3, issueAt("ACME", 60)), pull(8, issueAt("ACME", 50))}
+				if withDraft {
+					prs = append(prs, pull(9, issueAt("ACME", 80), atHead(headOf(8)), draft))
+				}
+				return capped(1, inQueue(), prs...)
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			wantHead, want := verdictOf(t, evaluate(row.window(false), row.edges...).Heads, row.pull)
+			judge := func(withDraft bool) (mergewindow.HeadVerdict, mergewindow.PullRequestVerdict) {
+				t.Helper()
+				s := row.window(withDraft)
+				a := answer(s, row.edges...)
+				for _, e := range row.unanswered {
+					if asks(s, e.change, e.protected) != withDraft {
+						t.Fatalf("with draft #9 %t, the window asks whether %s adds a conflict to %s: %t; want only the draft to ask",
+							withDraft, e.change, e.protected, !withDraft)
+					}
+					delete(a, mergewindow.ConflictKey{Base: s.BaseSHA, Head: e.change, Protected: e.protected})
+				}
+				return verdictOf(t, mergewindow.Evaluate(s, a).Heads, row.pull)
+			}
+			wantHead, want := judge(false)
 			if row.free && (want.Kind != mergewindow.Free || wantHead.Conclusion != "success") {
 				t.Fatalf("without draft #9, #%d = kind %v with conclusion %q, title %q; want Free with success\nsummary:\n%s",
 					row.pull, want.Kind, wantHead.Conclusion, wantHead.Title, wantHead.Summary)
 			}
-			gotHead, got := verdictOf(t, evaluate(row.window(true), row.edges...).Heads, row.pull)
+			if row.waits && (want.Kind != mergewindow.WaitsForCap || wantHead.Conclusion != "failure") {
+				t.Fatalf("without draft #9, #%d = kind %v with conclusion %q, title %q; want a wait for a place with failure\nsummary:\n%s",
+					row.pull, want.Kind, wantHead.Conclusion, wantHead.Title, wantHead.Summary)
+			}
+			gotHead, got := judge(true)
 			if got.Kind != want.Kind || gotHead.Conclusion != wantHead.Conclusion || gotHead.Title != wantHead.Title {
 				t.Fatalf("with draft #9, #%d = kind %v with conclusion %q, title %q; want kind %v with conclusion %q, title %q, as without it\nsummary:\n%s",
 					row.pull, got.Kind, gotHead.Conclusion, gotHead.Title, want.Kind, wantHead.Conclusion, wantHead.Title, gotHead.Summary)
