@@ -907,12 +907,13 @@ The four share one module, which pins their dependency versions, and one image; 
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
   A keyed write whose path names no row says in `keptAnswers` what its answer names, or the server does not start.
   A write of the caller's own things or of the deployment needs no entry there.
-  Where its answer can name an item all the same, as the plan of a command run does, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
+  The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
+  Where the answer also holds the run's plan, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
   While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
   Any other kept refusal of a write whose path names a row keeps its status and its code alone for a caller who does not see every project (`projectKeptRefusal`).
   No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.
-  A refused result, carry or dry run answers such a caller `ANSWER_NOT_KEPT` with its status (`refuseRefusedResult`), because its code alone can tell that a check stands on a hidden parent.
+  A refused result or carry, and each dry run of one, answers such a caller `ANSWER_NOT_KEPT` with its status (`refuseUnplacedCheck`), because the answer tells of a check that can stand on a hidden parent and doesn't say where it stands.
   A `404` keeps its words, because the answer for a missing row has them too.
   A refused change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list (`ProjectKeptIssueKeys`).
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
