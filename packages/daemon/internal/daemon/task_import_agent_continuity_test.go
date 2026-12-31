@@ -81,3 +81,30 @@ func TestATaskThatAttestsWorkTheImportCapturedFromTheArchitectRunsOnAnotherWorke
 			architect, why)
 	}
 }
+
+// A task whose definition gives it the architect's role runs on the architect whatever results Dispatch picks for it to
+// attest (taskAgentKey), so the release's forecast says the architect runs it and reports no doubt.
+func TestATaskOfTheArchitectsRoleRunsOnTheArchitectWhateverItAttests(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	captured := mustClaimToken(t, issue, claim.RoleArchitect)
+	build := dispatch.WorkflowTask{ID: "build", Role: string(claim.RoleImplementer), Agent: "owner"}
+	accept := dispatch.WorkflowTask{ID: "accept", Role: string(claim.RoleArchitect), Agent: "owner", Attests: []string{build.ID}}
+	imported := dispatch.WorkflowAttempt{ID: "imported", TaskKey: "build", PlanID: "plan", Definition: build,
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: string(captured), Retired: true}},
+		Report:   &report.Receipt{ID: "imported-report", Issue: issue, Run: "imported", Launch: 1, Status: report.Accepted}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue,
+		Plan:     &dispatch.WorkflowPlan{ID: "plan", Tasks: []dispatch.WorkflowTask{build, accept}},
+		Tasks:    []dispatch.WorkflowTaskSlot{{ID: build.ID, Key: "build"}, {ID: accept.ID, Key: "accept"}},
+		Attempts: []dispatch.WorkflowAttempt{imported}}
+	slot := dispatch.WorkflowTaskSlot{ID: accept.ID, Key: "accept"}
+	opened, planned, linked := taskAttemptDispatchOpens(snapshot, slot)
+	opened.Inputs = []dispatch.WorkflowInput{{Attempt: imported.ID, Attests: true}}
+	if got := taskAgentKey(snapshot, opened); !planned || !linked || got != string(claim.RoleArchitect) {
+		t.Fatalf("the premise: the roster runs the opened task (planned %t, linked %t), which attests the architect's work, on agent %q, want the architect",
+			planned, linked, got)
+	}
+	if architect, why := takenTaskWorkerIsArchitect(snapshot, slot); !architect || why != "" {
+		t.Errorf("the release forecasts that the task of the architect's role runs on the architect: %t (%q), want true with no doubt", architect, why)
+	}
+}
