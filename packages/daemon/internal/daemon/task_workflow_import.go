@@ -293,6 +293,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	for _, task := range all {
 		generation = max(generation, task.Generation)
 	}
+	source.Runs = source.walkedStepResults(issue, stage.Generation, all)
 	plan := dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{
 		ID: importUUID(stage.ID, "plan"), Generation: max(stage.Generation, 1), Source: "default",
 	}}
@@ -547,8 +548,12 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 	return inputs
 }
 
+// runPreceded reports whether earlier started no later than later did. A run of a step the release
+// before ran before it counted starts kept no start, only the moment its phase row completed
+// (walkedStepResults), and precedes a run that started after that.
 func runPreceded(earlier, later store.LegacyTaskRun) bool {
-	return earlier.StartedAt != nil && later.StartedAt != nil && !earlier.StartedAt.After(*later.StartedAt)
+	at := cmp.Or(earlier.StartedAt, earlier.Record.EndedAt)
+	return at != nil && later.StartedAt != nil && !at.After(*later.StartedAt)
 }
 
 func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun) bool {
@@ -601,6 +606,92 @@ func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition
 		}})
 	}
 	return launches
+}
+
+// walkedStepResults gives each step a running task of generation walked past the pass the release
+// before kept for it. That release moved a task past a step only when the step passed (workflow
+// endOf). It kept the step's completed handoff in its phase row, whose handoff commit is where the step
+// ended, and it sent the result to Dispatch alone: the end's write (endRun) left the run's own row with
+// its start's record, and a step it ran before it counted starts has no row at all. An ended run of
+// the step with no result takes the pass; a step with no run takes an ended run at the count 0, the
+// identity the boot of the release that counted starts gave a run it found uncounted (uncountedRuns
+// opens the step the task stands at the same way), under the claim of its phase row. A step whose
+// phase row is missing, has no handoff commit, or is not the only one keeps what it has.
+func (s legacyTaskWorkflow) walkedStepResults(issue string, generation int64, steps []legacyTaskDefinition) []store.LegacyTaskRun {
+	runs := slices.Clone(s.Runs)
+	var walked []store.LegacyTaskRun
+	for _, task := range s.Tasks {
+		if task.Generation != generation || task.State != "running" || task.RunningKind != "step" {
+			continue
+		}
+		for place := 1; place < task.Position; place++ {
+			i := slices.IndexFunc(steps, func(step legacyTaskDefinition) bool {
+				return step.Generation == generation && step.LegacyTask == task.Task && step.Place == place
+			})
+			if i < 0 || steps[i].Role == "" {
+				continue
+			}
+			latest := -1
+			for j, run := range runs {
+				if run.Kind == "step" && run.Generation == generation && run.Task == task.Task && run.Place == place &&
+					(latest < 0 || run.Starts > runs[latest].Starts) {
+					latest = j
+				}
+			}
+			var after *time.Time
+			if latest >= 0 {
+				run := runs[latest]
+				if run.State != "ended" || run.Record.Result != "" || run.StartedAt == nil || run.Role != steps[i].Role {
+					continue
+				}
+				after = run.StartedAt
+			}
+			row, found := s.walkedPhase(task.Task, place, steps[i].Role, after)
+			if !found {
+				continue
+			}
+			if latest >= 0 {
+				if runs[latest].Claim == row.Claim {
+					passWalkedStep(&runs[latest], row)
+				}
+				continue
+			}
+			run := store.LegacyTaskRun{Generation: generation, Task: task.Task, BlockID: task.BlockID, Kind: "step", Place: place,
+				Entry: row.Entry, PlanVersion: task.PlanVersion, Claim: row.Claim, Role: steps[i].Role, Branch: task.Branch, State: "ended"}
+			run.Record.Type = steps[i].Type
+			run.Record.ID = run.ID(issue)
+			run.Record.EndedAt = row.CompletedAt
+			passWalkedStep(&run, row)
+			walked = append(walked, run)
+		}
+	}
+	return append(walked, runs...)
+}
+
+// passWalkedStep gives run the pass its step's completed phase row kept: the handoff commit it ended
+// at, and the session and the handoff record the row names where the run names none.
+func passWalkedStep(run *store.LegacyTaskRun, row store.LegacyTaskPhaseReport) {
+	run.Record.Result, run.Record.EndCommit = "passed", row.Commit
+	run.Record.Session = cmp.Or(run.Record.Session, row.Session)
+	if handoff, err := uuid.Parse(row.Handoff); err == nil && handoff != uuid.Nil && run.Record.Report == "" {
+		run.Record.Report = handoff.String()
+	}
+}
+
+// walkedPhase is the one completed phase row of the role's step at place of task, with the handoff
+// commit the step ended at, completed after the run that ended there started when one did.
+func (s legacyTaskWorkflow) walkedPhase(task string, place int, role string, after *time.Time) (store.LegacyTaskPhaseReport, bool) {
+	var found []store.LegacyTaskPhaseReport
+	for _, row := range s.Phases {
+		if row.Task == task && row.Place == place && row.Role == role && row.Claim != "" && row.CompletedAt != nil &&
+			row.Commit != "" && (after == nil || !row.CompletedAt.Before(*after)) {
+			found = append(found, row)
+		}
+	}
+	if len(found) != 1 {
+		return store.LegacyTaskPhaseReport{}, false
+	}
+	return found[0], true
 }
 
 func (s legacyTaskWorkflow) partialGroupReport(issue string, run store.LegacyTaskRun, attempt dispatch.TaskImportAttempt) (*report.Receipt, string) {

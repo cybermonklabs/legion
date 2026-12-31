@@ -1,0 +1,118 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// The release before moved a task past a step only when the step passed, sent the step's result to
+// Dispatch alone, and kept the step's completed handoff in its phase row. A step it ran before it
+// counted starts has no run; one it counted keeps an ended run with its start's record and no result.
+// The import gives either the pass its one completed phase row kept, at that row's handoff commit, so
+// the step after it starts from that work and no step its task walked past runs again.
+func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
+	t.Parallel()
+	const (
+		issue   = "LEGION-72"
+		done    = "4f6f2a3e-5c55-4d0e-9a51-7a7c9b0e4d11"
+		tested  = "a2c1d9e8-3b47-4f6a-8e5d-2c9b7f1a6e33"
+		builder = "legion-p-legion-72-implementer"
+		checker = "legion-p-legion-72-tester"
+		head    = "e322e40000000000000000000000000000000000"
+	)
+	uncounted := workflow.StepID(issue, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, 0)
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[
+			{"id":"a.1","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1},
+			{"id":"a.2","role":"tester","generation":1,"legacy_task":"a","legacy_place":2,"needs":["a.1"]}
+		]`),
+	}
+	started := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	completed, testedFrom := started.Add(time.Hour), started.Add(2*time.Hour)
+	counted := func(s *legacyTaskWorkflow) {
+		s.Runs = append([]store.LegacyTaskRun{{Generation: 1, Task: "a", Kind: "step", Place: 1, Starts: 1, Claim: builder,
+			Role: "implementer", State: "ended", StartedAt: &started}}, s.Runs...)
+		s.Runs[0].Record.ID = done
+	}
+	for _, tc := range []struct {
+		name   string
+		edit   func(*legacyTaskWorkflow)
+		walked string
+		passed bool
+	}{
+		{name: "a step run before starts were counted keeps the pass of its phase row", walked: uncounted, passed: true},
+		{name: "an ended counted run of the step keeps the pass of its phase row", edit: counted, walked: done, passed: true},
+		{name: "a step with no completed phase row keeps no result", walked: uncounted,
+			edit: func(s *legacyTaskWorkflow) { s.Phases = nil }},
+		{name: "a phase row with no handoff commit keeps no result", walked: uncounted,
+			edit: func(s *legacyTaskWorkflow) { s.Phases[0].Commit = "" }},
+		{name: "two completed phase rows keep no result", walked: uncounted,
+			edit: func(s *legacyTaskWorkflow) { s.Phases = append(s.Phases, s.Phases[0]) }},
+		{name: "another role's phase row keeps no result", walked: uncounted,
+			edit: func(s *legacyTaskWorkflow) { s.Phases[0].Role = "tester" }},
+		{name: "the step its task still stands at keeps no result", walked: uncounted,
+			edit: func(s *legacyTaskWorkflow) { s.Tasks[0].Position = 1 }},
+		{name: "a counted run that started after its phase row completed keeps no result", walked: done,
+			edit: func(s *legacyTaskWorkflow) {
+				counted(s)
+				s.Runs[0].StartedAt = new(completed.Add(time.Minute))
+			}},
+		{name: "a counted run of another claim keeps no result", walked: done,
+			edit: func(s *legacyTaskWorkflow) {
+				counted(s)
+				s.Runs[0].Claim = checker
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":2}],
+				"runs":[{"task":"a","kind":"step","place":2,"starts":1,"generation":1,"run":"open","role":"tester","claim":%q,
+					"started_at":%q,"record":{"id":%q}}],
+				"phases":[{"step_task":"a","step_place":1,"role":"implementer","claim":%q,"handoff_commit":%q,
+					"handoff_record":"implementer-record-LEGION-72","completed_at":%q}]
+			}`, checker, testedFrom.Format(time.RFC3339Nano), tested, builder, head, completed.Format(time.RFC3339Nano))), &source); err != nil {
+				t.Fatal(err)
+			}
+			if tc.edit != nil {
+				tc.edit(&source)
+			}
+			kept := slices.Clone(source.Runs)
+			imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(source.Runs) != len(kept) || slices.ContainsFunc(source.Runs, func(run store.LegacyTaskRun) bool { return run.Record.Result != "" }) {
+				t.Fatalf("the import changed the retained runs themselves: %+v", source.Runs)
+			}
+			walked, next := findImportAttempt(imported.Attempts, tc.walked), findImportAttempt(imported.Attempts, tested)
+			if next == nil || !next.Current {
+				t.Fatalf("the import lost the current run of the next step of %s: %+v", issue, imported.Attempts)
+			}
+			fromWalked := slices.ContainsFunc(next.Inputs, func(input dispatch.WorkflowInput) bool { return input.Attempt == tc.walked })
+			if !tc.passed {
+				if tc.walked == uncounted && walked != nil || walked != nil && (walked.Report != nil || walked.Decision != "") || fromWalked {
+					t.Fatalf("the step with no completed handoff of its own imported as %+v, and the next step took it as input: %t", walked, fromWalked)
+				}
+				return
+			}
+			if walked == nil || walked.Report == nil || walked.Decision != "pass" || walked.Report.Facts.Verdict != "pass" ||
+				walked.Report.Facts.Commit != head || walked.Role != "implementer" || len(walked.Launches) != 1 || walked.Launches[0].Agent != builder {
+				t.Fatalf("the step its task walked past imported as %+v, want the pass of %s at the handoff commit %s", walked, builder, head)
+			}
+			if !fromWalked {
+				t.Fatalf("the next step's attempt has the inputs %+v, want the walked step's pass %s", next.Inputs, tc.walked)
+			}
+		})
+	}
+}
