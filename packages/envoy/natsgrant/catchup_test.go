@@ -58,24 +58,6 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 	}, natsgrant.CatchupAnswer())
 }
 
-func TestTheStorageLoginKeepsTheResetAndTheNextCopiesOfItsReader(t *testing.T) {
-	t.Parallel()
-	made, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"})
-	require.NoError(t, err)
-	const reader = "ENVOY_MAILBOXES." + topology.CatchupOldMailDurable
-	reset, next := "$JS.API.CONSUMER.RESET."+reader, "$JS.API.CONSUMER.MSG.NEXT."+reader
-	for name, protected := range map[string]*natsgrant.ProtectedConsumers{
-		"as made": made, "with the reader among its names": natsgrant.WithTheReaderOfOldMail(made),
-	} {
-		kept := protected.Deny(natsgrant.CatchupStore(), natsgrant.CatchupStoreOwner())
-		require.NotContains(t, kept.PublishDeny, reset, name)
-		require.NotContains(t, kept.PublishDeny, next, name)
-	}
-	denied := natsgrant.WithTheReaderOfOldMail(made).Deny(natsgrant.CatchupStore(), natsgrant.DaemonOwner())
-	require.Contains(t, denied.PublishDeny, reset, "control: a login that does not own the reader")
-	require.Contains(t, denied.PublishDeny, next, "control: a login that does not own the reader")
-}
-
 func TestTheStorageLoginAloneMovesTheReaderOfOldMail(t *testing.T) {
 	t.Parallel()
 	reaches := func(grant natsgrant.Permissions, call string) bool {
