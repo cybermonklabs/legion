@@ -1,0 +1,14 @@
+# nats-loss-delete-without-a-limit: a delete of told notes that hangs is never given up
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestADeleteThatHangsIsGivenUp
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -113,7 +113,7 @@
+ 	for i, loss := range losses {
+ 		sent[i] = loss.ID
+ 	}
+-	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
++	deleting, end := context.WithCancel(ctx)
+ 	defer end()
+ 	if _, err := s.pool.Exec(deleting, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
+ 		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)

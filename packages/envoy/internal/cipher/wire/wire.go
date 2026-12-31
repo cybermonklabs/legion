@@ -14,6 +14,10 @@ const RelayedDeadline = 4 * time.Second
 
 const OAuthDeadline = 8 * time.Second
 
+// LossesDeadline is longer than RelayedDeadline since a note of lost access can wait for the trades of
+// its names, and one that is cut off starts from the beginning.
+const LossesDeadline = 15 * time.Second
+
 // CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
 // time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
 // across the network between them. The broker's tests hold each bound above to it, and
@@ -453,15 +457,21 @@ const MaxAccessLosses = 500
 // person's who became a limited member, or everybody's in a project that turned private. ID is Dispatch's
 // own for the loss, so the broker can tell a repeated note from a second loss.
 type AccessLoss struct {
-	ID         string    `json:"id"`
-	Person     string    `json:"person,omitempty"`
-	Project    string    `json:"project,omitempty"`
-	Limited    bool      `json:"limited,omitempty"`
+	// Dispatch's id for the loss, a UUID.
+	ID string `json:"id"`
+	// The login of the person who lost access; absent where everybody lost it.
+	Person string `json:"person,omitempty"`
+	// The key of the project; absent where the person became a limited member.
+	Project string `json:"project,omitempty"`
+	// Whether the person became a limited member, who sees only the projects that name them.
+	Limited bool `json:"limited,omitempty"`
+	// When Dispatch recorded the loss (RFC 3339).
 	RecordedAt time.Time `json:"recorded_at"`
 }
 
 // AccessLosses is the body that POST /v1/access-losses takes. A 204 says yes to each loss in it, and any
 // other answer to none.
 type AccessLosses struct {
+	// The losses, 1 to 500 of them.
 	Losses []AccessLoss `json:"losses"`
 }
