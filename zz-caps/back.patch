@@ -1,0 +1,959 @@
+diff --git a/packages/envoy/.changes/unreleased/INFRA-7364-list-plans-Fixed-20261231-000500.yaml b/packages/envoy/.changes/unreleased/INFRA-7364-list-plans-Fixed-20261231-000500.yaml
+deleted file mode 100644
+index 148df4385cb..00000000000
+--- a/packages/envoy/.changes/unreleased/INFRA-7364-list-plans-Fixed-20261231-000500.yaml
++++ /dev/null
+@@ -1,11 +0,0 @@
+-kind: Fixed
+-body: |-
+-  Dispatch's edits of a long document with many references no longer take seconds longer from the
+-  sixth write of a database connection on. From then on PostgreSQL used one plan for lists of every
+-  length, and that plan compared each stored reference with each new one: 3,900 references took 5
+-  seconds in one statement, while the write held its issue's lock. The index of a comment, a
+-  message or an ask had the same statement. A write now names only the references that it drops, and
+-  PostgreSQL finds each by its key.
+-time: 2026-12-31T00:05:00Z
+-custom:
+-    Issue: INFRA-7364
+diff --git a/packages/envoy/internal/dispatch/docs/decision_step_lock_steps_test.go b/packages/envoy/internal/dispatch/docs/decision_step_lock_steps_test.go
+index 1631fbdabc3..7676de40c13 100644
+--- a/packages/envoy/internal/dispatch/docs/decision_step_lock_steps_test.go
++++ b/packages/envoy/internal/dispatch/docs/decision_step_lock_steps_test.go
+@@ -94,14 +94,9 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
+ 			}, decisionsFence),
+ 			fenced(docsStep{
+ 				name: "the decisions document's tie rows", order: docsProjectionStep, names: "the decisions document's block nodes",
+-				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowDropStatement,
++				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+ 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+ 			}, decisionsFence),
+-			fenced(docsStep{
+-				name: "the decisions document's links", order: docsProjectionStep,
+-				hold: holdDocsTableWrites(r, "refs"), at: docsLinkDropStatement,
+-				takes: []docsTableLock{{"refs", docsRowExclusiveMode}},
+-			}, decisionsFence),
+ 			fenced(docsStep{
+ 				name: "the decisions document's excerpt freshness", order: docsProjectionStep,
+ 				hold: gatedDocsWrites(r, "insert", "reference_excerpt_freshness", func() string {
+@@ -222,7 +217,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
+ 			}
+ 			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, "", model.Actor{Kind: "user", ID: "alice"}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+ 			decisions = r.issueDocument(t, ctx, issue, project, "decisions-md", "decisions.md", false, "decisions", agentOfTheReleaseBefore,
+-				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database of dispatch://CORE-1.\n")
++				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n")
+ 			for document, refKey := range map[string]*string{spec: &specRefKey, decisions: &decisionsRefKey} {
+ 				if err := r.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(refKey); err != nil {
+ 					t.Fatalf("read the ref_key of %s: %v", document, err)
+@@ -276,7 +271,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
+ 	}
+ }
+ 
+-const excerptRecordStatement = "with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized ( select 'artifact', $1::text, s.kind, s.id, case when not s.cleared then s.block_id end,"
++const excerptRecordStatement = "with e(kind, id, block_id, text) as ( select s.kind, s.id, case when not s.cleared then s.block_id end,"
+ 
+ func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, project, slug, name string, primary bool, role string, author model.Actor, markdown string) string {
+ 	t.Helper()
+diff --git a/packages/envoy/internal/dispatch/docs/removed_by_lock_steps_test.go b/packages/envoy/internal/dispatch/docs/removed_by_lock_steps_test.go
+index 755609af38e..c78910cecef 100644
+--- a/packages/envoy/internal/dispatch/docs/removed_by_lock_steps_test.go
++++ b/packages/envoy/internal/dispatch/docs/removed_by_lock_steps_test.go
+@@ -3,7 +3,6 @@ package docs
+ import (
+ 	"context"
+ 	"fmt"
+-	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -43,7 +42,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
+ 			},
+ 			{
+ 				name: "the tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
+-				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowDropStatement,
++				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+ 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+ 			},
+ 			r.docsEventAppendStep(),
+@@ -55,7 +54,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
+ 		},
+ 		ready: func(t *testing.T, ctx context.Context) docsRun {
+ 			block := r.fresh("lock-removed")
+-			r.editAsVersion(t, ctx, r.asked, model.Actor{Kind: "session", ID: r.fresh("lock-steps-asker")}, strings.Replace(askBlockMarkdown(block), " take?", " take for dispatch://CORE-1?", 1))
++			r.editAsVersion(t, ctx, r.asked, model.Actor{Kind: "session", ID: r.fresh("lock-steps-asker")}, askBlockMarkdown(block))
+ 			r.awaitDurable(t, r.asked)
+ 			if err := r.settle(ctx, r.asked); err != nil {
+ 				t.Fatalf("settle the ask block %s: %v", block, err)
+diff --git a/packages/envoy/internal/dispatch/docs/settlement_lock_steps_test.go b/packages/envoy/internal/dispatch/docs/settlement_lock_steps_test.go
+index 2dd9b764b63..3eabee950f7 100644
+--- a/packages/envoy/internal/dispatch/docs/settlement_lock_steps_test.go
++++ b/packages/envoy/internal/dispatch/docs/settlement_lock_steps_test.go
+@@ -45,7 +45,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
+ 			r.ownerStep(), settlementFenceStep(), r.askNodeStep(), askerNodeStep(), r.askRowStep(),
+ 			{
+ 				name: "the ties' rows", order: docsProjectionStep, names: "the ask's node", fenced: true,
+-				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowStatement,
++				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+ 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+ 			},
+ 			r.docsEventAppendStep(),
+@@ -224,7 +224,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
+ 			r.docsBlockRowsAt("insert into document_blocks ("),
+ 			{
+ 				name: "the decision's tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
+-				hold: holdDocsTableWrites(r, "block_refs"), at: docsTieRowStatement,
++				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+ 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+ 			},
+ 			r.docsEventAppendStep(),
+diff --git a/packages/envoy/internal/dispatch/docs/store_writer_lock_steps_test.go b/packages/envoy/internal/dispatch/docs/store_writer_lock_steps_test.go
+index d94754a7ee4..51617536c84 100644
+--- a/packages/envoy/internal/dispatch/docs/store_writer_lock_steps_test.go
++++ b/packages/envoy/internal/dispatch/docs/store_writer_lock_steps_test.go
+@@ -100,9 +100,6 @@ const (
+ 	docsSettlementFenceStatement = "select 1 from document_block_versions where artifact_id = $1 for no key update"
+ 	docsNodeStatement            = "insert into graph_nodes ("
+ 	docsBlockRowStatement        = "insert into document_blocks ("
+-	docsTieRowStatement          = "insert into block_refs ("
+-	docsTieRowDropStatement      = "with p as materialized ( select $1::uuid as owner_id, named.*"
+-	docsLinkDropStatement        = "with p as materialized ( select $1::text as from_kind, $2::text as from_id, named.*"
+ 	docsAskRowStatement          = "insert into asks ("
+ 	docsEventStatement           = "with appended as ( insert into events ("
+ 	docsTupleStatement           = "with written as ("
+diff --git a/packages/envoy/internal/dispatch/refs/BUILD.bazel b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+index d0b4ecc8d34..20f7e315953 100644
+--- a/packages/envoy/internal/dispatch/refs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/refs/BUILD.bazel
+@@ -245,7 +245,6 @@ go_test(
+         "window_enqueue_test.go",
+         "windows_owed_backfill_test.go",
+         "withheld_names_test.go",
+-        "write_work_test.go",
+         "writes_mention_test.go",
+     ],
+     args = [
+diff --git a/packages/envoy/internal/dispatch/refs/block_nodes.go b/packages/envoy/internal/dispatch/refs/block_nodes.go
+index 501517484f9..ba46a6e2f1e 100644
+--- a/packages/envoy/internal/dispatch/refs/block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/block_nodes.go
+@@ -386,7 +386,6 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
+ 			continue
+ 		}
+ 		b.moved = append(b.moved, link.target)
+-		b.dropped = append(b.dropped, link.blockPair)
+ 		fromKind, address := link.from(b.refKey)
+ 		if !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
+ 			continue
+@@ -585,44 +584,12 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
+ 	}
+ }
+ 
+-func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
+-	blockIDs = make([]string, len(pairs))
+-	kinds = make([]string, len(pairs))
+-	toKinds = make([]string, len(pairs))
+-	toIDs = make([]string, len(pairs))
+-	for i, pair := range pairs {
+-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
+-	}
+-	return blockIDs, kinds, toKinds, toIDs
+-}
+-
+-func namedLinks(arrays, columns string) string {
+-	return `with p as materialized (
+-			select $1::uuid as owner_id, named.*
+-			from unnest($2::text[], $3::text[], $4::text[], $5::text[]` + arrays + `) as named (block_id, kind, to_kind, to_id` + columns + `)
+-		)`
+-}
+-
+-const isLinkOfItsBlock = `r.block_id = p.block_id
+-		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
+-		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
+-		  and (r.to_id || '') = p.to_id`
+-
+-const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
+-
+ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+-	if len(b.dropped) > 0 {
+-		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
+-		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+-			`+namedLinks("", "")+`
+-			delete from block_refs r using p where `+isNamedLink+`
+-		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
+-	}
+ 	pairs := b.pairs
+-	if len(pairs) == 0 {
+-		return
+-	}
+-	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
++	blockIDs := make([]string, len(pairs))
++	kinds := make([]string, len(pairs))
++	toKinds := make([]string, len(pairs))
++	toIDs := make([]string, len(pairs))
+ 	toTypes := make([]*string, len(pairs))
+ 	nodeKinds := make([]*string, len(pairs))
+ 	nodeAddresses := make([]*string, len(pairs))
+@@ -635,6 +602,7 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+ 		}
+ 	}
+ 	for i, pair := range pairs {
++		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
+ 		if len(pair.toTypes) > 0 {
+ 			joined := strings.Join(pair.toTypes, " ")
+ 			toTypes[i] = &joined
+@@ -643,6 +611,20 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+ 			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
+ 		}
+ 	}
++	var scopeKinds, scopeBlocks []string
++	if b.scope != nil {
++		scopeKinds, scopeBlocks = b.scope.kinds, b.scope.blocks
++	}
++	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
++		delete from block_refs r
++		where r.artifact_id = $1 and not exists (
++			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
++			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
++		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
++	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
++	if len(pairs) == 0 {
++		return
++	}
+ 	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
+ 		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
+ 		select $1::uuid, p.block_id, a.ref_key || '#' || p.block_id,
+@@ -666,11 +648,12 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+ 		return
+ 	}
+ 	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+-		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
+ 		update block_refs r
+ 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
+-		from p
+-		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
++		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $10::text[])
++		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
++		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
++		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.node_kind is null
+ 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
+ 		  and octet_length(r.to_id) <= $8
+ 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+@@ -690,10 +673,11 @@ func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
+ 		sourceSeqs[i] = *link.sourceSeq
+ 	}
+ 	batch.Queue(fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
+-		`+namedLinks(", $6::bigint[]", ", source_seq")+`
+ 		update block_refs r set source_seq = p.source_seq
+-		from p
+-		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
++		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[])
++		     as p (block_id, kind, to_kind, to_id, source_seq)
++		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
++		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.source_seq is null
+ 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
+ }
+ 
+@@ -715,10 +699,12 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
+ 		}
+ 	}
+ 	batch.Queue(fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
+-		`+namedLinks(", $6::text[], $7::text[]", ", node_kind, node_address")+`
+ 		update block_refs r
+ 		set node_kind = p.node_kind, node_address = p.node_address
+-		from p where `+isNamedLink+`
++		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
++		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
++		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
++		  and r.to_kind = p.to_kind and r.to_id = p.to_id
+ 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/refs/blocks.go b/packages/envoy/internal/dispatch/refs/blocks.go
+index 23637e4437c..fe7ea51af2f 100644
+--- a/packages/envoy/internal/dispatch/refs/blocks.go
++++ b/packages/envoy/internal/dispatch/refs/blocks.go
+@@ -112,10 +112,10 @@ type indexedLink struct {
+ 	named     bool
+ }
+ 
+-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links,
+-// each with the block types it points at, so a plan can tell a link whose attribute now names other
+-// types, and the version its blocks stand at, all in the read phase of the write that plans the
+-// indexing (PlanBlocks).
++// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
++// the predicate the reconciling delete visits them by, each with the block types it points at, so
++// a plan can tell a link whose attribute now names other types, and the version its blocks stand
++// at, all in the read phase of the write that plans the indexing (PlanBlocks).
+ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
+ 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
+ 	if err != nil {
+@@ -383,8 +383,7 @@ type BlockIndexing struct {
+ 	rehomed []indexedLink
+ 	// copied is each surviving null-stamped link that took its newest tuple's positive
+ 	// publication position, which queueCopied writes into its row.
+-	copied  []indexedLink
+-	dropped []blockPair
++	copied []indexedLink
+ 	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
+ 	// created_at and source_seq queueBlockRefs writes for each row it inserts.
+ 	planned []indexedLink
+@@ -1767,8 +1766,8 @@ func (p blockPair) key() blockPairKey {
+ 	return blockPairKey{blockID: p.blockID, kind: p.kind, target: p.target}
+ }
+ 
+-// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs):
+-// those of the tuple kinds kinds held by the blocks blocks, which are sorted.
++// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs,
++// queueBlockRefs): those of the tuple kinds kinds held by the blocks blocks, which are sorted.
+ type pairScope struct {
+ 	kinds, blocks []string
+ }
+diff --git a/packages/envoy/internal/dispatch/refs/blocks_respelled.go b/packages/envoy/internal/dispatch/refs/blocks_respelled.go
+index a6669294d76..7c6c1f75812 100644
+--- a/packages/envoy/internal/dispatch/refs/blocks_respelled.go
++++ b/packages/envoy/internal/dispatch/refs/blocks_respelled.go
+@@ -71,12 +71,9 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
+ 		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
+ 	}
+ 	rows, err := q.Query(ctx, `
+-		with c as materialized (
+-			select $1::uuid as artifact_id, named.*
+-			from unnest($2::text[], $3::integer[]) as named (id, version)
+-		)
+ 		select t.block_id, t.text
+-		from c join document_block_history t on t.artifact_id = c.artifact_id and t.block_id = c.id and t.version = c.version
++		from unnest($2::text[], $3::integer[]) as c (id, version)
++		join document_block_history t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
+ 		where t.present
+ 	`, artifactID, ids, recordedAt)
+ 	if err != nil {
+diff --git a/packages/envoy/internal/dispatch/refs/excerpts.go b/packages/envoy/internal/dispatch/refs/excerpts.go
+index e176399e5eb..f413da9deb3 100644
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go
+@@ -128,31 +128,23 @@ func documentHoldsMention(id string) string {
+ 	return `(select 1 from refs m where m.from_kind = 'artifact' and m.from_id = ` + id + `::text limit 1) is not null`
+ }
+ 
+-func excerptNeedsWrite(cut string) string {
+-	return `(r.excerpt_version is null
+-		       or (r.excerpt_version < $2 and (select unchecked from document)
+-		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (` + cut + `.block_id, ` + cut + `.text)))`
+-}
+-
+-var recordRuleWrites = `
+-	cut as materialized (
+-		select r.from_kind, r.from_id, r.to_kind, r.to_id, e.block_id, e.text,
++const recordRuleWrites = `
++	cut as (
++		select r.to_kind, r.to_id, e.block_id, e.text,
+ 		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
+ 		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
+-		from (
+-			select * from refs
+-			where from_kind = 'artifact' and from_id = $1::text and (select recorded from document)
+-		) r
+-		full join e on e.kind = r.to_kind and e.id = r.to_id
+-		where ` + excerptNeedsWrite("e") + `
++		from refs r left join e on e.kind = r.to_kind and e.id = r.to_id
++		where r.from_kind = 'artifact' and r.from_id = $1::text and (select recorded from document)
+ 	),
+ 	written as (
+ 		update refs r
+-		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+-		from cut p
+-		where ` + isNamedReference + `
+-		  and ` + excerptNeedsWrite("p") + `
+-		returning r.to_kind, r.to_id, p.served_block, p.served_text, r.excerpt_text as text_after,
++		set excerpt_version = $2, excerpt_block_id = c.block_id, excerpt_text = c.text
++		from cut c
++		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
++		  and (r.excerpt_version is null
++		       or (r.excerpt_version < $2 and (select unchecked from document)
++		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
++		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+ 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
+ 	),
+ 	checked as (
+@@ -168,32 +160,34 @@ var recordRuleWrites = `
+ 	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
+ 	order by w.to_kind, w.to_id`
+ 
+-var recordExcerptsStatement = `
++const recordExcerptsStatement = `
+ 	` + unnestedExcerpts + `,
+ 	document as (
+ 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) <= $2 as recorded,
+ 		       ` + freshnessBelowVersion + ` as unchecked
+ 	),` + recordRuleWrites
+ 
+-var queueRecordExcerptsStatement = `
++const queueRecordExcerptsStatement = `
+ 	` + unnestedExcerpts + `,
+ 	document as (
+ 		select true as recorded,
+ 		       ` + freshnessBelowVersion + ` as unchecked
+ 	),` + recordRuleWrites
+ 
+-var recordDifferingExcerptsStatement = `
+-	with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized (
+-		select 'artifact', $1::text, s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
++const recordDifferingExcerptsStatement = `
++	with e(kind, id, block_id, text) as (
++		select s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
+ 		from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bool[]) as s(kind, id, block_id, text, cleared)
+ 	),
+ 	document as (select ` + freshnessBelowVersion + ` as unchecked),
+ 	written as (
+ 		update refs r
+-		set excerpt_version = $2, excerpt_block_id = p.block_id, excerpt_text = p.text
+-		from p
+-		where ` + isNamedReference + `
+-		  and ` + excerptNeedsWrite("p") + `
++		set excerpt_version = $2, excerpt_block_id = e.block_id, excerpt_text = e.text
++		from e
++		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = e.kind and r.to_id = e.id
++		  and (r.excerpt_version is null
++		       or (r.excerpt_version < $2 and (select unchecked from document)
++		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (e.block_id, e.text)))
+ 	)
+ 	insert into reference_excerpt_freshness as f (artifact_id, version)
+ 	select $1::text::uuid, $2 from document where unchecked
+diff --git a/packages/envoy/internal/dispatch/refs/item_blocks.go b/packages/envoy/internal/dispatch/refs/item_blocks.go
+index bed22ebd339..33a540d5829 100644
+--- a/packages/envoy/internal/dispatch/refs/item_blocks.go
++++ b/packages/envoy/internal/dispatch/refs/item_blocks.go
+@@ -363,9 +363,10 @@ type itemBlockLink struct {
+ }
+ 
+ // ReadItemIndex reads what q holds of comment, message or ask itemID's block index: its state
+-// row, the blocks it holds and their mentions. An item no block-aware build indexed holds no block
+-// and no block mention - the index writes them in the transaction that marks the state indexed, and
+-// a state row goes only with its item - and so does one whose row q does not hold yet, the item
++// row, the blocks it holds and their mentions, the mentions read with the predicate the
++// reconciling delete visits them by. An item no block-aware build indexed holds no block and no
++// block mention - the index writes them in the transaction that marks the state indexed, and a
++// state row goes only with its item - and so does one whose row q does not hold yet, the item
+ // whose insert the calling transaction has queued.
+ func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
+ 	tables, err := kind.tables()
+@@ -511,7 +512,6 @@ type ItemIndexing struct {
+ 	written, kept []itemBlockRow
+ 	removed       []string
+ 	pairs         []blockPair
+-	dropped       []blockPair
+ 	firstIndexing bool
+ 	// replyShown reports that a block the item's index held before this one changes what a reply
+ 	// naming it shows (ReplyBlocks): its text, its type or its excerpt changes, or it is removed or
+@@ -695,7 +695,6 @@ func planItemBlocks(
+ 		pair := blockPairKey{blockID: link.blockID, kind: link.kind, target: link.target}
+ 		stillHeld[pair] = struct{}{}
+ 		if _, still := written[pair]; !still {
+-			indexing.dropped = append(indexing.dropped, blockPair{blockID: link.blockID, kind: link.kind, target: link.target})
+ 			indexing.moved = append(indexing.moved, pair.target)
+ 		}
+ 	}
+@@ -1098,11 +1097,12 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
+ 	return state, nil
+ }
+ 
+-// heldItemBlockLinks is the block mentions the item's blocks hold, so the index knows what it
+-// moves before it writes. For an ask the same statement reads the targets of the ask's own refs rows
+-// too, with the predicate HeldTargets reads them by (refs, read true): a write of an ask's parts
+-// alone reconciles its question's references after them (PlanAskParts), and plans that against
+-// these rows rather than a read of its own (ItemIndex.HeldRefs).
++// heldItemBlockLinks is the block mentions the item's blocks hold, read with the predicate the
++// reconciling delete visits them by, so the index knows what it moves before it writes. For an ask
++// the same statement reads the targets of the ask's own refs rows too, with the predicate
++// HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
++// question's references after them (PlanAskParts), and plans that against these rows rather than
++// a read of its own (ItemIndex.HeldRefs).
+ func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+ 	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
+ 	rows, err := q.Query(ctx, query, args...)
+@@ -1344,26 +1344,40 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
+ 	return blockPairs(everyBlock(nodes), located, nil)
+ }
+ 
++// queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
++// hold, matching on the columns of their key: the delete of the links the body dropped and the
++// insert of the ones it holds. A link that survives keeps its created_at and source_seq; a new
++// one takes `at`, or at the item's first indexing the item's own refs row for that target's
++// created_at and source_seq, when one exists. At the first indexing the item holds no block
++// mention, so nothing is deleted. The targets the two statements move are already known
++// (PlanItemIndex), so neither returns its rows.
+ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
+ 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
+-	if len(i.dropped) > 0 {
+-		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
++	blockIDs := make([]string, len(pairs))
++	kinds := make([]string, len(pairs))
++	toKinds := make([]string, len(pairs))
++	toIDs := make([]string, len(pairs))
++	for index, pair := range pairs {
++		blockIDs[index], kinds[index], toKinds[index], toIDs[index] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
++	}
++	if !i.firstIndexing {
+ 		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
+-			`+namedLinks("", "")+`
+-			delete from `+tables.refs+` r using p where r.`+tables.item+` = p.owner_id and `+isLinkOfItsBlock+`
++			delete from `+tables.refs+` r
++			where r.`+tables.item+` = $1::uuid and not exists (
++				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
++				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+ 		`, itemID, blockIDs, kinds, toKinds, toIDs)
+ 	}
+ 	if len(pairs) == 0 {
+ 		return
+ 	}
+-	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
+ 	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
+-		`+namedLinks("", "")+`
+ 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
+ 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
+ 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
+-		from p
+-		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
++		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
++		left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text
++		                and r.to_kind = p.to_kind and r.to_id = p.to_id
+ 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
+ 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
+ }
+diff --git a/packages/envoy/internal/dispatch/refs/refs.go b/packages/envoy/internal/dispatch/refs/refs.go
+index c9524dfc11c..6ca07724a78 100644
+--- a/packages/envoy/internal/dispatch/refs/refs.go
++++ b/packages/envoy/internal/dispatch/refs/refs.go
+@@ -65,7 +65,6 @@ type Replacement struct {
+ 	insertedAt       *time.Time
+ 	stored           map[Target]struct{}
+ 	changed          []Target
+-	dropped          []Target
+ 	held             []Target
+ 	forms            bool
+ }
+@@ -117,13 +116,12 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
+ 			changed = append(changed, target)
+ 		}
+ 	}
+-	dropped := slices.Clone(changed)
+ 	for _, target := range after {
+ 		if _, kept := stored[target]; !kept {
+ 			changed = append(changed, target)
+ 		}
+ 	}
+-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, dropped: dropped, held: after}
++	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, held: after}
+ }
+ 
+ func (r Replacement) Changed() []Target {
+@@ -140,7 +138,7 @@ func (r Replacement) SettlingForms() Replacement {
+ }
+ 
+ func (r Replacement) Queue(b *store.WriteBatch) {
+-	r.queueDropped(b)
++	r.queueClear(b)
+ 	r.queueInsert(b, r.kinds, r.ids)
+ 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+ }
+@@ -167,7 +165,7 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
+ 		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
+ 		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
+ 	}
+-	r.queueDropped(b)
++	r.queueClear(b)
+ 	r.queueInsert(b, keptKinds, keptIDs)
+ 	if len(newKinds) > 0 {
+ 		b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
+@@ -190,27 +188,15 @@ const insertReferencesWithExcerptsStatement = `
+ 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
+ `
+ 
+-const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
+-		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
+-		  and (r.to_id || '') = p.to_id`
+-
+-const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
+-
+-func (r Replacement) queueDropped(b *store.WriteBatch) {
+-	if len(r.dropped) == 0 {
+-		return
+-	}
+-	kinds, ids := make([]string, len(r.dropped)), make([]string, len(r.dropped))
+-	for index, target := range r.dropped {
+-		kinds[index], ids[index] = target.Kind, target.ID
+-	}
++func (r Replacement) queueClear(b *store.WriteBatch) {
+ 	b.Queue("clear references", `
+-		with p as materialized (
+-			select $1::text as from_kind, $2::text as from_id, named.*
+-			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
+-		)
+-		delete from refs r using p where `+isNamedReference+`
+-	`, r.fromKind, r.fromID, kinds, ids)
++		delete from refs
++		where from_kind = $1 and from_id = $2 and to_kind = any($5)
++		  and not exists (
++		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
++		    where target.kind = refs.to_kind and target.id = refs.to_id
++		  )
++	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
+ }
+ 
+ func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
+diff --git a/packages/envoy/internal/dispatch/refs/write_work_test.go b/packages/envoy/internal/dispatch/refs/write_work_test.go
+deleted file mode 100644
+index 46ed1106d4d..00000000000
+--- a/packages/envoy/internal/dispatch/refs/write_work_test.go
++++ /dev/null
+@@ -1,301 +0,0 @@
+-package refs
+-
+-import (
+-	"context"
+-	"fmt"
+-	"maps"
+-	"slices"
+-	"strings"
+-	"testing"
+-	"time"
+-
+-	"github.com/jackc/pgx/v5"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/model"
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+-	"github.com/sjawhar/envoy/internal/dispatch/store"
+-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+-	"github.com/sjawhar/envoy/internal/dispatch/text"
+-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+-	"github.com/sjawhar/envoy/internal/explaintest"
+-)
+-
+-type listedWrite struct {
+-	database                  *store.Store
+-	document, refKey, comment string
+-	at                        time.Time
+-	links                     int
+-}
+-
+-type otherDocuments struct {
+-	count int
+-	named string
+-}
+-
+-var namingEightEach = otherDocuments{2000, "1, 2, 3, 4, 5, 6, 7, 8"}
+-
+-func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
+-	t.Parallel()
+-	ctx := context.Background()
+-	for _, stored := range []struct {
+-		name        string
+-		links, most int
+-		others      otherDocuments
+-		statistics  bool
+-		control     func(listedWrite) explaintest.Statement
+-	}{
+-		{"a long list with statistics", 1500, 1500 * 1500 / 10, namingEightEach, true, listedWrite.deleteNamingItsDocumentByAConstant},
+-		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, false, nil},
+-		{"a long list without statistics and no other document", 1500, 1500 * 1500 / 10, otherDocuments{0, "1"}, false, nil},
+-		{"a short list with statistics", 8, 500, namingEightEach, true, nil},
+-		{"a short list without statistics", 8, 500, namingEightEach, false, listedWrite.deleteReadThroughItsTargets},
+-		{"a short list without statistics in a table small enough to read whole", 8, 5000, otherDocuments{100, namingEightEach.named}, false, nil},
+-		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, false, listedWrite.deleteComparingEachColumn},
+-	} {
+-		t.Run(stored.name, func(t *testing.T) {
+-			t.Parallel()
+-			write := seedListedWrite(t, ctx, stored.links, stored.others, stored.statistics)
+-			for _, part := range []struct {
+-				name  string
+-				sent  []explaintest.Statement
+-				lists int
+-			}{
+-				{"the index of a document", write.documentIndex(t, ctx), 7},
+-				{"the references of a document", write.references(t, ctx), 5},
+-				{"the index of a comment", write.commentIndex(t, ctx), 5},
+-			} {
+-				for _, mode := range explaintest.PlanCacheModes {
+-					lists := 0
+-					for index, plan := range explaintest.ExplainEach(t, ctx, write.database.Pool, part.sent, mode) {
+-						statement := part.sent[index].SQL
+-						if !strings.Contains(statement, "unnest(") {
+-							continue
+-						}
+-						lists++
+-						handled := explaintest.RowsHandled(explaintest.Nodes(t, plan))
+-						if handled > float64(stored.most) {
+-							t.Errorf("%s under %s: %d links make this statement handle %.0f rows, more than %d\n%s\n%s",
+-								part.name, mode, stored.links, handled, stored.most, statement, explaintest.Outline(t, plan))
+-							continue
+-						}
+-						t.Logf("%s under %s: %.0f rows: %s", part.name, mode, handled, strings.Join(strings.Fields(statement)[:6], " "))
+-					}
+-					if lists < part.lists {
+-						t.Errorf("%s sends %d statements that take a list, want at least %d", part.name, lists, part.lists)
+-					}
+-				}
+-			}
+-			if stored.control == nil {
+-				return
+-			}
+-			plan := explaintest.ExplainEach(t, ctx, write.database.Pool, []explaintest.Statement{stored.control(write)}, "force_generic_plan")[0]
+-			if handled := explaintest.RowsHandled(explaintest.Nodes(t, plan)); handled <= float64(stored.most) {
+-				t.Errorf("the control handles %.0f rows, no more than %d, so this test cannot tell its plan:\n%s", handled, stored.most, explaintest.Outline(t, plan))
+-			}
+-		})
+-	}
+-}
+-
+-func (w listedWrite) deleteNamingItsDocumentByAConstant() explaintest.Statement {
+-	blockIDs, kinds, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
+-	return explaintest.Statement{SQL: `
+-		delete from block_refs r where r.artifact_id = $1::uuid and not exists (
+-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
+-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+-	`, Args: []any{w.document, blockIDs, kinds, toKinds, toIDs}}
+-}
+-
+-func (w listedWrite) deleteComparingEachColumn() explaintest.Statement {
+-	_, _, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
+-	return explaintest.Statement{SQL: `
+-		with p as materialized (
+-			select 'artifact'::text as from_kind, $1::text as from_id, named.* from unnest($2::text[], $3::text[]) as named (to_kind, to_id))
+-		delete from refs r using p
+-		where r.from_kind = p.from_kind and r.from_id = p.from_id and r.to_kind = p.to_kind and r.to_id = p.to_id
+-	`, Args: []any{w.document, toKinds, toIDs}}
+-}
+-
+-func (w listedWrite) deleteReadThroughItsTargets() explaintest.Statement {
+-	_, _, _, toIDs := pairColumns(listedPairs(1, w.links))
+-	return explaintest.Statement{SQL: `
+-		delete from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = any($2::text[])
+-	`, Args: []any{w.document, toIDs}}
+-}
+-
+-var listedTables = map[string]string{
+-	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "block_refs": "artifact_id", "refs": "from_id",
+-	"comment_blocks": "comment_id", "comment_block_refs": "comment_id",
+-}
+-
+-func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherDocuments, statistics bool) listedWrite {
+-	t.Helper()
+-	write := listedWrite{database: storetest.Open(t), at: time.Now().UTC().Truncate(time.Microsecond), links: links}
+-	for table := range listedTables {
+-		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s set (autovacuum_enabled = off)`, table)); err != nil {
+-			t.Fatalf("keep %s from being analyzed on its own: %v", table, err)
+-		}
+-	}
+-	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
+-		createReferenceProject(t, tx, "CORE")
+-		createReferenceIssue(t, tx, "CORE-1", "CORE")
+-		write.document, write.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "listed")
+-		write.comment = createReferenceComment(t, tx, "CORE-1")
+-		body := listedBody("Said", 1, links)
+-		_, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil)
+-		return err
+-	}); err != nil {
+-		t.Fatalf("store the document and the comment: %v", err)
+-	}
+-	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
+-		_, err := tx.Exec(ctx, fmt.Sprintf(`
+-			set local session_replication_role = replica;
+-			create temporary table source on commit drop as
+-				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[5]d) d, unnest(array[%[6]s]) n
+-				union all
+-				select '%[1]s'::text, n from generate_series(1, %[2]d) n;
+-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+-				select id::uuid, 'b' || n, id || '#b' || n, 'paragraph', '', '', 1, now() from source;
+-			insert into document_block_texts (artifact_id, block_id, version, text)
+-				select id::uuid, 'b' || n, 1, 'The text.' from source;
+-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+-				select 'block', '%[3]s#b' || n, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+-				from generate_series(1, 2 * %[2]d) n;
+-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+-				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions', 1 from source;
+-			insert into refs (from_kind, from_id, to_kind, to_id)
+-				select 'artifact', id, 'issue', 'CORE-' || n from source;
+-			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+-				select id::uuid, 'b' || n, id || '#b' || n, n, 'paragraph', '', '', 1, now() from source where id <> '%[1]s';
+-			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+-				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions' from source where id <> '%[1]s';
+-			insert into refs (from_kind, from_id, to_kind, to_id)
+-				select 'comment', case when id = '%[1]s' then '%[4]s' else id end, 'issue', 'CORE-' || n from source;
+-		`, write.document, links, write.refKey, write.comment, others.count, others.named))
+-		return err
+-	}); err != nil {
+-		t.Fatalf("store the document among %d others: %v", others.count, err)
+-	}
+-	for table, source := range listedTables {
+-		if !statistics {
+-			break
+-		}
+-		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s alter %s set (n_distinct = -1)`, table, source)); err != nil {
+-			t.Fatalf("state that each source has one row of %s: %v", table, err)
+-		}
+-		analyzeRelations(t, write.database, table)
+-	}
+-	var analyzed int
+-	if err := write.database.Pool.QueryRow(ctx, `select count(distinct tablename) from pg_stats where schemaname = 'public' and tablename = any($1)`,
+-		slices.Collect(maps.Keys(listedTables))).Scan(&analyzed); err != nil {
+-		t.Fatalf("count the tables with statistics: %v", err)
+-	}
+-	if want := map[bool]int{true: len(listedTables)}[statistics]; analyzed != want {
+-		t.Fatalf("%d of the write's tables have statistics, want %d", analyzed, want)
+-	}
+-	return write
+-}
+-
+-func listedBody(words string, from, to int) string {
+-	var body strings.Builder
+-	for number := from; number <= to; number++ {
+-		fmt.Fprintf(&body, "%s in dispatch://CORE-%d, paragraph %d.\n\n", words, number, number)
+-	}
+-	return body.String()
+-}
+-
+-func listedPairs(from, to int) []blockPair {
+-	pairs := make([]blockPair, 0, to-from+1)
+-	for number := from; number <= to; number++ {
+-		pairs = append(pairs, blockPair{
+-			blockID: fmt.Sprintf("b%d", number), kind: "mentions", target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", number)},
+-		})
+-	}
+-	return pairs
+-}
+-
+-func sentBy(t *testing.T, ctx context.Context, queue func(*store.WriteBatch)) []explaintest.Statement {
+-	t.Helper()
+-	return explaintest.BatchedBy(t, func(tx pgx.Tx) error {
+-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+-			queue(b)
+-			return nil
+-		})
+-	})
+-}
+-
+-func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
+-	t.Helper()
+-	half := w.links / 2
+-	position := int64(7)
+-	indexing := BlockIndexing{
+-		artifactID: w.document, refKey: w.refKey, version: 2, versionAt: w.at, form: versions.HeadForm,
+-		won: true, part: true, namesSurvivingRows: true,
+-		dropped: listedPairs(1, half), pairs: listedPairs(half+1, half+w.links),
+-	}
+-	var candidates []respellCandidate
+-	for index, pair := range indexing.pairs {
+-		link := indexedLink{blockPair: pair, createdAt: w.at, sourceSeq: &position, named: true}
+-		indexing.planned = append(indexing.planned, link)
+-		if index >= half {
+-			continue
+-		}
+-		indexing.copied = append(indexing.copied, link)
+-		if index%2 == 0 {
+-			indexing.rehomed = append(indexing.rehomed, link)
+-		}
+-		indexing.respelledIDs = append(indexing.respelledIDs, pair.blockID)
+-		indexing.respelledSums, indexing.respelledExcerpts = append(indexing.respelledSums, "sum"), append(indexing.respelledExcerpts, "An excerpt.")
+-		candidates = append(candidates, respellCandidate{block: pmdoc.BlockOffset{ID: pair.blockID}, body: "The text.", storedAt: 1})
+-	}
+-	tx, err := w.database.Pool.Begin(ctx)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	defer tx.Rollback(ctx)
+-	read := &explaintest.RecordedTx{Tx: tx}
+-	if _, err := respelledBlocks(ctx, read, versions.HeadForm, w.document, candidates); err != nil {
+-		t.Fatalf("read the blocks that are only respelled: %v", err)
+-	}
+-	return append(sentBy(t, ctx, indexing.Queue), read.Holding(t, "document_block_history"))
+-}
+-
+-func (w listedWrite) references(t *testing.T, ctx context.Context) []explaintest.Statement {
+-	t.Helper()
+-	half := w.links / 2
+-	held := make([]Target, 0, w.links)
+-	excerpts := make(map[Target]model.GraphExcerpt, w.links)
+-	record := ExcerptRecord{fromID: w.document, version: 3, excerpts: excerpts}
+-	for _, pair := range listedPairs(1, w.links) {
+-		held = append(held, pair.target)
+-	}
+-	for _, pair := range listedPairs(half+1, half+w.links) {
+-		excerpts[pair.target] = model.GraphExcerpt{BlockID: pair.blockID, Text: "An excerpt."}
+-		record.differing = append(record.differing, pair.target)
+-	}
+-	body := listedBody("See it", half+1, half+w.links)
+-	replacement := PlanReplaceFrom(held, "artifact", w.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil)
+-	return sentBy(t, ctx, func(b *store.WriteBatch) {
+-		replacement.QueueWithExcerpts(b, 2, excerpts)
+-		QueueRecordExcerpts(b, w.document, 2, excerpts)
+-		record.Queue(b)
+-	})
+-}
+-
+-func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
+-	t.Helper()
+-	half := w.links / 2
+-	index, err := ReadItemIndex(ctx, w.database.Pool, ItemComment, w.comment)
+-	if err != nil {
+-		t.Fatalf("read the comment's block index: %v", err)
+-	}
+-	body := listedBody("Said", half+1, half+w.links)
+-	indexing, err := PlanItemIndex(index, ItemComment, w.comment, body, text.Origins{}, w.at, text.ExtractAt(body, text.Origins{}), nil)
+-	if err != nil {
+-		t.Fatalf("plan the comment's block index: %v", err)
+-	}
+-	if len(indexing.kept) != half || len(indexing.dropped) != half || len(indexing.pairs) != w.links {
+-		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
+-			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, w.links)
+-	}
+-	return sentBy(t, ctx, indexing.Queue)
+-}
+diff --git a/packages/envoy/internal/dispatch/store/README.md b/packages/envoy/internal/dispatch/store/README.md
+index 47b9b1c0eaa..68e941331fe 100644
+--- a/packages/envoy/internal/dispatch/store/README.md
++++ b/packages/envoy/internal/dispatch/store/README.md
+@@ -541,18 +541,6 @@ After such a write, run `envoy-dispatch refill-issue-list-times`: it holds off t
+ 
+ `priority_members_recompute` must read the facts of an issue's ancestors by key: with the ancestors named by `in (select …)`, the planner on tables without statistics reads every `advances` fact of the database, and each write whose trigger calls the function pays for that at its commit.
+ 
+-A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
+-After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
+-With the document's id beside the list, that plan reads the document's rows and compares each with the whole list: for 3,900 stored and 3,900 new references one such delete took 5 s, and 15 to 76 ms for each of the first five executions.
+-Such a statement compares the target columns that end the key as one row, with `>=` and `<=`, and the target's id once more as an expression, as `isLinkOfItsBlock` and `isNamedTarget` do.
+-On tables without statistics PostgreSQL rates an index on the target as highly as the primary key and takes it where it is smaller, and then reads the rows of every document that names the same target.
+-Only the primary key serves the row comparison well, and a hash join of long lists uses the expression.
+-Where the source alone precedes the target in the key, as in `refs`, the statement compares it with `= any(array[…])`, as `isNamedReference` does.
+-With `=`, PostgreSQL can join the list and the key's index on the source alone, since both are in that order, and then compares each of the document's references with each entry.
+-A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
+-With `is null` PostgreSQL can take an index that begins with that column, and it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
+-Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
+-
+ An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
+ After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
+ 
+diff --git a/packages/envoy/internal/explaintest/batch.go b/packages/envoy/internal/explaintest/batch.go
+index ffd473140a3..c195e249d6c 100644
+--- a/packages/envoy/internal/explaintest/batch.go
++++ b/packages/envoy/internal/explaintest/batch.go
+@@ -178,22 +178,6 @@ func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
+ 	return explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", format)
+ }
+ 
+-func ExplainEach(t testing.TB, ctx context.Context, db Beginner, statements []Statement, mode string) []json.RawMessage {
+-	t.Helper()
+-	tx, err := db.Begin(ctx)
+-	if err != nil {
+-		t.Fatalf("begin the transaction the plans are read in: %v", err)
+-	}
+-	defer tx.Rollback(context.WithoutCancel(ctx))
+-	plans := make([]json.RawMessage, len(statements))
+-	for index, statement := range statements {
+-		if plans[index], err = explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", "json"); err != nil {
+-			t.Fatalf("%v\n%s", err, statement.SQL)
+-		}
+-	}
+-	return plans
+-}
+-
+ func ExplainBuffered(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string) []byte {
+ 	t.Helper()
+ 	tx, err := db.Begin(ctx)
