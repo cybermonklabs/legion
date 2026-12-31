@@ -16,7 +16,7 @@ use incremental::world::World;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -162,6 +162,7 @@ type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
 pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
 
 /// What a plug-in does with the units that the next run starts.
+pub type GoneWith<'a> = Box<dyn FnMut(&BTreeSet<String>) -> BTreeSet<String> + 'a>;
 pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
 
 /// What a plug-in does with a unit of whose files the engine needs none any more.
@@ -214,6 +215,8 @@ pub struct Closures<'a> {
     pub claims: Rc<RefCell<Vec<String>>>,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
+    /// Which units it says are gone, where it says that ([`Plugin::gone`]).
+    pub gone: Option<GoneWith<'a>>,
     /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
     pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
     /// What it does with a unit whose files the engine needs no more ([`Plugin::taken`]).
@@ -276,6 +279,7 @@ impl<'a> Closures<'a> {
             claim: None,
             claims: Rc::default(),
             hears_later: None,
+            gone: None,
             hears_out_of_date: None,
             hears_taken: None,
             not_taken: BTreeMap::new(),
@@ -483,6 +487,12 @@ impl Plugin for Closures<'_> {
         Ok(())
     }
 
+    fn says_who_is_gone(&self) -> bool {
+        self.gone.is_some()
+    }
+    fn gone(&mut self, units: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        Ok(self.gone.as_mut().map_or(BTreeSet::new(), |gone| gone(units)))
+    }
     fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
         self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
     }

@@ -120,6 +120,9 @@ struct Says<'s> {
     cache: Option<&'static str>,
     /// How the project names itself in its results.
     project: Option<&'static str>,
+    /// The units of which the plug-in says that they are gone, where it says that itself, and of which it was asked each time.
+    gone: Option<Vec<&'static str>>,
+    asked_gone: RefCell<Vec<Vec<String>>>,
 }
 
 impl<'s> Says<'s> {
@@ -137,6 +140,8 @@ impl<'s> Says<'s> {
             come_back: RefCell::default(),
             cache: None,
             project: None,
+            gone: None,
+            asked_gone: RefCell::default(),
         }
     }
 
@@ -217,6 +222,12 @@ impl<'s> Says<'s> {
                 before_put.take_if(|(unit, _)| *unit == name).into_iter().for_each(|(_, does)| does());
                 let says = self.says.as_ref().filter(|(unit, _)| *unit == name).map(|(_, says)| says.clone());
                 vec![says.unwrap_or(PutAnswer::Put); puts.len()]
+            }));
+        }
+        if let Some(gone) = &self.gone {
+            plugin.gone = Some(Box::new(|units| {
+                self.asked_gone.borrow_mut().push(units.iter().cloned().collect());
+                gone.iter().map(|unit| (*unit).to_owned()).collect()
             }));
         }
         // A run takes the records of its own version in at once, and those of another one wait until somebody asks.
@@ -1787,6 +1798,58 @@ fn a_directory_that_a_gone_unit_left_is_named_in_each_run() {
         fs::remove_dir_all(scratch.path("p/bbb")).unwrap();
         says.all(&now, &["read"], &[]);
         assert_eq!(says.all(&now, &["read"], &[]), ("read kept".to_owned(), vec![]), "{left}, {does}");
+    }
+}
+
+/// A plug-in that read a part of the project gets the names of the units that this run did not settle, and says which of them are
+/// gone. Of the others nobody says so, and whoever looks at their files is kept. What another project had here is not asked about.
+#[test]
+fn a_plugin_says_itself_which_units_are_gone() {
+    let line = "made/old, which a result of p/old left, stays: the project does not have that unit any more; delete it, or declare it as an input";
+    for (gone, declared, end, lines) in [
+        (vec![], vec![], "read kept", vec![]),
+        (vec!["p/old"], vec![], "read ran", vec![line]),
+        (vec!["p/old"], vec!["made/old"], "read kept", vec![]),
+        // Nobody asked about these two: one was settled, and nothing is known of the other.
+        (vec!["read", "nobody"], vec![], "read kept", vec![]),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("made/own", "somebody's");
+        let mut says = Says { project: Some("there"), ..Says::new(&scratch) };
+        says.drive(&[("other", "made/other")], &[]);
+        says.project = Some("here");
+        let now = [("read", "read 1 lists made")];
+        says.drive(&[("p/old", "made/old"), ("p/q/one", "made/one"), now[0]], &[]);
+        says.drive(&now, &[]);
+        told();
+        says.gone = Some(gone.clone());
+        let declared: Vec<Below> = declared.into_iter().map(Below::from).collect();
+        let run = |engine: &mut Engine| {
+            engine.own_first(ours());
+            engine.has_inputs(&declared);
+        };
+        for _ in 0..2 {
+            let ends = says.with(&now, |engine| {
+                run(engine);
+                words(&drive::drive(engine, &[], 1).unwrap())
+            });
+            assert_eq!(
+                (ends.as_str(), told()),
+                (end, lines.iter().map(|line| (*line).to_owned()).collect()),
+                "{gone:?}"
+            );
+        }
+        let status = says.with(&now, |engine| {
+            run(engine);
+            drive::status(engine, &[]).unwrap()
+        });
+        assert_eq!(matches!(status["read"], Now::Runs(_)), end == "read ran", "{gone:?}: {status:?}");
+        let asked = says.asked_gone.borrow();
+        // A status settles nobody who would run.
+        let [runs @ .., last] = &asked[..] else { panic!("nobody was asked") };
+        assert!(runs.len() >= 2 && runs.iter().all(|units| units == &["p/old", "p/q/one"]), "{asked:?}");
+        assert!(last.starts_with(&["p/old".to_owned(), "p/q/one".to_owned()]), "{asked:?}");
+        assert!(last[2..].iter().all(|unit| unit == "read"), "{asked:?}");
     }
 }
 

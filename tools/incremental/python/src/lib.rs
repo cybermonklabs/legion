@@ -10,13 +10,14 @@ mod unchanged;
 use incremental::ability::Ability;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status_from};
-use incremental::engine::{Engine, OwnNames};
+use incremental::engine::{AllUnits, Engine, OwnNames};
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
     Answer, Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced,
     Use, Why,
 };
+use incremental::place::Below;
 use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
@@ -26,12 +27,12 @@ use incremental::world::{self, World};
 use incremental::{Error, Result};
 use incremental::{accept, aside};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyString};
 use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -146,6 +147,16 @@ struct Inside {
     foresees: bool,
     /// Whether the host says of each output that a run would put back whether it is put back ([`Plugin::before_put`]).
     asks_before_put: bool,
+    /// Which of some units are gone, where the host says that itself ([`Plugin::gone`]).
+    says_gone: Option<Py<PyAny>>,
+}
+
+/// The names in a collection of the host.
+fn names(names: &Bound<PyAny>) -> PyResult<BTreeSet<String>> {
+    if names.is_instance_of::<PyString>() {
+        return Err(PyTypeError::new_err("one text is no collection of names"));
+    }
+    names.try_iter()?.map(|name| name?.extract()).collect()
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -403,6 +414,19 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn says_who_is_gone(&self) -> bool {
+        self.says_gone.is_some()
+    }
+
+    fn gone(&mut self, units: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        let Some(gone) = &self.says_gone else {
+            return Ok(BTreeSet::new());
+        };
+        let _span = Span::new(Class::Plugin);
+        let units: Vec<&String> = units.iter().collect();
+        Python::attach(|py| names(&gone.bind(py).call1((units,))?)).map_err(python)
+    }
+
     fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
         if !self.hears_later {
             return Ok(false);
@@ -563,6 +587,14 @@ struct Asked {
     /// The names of the host's project, whose results come first ([`Engine::own_first`]).
     own: OwnNames,
     abilities: Vec<Ability>,
+    /// All units of the project, where the host read the whole of it ([`Engine::has_only`]).
+    all: Option<BTreeSet<String>>,
+    /// The paths that units read and none makes ([`Engine::has_inputs`]).
+    inputs: Vec<Below>,
+    /// Who gives them once somebody needs them ([`Engine::has_inputs_of`]).
+    says_inputs: Option<Py<PyAny>>,
+    /// Which of some units are gone, where the host says that itself ([`Plugin::gone`]).
+    says_gone: Option<Py<PyAny>>,
     /// What the host read of the project before, and since when.
     loaded: (Instant, SystemTime, Vec<Question>),
     /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
@@ -735,6 +767,7 @@ fn whole(
         hears_put_backs,
         foresees,
         asks_before_put,
+        says_gone: asked.says_gone,
     };
     drop(open);
     let maker = Maker {
@@ -746,6 +779,18 @@ fn whole(
     engine.look_back();
     engine.take_over(asked.take_over);
     engine.own_first(asked.own);
+    let inputs = asked.inputs;
+    match asked.all {
+        Some(units) => engine.has_only(AllUnits { units, inputs }),
+        None => engine.has_inputs(&inputs),
+    }
+    if let Some(says) = asked.says_inputs {
+        engine.has_inputs_of(Box::new(move || {
+            let _span = Span::new(Class::Plugin);
+            Python::attach(|py| Ok::<_, PyErr>(depythonize(&says.bind(py).call0()?)?))
+                .map_err(python)
+        }));
+    }
     let told = if asked.does_run {
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
@@ -864,9 +909,23 @@ fn whole(
 /// `abilities` names what the host hears and checks that an earlier one of the same version did not, each as a dict with `name`,
 /// `lacks` and `concerns` ([`Ability`]): a unit that it concerns and whose record was made without it runs once more.
 ///
+/// `units` says which units the project has. What another one left that a record of this project (`own`) says it had is then named
+/// with each call, stays, and no result is kept of a unit that looked at it ([`Engine::has_only`]). It is one of these:
+/// - a collection of the names of all units, also of those that this call does not ask for, from a host that read the whole project;
+/// - a function, from a host that read a part of it, or that knows some units only once another one ran. It is called at the end of
+///   each pass, in the thread of this call, with a sorted list: the names of all units that have a record of this project and that the
+///   pass did not settle. It gives those of them that the project certainly does not have any more, and leaves out each one of which
+///   the host cannot say that. Where there is no such unit it is not called;
+/// - `None`: no unit counts as gone.
+///
+/// `inputs` has the paths that units read and none makes, each as a text, or as `[place, path]`: what is at one of them, or
+/// below it, was left by nobody, and does not go where a result is put back. A function without arguments may give that list: it is
+/// called once at most, and only where a unit left something that is still there. `units` without `own` raises `ValueError`.
+/// With an `own` that is empty, as the host can't read its names, no record is known to be of this project, and so nothing as left.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, by = BTreeMap::new(), own = BTreeMap::new(), abilities = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, by = BTreeMap::new(), own = None, abilities = None, units = None, inputs = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -897,9 +956,26 @@ fn settle(
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
     stamps: Option<PathBuf>,
     by: BTreeMap<String, String>,
-    own: OwnNames,
+    own: Option<OwnNames>,
     abilities: Option<Bound<PyAny>>,
+    units: Option<Bound<PyAny>>,
+    inputs: Option<Bound<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
+    if units.is_some() && own.is_none() {
+        return Err(PyValueError::new_err(
+            "all units are named without the names of the project, so no record can be one of it",
+        ));
+    }
+    let (inputs, says_inputs) = match inputs {
+        Some(inputs) if inputs.is_callable() => (Vec::new(), Some(inputs.unbind())),
+        Some(inputs) => (depythonize(&inputs)?, None),
+        None => (Vec::new(), None),
+    };
+    let (all, says_gone) = match units {
+        Some(units) if units.is_callable() => (None, Some(units.unbind())),
+        Some(units) => (Some(names(&units)?), None),
+        None => (None, None),
+    };
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
             "a run is not told what its start writes: it writes it before the engine is called",
@@ -960,7 +1036,11 @@ fn settle(
         name,
         version,
         by,
-        own,
+        own: own.unwrap_or_default(),
+        all,
+        says_gone,
+        inputs,
+        says_inputs,
         abilities: match abilities {
             Some(abilities) => depythonize(&abilities)?,
             None => Vec::new(),

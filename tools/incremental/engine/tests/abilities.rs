@@ -341,3 +341,30 @@ fn a_record_that_is_stated_anew_beside_a_new_one_keeps_the_names_of_its_run() {
     assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(Why::Excluded(_), _)));
     told();
 }
+
+/// A plug-in can name the project in its records, beside the names of its abilities. That says whose a record is, and nothing
+/// of whether it holds: one of another project holds here too, and starts only for what its version lacked.
+#[test]
+fn the_project_that_a_record_names_does_not_decide_whether_it_holds() {
+    let _turn = TURN.lock();
+    let scratch = Scratch::new();
+    let one = [ability("one", &[sign(r#"{"own":["opens","#, "", "to read: yes")])];
+    let drive_of = |project: &str, abilities: &[Ability]| {
+        let maker = Maker { by: [("root".to_owned(), project.to_owned())].into(), ..Maker::default() };
+        let mut plugin = plugin(abilities);
+        let mut engine = Engine::new(World::new(scratch.path("")), scratch.store(), Some(&mut plugin), maker).unwrap();
+        drive(&mut engine, &[], 1).unwrap()
+    };
+    let ran = |ends: BTreeMap<String, End>| {
+        ends.into_iter().filter(|(_, end)| *end != KEPT).map(|(unit, _)| unit).collect::<Vec<_>>()
+    };
+    let by = |unit: &str| scratch.store().records(unit)[0].maker.by.clone();
+    assert_eq!(ran(drive_of("/a", &[])).len(), UNITS.len());
+    assert_eq!(by("opened"), [("root".to_owned(), "/a".to_owned())].into());
+    assert_eq!(ran(drive_of("/b", &[])), [""; 0], "the records of the other project hold");
+    assert_eq!(ran(drive_of("/b", &one)), ["opened"]);
+    let both = [("root".to_owned(), "/b".to_owned()), (ABILITIES.to_owned(), "one".to_owned())];
+    assert_eq!(by("opened"), both.into(), "neither name takes the place of the other");
+    assert_eq!(ran(drive_of("/a", &one)), [""; 0], "it was made with it, whichever project it is of");
+    told();
+}

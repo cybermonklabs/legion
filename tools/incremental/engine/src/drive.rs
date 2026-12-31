@@ -116,7 +116,9 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
         let is_confirmed = engine.confirm_looks();
         // What the pass did is written before the load is confirmed, which can take long.
         engine.close()?;
+        engine.ask_who_is_gone()?;
         engine.note_left();
+        engine.got_inputs()?;
         engine.alone.does("looks whether something changed during the run that it rests on");
         let is_old = engine.takes_old();
         if !is_old && engine.confirm_load()? && is_confirmed && engine.store().withdrawn()?.number == number {
@@ -214,7 +216,9 @@ pub fn status_from(
     engine.with_shared_looks(|engine| {
         loop {
             let now = engine.foresee_start(start.clone(), writable.clone()).and_then(|()| statuses(engine, wanted));
+            let now = now.and_then(|now| engine.ask_who_is_gone().map(|()| now));
             engine.note_left();
+            let now = now.and_then(|now| engine.got_inputs().map(|()| now));
             engine.forget_foreseen();
             if now.is_err() || !engine.takes_old() {
                 return now;

@@ -184,8 +184,12 @@ pub struct Engine<'a> {
     own: OwnNames,
     /// The units that the project does not have any more, and of which all stays that they left ([`Engine::has_only`]).
     missing: BTreeSet<String>,
-    /// Where the files and directories are that units read and none makes ([`AllUnits::inputs`]).
-    inputs: HashSet<PathBuf>,
+    /// Where the files and directories are that units read and none makes ([`AllUnits::inputs`]). Where nobody needed them yet, it is
+    /// not set, and `says_inputs` gives them ([`Engine::has_inputs_of`]).
+    inputs: OnceCell<HashSet<PathBuf>>,
+    says_inputs: Option<SaysInputs<'a>>,
+    /// Why it did not give them.
+    no_inputs: RefCell<Option<Error>>,
     /// What is at the place of an output of a unit that the project does not have any more and is like none that a result of that unit
     /// had there, with the unit.
     changed: BTreeMap<PathBuf, String>,
@@ -352,6 +356,9 @@ fn has_no_file(dir: &Path) -> bool {
 
 /// The names of a project by the key under which its results have them ([`Engine::own_first`]), each with its end.
 pub type OwnNames = BTreeMap<String, BTreeMap<String, Option<u64>>>;
+
+/// Gives the paths that units read and none makes ([`Engine::has_inputs_of`]).
+pub type SaysInputs<'a> = Box<dyn Fn() -> Result<Vec<Below>> + 'a>;
 
 /// What a plug-in says that read the whole project ([`Engine::has_only`]).
 #[derive(Clone, Debug, Default)]
@@ -725,7 +732,9 @@ impl<'a> Engine<'a> {
             cleared: BTreeSet::new(),
             own: OwnNames::new(),
             missing: BTreeSet::new(),
-            inputs: HashSet::new(),
+            inputs: OnceCell::new(),
+            says_inputs: None,
+            no_inputs: RefCell::default(),
             changed: BTreeMap::new(),
             doubted: BTreeMap::new(),
             doubted_dirs: BTreeMap::new(),
@@ -4563,6 +4572,7 @@ impl<'a> Engine<'a> {
     /// back in this run, or what it left was taken away as the project does not have it any more, and the directory is empty, a line
     /// says so.
     pub fn note_left(&mut self) {
+        self.missing.retain(|unit| !self.settled.contains_key(unit));
         self.tell_what_is_changed();
         let real = Real::default();
         let at = |path: &Below| self.real_at(path, &real);
@@ -4681,7 +4691,7 @@ impl<'a> Engine<'a> {
     ) -> BTreeMap<PathBuf, (Vec<String>, Vec<PathBuf>)> {
         let mut there: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
         for (path, of) in dirs.into_values() {
-            if let Some(at) = self.real_at(&path, real).filter(|at| !self.is_input(at)) {
+            if let Some(at) = self.real_at(&path, real) {
                 there.entry(at).or_default().extend(of);
             }
         }
@@ -4691,7 +4701,9 @@ impl<'a> Engine<'a> {
             let is_one = |at: &PathBuf| is_left(at) || found.contains_key(at);
             // The first one that is no such file ends it, however many are there.
             let one = |entry: std::io::Result<fs::DirEntry>| entry.ok().map(|entry| entry.path()).filter(is_one);
-            if let Some(inside) = fs::read_dir(&dir).ok().and_then(|entries| entries.map(one).collect()) {
+            if let Some(inside) = fs::read_dir(&dir).ok().and_then(|entries| entries.map(one).collect())
+                && !self.is_input(&dir)
+            {
                 of.sort_unstable();
                 of.dedup();
                 found.insert(dir, (of, inside));
@@ -5066,13 +5078,13 @@ impl<'a> Engine<'a> {
             }
             return;
         }
-        if !fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) || self.is_input(&at) {
+        if !fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) {
             return;
         }
         let whole = Rc::new((path.clone(), content.to_owned()));
         let Some(entries) = self.store.entries(content).ok().flatten() else {
             // Nobody can say what was in it, and it is one that was left all the same if its content is that.
-            if self.is_as_left(path, content) {
+            if self.is_as_left(path, content) && !self.is_input(&at) {
                 left.add(place, path, unit, content, Some(&whole));
             }
             return;
@@ -5086,14 +5098,18 @@ impl<'a> Engine<'a> {
                 left.add_dir(place, &path.place, &in_dir(path, &below).path, now, unit);
             }
             let Some((path, content)) = in_a_whole(path, &below, entry) else { continue };
+            // The inputs are asked for only here, where something is as it was left.
+            if !is_whole_as_left && !self.is_as_left(&path, &content) {
+                continue;
+            }
             if self.is_input(&place.join(&path.path)) {
                 is_whole = false;
-            } else if is_whole_as_left || self.is_as_left(&path, &content) {
+            } else {
                 inside.push(place.join(&path.path));
                 left.add(place, &path, unit, &content, Some(&whole));
             }
         }
-        if is_whole {
+        if is_whole && !self.is_input(&at) {
             left.add_whole(at, &whole, inside, unit);
         }
     }
@@ -5229,14 +5245,57 @@ impl<'a> Engine<'a> {
     /// the file, by a result of it to which this run does not come, nobody can tell, and nothing is said.
     ///
     /// What is at one of the `inputs` counts as left for no unit, also not for those that the project has.
+    ///
+    /// A unit that the run settles is not gone, whether it is one of these or not. A plug-in that read a part of the project, or that
+    /// knows some units only once another one ran, is asked instead ([`Plugin::gone`]).
     pub fn has_only(&mut self, all: AllUnits) {
         let is_gone = |unit: &&String| !all.units.contains(*unit);
-        let has_own = |unit: &&String| self.store.all(unit).iter().any(|record| self.says_ours(record));
-        self.missing = self.store.units().filter(is_gone).filter(has_own).cloned().collect();
-        let real = Real::default();
-        let ats = all.inputs.iter().flat_map(|path| [self.world.places().at(path), self.real_at(path, &real)]);
-        self.inputs = ats.flatten().collect();
+        self.missing = self.store.units().filter(is_gone).filter(|unit| self.has_ours(unit)).cloned().collect();
+        self.has_inputs(&all.inputs);
         self.note_changed();
+    }
+
+    /// What is at one of these paths, or below it, counts as left for no unit ([`AllUnits::inputs`]).
+    pub fn has_inputs(&mut self, inputs: &[Below]) {
+        self.inputs = OnceCell::from(self.at_inputs(inputs));
+    }
+
+    /// The same, for a plug-in that has to look for those paths: it is asked once at most, and only where a unit left something that is
+    /// still there. Where it fails, nothing counts as left, and the run or status ends with its error.
+    pub fn has_inputs_of(&mut self, says: SaysInputs<'a>) {
+        (self.inputs, self.says_inputs) = (OnceCell::new(), Some(says));
+    }
+
+    fn at_inputs(&self, inputs: &[Below]) -> HashSet<PathBuf> {
+        let real = Real::default();
+        let ats = inputs.iter().flat_map(|path| [self.world.places().at(path), self.real_at(path, &real)]);
+        ats.flatten().collect()
+    }
+
+    /// The error of whoever was asked for the inputs ([`Engine::has_inputs_of`]).
+    pub(crate) fn got_inputs(&self) -> Result<()> {
+        self.no_inputs.take().map_or(Ok(()), Err)
+    }
+
+    /// Whether a result of this unit says that this project made it.
+    fn has_ours(&self, unit: &str) -> bool {
+        self.store.all(unit).iter().any(|record| self.says_ours(record))
+    }
+
+    /// Asks the plug-in at the end of a pass which units the project does not have any more, where it says that ([`Plugin::gone`]).
+    pub(crate) fn ask_who_is_gone(&mut self) -> Result<()> {
+        if !self.plugin.as_deref().is_some_and(Plugin::says_who_is_gone) {
+            return Ok(());
+        }
+        let is_open = |unit: &&String| !self.settled.contains_key(*unit) && self.has_ours(unit);
+        let open: BTreeSet<String> = self.store.units().filter(is_open).cloned().collect();
+        let gone = match self.plugin.as_deref_mut() {
+            Some(plugin) if !open.is_empty() => plugin.gone(&open)?,
+            _ => BTreeSet::new(),
+        };
+        self.missing = &gone & &open;
+        self.note_changed();
+        Ok(())
     }
 
     /// Notes what is at the places of these units, which the project does not have any more, and is like nothing that they had there.
@@ -5283,9 +5342,18 @@ impl<'a> Engine<'a> {
 
     /// Whether this is something that a unit reads and none makes, or lies in it.
     fn is_input(&self, at: &Path) -> bool {
-        let is_one = |at: &Path| at.ancestors().any(|at| self.inputs.contains(at));
+        let inputs = self.inputs.get_or_init(|| match self.says_inputs.as_ref().map(|says| says()) {
+            None => HashSet::new(),
+            Some(Ok(inputs)) => self.at_inputs(&inputs),
+            Some(Err(error)) => {
+                self.no_inputs.replace(Some(error));
+                // Nobody knows what is somebody's, so all may be.
+                [PathBuf::from("/")].into()
+            }
+        });
+        let is_one = |at: &Path| at.ancestors().any(|at| inputs.contains(at));
         let real = || Some(fs::canonicalize(at.parent()?).ok()?.join(at.file_name()?));
-        !self.inputs.is_empty() && (is_one(at) || real().is_some_and(|at| is_one(&at)))
+        !inputs.is_empty() && (is_one(at) || real().is_some_and(|at| is_one(&at)))
     }
 
     /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]).

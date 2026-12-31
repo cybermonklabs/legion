@@ -16,7 +16,7 @@ use crate::world::Stamps;
 use crate::{Error, On, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -136,6 +136,18 @@ pub trait Plugin {
     /// the engine says one line of them all. The run is no failure by that.
     fn out_of_date(&mut self, _units: &[OutOfDate]) -> Result<bool> {
         Ok(false)
+    }
+    /// Whether it says which units the project does not have any more ([`Plugin::gone`]).
+    fn says_who_is_gone(&self) -> bool {
+        false
+    }
+    /// Only where it says so ([`Plugin::says_who_is_gone`]): those of these units that the project certainly does not have any more. Each
+    /// has a result of this project in the store, and this pass did not settle it: in a status that is so of a unit that would run too.
+    /// One of which it cannot say that is left out: a unit of a part of the project that it did not read, or one that another unit makes which did not run. The engine asks in a run and in
+    /// a status, at the end of each pass, right before it looks for what units left ([`crate::engine::Engine::has_only`]), and not where
+    /// there is no such unit.
+    fn gone(&mut self, _units: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        Ok(BTreeSet::new())
     }
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
     /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
