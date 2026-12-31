@@ -1138,7 +1138,7 @@ func LimitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages l
 func LimitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, publisherRefusal, method string, values PathValues) error {
 	if isDispatchJudge(actor) && (!hasDispatchJudgeShape(actor.Credential) ||
 		(!facts.introspection && !judgeAdmits(facts.judge, method, values))) {
-		return &apicode.Refused{Code: apicode.Unauthorized, Message: "invalid bearer token"}
+		return judgeRefusal()
 	}
 	if LegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
 		(!facts.introspection && (method != http.MethodGet || facts.escapedPath || !facts.publisherReads))) {
@@ -1311,7 +1311,7 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		if err := s.actThroughSession(r, actor, named); err != nil {
+		if err := s.ActThroughSession(r, actor, named); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -1398,7 +1398,7 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 		if !ok {
 			return model.Actor{}, false
 		}
-		if err := s.actThroughSession(r, caller, session); err != nil {
+		if err := s.ActThroughSession(r, caller, session); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}

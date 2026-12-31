@@ -201,7 +201,7 @@ func (s *Server) PrepareStoredMessage(
 		return nil, err
 	}
 	if _, _, admitted := AdmittedCallerIn(ctx); admitted && issueKey == nil && parent.ID != "" {
-		if err := RefuseUnreadDirectMessage(ctx, tx, parent.ID, errNoConversationMessage); err != nil {
+		if err := RefuseUnreadDirectMessage(ctx, tx, parent.ID, ErrReplyParentOutsideConversation); err != nil {
 			return nil, err
 		}
 	}
@@ -476,7 +476,7 @@ func WithdrawnMessageRefusal(deleted bool) error {
 	return nil
 }
 
-var errNoConversationMessage = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+var ErrReplyParentOutsideConversation = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
 
 // RefuseUnreadDirectMessage answers hidden where the admitted caller may not read the direct message id. While no project is
 // private, everybody may who reaches the question.
@@ -503,7 +503,7 @@ func LoadMessageReplyParent(
 	}
 	invalid := Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
 	if issueKey == nil {
-		invalid = errNoConversationMessage
+		invalid = ErrReplyParentOutsideConversation
 	}
 	if strings.TrimSpace(*inReplyTo) == "" {
 		return MessageReplyParent{}, invalid

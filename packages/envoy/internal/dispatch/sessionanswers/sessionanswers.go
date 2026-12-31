@@ -245,11 +245,11 @@ func cutPublicationOf(destinationEvents string) string {
 		  and (published_at <= $3::timestamptz) is not true
 		  and (` + access.ViewerFlag("$4", "all") + ` or case
 		    when x.type in ('ask.answered', 'ask.resolved') then exists (
-		      select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a` + postOwnerJoins("a", true) + `
+		      select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a` + postOwnerJoins("a", "$4", true) + `
 		      where a.id::text = x.id and ` + readablePost("$4", true) + `
 		    )
 		    when x.type = 'comment.created' then exists (
-		      select 1 from comments c` + postOwnerJoins("c", true) + `
+		      select 1 from comments c` + postOwnerJoins("c", "$4", true) + `
 		      where c.id::text = x.id and ` + readablePost("$4", true) + `
 		    )
 		    when x.type in ('message.created', 'message.answered') then exists (
@@ -393,7 +393,7 @@ func issueOwnerJoin(post string, atCut bool) string {
 	return join
 }
 
-func postOwnerJoins(post string, atCut bool) string {
+func postOwnerJoins(post, viewer string, atCut bool) string {
 	id := post + ".artifact_id"
 	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
 	if atCut {
@@ -402,19 +402,24 @@ func postOwnerJoins(post string, atCut bool) string {
 		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
 	) current_artifact on true`
 	}
-	return join
+	project, session := postOwner(atCut)
+	return join + `
+	left join lateral (
+		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
+	) out_of_sight (hides) on true`
 }
 
-// readablePost judges an ask by the rule of a comment and not by access.OwnedRowClause: the
-// published text of the route says that the answers on conversation files use no such check.
-func readablePost(viewer string, atCut bool) string {
-	project := "coalesce(i.project_key, ar.project_key)"
-	session := "ar.session_id"
+func postOwner(atCut bool) (project, session string) {
 	if atCut {
-		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
-		session = "coalesce(ar.session_id, current_artifact.session_id)"
+		return "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)",
+			"coalesce(ar.session_id, current_artifact.session_id)"
 	}
-	return access.ConversationFilePostClause(project, session, viewer)
+	return "coalesce(i.project_key, ar.project_key)", "ar.session_id"
+}
+
+func readablePost(viewer string, atCut bool) string {
+	project, session := postOwner(atCut)
+	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null`
 }
 
 // readableMessage judges a direct message by its parties of now, also at a cut: who may see an agent is no question of the
@@ -446,7 +451,7 @@ func itemRows(viewer string, atCut bool) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -462,7 +467,7 @@ func itemRows(viewer string, atCut bool) string {
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
+	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", viewer, atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -555,7 +560,7 @@ func itemRows(viewer string, atCut bool) string {
 	       '',
 	       false
 	from decline_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut)
 }
@@ -581,6 +586,23 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // longer holds.
 const Window = 72 * time.Hour
 
+var outOfSightQuery = `select ` + access.HiddenSessionClause("$1::text", "$2")
+
+// OutOfSight reports whether session works in a private project that viewer does not see
+// (access.HiddenSessionClause). Such a session lists nothing to viewer, as one Dispatch holds nothing
+// for.
+func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
+	if access.SeesEveryRow(viewer) {
+		return false, nil
+	}
+	defer access.Span(ctx)()
+	var hidden bool
+	if err := q.QueryRow(asof.WithoutCut(ctx), outOfSightQuery, session, access.VisibilityArgument(viewer)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the session works in a project hidden from the reader: %w", err)
+	}
+	return hidden, nil
+}
+
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment or a message at its current
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
@@ -596,6 +618,12 @@ const Window = 72 * time.Hour
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
 // marked Targeted, whatever its target names and however else it reached the list, at the present
 // and at a cut alike (model.SessionAnswer.Targeted).
+// A session that a session_projects pair, a session_reached_projects pair, a credential it used
+// (agent_sessions) or the listener's stored list places in a private project viewer does not see
+// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
+// for the messages with no issue that viewer may not read (readableMessage).
+// A post on a file of such a session's conversation is left out of every other session's list by
+// the same rule.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -611,6 +639,13 @@ const Window = 72 * time.Hour
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	hidden, err := OutOfSight(ctx, pool, viewer, session)
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
+	if hidden {
+		return []model.SessionAnswer{}, nil
+	}
 	topic := contracts.LegacyAgentSubject(session)
 	forms, err := readOtherForms(ctx, pool, session)
 	if err != nil {

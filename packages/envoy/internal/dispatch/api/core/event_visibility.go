@@ -286,7 +286,7 @@ func VisibleActor(ctx context.Context, source string, actor model.Actor) model.A
 }
 
 func VisibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
-	if source == "" || !ViewerHidesRows(ctx) {
+	if !ViewerHidesRows(ctx) {
 		return authors
 	}
 	sees := ReferenceSeen(ctx)
@@ -304,7 +304,7 @@ func visibleArtifactVersion(ctx context.Context, project string, version model.V
 }
 
 func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) model.Artifact {
-	if artifact.Project == "" || !ViewerHidesRows(ctx) {
+	if !ViewerHidesRows(ctx) {
 		return artifact
 	}
 	artifact.CreatedBy = VisibleActor(ctx, artifact.Project, artifact.CreatedBy)

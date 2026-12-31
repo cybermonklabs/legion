@@ -47,7 +47,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 	if parent.ID != "" {
 		err := originalReferenceReadable(ctx, q, caller, ProjectPathMessageForAPI, StepPath{"id": parent.ID})
 		if issueKey == nil && errors.Is(err, ErrStepTargetUnreadable) {
-			err = errNoConversationMessage
+			err = ErrReplyParentOutsideConversation
 		}
 		if err != nil {
 			return nil, err
