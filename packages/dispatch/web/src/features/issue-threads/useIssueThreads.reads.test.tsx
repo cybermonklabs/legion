@@ -3160,11 +3160,11 @@ test.each([
       const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
       await waitFor(() => expect(second().checked).toBe(true));
       expect(page.setPriority).not.toHaveBeenCalled();
-      if (width < 1_000) return;
-      expect(page.focused()).toBe("ask-1");
+      expect(page.focused()).toBe(width < 1_000 ? "inbox-pane-scroller" : "ask-1");
       await page.user.keyboard("1");
       expect(second().checked).toBe(false);
       expect(page.setPriority).not.toHaveBeenCalled();
+      if (width < 1_000) return;
       act(() => screen.getByRole("button", { name: "New thread" }).focus());
       await page.user.keyboard("1");
       expect(page.setPriority).toHaveBeenCalledTimes(1);
@@ -3202,6 +3202,24 @@ test.each([
       expect(screen.getByRole<HTMLInputElement>("radio", { name: /other/i }).checked).toBe(true)
     );
     expect(page.setPriority).not.toHaveBeenCalled();
+  } finally {
+    page.restore();
+  }
+});
+
+test("in the single-item layout, a question that o opened takes its keys at once", async () => {
+  const page = await drawKeyedThreads(700, { asks: [askWithOptions("ask-1", 6)] });
+  try {
+    const row = await rowDrawn("ask-1");
+    act(() => row.focus());
+    await page.user.keyboard("o");
+    const keep = await screen.findByRole<HTMLInputElement>("radio", { name: /Keep them/ });
+    expect(page.focused()).toBe("inbox-pane-scroller");
+    await page.user.keyboard("2");
+    expect(keep.checked).toBe(true);
+    expect(page.setPriority).not.toHaveBeenCalled();
+    await page.user.keyboard("n");
+    expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
   } finally {
     page.restore();
   }

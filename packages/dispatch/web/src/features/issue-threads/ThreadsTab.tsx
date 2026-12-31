@@ -785,6 +785,10 @@ export default function ThreadsTab({
     focusInList() ? closestMatching(document.activeElement, ROW_SELECTOR) : null;
   const focusedRow = () => (focusInList() ? focusedMatching(ROW_SELECTOR) : null);
   const paneScroller = () => (reading ? inBox(PANE_SCROLLER_SELECTOR) : null);
+  const onPaneScroller = () => {
+    const scroller = paneScroller();
+    return scroller !== null && scroller === document.activeElement;
+  };
   const openPane = () => {
     if (!reading) return null;
     return columns ? inBox(PANE) : box;
@@ -920,7 +924,7 @@ export default function ThreadsTab({
     when: () =>
       answerBox() !== null &&
       (focusFell() ||
-        document.activeElement === paneScroller() ||
+        onPaneScroller() ||
         (focusedRow() !== null && focusedRow() === listRow(rowIdOf(record)))),
   };
   const snoozable = () => {
@@ -978,10 +982,11 @@ export default function ThreadsTab({
     },
     when: () =>
       optionsToOpen() > 0 ||
-      (focusInList() && !onAnotherRow() && inOwnCard(openCard(), "[data-ask-option]") !== null),
+      (((focusInList() && !onAnotherRow()) || onPaneScroller()) &&
+        inOwnCard(openCard(), "[data-ask-option]") !== null),
   };
   useAskCardKeys(
-    () => (tabShown && (focusInList() || focusFell()) ? openCard() : null),
+    () => (tabShown && (focusInList() || focusFell() || onPaneScroller()) ? openCard() : null),
     [],
     "threads"
   );
