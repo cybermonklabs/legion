@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Writes that change what issues wait for (parents, blockers, plan needs, creates, closes, reopens, priorities) no longer wait for each other when they are on unrelated issue trees. Each takes the deployment's dependency lock shared, beside the locks of the issue trees that it reads and changes. While a process of an earlier release still serves, its writes take that lock exclusive and still wait for the others.
+  Writes that change what issues wait for (parents, blockers, plan needs, creates, closes, reopens, priorities) no longer wait for each other's dependency locks when they are on unrelated issue trees. Each takes the deployment's dependency lock shared, beside the locks of the issue trees that it reads and changes. While a process of an earlier release still serves, its writes take that lock exclusive and still wait for the others.
 time: 2026-12-30T06:00:00Z
 custom:
   Issue: INFRA-10398
