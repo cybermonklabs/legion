@@ -285,10 +285,7 @@ func (r *runner) untilTurnEnds(newest string, within time.Duration) {
 func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	switch {
-	case r.journal.Message(id).TakenBack:
-		return true
-	case r.rewinding:
+	if r.rewinding {
 		return false
 	}
 	m, named := r.messages[id], id == t.message && len(t.took) > 0
