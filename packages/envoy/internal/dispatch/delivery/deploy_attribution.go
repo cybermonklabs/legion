@@ -304,6 +304,10 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 			where lower(repo) = lower($1) and number = $2 and deploy_id is not null
 			union all
 			select $4::bigint, $3::text, now(), false
+			where exists (
+				select 1 from delivery_pull_requests listed
+				where lower(listed.repo) = lower($1) and listed.number = $2 and listed.merge_commit_sha = $3
+			)
 			order by stored desc, deploy_attributed_at
 			limit 1
 		) attribution
