@@ -6,7 +6,8 @@ SELECT toDateTime('2026-11-09 12:00:00', 'UTC') AS starts,
 
 INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories, written_at)
 SELECT project_key, visibility, 1, 1, [], toDateTime64((SELECT starts FROM events.github_use_fixture_clock), 3, 'UTC')
-FROM values('project_key String, visibility String', ('PUBLIC', 'public'), ('PRIV', 'private'));
+FROM values('project_key String, visibility String', ('PUBLIC', 'public'), ('PRIV', 'private'))
+SETTINGS log_comment = 'github-use-seed-visibility';
 
 SELECT throwIf(count() != 2
         OR countIf(project_key = 'PUBLIC' AND visibility = 'public') != 1
@@ -72,10 +73,12 @@ FROM (
 
 INSERT INTO events.github_rate
 SELECT * FROM control.github_use_history_rows(first_day = 0, days = 45)
-SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 2048, max_insert_block_size = 2048, min_insert_block_size_rows = 2048;
+SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 2048, max_insert_block_size = 2048, min_insert_block_size_rows = 2048,
+    log_comment = 'github-use-seed-history';
 
 INSERT INTO events.github_rate
 SELECT * FROM control.github_use_history_rows(first_day = 40, days = 1)
-WHERE cityHash64(message_id) % 2 = 0;
+WHERE cityHash64(message_id) % 2 = 0
+SETTINGS log_comment = 'github-use-seed-replay';
 
 DROP VIEW control.github_use_history_rows SYNC;

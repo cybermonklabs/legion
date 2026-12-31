@@ -20,7 +20,8 @@ SELECT
     [tuple('core', toUInt64(15000), toUInt64(14000), toUInt64(1000), read_at + INTERVAL 3600 SECOND)] AS windows,
     arrayConcat([tuple('caller0', [tuple('core', '2xx', toUInt64(1))])], if(seq <= 10, [tuple('old_caller', [tuple('core', '2xx', toUInt64(1))])], [])) AS callers,
     [] AS holds_set, [] AS malformed, 'legion-daemon' AS source, '' AS payload, '' AS subject, 'PUBLIC' AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at
-FROM (SELECT toUInt64(number + 1) AS seq FROM numbers(20) WHERE number + 1 != 11);
+FROM (SELECT toUInt64(number + 1) AS seq FROM numbers(20) WHERE number + 1 != 11)
+SETTINGS log_comment = 'github-use-seed-edge-quiet';
 
 INSERT INTO events.github_rate
 WITH (SELECT starts FROM events.github_use_fixture_clock) AS t0, toDateTime64(t0 - INTERVAL 1 HOUR, 9, 'UTC') AS started
@@ -35,7 +36,8 @@ SELECT
     [tuple('core', toUInt64(15000), toUInt64(14000), toUInt64(1000), read_at + INTERVAL 3600 SECOND)] AS windows,
     [tuple('airlock:default', [tuple('core', '2xx', toUInt64(2))])] AS callers,
     [] AS holds_set, [] AS malformed, 'broker' AS source, '' AS payload, '' AS subject, '' AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at
-FROM (SELECT toUInt64(number + 1) AS seq FROM numbers(20) WHERE number + 1 NOT IN (11, 12));
+FROM (SELECT toUInt64(number + 1) AS seq FROM numbers(20) WHERE number + 1 NOT IN (11, 12))
+SETTINGS log_comment = 'github-use-seed-edge-lost';
 
 INSERT INTO events.github_rate
 WITH (SELECT starts FROM events.github_use_fixture_clock) AS t0, toDateTime64(t0, 9, 'UTC') AS started,
@@ -49,3 +51,20 @@ SELECT
     [tuple('core', toUInt64(15000), toUInt64(14999), toUInt64(1), read_at + INTERVAL 3600 SECOND)] AS windows,
     [tuple('caller0', [tuple('core', '2xx', toUInt64(1))])] AS callers,
     [] AS holds_set, [] AS malformed, 'broker' AS source, '' AS payload, '' AS subject, '' AS project_key, toDateTime64(read_at, 3, 'UTC') AS written_at
+SETTINGS log_comment = 'github-use-seed-edge-future';
+
+SYSTEM FLUSH LOGS query_log;
+
+CREATE TABLE events.github_use_seed_probe
+(
+    log_comment String,
+    written_rows UInt64,
+    written_bytes UInt64,
+    query_duration_ms UInt64
+)
+ENGINE = MergeTree ORDER BY log_comment;
+
+INSERT INTO events.github_use_seed_probe
+SELECT log_comment, written_rows, written_bytes, query_duration_ms
+FROM system.query_log
+WHERE type = 'QueryFinish' AND is_initial_query AND startsWith(log_comment, 'github-use-seed-');
