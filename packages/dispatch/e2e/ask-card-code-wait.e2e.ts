@@ -104,10 +104,10 @@ function waits(page: Page): Promise<Waits> {
   return page.evaluate(() => (window as unknown as { __cardWait: Waits }).__cardWait);
 }
 
-function documentScrolls(seen: Waits): Map<string, number[]> {
+function documentScrolls(seen: Waits, margin = false): Map<string, number[]> {
   const boxes = new Map<string, number[]>();
   for (const [box, top] of seen.scrolls) {
-    if (box.includes("margin")) continue;
+    if (!margin && box.includes("margin")) continue;
     boxes.set(box, [...(boxes.get(box) ?? []), top]);
   }
   return boxes;
@@ -156,7 +156,9 @@ test("while the card's script loads, the text above the first question shows ove
   await expect(documentEditor(page).locator('[data-proof-block-type="ask"]')).toBeHidden();
   const above = await paragraph(page, ABOVE).boundingBox();
   const rowsBox = await rows(page).boundingBox();
-  expect(rowsBox?.y ?? 0).toBeGreaterThan((above?.y ?? 0) + (above?.height ?? 0) - 1);
+  const textEnd = (above?.y ?? 0) + (above?.height ?? 0);
+  expect(rowsBox?.y ?? 0).toBeGreaterThan(textEnd - 1);
+  expect((rowsBox?.y ?? 0) - textEnd, "the rows sit right under the text").toBeLessThan(48);
   await expect(page.getByRole("heading", { name: "Card wait" }).first()).toBeVisible();
 
   code.release();
@@ -292,7 +294,10 @@ test("an address naming a heading below the question, the question itself or a c
     await page.waitForTimeout(800);
     const after = await waits(page);
     console.log(`SCROLLS ${address} ${JSON.stringify(after.scrolls)}`);
-    for (const [box, tops] of documentScrolls({ ...after, scrolls: after.scrolls.slice(heard) })) {
+    for (const [box, tops] of documentScrolls(
+      { ...after, scrolls: after.scrolls.slice(heard) },
+      true
+    )) {
       const last = tops.at(-1) ?? 0;
       const astray = tops.filter((top) => Math.abs(top - last) > 48);
       expect(astray, `${address} moved ${box} through ${tops.join(", ")}`).toEqual([]);
@@ -303,7 +308,19 @@ test("an address naming a heading below the question, the question itself or a c
   expect(ask.block_id).toBe(QUESTION_BLOCK);
 });
 
-test("every block that draws the card waits, an answered one too, and an older version or a comparison waits for nothing", async ({
+test("an answered question waits for its card like an open one", async ({ page }) => {
+  const { issueKey } = await seed();
+  const ask = await indexedBlockAsk(issueKey, QUESTION_BLOCK);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["North"] });
+  const code = await cardCode(page);
+  await page.goto(`/issues/${issueKey}/spec`);
+  await expect(paragraph(page, ABOVE)).toBeVisible();
+  await expect(paragraph(page, BELOW)).toBeHidden();
+  code.release();
+  await expect(paragraph(page, BELOW)).toBeVisible();
+});
+
+test("an older version and a comparison draw no card, so they draw whole while the card's script loads", async ({
   page,
 }) => {
   const { artifactId, issueKey } = await seed();
@@ -311,15 +328,11 @@ test("every block that draws the card waits, an answered one too, and an older v
   await createNamedVersion(artifactId, "Before the answer");
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["North"] });
   const code = await cardCode(page);
-  await page.goto(`/issues/${issueKey}/spec`);
-  await expect(paragraph(page, ABOVE)).toBeVisible();
-  await expect(paragraph(page, BELOW)).toBeHidden();
-
   await page.goto(`/issues/${issueKey}/artifacts/spec?v=1`);
   await expect(page.getByTestId("version-view").getByText(BELOW)).toBeVisible();
   await page.getByRole("button", { name: "Diff vs current" }).click();
   await expect(page.getByRole("button", { name: "Show version" })).toBeVisible();
-  await expect(page.getByText(BELOW).first()).toBeVisible();
+  await expect(page.getByTestId("change-view").getByText(BELOW)).toBeVisible();
   code.release();
 });
 
@@ -347,7 +360,7 @@ test("hidden text takes no focus and is not read, and a focus already in the tex
 test("the margin draws whole once the card's script is in, and the comment highlights above the question stay clear until then", async ({
   page,
 }) => {
-  const { issueKey } = await seed();
+  const { artifactId, issueKey } = await seed();
   await indexedBlockAsk(issueKey, QUESTION_BLOCK);
   await createComment(issueKey, {
     anchor: { artifact: "spec", quote: "reader starts here" },
@@ -361,10 +374,23 @@ test("the margin draws whole once the card's script is in, and the comment highl
   await expect(mark).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const sheet = page.getByTestId("margin-sheet");
   await expect(sheet.getByText("Loading margin…")).toBeVisible();
+  const chip = page.locator(`[data-block-references="${await blockId(artifactId, ABOVE)}"]`);
+  await expect(chip).toBeVisible();
+  const waitingChip = await chip.boundingBox();
+  const above = await paragraph(page, ABOVE).boundingBox();
+  expect(
+    Math.abs((waitingChip?.y ?? 0) - (above?.y ?? 0)),
+    "the reference count sits beside its block while the document waits"
+  ).toBeLessThan(16);
 
   code.release();
   await expect(sheet.locator("[data-margin-item] [data-ask-card]").first()).toBeVisible();
   await expect(mark).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const drawnChip = await chip.boundingBox();
+  expect(
+    Math.abs((drawnChip?.y ?? 0) - (waitingChip?.y ?? 0)),
+    "the reference count stays"
+  ).toBeLessThan(2);
 });
 
 test("questions in a list, a quote and a folded section hide with what follows them, and the caret never goes into hidden text", async ({
