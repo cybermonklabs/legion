@@ -40,7 +40,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
