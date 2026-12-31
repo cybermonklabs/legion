@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The NATS auth service draws each service login's length anew, evenly between 70 and
+  100 percent of the smaller of 15 minutes and the rest of its token, so copies that
+  sign in together need not end together. With less than two minutes left it gives
+  the whole rest, without a draw or refusal, and warns that the token needs renewal.
+  Operator and topology logins, sessions and ClickHouse keep their existing limits.
+  Waits for old rights to end keep the maximum. The audit reader renews from the
+  shortest drawn length, keeping its five-minute handover margin. The logins that
+  hand out mail draw from their own 10 minutes, so they last 7 to 10, and the read
+  service renews its two logins 6 to 8 minutes before the latest end, not 4 to 6.
+time: 2026-12-29T07:30:00Z
+custom:
+  Issue: INFRA-9582

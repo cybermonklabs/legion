@@ -3,7 +3,6 @@ package agentrun_test
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -92,28 +91,37 @@ func TestAStopDoesNotWaitForTheAnswerToAReport(t *testing.T) {
 	}
 }
 
-func TestAnAgentThatEndedWaitsForNothingThatCannotGetAnAnswer(t *testing.T) {
+func TestAnAgentThatEndedDoesNotWaitForASavedWait(t *testing.T) {
 	t.Parallel()
-	for name, save := range map[string]func(r *rig){
-		"a file that nobody can read": func(r *rig) {
-			if err := os.WriteFile(filepath.Join(r.settings.Saved, uuid.NewString()+launcherwire.SavedRequestSuffix), []byte("{"), 0o600); err != nil {
-				r.t.Fatal(err)
-			}
-		},
-		"a wait": func(r *rig) { r.save(wait()) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r := start(t)
-				r.daemon.down = true
-				save(r)
-				r.host.die()
-				pass(20 * time.Second)
-				if r.goesOn() {
-					t.Fatal("the agent has ended, and the launcher waits for the answer to a request that is no report")
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.daemon.down = true
+		r.save(wait())
+		r.host.die()
+		pass(20 * time.Second)
+		if r.goesOn() {
+			t.Fatal("the agent has ended, and the launcher waits for the answer to a request that is no report")
+		}
+	})
+}
+
+func TestAnAgentThatEndedWaitsUntilTheDaemonHearsOfAReportThatNobodyCanRead(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.daemon.down = true
+		if err := os.WriteFile(r.savedPath(uuid.NewString()), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.host.die()
+		pass(time.Hour)
+		if !r.goesOn() {
+			t.Fatal("the launcher ended, and nobody but its log knows of the report that nobody can read")
+		}
+		r.daemon.set(func(d *daemon) { d.down, d.reports = false, nil })
+		pass(time.Hour)
+		if r.goesOn() || len(r.daemon.reports) != 1 {
+			t.Fatalf("the daemon is back: the launcher goes on: %t, and the daemon heard %q, want one word about the report and the end", r.goesOn(), r.daemon.reports)
+		}
+	})
 }
