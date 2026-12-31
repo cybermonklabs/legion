@@ -311,6 +311,8 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 	answer.Frames = append(answer.Frames, read.frames...)
 	if !read.start {
 		answer.Earlier = read.earlier(c.log.name, at.session)
+	} else if read.before > 1 && at.session == "" {
+		answer.Supported = new(bool)
 	}
 	return agentstream.Frame(encode(answer)), nil
 }

@@ -737,10 +737,14 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 
 func TestEarlierRowsOfAnAgentThatDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	held := clocktest.Held()
+	held, joining := clocktest.Held(), make(chan struct{})
 	source := New(func(context.Context, string) (io.ReadWriteCloser, error) {
 		near, far := net.Pipe()
-		go func() { _, _ = io.Copy(io.Discard, far) }()
+		go func() {
+			_, _ = io.CopyN(io.Discard, far, 1)
+			close(joining)
+			_, _ = io.Copy(io.Discard, far)
+		}()
 		return near, nil
 	}, agentstream.NewMemory(), held)
 	t.Cleanup(source.Close)
@@ -749,7 +753,7 @@ func TestEarlierRowsOfAnAgentThatDoesNotAnswer(t *testing.T) {
 		_, err := source.History(context.Background(), dispatchSession, place{log: "log-1", line: 5, picture: noPicture}.cursor())
 		answer <- err
 	}()
-	held.AwaitArmed(t, "the limit of the join", 1)
+	testwait.Receive(t, "the first byte of the join", joining)
 	held.Advance(joinTimeout)
 	if err := testwait.Receive(t, "the end of the request", answer); err == nil {
 		t.Error("an agent that does not answer gave earlier rows")
