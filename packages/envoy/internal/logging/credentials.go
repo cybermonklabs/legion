@@ -86,7 +86,7 @@ func unquote(quoted string) string {
 }
 
 func maskBytes(encoded string) (masked string, held bool) {
-	if len(encoded) < 8 || len(encoded)%4 != 0 || !isBase64(encoded) {
+	if !isBase64(encoded) {
 		return "", false
 	}
 	text, err := base64.StdEncoding.DecodeString(encoded)
@@ -96,14 +96,21 @@ func maskBytes(encoded string) (masked string, held bool) {
 	if masked, held = credentialform.Mask(string(text)); !held {
 		return "", false
 	}
-	return base64.StdEncoding.EncodeToString([]byte(masked)), true
+	breaks := encoded[len(strings.TrimRight(encoded, "\r\n")):]
+	return base64.StdEncoding.EncodeToString([]byte(masked)) + breaks, true
 }
 
 func isBase64(text string) bool {
+	sextets := 0
 	for i := range len(text) {
-		if b := text[i]; (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '+' && b != '/' && b != '=' {
+		b := text[i]
+		if b == '\r' || b == '\n' {
+			continue
+		}
+		if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '+' && b != '/' && b != '=' {
 			return false
 		}
+		sextets++
 	}
-	return true
+	return sextets >= 8 && sextets%4 == 0
 }

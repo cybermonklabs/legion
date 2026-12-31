@@ -4589,11 +4589,13 @@ private key and signed JWT that the row of `broker: released a grant` (above) na
 string of the line, and the bytes that a base64 string holds. The placeholder mask reads the line
 first, so it still finds an `agent-secrets-placeholder-` placeholder that stands directly behind a
 token. A placeholder of a kind's own prefix directly behind a letter or a digit is no placeholder
-to that mask, so there it is written as it came. Three kinds of secret are written as they came:
-one with none of these forms, such as a password; a token that a cut left shorter than its form;
-and the rest of a token whose first letters the placeholder mask took in. The mask takes them in
-where the token stands directly behind a placeholder shorter than the broker mints, and where a
-kind's `placeholder_prefix` is the prefix of the real token, such as `ghp_`.
+to that mask. There it is written as it came, but where the letter or the digit ends a token, the
+credential mask can take in its first letters, or all of it, with the token. Three kinds of
+secret are written as they came: one with none of these forms, such as a password; a token that a
+cut left shorter than its form; and the rest of a token whose first letters the placeholder mask
+took in. The mask takes them in where the token stands directly behind a placeholder shorter than
+the broker mints, and where a kind's `placeholder_prefix` is the prefix of the real token, such
+as `ghp_`.
 
 No field of a line is read from a request's body or from a header the swap puts a value in. A
 bound service is sent the real value, though, and can send it back, and the token endpoint of an

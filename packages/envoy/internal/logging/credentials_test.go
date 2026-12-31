@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -78,6 +79,13 @@ var linePlaces = []struct {
 	{"a json.Marshaler that escapes every byte", func(l *slog.Logger, text string) { l.Error("a line", "value", everyByteEscaped{text}) }},
 	{"bytes", func(l *slog.Logger, text string) { l.Error("a line", "value", []byte(text)) }},
 	{"bytes whose base64 escapes its slash", func(l *slog.Logger, text string) { l.Error("a line", "value", slashEscapedBytes{"???" + text}) }},
+	{"bytes whose base64 ends in a line break", func(l *slog.Logger, text string) {
+		l.Error("a line", "value", base64.StdEncoding.EncodeToString([]byte(text))+"\r\n")
+	}},
+	{"bytes whose base64 is wrapped at 64 characters", func(l *slog.Logger, text string) {
+		lines := slices.Chunk([]byte(base64.StdEncoding.EncodeToString([]byte(text))), 64)
+		l.Error("a line", "value", string(bytes.Join(slices.Collect(lines), []byte("\n"))))
+	}},
 	{"a slice", func(l *slog.Logger, text string) { l.Error("a line", "value", []string{"first", text, "last"}) }},
 	{"a map's value", func(l *slog.Logger, text string) {
 		l.Error("a line", "value", map[string]string{"k": text, "z": "last"})
