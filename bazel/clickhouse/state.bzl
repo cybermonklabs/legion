@@ -9,9 +9,21 @@ _SERVER_RESOURCES = {
     "1717986918": _two_gib_server,
 }
 
+_SCHEMA = "packages/envoy/internal/dispatch/telemetry/schema"
+
+def _basename(file):
+    return file.basename
+
 def _clickhouse_state_impl(ctx):
     if ctx.attr.before and not ctx.attr.before.isdigit():
         fail("%s: before is a migration version, all digits, not %r" % (ctx.label, ctx.attr.before))
+    if ctx.attr.before and ctx.attr.base:
+        fail("%s: give before or base, not both" % ctx.label)
+    base = [
+        file
+        for file in ctx.attr.base[DefaultInfo].default_runfiles.files.to_list()
+        if file.dirname.endswith("/files/" + _SCHEMA)
+    ] if ctx.attr.base else []
     out = ctx.actions.declare_directory(ctx.label.name)
     args = ctx.actions.args()
     args.add("-launcher", ctx.file._launcher)
@@ -22,6 +34,9 @@ def _clickhouse_state_impl(ctx):
     args.add("-fixture-users", ctx.file._fixture_users)
     if ctx.attr.before:
         args.add("-before", ctx.attr.before)
+    if ctx.attr.base:
+        args.add("-base-state", ctx.file.base)
+        args.add_all(base, before_each = "-base-name", map_each = _basename)
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
     args.add("-memory", ctx.attr.memory)
@@ -35,7 +50,7 @@ def _clickhouse_state_impl(ctx):
             ctx.file._users,
             ctx.file._fixture_config,
             ctx.file._fixture_users,
-        ] + ([ctx.file.fill] if ctx.file.fill else []),
+        ] + ([ctx.file.base] if ctx.file.base else []) + ([ctx.file.fill] if ctx.file.fill else []),
         tools = [ctx.file._clickhouse],
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
@@ -49,6 +64,7 @@ def _clickhouse_state_impl(ctx):
 clickhouse_state = rule(
     implementation = _clickhouse_state_impl,
     attrs = {
+        "base": attr.label(allow_single_file = True, doc = "A change_base: the state holds the migrations whose versions the base has, or all but the two newest where the change adds none or the run has no base (telemetry.MigrateBase)."),
         "before": attr.string(),
         "fill": attr.label(allow_single_file = True),
         "memory": attr.string(mandatory = True, values = sorted(_SERVER_RESOURCES)),
