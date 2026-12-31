@@ -1,0 +1,5 @@
+kind: Added
+body: Prepare the Claude Code and Codex plugin packages to carry the Envoy CLI launcher when the release list includes it.
+time: 2026-12-30T20:05:44.458804893Z
+custom:
+    Issue: INFRA-3469
