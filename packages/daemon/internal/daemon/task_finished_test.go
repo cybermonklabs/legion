@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -2695,7 +2696,7 @@ func TestAnArchitectIsToldTheTaskAPersonStopped(t *testing.T) {
 		t.Fatalf("the task's launch wrote %+v, want no notice: the task has not ended", got)
 	}
 
-	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/tasks/"+slot.Key+"/release/close",
+	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/tasks/"+url.PathEscape(slot.Key)+"/release/close",
 		dispatch.TaskReleaseClose{TeamRun: attempt.TeamRun, Attempt: start.Run}, http.StatusOK, nil)
 	stopped := readTypedPlan(t, client, r.key)
 	closed := typedPlanSlot(t, stopped, task)
