@@ -327,8 +327,9 @@ names a picture the session was already shown instead of sending it again, becau
 carries the session's history and Anthropic refuses one over 32 MB. `dispatch doc-read` always
 shows the picture, which is how an agent gets one back after compaction.
 
-Write every ask so that a person who has not read the code answers it with no other reading. The
-`asking-well` skill, `skills/asking-well/SKILL.md`, says how.
+Write every ask so that a person who has not read the code answers it with no other reading. Put
+the problem, what constrains the answer, and your recommendation in the question, and what each
+option costs in its description.
 
 ## Documents
 
@@ -392,9 +393,9 @@ Dispatch carries it when that version's text is the approved text, or when every
 it is a reading inside a decision or an answered ask, an ask block attribute the server owns, or
 the write of Dispatch's decisions step. Dispatch then records the approval in the person's name at
 the new version, so request nothing for it. When an answer means text outside the block must
-change, rewrite that text and request approval again with a `--summary` that says in short
-sentences what changed since the earlier approval, why, what it improves and what it costs; the
-card shows that approval and a **Show diff** control that carries the detail.
+change, rewrite that text and request approval again with a one-sentence `--summary` naming what
+changed since the earlier approval; the card shows that approval and a **Show diff** control that
+carries the detail.
 
 ## Whose turn it is
 

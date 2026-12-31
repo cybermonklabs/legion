@@ -68,7 +68,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const clause = "verification.md asked about version 1 and is now version 2";
       const handBack =
         `dispatch request-approval --issue ${issue.key} --include-verification ` +
-        "--summary '<what changed since version 1, why, what it improves and what it costs>'";
+        "--summary '<what changed since version 1>'";
       expect(printed).toContain(
         `This write moved the open approval request (ask ${ask}): it waits on an agent now, not ` +
           `on the person, and nothing tells the person. ${clause}. Once the human has agreed to ` +

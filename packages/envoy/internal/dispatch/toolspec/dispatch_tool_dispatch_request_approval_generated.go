@@ -12,7 +12,7 @@ var _ = declareTool(2800, DispatchTool{
 		{Name: "issue", Kind: ToolFieldString, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 		{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
 		{Name: "artifact", Kind: ToolFieldString, Description: "Project document artifact id, slug, or filename; primary document by default for an issue."},
-		{Name: "summary", Kind: ToolFieldString, Required: true, Description: "Say in short sentences what the person is approving. Request approval after the human has agreed to every point in the document. After an earlier approval, say what changed, why, what it improves and what it costs. The card shows the earlier approval and its diff.", Min: new(float64(1))},
+		{Name: "summary", Kind: ToolFieldString, Required: true, Description: "Say what the person is approving in one to three sentences. Request approval after the human has agreed to every point in the document. After an earlier approval, give one sentence on what changed. The card shows the earlier approval and its diff.", Min: new(float64(1))},
 		{Name: "include_verification", Kind: ToolFieldBoolean, Description: "Include the issue's Verification document when requesting approval of its spec. One card names both current versions. The answer reviews both. On NO_VERIFICATION_DOCUMENT, attach the Verification document first."},
 	},
 	Example: json.RawMessage("{\"issue\":\"DSP-1\",\"summary\":\"A live sync replaces the nightly export.\"}"),

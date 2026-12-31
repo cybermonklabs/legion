@@ -416,7 +416,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     const openers =
-      '4 typed-block openings in this document are text, not blocks: "Intro 27::::ask{urgency=\\"med\\"}", "…unmeasured. 57::::ask{urgency=\\"low\\"}". An opening like `:::ask{…}` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Read `skill://asking-well#2-put-the-question-where-its-answer-goes`.';
+      '4 typed-block openings in this document are text, not blocks: "Intro 27::::ask{urgency=\\"med\\"}", "…unmeasured. 57::::ask{urgency=\\"low\\"}". An opening like `:::ask{…}` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Read `skill://asking-well/references/sending.md#spec-ask-block`.';
     expect(result.text).toContain(openers);
     if (primary) {
       expect(result.text).toEndWith(`${openers}\n${zeroBlocks}`);
@@ -1771,7 +1771,7 @@ describe("a document write that moved an open approval request", () => {
   const verificationMoved = movedLine(
     "verification.md asked about version 16 and is now version 17",
     "dispatch request-approval --issue DSP-42 --include-verification " +
-      "--summary '<what changed since version 16, why, what it improves and what it costs>'"
+      "--summary '<what changed since version 16>'"
   );
 
   test.each([
@@ -1797,7 +1797,7 @@ describe("a document write that moved an open approval request", () => {
         "spec.md asked about version 9 and is now version 10; " +
           "verification.md asked about version 16 and is now version 17",
         "dispatch request-approval --issue DSP-42 --include-verification " +
-          "--summary '<what changed since version 9, why, what it improves and what it costs>'"
+          "--summary '<what changed since version 9>'"
       ),
     ]);
   });
@@ -1808,7 +1808,7 @@ describe("a document write that moved an open approval request", () => {
       "dispatch_doc_edit",
       editArgs,
       movedAdvice(request({ documents: [{ ...specDocument, version: 10 }] })),
-      "dispatch request-approval --issue DSP-42 --summary '<what changed since version 9, why, what it improves and what it costs>'",
+      "dispatch request-approval --issue DSP-42 --summary '<what changed since version 9>'",
     ],
     [
       "another document of the issue",
@@ -1816,7 +1816,7 @@ describe("a document write that moved an open approval request", () => {
       editArgs,
       movedAdvice(request({ documents: [notesDocument] })),
       "dispatch request-approval --issue DSP-42 --artifact artifact-91 " +
-        "--summary '<what changed since version 3, why, what it improves and what it costs>'",
+        "--summary '<what changed since version 3>'",
     ],
     [
       "a project document",
@@ -1832,7 +1832,7 @@ describe("a document write that moved an open approval request", () => {
         },
       } satisfies DocumentWriteAdvice,
       "dispatch request-approval --project DSP --artifact artifact-91 " +
-        "--summary '<what changed since version 3, why, what it improves and what it costs>'",
+        "--summary '<what changed since version 3>'",
     ],
   ])(
     "a request whose first document is %s names it that way in the call",
@@ -1856,7 +1856,7 @@ describe("a document write that moved an open approval request", () => {
       movedLine(
         "verification.md asked about version 16 and is now version 17",
         "dispatch request-approval --issue DSP-42 --artifact artifact-77 " +
-          "--summary '<what changed since version 16, why, what it improves and what it costs>'"
+          "--summary '<what changed since version 16>'"
       ),
     ]);
   });

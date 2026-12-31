@@ -17,8 +17,7 @@ Brainstorming covers the design.
 1. **Read the sources.** Read the issue, the code and what the person wrote.
    Read `skill://dispatch-writing-specs/references/anti-patterns.md` before the first draft, and again before you request approval.
 
-2. **Resolve the open questions.** Send the person your findings before writing or revising the design.
-   Put each question in the section its answer changes.
+2. **Resolve the open questions.** Send the person your findings and a few open questions at a time before writing or revising the design.
    Read `skill://asking-well` before asking a person.
 
 3. **Write from the answers.** Write each part only after the answers it rests on.
@@ -41,14 +40,22 @@ Part | Content
 `Decisions` | The choices the spec rests on (Decisions below)
 
 - **Write checks that can show a real failure.**
-  Use a `:::check` block with `serves`, `surface` (`browser`, `cli` or `api`), `run` and `when`.
-  If `run` names tests, name specific tests or files.
-  One model run, a whole suite or all CI is no check.
+  Use a `:::check` block with `serves`, `surface`, `run` and `when`.
+  Use `browser`, `cli` or `api` for `surface`.
+  When `run` names tests, name specific tests or files.
+  One model run is no check.
 
 - **A check that runs code is a test that ran red.**
   Write it with `skill://test-driven-development`: the test fails before the code exists, that run is its control, and the block needs no `negative_control`.
 
-- Read `skill://dispatch-writing-specs/references/check-fields.md` when you record a check result, a check sets `ci_check` or `negative_control`, or the issue has several pull requests.
+- Dispatch requires a `negative_control` on a `ci_check` block and on a recorded pass. It says what the reading shows.
+
+- When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version.
+  Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.
+
+- **Keep `ci_check` job-specific.**
+  Put one pull-request job name in `ci_check`, not `ci-ok`. Omit `run`.
+  Define no check for a whole suite or all of CI.
 
 - **Link blocks.**
   In `serves`, link the requirements the block covers. In `needs`, link the tasks it depends on.
@@ -131,7 +138,6 @@ Rewrite the affected parts in the outline and move their ask blocks with `doc-ed
 - **Request approval.** Request approval of the spec and `verification.md` with `dispatch request-approval --include-verification`.
   Send it once every ask block in the documents has an answer or waiver and you have checked each claim.
   An unrun check never delays the request.
-  Write its summary as `skill://asking-well` says.
 
 - **Renew approval for changed requirements or checks.** Stronger and weaker checks both need approval.
   A new version number alone does not warrant renewed approval.

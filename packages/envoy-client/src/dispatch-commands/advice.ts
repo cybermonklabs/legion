@@ -13,10 +13,6 @@ export function adviceMemory(): Set<string> {
   return triageAdviceShown;
 }
 
-export function renewedApprovalSummary(since?: string): string {
-  return `what changed${since === undefined ? "" : ` since ${since}`}, why, what it improves and what it costs`;
-}
-
 export function handBackApprovalCommand(request: {
   owner: { kind: "issue" | "project"; key: string };
   artifactID: string;
@@ -36,7 +32,7 @@ export function handBackApprovalCommand(request: {
       : "";
   return (
     `dispatch request-approval ${owner}${verification} ` +
-    `--summary '<${renewedApprovalSummary(`version ${request.summaryVersion}`)}>'`
+    `--summary '<what changed since version ${request.summaryVersion}>'`
   );
 }
 
@@ -89,7 +85,7 @@ export function renderAdvice(
         ? "1 typed-block opening in this document is text, not a block"
         : `${unparsed.count} typed-block openings in this document are text, not blocks`;
     lines.push(
-      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Read \`skill://asking-well#2-put-the-question-where-its-answer-goes\`.`
+      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, also after a list, quote or footnote marker, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. Read \`skill://asking-well/references/sending.md#spec-ask-block\`.`
     );
   }
   if (

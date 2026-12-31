@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch's description of the `summary` of `dispatch_request_approval` asks for short sentences
-  on what the person approves, where it asked for one to three. After an earlier approval, it asks
-  what changed, why, what it improves and what it costs, where it asked for one sentence on what
-  changed.
-time: 2026-12-30T16:07:36Z
-custom:
-    Issue: INFRA-9603
