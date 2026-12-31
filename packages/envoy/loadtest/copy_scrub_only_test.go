@@ -49,9 +49,15 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 				}
 			}
 
+			// A copy counts its shift in whole seconds, and a first part with a shift of 0 would hide a
+			// second part that adds its own shift to the first one's.
+			time.Sleep(time.Until(opts.RecoveryPoint.Add(time.Second)))
 			scrubbed, err := copyOf(parts, opts)
 			if err != nil {
 				t.Fatalf("the scrub alone: %v", err)
+			}
+			if scrubbed.TimeShiftSeconds < 1 {
+				t.Fatalf("premise: the first part's shift is %v seconds, want 1 or more", scrubbed.TimeShiftSeconds)
 			}
 			if again, err := copyOf(parts, opts); err != nil || !again.StartedAt.Equal(scrubbed.StartedAt) {
 				t.Errorf("the scrub alone, run again, answered %+v, %v; want the same copy", again, err)
@@ -69,7 +75,7 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 			refused("a multiple above -max-multiple", err, "-max-multiple")
 			clone := storetest.Twin(t, parts)
 
-			time.Sleep(time.Until(opts.RecoveryPoint.Add(2 * time.Second)))
+			time.Sleep(time.Until(scrubbed.StartedAt.Add(time.Second)))
 			opts.Multiple = 2
 			rec, err := copyOf(parts, opts)
 			if err != nil {
@@ -78,6 +84,9 @@ func TestACopyMadeInTwoPartsEqualsOneMadeInOne(t *testing.T) {
 			if rec.CopyID != scrubbed.CopyID || rec.Multiple != 2 || rec.MultipleRule.Rule != copyRuleGivenMultiple || rec.ScrubStartedAt == nil || !rec.ScrubStartedAt.Equal(scrubbed.StartedAt) {
 				t.Errorf("the multiplied copy records %s, multiple %d (%s), scrub start %v; want %s, 2, the given one and %s",
 					rec.CopyID, rec.Multiple, rec.MultipleRule.Rule, rec.ScrubStartedAt, scrubbed.CopyID, scrubbed.StartedAt)
+			}
+			if !rec.StartedAt.After(scrubbed.StartedAt) {
+				t.Errorf("the multiplied copy starts at %s, want a start of its own after the scrub's at %s", rec.StartedAt, scrubbed.StartedAt)
 			}
 			shift := rec.StartedAt.Sub(opts.RecoveryPoint)
 			if moved := issueCreated(t, parts).Sub(written); moved != shift {
