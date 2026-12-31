@@ -8,6 +8,7 @@ go_library(
         "host.go",
         "judge.go",
         "play.go",
+        "real.go",
         "service.go",
         "words.go",
         "world.go",
