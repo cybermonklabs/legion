@@ -145,15 +145,15 @@ fn a_unit_that_writes_a_file_over_several_ticks_is_never_kept_wrongly() {
     );
 }
 
-/// The unit reads `in`, and the plug-in says that the unit changed `in`, though no call of the unit did: so nobody says when. While
-/// the unit runs, after its read, `in` gets the unit's other text, 2, by a process that the recorder does not see, and then somebody
-/// puts back the 1 that the unit read. The file holds what the unit read, as it does where the unit wrote that text itself, and
-/// nothing tells the two apart. A build from nothing runs the unit on 1, so the next run must start it.
+/// The plug-in says that the unit changed `in`, though no call of the unit did: so nobody says when. While the unit runs, and before
+/// it reads `in`, the unit's other text, 2, comes into `in` by a process that the recorder does not see, and then somebody puts back
+/// the 1 that was there; the unit reads 1. The file holds what the unit read, as it does where nobody but the unit wrote, and nothing
+/// tells the two apart. A build from nothing leaves the unit's 2 in `in`, so the next run must start it.
 #[test]
 fn a_unit_that_its_plug_in_says_changed_its_input_runs_again_where_nobody_says_when() {
     let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = with_one();
-    let unit: &str = &format!("own=claims:in:cat in{WAITS}");
+    let unit = "own=claims:in:: > memory/wrote; while ! test -e memory/back; do sleep 0.01; done; cat in";
     let first = once(&scratch, unit, Some("echo 2 > in; sleep 0.02; echo 1 > in"));
     assert!(first.starts_with("ran"), "UNKNOWN: it did not run: {first}");
     assert_eq!(scratch.read("in"), "1\n", "UNKNOWN: the stranger did not write last");
