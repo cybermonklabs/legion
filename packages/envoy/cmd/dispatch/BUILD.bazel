@@ -726,6 +726,25 @@ _DISPATCH_TEST_PARTS = [
         rule = dict(name = "dispatch_merge_bot_rehearsal_test") | _MERGE_BOT_RUNTIME | dict(deadline = 300),
     ),
     dict(
+        cases = [
+            "TestMergeBotRehearsalLiveDryRun",
+            "TestMergeBotRehearsalLiveLand",
+        ],
+        rule = dict(name = "dispatch_merge_bot_rehearsal_live_test") | _MERGE_BOT_RUNTIME | dict(deadline = 300),
+    ),
+    dict(
+        cases = ["TestMergeBotRehearsalLiveGuard"],
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_live_guard_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
         rule = dict(
             name = "dispatch_merge_bot_runtime_anchors_test",
