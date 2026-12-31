@@ -17,7 +17,7 @@ import (
 
 const chunk = `{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}`
 
-// Load, Resume, a Prompt that fails and a Steer while no turn runs each return after the handler had the updates that came
+// Load, Resume, a Prompt that fails and a Steer each return after the handler had the updates that came
 // before the answer. The handler is held on the first update, so a call that does not wait returns
 // while it is held.
 func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
@@ -47,6 +47,10 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			}
 			return nil
 		}},
+		{"a Steer that the turn takes", legionacp.MethodSteering, false, func(t *testing.T, c *Conn) error {
+			s := &Session{c: c, id: "ses-1"}
+			return s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("go")}, nil)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,7 +65,11 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			if tc.fails {
 				a.replyError(m.ID, -32603, "Internal error", `{"errorKind":"overloaded"}`)
 			} else {
-				a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"outcome":"promptRequired"}}`, string(*m.ID)))
+				outcome := legionacp.OutcomePromptRequired
+				if tc.name == "a Steer that the turn takes" {
+					outcome = legionacp.OutcomeInjected
+				}
+				a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"outcome":%q}}`, string(*m.ID), outcome))
 			}
 
 			select {
