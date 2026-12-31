@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { type KeyboardEvent, useState } from "react";
-import { Listbox, ListboxOption, ListboxSearch } from "./index";
+import { Button, Listbox, ListboxOption, ListboxRow, ListboxSearch } from "./index";
 
 const ROWS = ["api", "docs", "web"];
 
@@ -151,4 +151,24 @@ test("a held option says so and its mark and words stay", () => {
   } finally {
     view.unmount();
   }
+});
+
+test("a row that holds a button of its own is an option, and says which one is active", () => {
+  render(
+    <Listbox aria-label="References">
+      <ListboxRow active>
+        CORE-1 <Button variant="ghost">Blocks</Button>
+      </ListboxRow>
+      <ListboxRow active={false} aria-disabled>
+        CORE-2
+      </ListboxRow>
+    </Listbox>
+  );
+  const [first, second] = screen.getAllByRole("option");
+  expect(first?.getAttribute("aria-selected")).toBe("true");
+  expect(first?.hasAttribute("data-active")).toBe(true);
+  expect(first?.contains(screen.getByRole("button", { name: "Blocks" }))).toBe(true);
+  expect(second?.getAttribute("aria-selected")).toBe("false");
+  expect(second?.hasAttribute("data-active")).toBe(false);
+  expect(second?.getAttribute("aria-disabled")).toBe("true");
 });

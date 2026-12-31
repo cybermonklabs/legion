@@ -4870,25 +4870,24 @@ function InboxBody({
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
-            action={
-              emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
-                <Button
-                  onClick={() => {
-                    clearPressed.current = true;
-                    clearFilters();
-                  }}
-                  ref={clearHandOff}
-                >
-                  Clear filters
-                </Button>
-              ) : undefined
-            }
             elementTiming="inbox-content"
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
             message={emptyMessage}
             tabIndex={-1}
-          />
+          >
+            {emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
+              <Button
+                onClick={() => {
+                  clearPressed.current = true;
+                  clearFilters();
+                }}
+                ref={clearHandOff}
+              >
+                Clear filters
+              </Button>
+            ) : undefined}
+          </EmptyState>
         )}
         {doneShowMore}
       </ListFrame>
@@ -5086,10 +5085,11 @@ function InboxBody({
             hidden={mode === "reading" && selectedRow !== undefined}
             nextCursor={threads.nextCursor}
             onNearEnd={threads.showMore}
-            renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
             rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
             rows={drawn[0]?.rows ?? []}
-          />
+          >
+            {(row) => renderRow(ALL_GROUP_KEY, row)}
+          </DismissedWindow>
         ) : (
           <ul className="space-y-3">
             {drawn.flatMap(({ band, rows: visible }, index) =>
@@ -5112,8 +5112,7 @@ function InboxBody({
                   }
                   toggleFold(key);
                 },
-                renderRow: (row) => renderRow(band.key, row),
-                rows: visible,
+                rows: visible.map((row) => renderRow(band.key, row)),
               })
             )}
           </ul>

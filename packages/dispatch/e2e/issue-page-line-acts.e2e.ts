@@ -2,15 +2,31 @@
  *  The rows seed an issue, its comments and two live agents through the API, and read the
  *  outline, Threads and New thread that the server's answers draw. */
 
-import type { Locator } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../web/src/features/issue-page/page-words";
 import { listedSession, setLiveSessions } from "./agents";
-import { answerAsk, createAsk, createComment, createIssue, createProject } from "./api";
+import {
+  answerAsk,
+  claimIssue,
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  patchIssue,
+} from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
-import { contentsPane, gotoIssue, issuePage, outlineControl, outlineSheet } from "./issue-page";
+import {
+  contentsPane,
+  gotoIssue,
+  issuePage,
+  marginShell,
+  openDetails,
+  outlineControl,
+  outlineSheet,
+} from "./issue-page";
 import {
   expectIssuePageDrawn,
   expectOpeningLanded,
@@ -18,7 +34,10 @@ import {
   rowAct,
   rowBody,
 } from "./issue-page-g";
+import { asPlanner } from "./issue-page-h";
 import { focusBranchControl } from "./issue-page-j";
+import { composer, composerField } from "./issue-page-l";
+import { focusedRowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
   backToList,
@@ -30,6 +49,7 @@ import {
   recordEntry,
   threadsList,
 } from "./issue-page-threads";
+import { runClockUntil } from "./keyed-writes";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -89,6 +109,19 @@ async function expectSharedSquare(
     "page"
   );
   expect(await pressFaults(target, neighbours), what).toEqual([]);
+}
+
+async function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Promise<void> {
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    await withIssuePage(alice, "alice");
+    await check(await alice.newPage());
+  } finally {
+    await alice.close();
+  }
 }
 
 function cutOutline(option: Locator): Promise<string[]> {
@@ -229,6 +262,150 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the page with two of its reads refused.
+test("on a touch screen each Retry of the failed reads that stand under each other holds a press square that covers no neighbour", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  await touchPage(browser, async (page) => {
+    const refused = ["comments", "messages"].map((read) => `/api/v1/issues/${key}/${read}`);
+    await page.route(
+      (url) => refused.includes(url.pathname),
+      (route) =>
+        route.fulfill({
+          json: { code: "FORBIDDEN", error: "this reader may not read them" },
+          status: 403,
+        })
+    );
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await openDetails(page);
+    for (const [where, lines] of [
+      ["the outline", issuePage(page).locator("[data-failed-read]")],
+      ["History", page.getByTestId("issue-history")],
+    ] as const) {
+      const retries = lines.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+      await expect(retries, `${where} draws no Retry for each refused read`).toHaveCount(2);
+      for (const index of [0, 1]) {
+        await expectSharedSquare(
+          retries.nth(index),
+          `Retry ${index + 1} of ${where}`,
+          'a, button, [role="alert"]'
+        );
+      }
+    }
+  });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
+test("on a touch screen the controls of Details' parent, claim, route and comment hold press squares that cover no neighbour", async ({
+  browser,
+}) => {
+  const project = "WMWMWMWMWM";
+  await createProject({ key: project, name: "Wide letters" });
+  const parent = await createIssue({ project, title: "The parent" });
+  const child = await createIssue({ parent: parent.key, project, title: "Its child" });
+  await patchIssue(child.key, { route: "role:architect" });
+  await claimIssue(child.key, asPlanner);
+  const cited = await createComment(child.key, { body: "The comment that the next one names." });
+  await createComment(child.key, {
+    body: `It answers dispatch://${child.key}/comment/${cited.id} here.`,
+  });
+  await touchPage(browser, async (page) => {
+    await gotoIssue(page, presetPath(child.key, "conversation"));
+    await openDetails(page);
+    const details = marginShell(page);
+    const control = (name: string) => details.getByRole("button", { exact: true, name });
+    const edit = await control(CONTROL_LABELS.edit_parent).boundingBox();
+    const key = await details.getByRole("link", { exact: true, name: parent.key }).boundingBox();
+    expect(
+      (key?.y ?? 0) - ((edit?.y ?? 0) + (edit?.height ?? 0)),
+      "the parent's key does not stand under its Edit"
+    ).toBeGreaterThan(0);
+    for (const name of [
+      CONTROL_LABELS.edit_parent,
+      `Release the claim on ${child.key}`,
+      "Messages default to role:architect",
+    ]) {
+      await expectSharedSquare(control(name), name, "[data-details-property] :is(a, button, time)");
+    }
+
+    const facts = await focusedRowFacts(page, cited.id);
+    const references = facts.getByRole("button", {
+      exact: true,
+      name: NODE_REFERENCES_WORDS.what_references,
+    });
+    await references.click();
+    await expect(facts.getByRole("link", { name: /^It answers/ })).toBeVisible();
+    for (const one of [
+      facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }),
+      facts.getByRole("button", { exact: true, name: CONTROL_LABELS.resolve }),
+      references,
+    ]) {
+      await expectSharedSquare(
+        one,
+        `${one} of a comment`,
+        '[data-testid="focused-node-facts"] :is(a, button)'
+      );
+    }
+  });
+});
+
+// SLOW(>=2s): a comment is refused on the page's clock until the page offers to stop it.
+test("on a touch screen a late comment's Stop trying covers no control of the box, and its held words keep the page's colour", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const reached = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  let holds = false;
+  await touchPage(browser, async (page) => {
+    await page.route(`**/api/v1/issues/${key}/comments`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      if (holds) {
+        reached.resolve();
+        await answer.promise;
+      }
+      return route.fulfill({
+        json: { code: "UNAVAILABLE", error: "Dispatch is down." },
+        status: 503,
+      });
+    });
+    await page.clock.install();
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await composerField(page).fill("A comment Dispatch never takes.");
+    await composerField(page).press("Enter");
+    const stop = composer(page).getByRole("button", { exact: true, name: "Stop trying" });
+    await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
+    for (const width of [1280, 1000]) {
+      await page.setViewportSize({ height: 900, width });
+      await expectSharedSquare(
+        stop,
+        `Stop trying at ${width} px`,
+        "[data-issue-composer] :is(button, textarea)"
+      );
+    }
+
+    holds = true;
+    await runClockUntil(page, reached.promise);
+    await stop.click();
+    const held = composer(page).getByRole("button", { exact: true, name: "Stopping…" });
+    await expect(held).toHaveAttribute("aria-disabled", "true");
+    const quiet = await held.evaluate((button) => {
+      const words = document.createElement("i");
+      words.style.color = "var(--color-page-quiet)";
+      button.after(words);
+      const { color } = getComputedStyle(words);
+      words.remove();
+      return color;
+    });
+    await expect(held).toHaveCSS("color", quiet);
+    await expect(held).toHaveCSS("opacity", "1");
+    answer.resolve();
+  });
 });
 
 // SLOW(>=2s): a sign-in and a load of Threads, on which the keyboard goes through each of twelve

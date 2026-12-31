@@ -1,4 +1,4 @@
-import { PaletteScope } from "@legion/design/ui";
+import { CONTROL_CLEARANCE, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -25,7 +25,10 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div
+      // biome-ignore lint/plugin: 10 px is the issue header's own room between its controls, which the properties row under it shares
+      className={`flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 ${CONTROL_CLEARANCE}`}
+    >
       <PaletteScope name="page">
         <ShellNavigationButton variant="secondary-small" />
       </PaletteScope>
