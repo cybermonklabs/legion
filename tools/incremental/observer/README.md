@@ -329,6 +329,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   This is so by reading the code: no machine at hand has `/dev/fuse`. Do not have such work watched.
 - **A file that a process holds for itself** (`F_SETLEASE` with `F_WRLCK`). To open it takes until that process lets go of it. The
   recorder does not wait, so the content is not known and the record is incomplete.
+- **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
+  types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
+  Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than

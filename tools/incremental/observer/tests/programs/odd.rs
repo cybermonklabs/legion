@@ -146,6 +146,8 @@ unsafe fn hears(from: &str) {
                     (0..round % 40).for_each(|_| _ = getppid());
                     _exit(0);
                 }
+                // Without this, the wait for a child that is not there never ends.
+                assert!(child > 0, "no child was made: {}", std::io::Error::last_os_error());
                 let was_ended = is_ended(12);
                 while waitpid(child, std::ptr::null_mut(), __WALL) < 0 {}
                 if was_ended || !is_early() {
