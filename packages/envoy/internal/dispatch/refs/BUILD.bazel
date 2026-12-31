@@ -246,6 +246,7 @@ go_test(
         "window_enqueue_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
+        "write_work_test.go",
         "writes_mention_test.go",
     ],
     args = [
