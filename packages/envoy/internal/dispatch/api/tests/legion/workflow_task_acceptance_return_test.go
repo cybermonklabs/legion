@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,11 +27,11 @@ func TestTaskAcceptanceFailureReturnsTheNamedTestNotItsImplementer(t *testing.T)
 	test := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
-	proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	proof := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	tested := f.ReportFor(t, test, binding, tester,
 		report.Facts{Summary: "The test passed", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)), (*api.CheckStateAtRolesForTest(&proof)) = "yes", "", []string{"tester"}
+	(*delivery.CheckStateAtStateForTest(&proof)), (*delivery.CheckStateAtReasonForTest(&proof)), (*delivery.CheckStateAtRolesForTest(&proof)) = "yes", "", []string{"tester"}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	f.RequireStoredDecision(t, tested.ID, "pass")
 
