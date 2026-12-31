@@ -159,6 +159,7 @@ export interface PlanBar {
         readonly value: string;
       }
     | undefined;
+  readonly askBelow: StepRow | undefined;
   readonly foot: StepRow | undefined;
   readonly fresh: (() => void) | undefined;
   readonly handOff: (() => StoredRun | undefined) | undefined;
@@ -1341,7 +1342,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const row = step("do");
   const chosen = input.line;
   const doLeads = row !== undefined && chosen === "do";
-  const ask = doLeads || !input.asks || input.keyOrTitle ? undefined : step("ask");
+  const askRow = !input.asks || input.keyOrTitle ? undefined : step("ask");
+  const ask = doLeads ? undefined : askRow;
   const onTop = doLeads ? row : (ask ?? (chosen === "ask" ? undefined : row));
   const unread = shown?.opened === true && shown.id !== undefined && run === undefined;
   const working =
@@ -1391,6 +1393,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   if (shown === undefined) {
     return {
+      askBelow: doLeads ? askRow : undefined,
       box: undefined,
       foot: onTop === row ? undefined : row,
       fresh: undefined,
@@ -1643,6 +1646,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     />
   ));
   return {
+    askBelow: undefined,
     head: {
       first:
         firstTurn === undefined
