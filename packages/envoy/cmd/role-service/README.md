@@ -248,6 +248,9 @@ envoy-role-service change-group --group rest --side listener
   Only the program that moves a group gives it another side.
   Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
 
+- The list in `--roles` takes at most 30 KiB in the record, which is about 1,400 roles with names of 18 letters.
+  The command refuses a longer one.
+
 - `--number` gives the record a higher `number` than it gets by itself, and the command refuses a lower one.
   Use it where a process has read a `number` above the present time, as one from a clock that was wrong, and both buckets have lost that record: the process follows no lower one until it starts again.
   The log names that number as `remembered`.
