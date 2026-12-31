@@ -7,7 +7,9 @@ parameter which functions of the library it needs, so that taking one out fails 
 from __future__ import annotations
 
 import dataclasses
+import errno
 import fnmatch
+import functools
 import importlib.util
 import mmap
 import os
@@ -1252,6 +1254,43 @@ def test_watch_begin_makes_the_notes_anew(watcher: Watcher, tmp_path: pathlib.Pa
     assert lost == 0
     assert {kind for kind, _ in found} <= {"r", "L"}
     assert all(".so" in path for _, path in found)
+
+
+@uses("watch_begin", "watch_ready")
+def test_watch_begin_takes_the_notes_that_are_ready(watcher: Watcher, tmp_path: pathlib.Path):
+    notes, other = tmp_path / "notes", tmp_path / "other"
+    ready = functools.partial(watcher.answer, b"watch_ready")
+    assert ready(os.fsencode(other)) == 0 == ready(os.fsencode(notes))
+    assert not other.exists()  # no stage began with them
+    with notes.open("rb") as made:  # so that no other file gets its number
+        assert watcher.begin(notes) == 0
+        assert os.path.samestat(os.fstat(made.fileno()), notes.stat())
+    assert ready(os.fsencode(other)) == errno.EBUSY and not other.exists()
+    watcher.end()
+    assert read(str(notes))[1] == 0
+    assert ready(os.fsencode(other)) == 0 == watcher.begin(notes)
+    assert not other.exists()
+    watcher.end()
+    assert ready(os.fsencode(tmp_path / "absent/notes")) == errno.ENOENT
+
+
+@uses("watch_stop", "watch_ready")
+def test_after_watch_stop_the_process_has_the_notes_mapped_until_the_next_call(
+    watcher: Watcher, tmp_path: pathlib.Path
+):
+    def maps() -> str:
+        return pathlib.Path(f"/proc/{watcher.process.pid}/maps").read_text()
+
+    first, second = tmp_path / "first.notes", tmp_path / "second.notes"
+    assert watcher.begin(first) == 0
+    watcher.answer(b"watch_stop")
+    assert str(first) in maps()
+    assert watcher.answer(b"watch_ready", os.fsencode(second)) == 0
+    assert str(first) not in maps()
+    assert watcher.begin(second) == 0
+    watcher.answer(b"watch_stop")
+    watcher.end()
+    assert str(second) not in maps()
 
 
 @uses("watch_begin")

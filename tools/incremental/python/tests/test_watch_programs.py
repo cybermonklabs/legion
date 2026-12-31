@@ -3,11 +3,13 @@ stages one after the other."""
 
 from __future__ import annotations
 
+import _thread
 import builtins
 import contextlib
 import errno
 import hashlib
 import json
+import mmap
 import os
 import pathlib
 import shlex
@@ -27,6 +29,7 @@ import pytest
 
 import incremental_watch as watch
 from incremental_watch import _explain, _library, _stage
+from test_watch_notes import notes
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -1524,6 +1527,136 @@ def test_the_notes_of_many_stages_do_not_add_up_and_who_has_some_is_heard_after_
     *_, last = tool(library, first, *[starts] * 40, asks, before=ALONE_THERE, inside=scratch_on)
     assert last["files"] == ["words.txt"]
     assert max(map(int, (root / "there").read_text().split())) <= _stage._MANY_NOTES + 2
+
+
+ASKS_THE_KERNEL = {"_io.open", "fcntl.fcntl", "BufferedReader.read"} | {
+    f"posix.{name}" for name in ("open", "close", "read", "pread", "listdir", "scandir", "unlink", "stat", "lstat", "mkdir")
+}
+COUNTS_CALLS = """
+    from incremental_watch import _library
+    calls = []
+    def told(frame, event, what):
+        if event == "c_call":
+            calls.append(f"{getattr(what, '__module__', None) or type(what.__self__).__name__}.{what.__name__}")
+    def counted(real):
+        def does(*given, **named):
+            sys.setprofile(told)
+            try:
+                return real(*given, **named)
+            finally:
+                sys.setprofile(None)
+                open(scratch + "/calls", "w").write("\\n".join(calls))
+        return does
+    for name in ("begin", "pause", "finish_stage"):
+        setattr(watch, name, counted(getattr(watch, name)))
+    held = _library.loaded(library)
+    def named(name, real):
+        return lambda *given: (calls.append(name), real(*given))[1]
+    for name in ("_begin", "_end", "_stop", "_ready", "_take", "_drop"):
+        setattr(held, name, named(name, getattr(held, name)))
+"""
+
+
+@pytest.mark.parametrize("is_near", [True, False])
+def test_a_stage_that_does_nothing_waits_for_the_lock_of_python_after_no_look_of_the_watch(
+    is_near: bool, root: pathlib.Path, library: str
+) -> None:
+    """Python gives up its lock for each of these calls, and a thread that computes has it then for 5 ms. Where the notes
+    can lie on another machine they are made all the same, and so this test sees them. Of those of the library, only what
+    needs the loader gives it up."""
+    before = COUNTS_CALLS + ("" if is_near else "    _library.Library.is_near = lambda *_: False\n")
+    # What the watch asks once in a process does not count.
+    stages = ("open('words.txt').close()", "import __main__; __main__.calls.clear()", "")
+    records, _ = do(root, library, *stages, before=before)
+    calls = (root.parent / "scratch/calls").read_text().split("\n")
+    of_library = [name for name in calls if name.startswith("_") and "." not in name]
+    end = ["_stop", "_take", "_drop"] if is_near else ["_end"]
+    assert of_library == [*end, *(["_ready"] if is_near else []), "_begin", *end]
+    asked = {*calls} & ASKS_THE_KERNEL
+    assert asked == (set() if is_near else {"_io.open", "BufferedReader.read", "fcntl.fcntl", "posix.open", "posix.close", "posix.unlink"})
+    assert [sorted(record["files"]) for record in records] == [["words.txt"], [], []]
+    assert list(root.parent.glob("scratch/*.notes")) == []
+
+
+def test_the_threads_of_this_process_are_those_that_the_kernel_lists(library: str) -> None:
+    held, end = _library.loaded(library), threading.Event()
+    held._numbers = held._numbers.__class__._type_.__mul__(2)()  # room for two
+    threads = [threading.Thread(target=end.wait) for _ in range(5)]
+    for one in threads:
+        one.start()
+    listed = sorted(map(int, os.listdir("/proc/self/task")))
+    found = sorted(held.threads())
+    end.set()
+    for one in threads:
+        one.join()
+    assert found == listed and len(found) > 5
+
+
+def wait_for(is_so: Callable[[], bool]) -> None:
+    until = time.monotonic() + 60
+    while not is_so():
+        assert time.monotonic() < until
+        time.sleep(0.01)
+
+
+def test_a_thread_is_there_before_it_runs(library: str) -> None:
+    held, end = _library.loaded(library), threading.Event()
+    held._states = held._states.__class__._type_.__mul__(1)()  # room for one
+    before, interval = held.threads_of_python(), sys.getswitchinterval()
+    sys.setswitchinterval(100)  # nobody else runs until this thread waits
+    try:
+        _thread.start_new_thread(end.wait, ())
+        first = held.threads_of_python()
+    finally:
+        sys.setswitchinterval(interval)
+    [new] = first.keys() - before.keys()
+    assert not first[new]
+    _thread.start_new_thread(end.wait, ())
+    wait_for(lambda: sum(held.threads_of_python().values()) == sum(before.values()) + 2)
+    assert held.threads_of_python()[new]
+    end.set()
+    wait_for(lambda: held.threads_of_python() == before)
+
+
+def test_only_a_directory_of_this_machine_is_near(library: str, tmp_path: pathlib.Path) -> None:
+    held = _library.loaded(library)
+    assert held.is_near(f"{tmp_path}/1.notes")
+    assert not held.is_near("/proc/self/1.notes")
+    assert not held.is_near(f"{tmp_path}/nowhere/1.notes")
+
+
+FIRST_BYTES = 40  # that say how much there is: a writer that was killed took the next place, and did not count it
+
+
+@pytest.mark.parametrize("size", [1, 70_000])
+def test_the_notes_that_nobody_else_has_are_taken_as_the_reader_reads_them(
+    size: int, library: str, tmp_path: pathlib.Path
+) -> None:
+    held, path = _library.loaded(library), tmp_path / "1.notes"
+    lines = ["r/a", "s/" + "b" * size, None, "r/c"]
+    path.write_bytes(notes(lines, lost=2)[:FIRST_BYTES] + notes([*lines, None])[FIRST_BYTES:])
+    second = 64 + 8  # where the second note begins
+    for since in (0, second):
+        taken = held.take(str(path), since, asks=True)
+        assert taken is not None
+        assert _library._noted(*taken, since) == _library._read(str(path), since)
+    found, torn, lost = _library._read(str(path), second)
+    assert (found, len(torn), lost) == ([("s", "/" + "b" * size), ("r", "/c")], 2, 2)
+    held.drop(str(path))
+    assert not path.exists()
+    with pytest.raises(FileNotFoundError):
+        held.drop(str(path))
+    assert held.take(str(path), 0, asks=True) is None
+
+
+def test_the_notes_that_somebody_has_are_not_taken(library: str, tmp_path: pathlib.Path) -> None:
+    held, path = _library.loaded(library), tmp_path / "1.notes"
+    path.write_bytes(notes(["r/a"]))
+    with path.open("r+b") as file, mmap.mmap(file.fileno(), 0):
+        assert held.take(str(path), 0, asks=True) is None
+        assert held.take(str(path), 0, asks=False) is not None
+    path.write_bytes(b"something else" * 10)
+    assert held.take(str(path), 0, asks=True) is None
 
 
 def test_where_nobody_may_see_what_a_later_process_has_the_notes_stay(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -50,6 +50,61 @@ FAULTS = {
         "had & PACKAGES ? 1 : 1;",
         "installed_packages",
     ),
+    "notes that were ready for no stage stay": (
+        "    if (ready) K1(SYS_unlink, PATH_OF(ready)), K2",
+        "    if (ready) K2",
+        "that_are_ready",
+    ),
+    "a stage begins with other notes than those that are ready": (
+        "ready && !strcmp(PATH_OF(ready), notes) ? 0 : make_ready(notes);",
+        "make_ready(notes);",
+        "that_are_ready",
+    ),
+    "the notes of the next stage are made while one goes on": (
+        "atomic_load(&here) ? EBUSY : (tidy()",
+        "0 ? EBUSY : (tidy()",
+        "that_are_ready",
+    ),
+    "the notes are taken while this process has them": (
+        "known) };\n    tidy();",
+        "known) };",
+        "waits_for_the_lock",
+    ),
+    "the notes that somebody still has are taken": (
+        "int is_alone = !asks || (!K3(SYS_fcntl, fd, F_SETSIG, SIGURG) && !K3(SYS_fcntl, fd, F_SETLEASE, F_RDLCK));",
+        "int is_alone = 1 + 0 * asks;",
+        "somebody_has",
+    ),
+    "a note that its writer did not count is left out": (
+        "(used > from ? used - from : 0) + 4);",
+        "(used > from ? used - from : 0));",
+        "nobody_else_has",
+    ),
+    "the notes are taken from the start": (
+        "from = since ? since : atomic_load",
+        "from = 0 * since ? since : atomic_load",
+        "nobody_else_has",
+    ),
+    "there are as many threads as there is room for": (
+        "            if (count < room) into[count] = number;\n            count++;",
+        "            if (count < room) into[count++] = number;",
+        "the_kernel_lists",
+    ),
+    "a thread that has not begun is not there": (
+        "        void *at_work = of_python.frame_of(one);\n",
+        "        void *at_work = of_python.frame_of(one);\n        if (!at_work) { count--; continue; }\n",
+        "before_it_runs",
+    ),
+    "code of Python is at work in each thread that it knows": (
+        "(int64_t)of_python.id_of(one) : -(int64_t)of_python.id_of(one)",
+        "(int64_t)of_python.id_of(one) : (int64_t)of_python.id_of(one)",
+        "before_it_runs or that_Python_knows",
+    ),
+    "each directory is of this machine": (
+        "        if ((uint32_t)s.f_type == near[i]) return 1;\n    return 0;",
+        "        if ((uint32_t)s.f_type == near[i]) return 1;\n    return 1;",
+        "this_machine_is_near",
+    ),
     "no library is of the project": (
         "one->project = !installed(info->dlpi_name);",
         "one->project = 0;",
