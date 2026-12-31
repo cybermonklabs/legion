@@ -32,13 +32,8 @@ func newCheckerDelivery(t *testing.T, inputs ...string) checkerDelivery {
 	for _, input := range inputs {
 		tasks = append(tasks, map[string]any{"id": input, "role": "implementer", "merges": false})
 	}
-	tester := map[string]any{"id": "deliver", "role": "tester", "attests": inputs, "merges": true}
-	if len(inputs) > 1 {
-		tester["repository"] = apitest.SettlementRepo
-		tester["pull_request"] = apitest.SettlementPull
-	}
-	d := checkerDelivery{TaskSettlementFixture: testserver.NewTaskSettlementFixture(t), inputs: map[string]string{}}
-	d.SetPlan(t, append(tasks, tester)...)
+	tasks = append(tasks, map[string]any{"id": "deliver", "role": "tester", "attests": inputs, "merges": true})
+	d := checkerDelivery{TaskSettlementFixture: testserver.NewTaskSettlementFixture(t, tasks...), inputs: map[string]string{}}
 	implementer := d.Worker(t, "session-unmerged-implementer")
 	for _, input := range inputs {
 		attempt := d.Take(t, input, d.Team)
