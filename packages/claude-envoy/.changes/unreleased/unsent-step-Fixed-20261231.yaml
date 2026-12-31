@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message no longer counts as read where the last step of a turn ended before its request without an
+  Escape, as where another plugin's `turn.step` hook throws. It then starts a turn of its own.
+time: 2026-12-31T06:10:00Z
+custom:
+  Issue: INFRA-8612

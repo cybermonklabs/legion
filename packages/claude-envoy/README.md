@@ -1222,9 +1222,9 @@ with "[Request interrupted by user]" below it, and after any work of the model e
 From 2.1.326 on, a `/clear` or the end of the process can drop a row that waits; before, the
 row stands in the transcript already. The mod keeps each row until a request carried it. The rows
 that waited when a step began count once its first piece shows that a request went out (a failed
-request brings one too), once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`), or once
-its turn ends without an abort. A step that an Escape during a compaction ends sends no request and
-brings no piece, so its rows go on waiting, and the turn's first request is still to come.
+request brings one too), or once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`). A step
+that ends before that without a piece, for example by an Escape, sent no request, so its rows go on
+waiting, also where the turn ends with it.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
 row the mod wrote again in that time, and for one that came after the person pressed Enter and
