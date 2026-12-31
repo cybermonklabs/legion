@@ -1,5 +1,6 @@
 """No file that the module writes holds the value of a variable: no record, no layer, no note of an unchanged run."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -109,6 +110,30 @@ def test_no_file_holds_the_value(
     same = [f"--password={VALUE}"]
     assert module.unchanged_since(str(note), same) == "nothing changed"
     assert module.unchanged_since(str(note), ["--password=another"]) is None
+
+
+def test_answers_now_have_the_form_that_a_record_holds(
+    module: Any, tmp_path: pathlib.Path, run: Callable[..., Host], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a run, `answers_now` gives what a decision gets now, in the form of `answered`: the variable hidden with the
+    store's key, as the run's record holds it; a file's digest; `false` for a file that is not there; `null` for a question
+    of the host's own. Another key, and another value, give another answer; the value is in none of them."""
+    assert run().ran == 1
+    store, root = tmp_path / "store", tmp_path / "root"
+    newest = json.loads(module.answered(str(store), ["u"])["u"])[0]
+    # The settle that decided the run and the run itself asked it, with one answer
+    [noted] = {answer for question, answer in newest["asked"] if question == SECRET}
+    (root / "in").write_text("x")
+    questions = [SECRET, {"file": "in"}, {"file": "gone"}, PARAM]
+
+    said = module.answers_now(str(root), questions, store=str(store))
+
+    assert json.loads(said) == [noted, hashlib.sha256(b"x").hexdigest(), False, None], said
+    assert noted.startswith("hmac:") and VALUE[:12] not in said, said
+    other_key = json.loads(module.answers_now(str(root), [SECRET], key=bytes(range(32))))
+    assert other_key[0].startswith("hmac:") and other_key != [noted], other_key
+    monkeypatch.setenv("A_PASSWORD", "another")
+    assert json.loads(module.answers_now(str(root), [SECRET], store=str(store))) != [noted]
 
 
 def test_a_note_of_a_host_with_a_command_is_refused(module: Any, tmp_path: pathlib.Path) -> None:

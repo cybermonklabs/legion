@@ -1196,6 +1196,43 @@ fn answered(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// Today's answers to these questions about the world under `root`, as a decision gets them, in the form of [`answered`]: a
+/// text, `false` where nothing is there, `null` where it is not known or is no question of the world. The values of
+/// variables are hidden with the host's `key`, else with the key of the store at `store`, else with a key that nobody has. A
+/// host that carries a run's answers into a record compares them with these and names each one that changed since.
+#[pyfunction]
+#[pyo3(signature = (root, questions, *, key = None, plain = Vec::new(), store = None))]
+fn answers_now(
+    py: Python,
+    root: PathBuf,
+    questions: Bound<PyAny>,
+    key: Option<Vec<u8>>,
+    plain: Vec<String>,
+    store: Option<PathBuf>,
+) -> PyResult<String> {
+    let key = key_of(key)?;
+    let questions: Vec<Question> = depythonize(&questions)?;
+    let found = py.detach(|| {
+        let key = match (key, store) {
+            (Some(key), _) => Some(key),
+            (None, Some(store)) => Store::open_there(&store)?
+                .map(|store| store.key())
+                .transpose()?,
+            (None, None) => None,
+        };
+        let root = root
+            .canonicalize()
+            .map_err(|error| Error::new(format!("{}: {error}", root.display())))?;
+        let world = World::new(root).hiding(key, plain);
+        let answers: Vec<Answer> = questions
+            .iter()
+            .map(|question| world.answer(question).unwrap_or(Answer::Unknown))
+            .collect();
+        serde_json::to_string(&answers).map_err(|error| Error::new(error.to_string()))
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run
 /// (`"observed_by": "user"`). Each other unit is left out.
 #[pyfunction]
@@ -1434,6 +1471,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(asked, module)?)?;
     module.add_function(wrap_pyfunction!(answered, module)?)?;
+    module.add_function(wrap_pyfunction!(answers_now, module)?)?;
     module.add_function(wrap_pyfunction!(packed, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
     module.add_function(wrap_pyfunction!(collect, module)?)?;
