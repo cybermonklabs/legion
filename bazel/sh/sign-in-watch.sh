@@ -54,6 +54,16 @@ printf '%b' "$format"
 STANDIN
 }
 
+end_by_term() {
+  printf 'handler=$(trap -p TERM)\n[ -z "$handler" ] || echo ended >>%q\n' "$watch/calls"
+  printf '%s\n' 'eval "set -- $handler"' 'eval "$3"' 'exit 1'
+}
+
+want_ended_by_term() {
+  check "$1: its SIGTERM handler ran after the sign-in" \
+    "$(sed '/^ended$/q' "$watch/calls" | tr '\n' ' ' | grep -qE '(^| )signed .*ended $' && echo true || echo false)"
+}
+
 want_no_sign_in_kept() {
   local what=$1 folders=$2 private modes gone=true
   check "$what: the program got the sign-in" "$(grep -qx signed "$watch/calls" && echo true || echo false)"

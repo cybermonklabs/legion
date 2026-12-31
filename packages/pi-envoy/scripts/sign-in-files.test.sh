@@ -10,6 +10,17 @@ root=$(cd -- "$here/../../.." && pwd)
 test_dir=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/sign-in-files.XXXXXXXX")
 trap 'rm -rf -- "$test_dir"' EXIT
 
+btw_ended_by_term() (
+  eval "jq() {
+    [[ \$* != *'.replies | length'* ]] || {
+      $(end_by_term)
+    }
+    command jq \"\$@\"
+  }"
+  export -f jq
+  btw
+)
+
 btw() {
   local plugin=$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy
   mkdir -p "$plugin/bin"
@@ -44,8 +55,9 @@ registration_stall() {
   bash "$watch/requests.sh"
 }
 
-for smoke in btw registration_stall; do
+for smoke in btw btw_ended_by_term registration_stall; do
   for code in 200 401; do
+    [ "$smoke-$code" != btw_ended_by_term-401 ] || continue
     watch_also='/tmp/legion-smoke-*'
     watch_sign_in "$test_dir/$smoke-$code"
     echo '[]' >"$watch/given/sessions"
@@ -75,8 +87,9 @@ STANDIN
     status=0
     "$smoke" >"$watch/output" 2>&1 || status=$?
     before=$FAIL
-    check "$smoke, answered $code: it ended as the answer says" "$(is "$((status != 0))" "$((code != 200))")"
-    want_no_sign_in_kept "$smoke, answered $code" "$([ "$smoke" = btw ] && echo folder || echo none)"
+    check "$smoke, answered $code: it ended as the answer says" "$(is "$((status != 0))" "$([ "$smoke-$code" = btw_ended_by_term-200 ] && echo 1 || echo "$((code != 200))")")"
+    [ "$smoke" != btw_ended_by_term ] || want_ended_by_term "$smoke"
+    want_no_sign_in_kept "$smoke, answered $code" "$([ "$smoke" = registration_stall ] && echo none || echo folder)"
     [ "$FAIL" = "$before" ] || sed 's/^/    /' "$watch/output"
   done
 done

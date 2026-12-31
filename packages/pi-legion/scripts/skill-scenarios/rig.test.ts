@@ -57,6 +57,7 @@ const fn = scriptFunctions(
   path.join(import.meta.dir, "owner-cases.sh")
 );
 const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
+const endBySigterm = 'eval "set -- $(trap -p TERM)"; eval "$3"; exit 1';
 
 function viewOf(text: string) {
   const others: string[] = [];
@@ -258,7 +259,7 @@ describe("a setup that fails after install_model_route", () => {
     expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
   });
 
-  test("the gateway's key lies in a private directory of /dev/shm, gone when the setup fails", () => {
+  test("the gateway's key lies in a private directory of /dev/shm, gone when the setup fails or SIGTERM ends it", () => {
     const co = checkout();
     const gatewayKey = `gateway-key-${crypto.randomUUID()}`;
     writeFileSync(
@@ -315,6 +316,28 @@ describe("a setup that fails after install_model_route", () => {
     const failed = setup("fail 'the superpowers probe failed'");
     expect(failed).toMatchObject({ code: 1, mode: "700", saved: "" });
     expect(existsSync(failed.cache)).toBe(false);
+    const ended = setup(endBySigterm);
+    expect(ended).toMatchObject({ code: 143, mode: "700", saved: "" });
+    expect(existsSync(ended.cache)).toBe(false);
+  });
+
+  test("the judge's private key directory is gone when SIGTERM ends the judge", () => {
+    const makesKeys = fn("cmd_judge_omp").match(/^ {2}keys=\$\(mktemp[^]*?^ {2}on_exit .*$/m)?.[0];
+    if (!makesKeys) throw new Error("cmd_judge_omp makes no private key directory");
+    const recorded = path.join(freshDir("judge-keys"), "keys");
+    const script = [
+      "set -euo pipefail",
+      ...["fail", "on_exit", "finalize_exit", "stop_judge"].map(fn),
+      "memory_cap_remove() { :; }",
+      makesKeys,
+      `: >"$keys/models.yml"; stat -c '%a %n' "$keys" >"$1"`,
+      endBySigterm,
+    ].join("\n");
+    const { code } = bash(script, [recorded]);
+    const [mode, keys] = readFileSync(recorded, "utf8").trim().split(" ");
+    expect({ code, mode }).toEqual({ code: 143, mode: "700" });
+    expect(keys).toStartWith("/dev/shm/skill-scenarios-judge.");
+    expect(existsSync(keys)).toBe(false);
   });
 
   const judgeProfiles = [

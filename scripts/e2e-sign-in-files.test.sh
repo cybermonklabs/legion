@@ -36,6 +36,8 @@ timeout() { shift; "$@"; }
 note() { :; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 refuse() { fail "$@"; }
+run_verdict() { exit "$1"; }
+ran=0 passed=0
 key_file=$watch/given/token model_key_file=$watch/given/token codex_key_file=$watch/given/token
 agent_key_file=$watch/given/agent-token codex_key=$(<"$key_file") codex_private_dir='' cleanup_running=false
 model_base_url=http://model.example.test codex_base_url=http://model.example.test codex_model=model
@@ -49,12 +51,13 @@ pass() { [ "$(model_get "$model_base_url" "$key_file" /dev/null)" = 200 ] || fai
 PREAMBLE
     [ "$script" = none ] || sed -n '/^secrets=.*mktemp/p' "$here/e2e/$script"
     for name in $cleaners; do lines "$from" "^$name() {\$" '^}$'; done
-    printf "trap '%s \"\$?\"' EXIT\n" "${cleaners##* }"
+    sed -n '/^trap .* \(EXIT\|TERM\)$/p; /^arm_signal_traps$/p' "$here/e2e/$from"
     while (($#)); do
       lines "$1" "$2" "$3"
       shift 3
     done
     printf '%s\n' "${last_line:-}"
+    [ -z "$term" ] || end_by_term
   } >"$watch/lines.sh"
   bash "$watch/lines.sh"
 }
@@ -98,7 +101,7 @@ approved_version_news() {
 }
 multi_repo_state() {
   MULTIREPO_EVIDENCE_DIR=$watch/kept/work LEGION_E2E_DAEMON_URL=http://daemon.example.test \
-    dispatch_token=$(<"$watch/given/token") daemon_token=$(<"$watch/given/token") last_line='state_raw first >/dev/null' lines_run none cleanup multi-repo-acceptance.sh \
+    dispatch_token=$(<"$watch/given/token") daemon_token=$(<"$watch/given/token") last_line='state_raw first >/dev/null' lines_run none 'arm_signal_traps cleanup' multi-repo-acceptance.sh \
     multi-repo-acceptance.sh '^curl_configs=.*mktemp\|^dispatch_curl_config=.*mktemp' '^)$\|^printf .*"$daemon_token"' \
     multi-repo-acceptance.sh '^raw_fetch() {$' '^}$' \
     multi-repo-acceptance.sh '^state_raw() {$' '^}$'
@@ -139,11 +142,15 @@ STANDIN
 }
 
 run_one() (
-  local run=$1 code=$2 want=0 status=0 what program
+  local run=$1 code=$2 want=0 status=0 term='' what program
   what="${run//_/-}, answered $code"
-  [ "$code" = 200 ] || want=1
+  case $code in
+    200) ;;
+    TERM) code=200 want=143 term=1 what="${run//_/-}, ended by SIGTERM" ;;
+    *) want=1 ;;
+  esac
   watch_also='/tmp/envoy-codex.*'
-  watch_sign_in "$test_dir/$run-$code"
+  watch_sign_in "$test_dir/$run-$2"
   cp "$watch/given/token" "$watch/given/agent-token"
   : >"$watch/given/refuse-unsigned"
   echo "$code" >"$watch/given/status"
@@ -169,7 +176,9 @@ ANSWER
   esac
   "$run" >"$watch/output" 2>&1 || status=$?
   FAIL=0
-  check "$what: it ended as the answer says" "$(is "$((status != 0))" "$want")"
+  [ -n "$term" ] || status=$((status != 0))
+  check "$what: it ended as the answer says" "$(is "$status" "$want")"
+  [ -z "$term" ] || want_ended_by_term "$what"
   want_no_sign_in_kept "$what" folder
   [ "$FAIL" -eq 0 ] || sed 's/^/    /' "$watch/output"
   exit "$FAIL"
@@ -180,6 +189,10 @@ count() { if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi; }
 for run in claude_backend_tmux workflow_production multi_task_release single_node_acceptance clean_session_stop_tmux \
   envoy_session_states nats_callout_sessions envoy_session_delivery approved_version_news operator_dispatch forward_count; do
   for code in 200 401; do count run_one "$run" "$code"; done
+done
+for run in claude_backend_tmux workflow_production multi_task_release single_node_acceptance clean_session_stop_tmux \
+  envoy_session_states nats_callout_sessions envoy_session_delivery multi_repo_state; do
+  count run_one "$run" TERM
 done
 count run_one multi_repo_state 200
 count run_one multi_repo_acceptance 401
