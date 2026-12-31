@@ -200,6 +200,16 @@ func (c *cutCheckout) goesOn(says, not []string, args ...string) {
 	requireNoWords(c.t, stdout, not...)
 }
 
+const (
+	makeBranchLine   = "git switch --create"
+	commitCutLine    = "1. Commit the new files"
+	pushScratchLine  = "git worktree add --detach \"$scratch\" HEAD"
+	readScratchLine  = "git ls-remote origin refs/heads/\"20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration\""
+	commitRecordLine = "git add " + migrationsPath + "/" + nextName + " " + commandDir + " " + calibration.Path
+	addEntryLine     = "> \"$entry\""
+	runTestsLine     = "bazel test"
+)
+
 func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	t.Parallel()
 	c := newCutCheckout(t, nil)
@@ -263,35 +273,36 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		t.Errorf("the pins are %+v", pins)
 	}
 
-	const (
-		makeBranch   = "git switch --create"
-		commitCut    = "1. Commit the new files"
-		pushScratch  = "git worktree add --detach \"$scratch\" HEAD"
-		readScratch  = "git ls-remote origin refs/heads/\"20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration\""
-		commitRecord = "git add " + migrationsPath + "/" + nextName + " " + commandDir + " " + calibration.Path
-		addEntry     = "> \"$entry\""
-		tests        = "bazel test"
-	)
-	requireWords(t, stdout, makeBranch, commitCut, readScratch, pushScratch)
-	if commit, remove := strings.Index(stdout, commitCut), strings.Index(stdout, "/next-baseline-server\"/data stop"); remove < commit {
+	requireWords(t, stdout, makeBranchLine, commitCutLine, readScratchLine, pushScratchLine)
+	if commit, remove := strings.Index(stdout, commitCutLine), strings.Index(stdout, "/next-baseline-server\"/data stop"); remove < commit {
 		t.Errorf("the run says at %d to remove the server and the rows, and at %d to commit the cut that needs them", remove, commit)
 	}
-	c.goesOn([]string{makeBranch, commitCut, readScratch}, nil)
+	c.goesOn([]string{makeBranchLine, commitCutLine, readScratchLine}, nil)
 	c.git("switch", "-q", "--create", "next-baseline")
-	c.goesOn([]string{commitCut}, []string{makeBranch})
+	c.goesOn([]string{commitCutLine}, []string{makeBranchLine})
 	c.git("add", pinsPath)
 	c.git("commit", "-q", "-m", "the pins alone")
-	c.goesOn([]string{commitCut}, nil)
+	c.goesOn([]string{commitCutLine}, nil)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the cut")
-	c.goesOn([]string{nextName, readScratch, pushScratch, "--calibration"}, []string{makeBranch, commitCut, commitRecord, tests})
+	c.goesOn([]string{nextName, readScratchLine, pushScratchLine, "--calibration"}, []string{makeBranchLine, commitCutLine, commitRecordLine, runTestsLine})
 	c.requireUnchanged()
 	c.hold(choicesPath, "package main\n")
-	c.goesOn([]string{"1. Commit the pins", "git add " + path.Dir(choicesPath) + "\n"}, []string{commitCut})
+	c.goesOn([]string{"1. Commit the pins", "git add " + path.Dir(choicesPath) + "\n"}, []string{commitCutLine})
 	if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(choicesPath))); err != nil {
 		t.Fatal(err)
 	}
+}
 
+func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
+	t.Parallel()
+	c := newBaselinedCheckout(t)
+	more := covered.with(crafted{nextC: "select 3;\n"})
+	c.setMain(c.commit(c.set.with(more)))
+	c.onBranch()
+	c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), more))
+	c.hold(pinsPath, c.rightPins())
+	c.committed()
 	raceless, faster, otherCommit := recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 3, 500_000)
 	raceless.Race, faster.Runner, otherCommit.Commit = false, "faster-runner", strings.Repeat("d", 40)
 	for _, row := range []struct {
@@ -330,10 +341,10 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		args []string
 		says []string
 	}{
-		{"a record that cannot be read", []string{"--calibration", unreadable}, []string{"cold-migration-calibration-2", "names no baseline", readScratch}},
-		{"a file beside the records", []string{"--calibration", notARecord}, []string{"the record in notes.txt", "not a directory", readScratch}},
-		{"no such directory", []string{"--calibration", filepath.Join(unreadable, "absent")}, []string{"no such file", readScratch}},
-		{"an empty directory", []string{"--calibration", t.TempDir()}, []string{"0 records of 0 jobs", readScratch}},
+		{"a record that cannot be read", []string{"--calibration", unreadable}, []string{"cold-migration-calibration-2", "names no baseline", readScratchLine}},
+		{"a file beside the records", []string{"--calibration", notARecord}, []string{"the record in notes.txt", "not a directory", readScratchLine}},
+		{"no such directory", []string{"--calibration", filepath.Join(unreadable, "absent")}, []string{"no such file", readScratchLine}},
+		{"an empty directory", []string{"--calibration", t.TempDir()}, []string{"0 records of 0 jobs", readScratchLine}},
 		{"both flags of a calibration", []string{"--calibrate", "--calibration", recordsIn(t, three(500_000)...)}, []string{"--calibrate", "--calibration", "one of them"}},
 	} {
 		code, _, stderr := c.run(row.args...)
@@ -351,7 +362,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	} {
 		c.hold(calibration.Path, text)
 		t.Logf("the recorded calibration has %s", name)
-		c.goesOn([]string{calibration.Path + " cannot be read, so it counts as no calibration", readScratch, pushScratch}, []string{addEntry, tests, "Take it back"})
+		c.goesOn([]string{calibration.Path + " cannot be read, so it counts as no calibration", readScratchLine, pushScratchLine}, []string{addEntryLine, runTestsLine, "Take it back"})
 	}
 	if code, _, _ := c.run("--calibration", recordsIn(t, three(500_000)...)); code != exitDone {
 		t.Errorf("with three right records in place of a calibration that cannot be read, the run exited %d; want %d", code, exitDone)
@@ -364,11 +375,11 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	full := recordOf(nextName, 1, 1_000_000)
 	full.Set.Time = 12 * time.Second
 	c.hold(calibration.Path, string(full.Text()))
-	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecord, addEntry, tests, "gh pr create"})
+	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	lowest := recordOf(nextName, 2, 400_000)
-	code, stdout, _ = c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 450_000)))
+	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 450_000)))
 	if code != exitDone {
 		t.Errorf("the run with three records exited %d; want %d", code, exitDone)
 	}
@@ -379,60 +390,62 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	if !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest 20 s figure\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "400000 blocks", nextOlder, "1000000 blocks", commitRecord, addEntry, tests, "seq 2 7", "a baseline of 3 migrations")
-	requireNoWords(t, stdout, pushScratch, commitCut)
+	requireWords(t, stdout, "400000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations")
+	requireNoWords(t, stdout, pushScratchLine, commitCutLine)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")
 	c.git("switch", "-q", "--detach")
-	c.goesOn([]string{makeBranch, addEntry, tests}, []string{commitCut, commitRecord})
-	c.goesOn([]string{makeBranch, readScratch}, []string{commitCut}, "--calibrate")
+	c.goesOn([]string{makeBranchLine, addEntryLine, runTestsLine}, []string{commitCutLine, commitRecordLine})
+	c.goesOn([]string{makeBranchLine, readScratchLine}, []string{commitCutLine}, "--calibrate")
 	c.git("switch", "-q", "next-baseline")
-	c.goesOn([]string{addEntry, tests}, []string{makeBranch, commitRecord})
-	c.goesOn([]string{readScratch, pushScratch, calibration.CutCommand + " --calibrate"}, []string{makeBranch, commitCut, tests}, "--calibrate")
+	c.goesOn([]string{addEntryLine, runTestsLine}, []string{makeBranchLine, commitRecordLine})
+	c.goesOn([]string{readScratchLine, pushScratchLine, calibration.CutCommand + " --calibrate"}, []string{makeBranchLine, commitCutLine, runTestsLine}, "--calibrate")
 	const entry = entriesPath + "/EXAMPLE-1-Changed-20261210-000000.yaml"
 	c.hold(entriesPath+"/EXAMPLE-1-Fixed-20261210-000000.yaml", "kind: Fixed\nbody: 'Another change.'\n")
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "another entry")
-	c.goesOn([]string{addEntry}, nil)
+	c.goesOn([]string{addEntryLine}, nil)
 	c.hold(entry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the entry")
 	const choices = "each edit of " + choicesPath
-	c.goesOn([]string{entry, tests}, []string{addEntry, commitRecord, choices})
+	c.goesOn([]string{entry, runTestsLine}, []string{addEntryLine, commitRecordLine, choices})
 	c.hold(choicesPath, "package main\n")
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "a decision on a statement")
 	c.goesOn([]string{choices}, nil)
 }
 
+const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
+
+func failsItsProof(t *testing.T, late string, says ...string) {
+	t.Helper()
+	c := newCutCheckout(t, nil)
+	c.setMain(c.commit(c.set.with(crafted{"20261130000001_late.up.sql": late})))
+	code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	if code != exitFinding {
+		t.Errorf("the cut exited %d; want %d", code, exitFinding)
+	}
+	requireWords(t, stdout+stderr, append(says, "o file of the checkout changed")...)
+	_, kept, _ := strings.Cut(stdout, "The baseline that failed is ")
+	kept = strings.TrimSpace(kept)
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("the run names no baseline to read: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Dir(filepath.Dir(kept))); err != nil {
+		t.Fatal(err)
+	}
+	c.requireUnchanged()
+}
+
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	c := newCutCheckout(t, nil)
-	fresh := "if exists (select from schema_migrations where name = '" + nextName + "') then"
-	for _, row := range []struct {
-		name, late string
-		code       int
-		says       []string
-	}{
-		{"a file that gives an empty database another table", "do $$ begin " + fresh + " create table only_when_fresh (id integer); end if; end $$;\n", exitFinding, []string{"schema: FAILED", "only_when_fresh", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again"}},
-		{"a file that fails on an upgraded database", "do $$ begin " + fresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n", exitFinding, []string{"the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again"}},
-	} {
-		c.setMain(c.commit(c.set.with(crafted{"20261130000001_late.up.sql": row.late})))
-		code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
-		if code != row.code {
-			t.Errorf("%s: the cut exited %d; want %d", row.name, code, row.code)
-		}
-		requireWords(t, stdout+stderr, append(row.says, "o file of the checkout changed")...)
-		_, kept, _ := strings.Cut(stdout, "The baseline that failed is ")
-		kept = strings.TrimSpace(kept)
-		if _, err := os.Stat(kept); err != nil {
-			t.Fatalf("%s: the run names no baseline to read: %v", row.name, err)
-		}
-		if err := os.RemoveAll(filepath.Dir(filepath.Dir(kept))); err != nil {
-			t.Fatal(err)
-		}
-		c.requireUnchanged()
-	}
+	failsItsProof(t, "do $$ begin "+whereFresh+" create table only_when_fresh (id integer); end if; end $$;\n", "schema: FAILED", "only_when_fresh", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+}
+
+func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
+	t.Parallel()
+	failsItsProof(t, "do $$ begin "+whereFresh+" return; end if; raise exception 'only an empty database takes this'; end $$;\n", "the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
 }
 
 func TestTheCountOfTheStoresShardsIsReadOnce(t *testing.T) {
@@ -610,66 +623,26 @@ func serverAs(t *testing.T, server, rights string) string {
 	return parsed.String()
 }
 
-func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
-	t.Parallel()
-	c := newCutCheckout(t, crafted{
+type refusal struct {
+	name     string
+	template string
+	args     []string
+	code     int
+	says     []string
+	not      string
+}
+
+func newRefusingCheckout(t *testing.T) *cutCheckout {
+	t.Helper()
+	return newCutCheckout(t, crafted{
 		"20261202000001_owner.up.sql": "alter default privileges revoke all on tables from public;\n",
 		dumpedBlocks[0].file:          "do $$ begin grant select on next_a to current_user; end $$;\n",
 	})
-	rows, err := os.ReadFile(c.recorded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.SplitAfter(string(rows), "\n")
-	withC := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.Contains(line, nextC) || strings.Contains(line, "_owner") })
-	other := testDatabase(t, c.server).Name + "_c"
-	execOn(t, c.server, "create database "+other+" template template0 locale 'C'")
-	t.Cleanup(func() { execOn(t, c.server, "drop database "+other) })
-	server, production := []string{"--database-url", c.server}, []string{"--recorded", "production=" + c.recorded}
-	link := filepath.Join(t.TempDir(), "link.tsv")
-	if err := os.Symlink(c.recorded, link); err != nil {
-		t.Fatal(err)
-	}
-	notNewer := strings.Join(withC, "")
-	sumOfA := pgmigrate.Checksum([]byte(c.set[nextA]))
-	rowOfA := "1\t" + nextA + "\t" + sumOfA
-	foreignA := strings.Replace(rowOfA, sumOfA, strings.Repeat("0", 64), 1)
-	if !strings.Contains(string(rows), rowOfA) {
-		t.Fatalf("the rows hold no line that starts with %q", rowOfA)
-	}
-	lacksB := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.Contains(line, nextB) })
+}
 
-	for _, row := range []struct {
-		name     string
-		template string
-		args     []string
-		code     int
-		says     []string
-		not      string
-	}{
-		{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "dev-postgres.sh", "2. --recorded", recordedQuery}, ""},
-		{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}, "postgresql://"},
-		{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}, ""},
-		{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "connection refused"}, ""},
-		{"a login that is not a superuser", "", append([]string{"--database-url", serverAs(t, c.server, "nosuperuser createdb")}, production...), exitNoAnswer, []string{"1. --database-url", "is not a superuser", "initdb"}, "replays and the proof start"},
-		{"a login that cannot make a database", "", append([]string{"--database-url", serverAs(t, c.server, "nosuperuser nocreatedb")}, production...), exitNoAnswer, []string{"1. --database-url", "is not a superuser", "permission denied to create database"}, "replays and the proof start"},
-		{"a text that is no URL", "", append([]string{"--database-url", "canary-word"}, production...), exitNoAnswer, []string{"1. --database-url"}, "connect"},
-		{"a server that lacks the template", "absent", append(slices.Clone(server), production...), exitNoAnswer, []string{"1. --database-url", "read what the server is"}, "does not exist"},
-		{"another collation", other, append(slices.Clone(server), production...), exitNoAnswer, []string{"1. --database-url", "collation C", "en_US.utf8", "dev-postgres.sh", "initdb"}, ""},
-		{"a file with a line of another form", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "1\t0001_a.up.sql\n")), exitNoAnswer, []string{"the file of production", "2 fields", recordedQuery}, ""},
-		{"an empty file", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "")), exitNoAnswer, []string{"the file of production", "no row"}, ""},
-		{"files with no name", "", append(slices.Clone(server), "--recorded", c.recorded, "--recorded", "="+c.recorded, "--recorded", "production="), exitNoAnswer, []string{"--recorded number 1", "--recorded number 2", "--recorded number 3", "<name>=<file>"}, ""},
-		{"a URL in place of a file", "", append(slices.Clone(server), "--recorded", "production=postgres://user:canary-word@127.0.0.1:1/none"), exitNoAnswer, []string{"the file of production cannot be read", recordedQuery}, ""},
-		{"two files with one name", "", append(append(slices.Clone(server), production...), production...), exitNoAnswer, []string{"two --recorded flags have the name production"}, ""},
-		{"the rows of two databases in one file", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, string(rows)+string(rows))), exitNoAnswer, []string{"the file of production", "more than one database", recordedQuery}, ""},
-		{"one file with two names", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+c.recorded), exitNoAnswer, []string{"production and staging name one file", recordedQuery}, ""},
-		{"a link to the file of another name", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+link), exitNoAnswer, []string{"production and staging name one file"}, ""},
-		{"two files with equal rows", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer), "--recorded", "staging="+writeRecorded(t, notNewer)), exitFinding, []string{"production and staging hold the same rows", "no more files"}, ""},
-		{"a database that lacks a covered file", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+writeRecorded(t, strings.Join(lacksB, ""))), exitFinding, []string{nextOlder, "staging", nextB, "deploy"}, "hold the same rows"},
-		{"a database that lacks a covered file and records another text of the other one", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+writeRecorded(t, strings.ReplaceAll(strings.Join(lacksB, ""), rowOfA, foreignA))), exitFinding, []string{"staging records " + nextA, "staging did not run " + nextB + ". No deploy runs it there before the row is repaired", "read the table again"}, "Wait for a deploy"},
-		{"a database that ran nothing newer than the newest baseline", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer)), exitFinding, []string{"no more files", nextOlder, "deploy"}, ""},
-		{"a statement that no cut takes", "", append(slices.Clone(server), production...), exitNoAnswer, []string{"20261202000001_owner.up.sql", "carried", "guards", "varying.go"}, ""},
-	} {
+func (c *cutCheckout) refusesEach(t *testing.T, rows ...refusal) {
+	t.Helper()
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			run := *c
 			repo := *c.scratchRepo
@@ -692,6 +665,28 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 			run.requireUnchanged()
 		})
 	}
+}
+
+func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
+	t.Parallel()
+	c := newRefusingCheckout(t)
+	other := testDatabase(t, c.server).Name + "_c"
+	execOn(t, c.server, "create database "+other+" template template0 locale 'C'")
+	t.Cleanup(func() { execOn(t, c.server, "drop database "+other) })
+	server, production := []string{"--database-url", c.server}, []string{"--recorded", "production=" + c.recorded}
+
+	c.refusesEach(t,
+		refusal{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "dev-postgres.sh", "2. --recorded", recordedQuery}, ""},
+		refusal{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}, "postgresql://"},
+		refusal{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}, ""},
+		refusal{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "connection refused"}, ""},
+		refusal{"a login that is not a superuser", "", append([]string{"--database-url", serverAs(t, c.server, "nosuperuser createdb")}, production...), exitNoAnswer, []string{"1. --database-url", "is not a superuser", "initdb"}, "replays and the proof start"},
+		refusal{"a login that cannot make a database", "", append([]string{"--database-url", serverAs(t, c.server, "nosuperuser nocreatedb")}, production...), exitNoAnswer, []string{"1. --database-url", "is not a superuser", "permission denied to create database"}, "replays and the proof start"},
+		refusal{"a text that is no URL", "", append([]string{"--database-url", "canary-word"}, production...), exitNoAnswer, []string{"1. --database-url"}, "connect"},
+		refusal{"a server that lacks the template", "absent", c.inputs(c.server), exitNoAnswer, []string{"1. --database-url", "read what the server is"}, "does not exist"},
+		refusal{"another collation", other, c.inputs(c.server), exitNoAnswer, []string{"1. --database-url", "collation C", "en_US.utf8", "dev-postgres.sh", "initdb"}, ""},
+		refusal{"a statement that no cut takes", "", c.inputs(c.server), exitNoAnswer, []string{"20261202000001_owner.up.sql", "carried", "guards", "varying.go"}, ""},
+	)
 
 	t.Run("a client program of another version, and two that are absent", func(t *testing.T) {
 		older := filepath.Join(t.TempDir(), "pg_dump")
@@ -704,7 +699,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 			}
 			return "", exec.ErrNotFound
 		}
-		code, stdout, stderr := c.run(append(slices.Clone(server), production...)...)
+		code, stdout, stderr := c.run(c.inputs(c.server)...)
 		c.lookPath = nil
 		if code != exitNoAnswer {
 			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
@@ -715,7 +710,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	})
 	t.Run("a checkout whose migrations do not load", func(t *testing.T) {
 		c.hold(migrationsPath+"/"+nextB, "create table next_b (id bigint primary key);\n")
-		code, _, stderr := c.run(append(slices.Clone(server), production...)...)
+		code, _, stderr := c.run(c.inputs(c.server)...)
 		if code != exitNoAnswer {
 			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 		}
@@ -726,7 +721,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	t.Run("no release in the history of main", func(t *testing.T) {
 		c.git("tag", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
 		c.git("push", "-q", "origin", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
-		code, _, stderr := c.run(append(slices.Clone(server), production...)...)
+		code, _, stderr := c.run(c.inputs(c.server)...)
 		if code != exitNoAnswer {
 			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 		}
@@ -736,7 +731,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	t.Run("a server that cannot create an extension of the migrations", func(t *testing.T) {
 		before := c.git("rev-parse", "refs/remotes/origin/main")
 		c.setMain(c.sideCommit("HEAD", c.set.with(crafted{"20261203000000_more.up.sql": "-- create extension commented;\nCREATE EXTENSION btree_gin;\nCREATE EXTENSION IF NOT EXISTS example_absent;\ncreate extension example_absent;\ncreate table next_d (id integer);\nalter extension example_altered update;\n"})))
-		code, _, stderr := c.run(append(slices.Clone(server), production...)...)
+		code, _, stderr := c.run(c.inputs(c.server)...)
 		c.setMain(strings.TrimSpace(before))
 		c.git("branch", "-D", "side")
 		if code != exitNoAnswer {
@@ -749,4 +744,43 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		}
 		c.requireUnchanged()
 	})
+}
+
+func TestACutOverRowsThatItCannotUseSaysWhyAndChangesNoFile(t *testing.T) {
+	t.Parallel()
+	c := newRefusingCheckout(t)
+	rows, err := os.ReadFile(c.recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(rows), "\n")
+	withC := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.Contains(line, nextC) || strings.Contains(line, "_owner") })
+	link := filepath.Join(t.TempDir(), "link.tsv")
+	if err := os.Symlink(c.recorded, link); err != nil {
+		t.Fatal(err)
+	}
+	notNewer := strings.Join(withC, "")
+	sumOfA := pgmigrate.Checksum([]byte(c.set[nextA]))
+	rowOfA := "1\t" + nextA + "\t" + sumOfA
+	foreignA := strings.Replace(rowOfA, sumOfA, strings.Repeat("0", 64), 1)
+	if !strings.Contains(string(rows), rowOfA) {
+		t.Fatalf("the rows hold no line that starts with %q", rowOfA)
+	}
+	lacksB := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.Contains(line, nextB) })
+	server := []string{"--database-url", c.server}
+
+	c.refusesEach(t,
+		refusal{"a file with a line of another form", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "1\t0001_a.up.sql\n")), exitNoAnswer, []string{"the file of production", "2 fields", recordedQuery}, ""},
+		refusal{"an empty file", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "")), exitNoAnswer, []string{"the file of production", "no row"}, ""},
+		refusal{"files with no name", "", append(slices.Clone(server), "--recorded", c.recorded, "--recorded", "="+c.recorded, "--recorded", "production="), exitNoAnswer, []string{"--recorded number 1", "--recorded number 2", "--recorded number 3", "<name>=<file>"}, ""},
+		refusal{"a URL in place of a file", "", append(slices.Clone(server), "--recorded", "production=postgres://user:canary-word@127.0.0.1:1/none"), exitNoAnswer, []string{"the file of production cannot be read", recordedQuery}, ""},
+		refusal{"two files with one name", "", append(c.inputs(c.server), "--recorded", "production="+c.recorded), exitNoAnswer, []string{"two --recorded flags have the name production"}, ""},
+		refusal{"the rows of two databases in one file", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, string(rows)+string(rows))), exitNoAnswer, []string{"the file of production", "more than one database", recordedQuery}, ""},
+		refusal{"one file with two names", "", append(c.inputs(c.server), "--recorded", "staging="+c.recorded), exitNoAnswer, []string{"production and staging name one file", recordedQuery}, ""},
+		refusal{"a link to the file of another name", "", append(c.inputs(c.server), "--recorded", "staging="+link), exitNoAnswer, []string{"production and staging name one file"}, ""},
+		refusal{"two files with equal rows", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer), "--recorded", "staging="+writeRecorded(t, notNewer)), exitFinding, []string{"production and staging hold the same rows", "no more files"}, ""},
+		refusal{"a database that lacks a covered file", "", append(c.inputs(c.server), "--recorded", "staging="+writeRecorded(t, strings.Join(lacksB, ""))), exitFinding, []string{nextOlder, "staging", nextB, "deploy"}, "hold the same rows"},
+		refusal{"a database that lacks a covered file and records another text of the other one", "", append(c.inputs(c.server), "--recorded", "staging="+writeRecorded(t, strings.ReplaceAll(strings.Join(lacksB, ""), rowOfA, foreignA))), exitFinding, []string{"staging records " + nextA, "staging did not run " + nextB + ". No deploy runs it there before the row is repaired", "read the table again"}, "Wait for a deploy"},
+		refusal{"a database that ran nothing newer than the newest baseline", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer)), exitFinding, []string{"no more files", nextOlder, "deploy"}, ""},
+	)
 }

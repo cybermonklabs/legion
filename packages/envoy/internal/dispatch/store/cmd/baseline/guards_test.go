@@ -78,55 +78,81 @@ func (c *cutCheckout) stops(t *testing.T, at string, do func() (back func()), ar
 	run.requireUnchanged()
 }
 
+type stop struct {
+	name string
+	args []string
+	at   string
+	do   func() (back func())
+	says []string
+	not  string
+}
+
+func (c *cutCheckout) stopsAtEach(t *testing.T, rows ...stop) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			c.stops(t, row.at, row.do, row.args, row.says, []string{row.not, advice, "Wrote these files"})
+		})
+	}
+}
+
+func (c *cutCheckout) inputs(server string) []string {
+	return []string{"--database-url", server, "--recorded", "production=" + c.recorded}
+}
+
+func (c *cutCheckout) holds(name string) func() func() {
+	return func() func() {
+		c.hold(migrationsPath+"/"+name, "select 5;\n")
+		return func() { _ = os.Remove(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), name)) }
+	}
+}
+
 func TestACutThatStopsBeforeItWritesChangesNoFile(t *testing.T) {
 	t.Parallel()
 	c := newCutCheckout(t, nil)
-	rows := []string{"--recorded", "production=" + c.recorded}
-	inputs := append([]string{"--database-url", c.server}, rows...)
 	text, err := os.ReadFile(c.recorded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	holds := func(name string) func() func() {
-		return func() func() {
-			c.hold(migrationsPath+"/"+name, "select 5;\n")
-			return func() { _ = os.Remove(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), name)) }
-		}
-	}
-	as := func(server string) []string { return append([]string{"--database-url", server}, rows...) }
 	role := serverAs(t, c.server, "superuser")
 	login, err := url.Parse(role)
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy, closeProxy := proxyOf(t, c.server, 0)
-	for _, row := range []struct {
-		name string
-		args []string
-		at   string
-		do   func() (back func())
-		says []string
-		not  string
-	}{
-		{"git fails while the run looks for the release", append(slices.Clone(inputs), "--recorded", "staging="+writeRecorded(t, string(text))), "hold the same rows", c.losesGit, []string{"holds no release tag", "git describe"}, proving},
-		{"the server refuses a right in a replay", as(role), "cut: read the set of ", func() func() {
+	c.stopsAtEach(t,
+		stop{"git fails while the run looks for the release", append(c.inputs(c.server), "--recorded", "staging="+writeRecorded(t, string(text))), "hold the same rows", c.losesGit, []string{"holds no release tag", "git describe"}, proving},
+		stop{"the server refuses a right in a replay", c.inputs(role), "cut: read the set of ", func() func() {
 			execOn(t, c.server, "alter role "+login.User.Username()+" nosuperuser nocreatedb")
 			return func() {}
 		}, []string{"permission denied", nothing}, proofStopped},
-		{"the server goes away in a replay", as(proxy), "cut: read the set of ", func() func() { closeProxy(); return func() {} }, []string{"connect to Postgres at", nothing}, proofStopped},
-		{"the checkout gets a migration that does not load", inputs, replayed, holds("notes.up.sql"), []string{"with the new baseline", "notes.up.sql", nothing}, proving},
-		{"the checkout gets a newer baseline before the proof", inputs, replayed, func() func() {
+		stop{"the server goes away in a replay", c.inputs(proxy), "cut: read the set of ", func() func() { closeProxy(); return func() {} }, []string{"connect to Postgres at", nothing}, proofStopped},
+	)
+}
+
+func TestACutWhoseCheckoutChangesBeforeTheProofKeepsItsFiles(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	c.stopsAtEach(t,
+		stop{"the checkout gets a migration that does not load", c.inputs(c.server), replayed, c.holds("notes.up.sql"), []string{"with the new baseline", "notes.up.sql", nothing}, proving},
+		stop{"the checkout gets a newer baseline before the proof", c.inputs(c.server), replayed, func() func() {
 			c.hold(migrationsPath+"/"+nextNewer, baselineOver(t, c.set, nextA, nextB, nextC, nextLate))
 			return func() { _ = os.Remove(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), nextNewer)) }
 		}, []string{"got the baseline " + nextNewer, nothing}, proving},
-		{"the checkout gets a file of the baseline's name before the proof", inputs, replayed, holds(nextName), []string{"write the baseline", nothing}, proving},
-		{"the checkout gets a file of the baseline's name in the proof", inputs, proving, holds(nextName), []string{"write the baseline", nothing}, proofStopped},
-		{"git fails after the proof", inputs, lastRead, c.losesGit, []string{"git archive", nothing}, proofStopped},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			c.stops(t, row.at, row.do, row.args, row.says, []string{row.not, advice, "Wrote these files"})
-		})
-	}
+		stop{"the checkout gets a file of the baseline's name before the proof", c.inputs(c.server), replayed, c.holds(nextName), []string{"write the baseline", nothing}, proving},
+	)
+}
+
+func TestACutWhoseCheckoutChangesInTheProofKeepsItsFiles(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	c.stopsAtEach(t, stop{"the checkout gets a file of the baseline's name in the proof", c.inputs(c.server), proving, c.holds(nextName), []string{"write the baseline", nothing}, proofStopped})
+}
+
+func TestACutThatLosesGitAfterItsProofChangesNoFile(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	c.stopsAtEach(t, stop{"git fails after the proof", c.inputs(c.server), lastRead, c.losesGit, []string{"git archive", nothing}, proofStopped})
 }
 
 func proxyOf(t *testing.T, server string, refused int) (proxied string, stop func()) {
@@ -278,14 +304,13 @@ func TestACutWhoseMachineFailsChangesNoFile(t *testing.T) {
 	}
 }
 
-func TestACutThatStopsBetweenItsTwoWritesIsFinishedByTheNextRun(t *testing.T) {
+func TestACutThatStopsAfterItsWritesIsFinishedByTheNextRun(t *testing.T) {
 	t.Parallel()
 	c := newCutCheckout(t, nil)
-	inputs := []string{"--database-url", c.server, "--recorded", "production=" + c.recorded}
-	pins, written := filepath.Join(c.dir, filepath.FromSlash(pinsPath)), []string{"M " + pinsPath, "?? " + migrationsPath + "/" + nextName}
+	written := []string{"M " + pinsPath, "?? " + migrationsPath + "/" + nextName}
 	back := func() {}
 	c.at, c.do = "Wrote these files", func() { back = c.losesGit() }
-	code, stdout, stderr := c.run(inputs...)
+	code, stdout, stderr := c.run(c.inputs(c.server)...)
 	back()
 	if code != exitNoAnswer {
 		t.Errorf("where git fails after the writes, the run exited %d; want %d", code, exitNoAnswer)
@@ -297,15 +322,16 @@ func TestACutThatStopsBetweenItsTwoWritesIsFinishedByTheNextRun(t *testing.T) {
 	}
 	c.at, c.do = "", nil
 	c.goesOn([]string{"Commit the new files", "Push a scratch branch"}, nil)
-	c.git("checkout", "-q", "--", pinsPath)
-	if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), nextName)); err != nil {
-		t.Fatal(err)
-	}
+}
 
+func TestACutThatStopsBetweenItsTwoWritesIsFinishedByTheNextRun(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	pins, written := filepath.Join(c.dir, filepath.FromSlash(pinsPath)), []string{"M " + pinsPath, "?? " + migrationsPath + "/" + nextName}
 	if err := errors.Join(os.Remove(pins), os.Mkdir(pins, 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	code, stdout, stderr = c.run(inputs...)
+	code, stdout, stderr := c.run(c.inputs(c.server)...)
 	if code != exitNoAnswer {
 		t.Errorf("the run that cannot write the pins exited %d; want %d", code, exitNoAnswer)
 	}
