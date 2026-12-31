@@ -198,7 +198,7 @@ test("a waiting run whose plan Dispatch can no longer show says so, and Start ov
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "waiting" });
     await give(bar, "run-1", "plan", { plan: 1, state: "waiting" });
     expect(runView().textContent).toContain("Dispatch can no longer show this plan");
-    expect(runView().textContent).not.toContain("Working…");
+    expect(runView().textContent).not.toContain("Thinking…");
     await bar.user.click(screen.getByRole("button", { name: "Start over" }));
     await flush();
     expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);

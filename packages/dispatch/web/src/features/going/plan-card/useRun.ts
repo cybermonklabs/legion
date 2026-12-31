@@ -38,6 +38,7 @@ import {
 } from "./run-api";
 import { RUN_READS } from "./run-reads";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
+import { type RunStep, stepKind } from "./step-words";
 
 export interface RunningStep {
   readonly label: string;
@@ -64,7 +65,7 @@ export interface RunLocal {
   readonly note: string | undefined;
   readonly reply: string | undefined;
   readonly running: readonly RunningStep[];
-  readonly steps: readonly string[];
+  readonly steps: readonly RunStep[];
   // The run's stream reached its end.
   readonly streamed: boolean;
   // The reply of the first read of the ended run after its stream reached its end. A later read
@@ -431,7 +432,16 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
                   }
                 : {
                     running: withoutStep(current.running, event),
-                    steps: [...current.steps, event.label],
+                    steps: [
+                      ...current.steps,
+                      {
+                        count: event.count,
+                        failed: event.failed,
+                        kind: stepKind(event.label, event.sort),
+                        label: event.label,
+                        noun: event.noun,
+                      },
+                    ],
                   }
             );
             return;
