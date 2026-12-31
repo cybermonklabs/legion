@@ -88,7 +88,6 @@ type workflowRuntime struct {
 	log                                                     *slog.Logger
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
-	dialed                                                  func(name string)
 	consumers                                               *intake.Consumers
 	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
@@ -241,7 +240,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
-	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
+	client := daemonDispatchClient(cfg, dispatchTransport, release)
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
@@ -521,10 +520,16 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole = change.Actor.ID, change.StatusRole
+						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+						if change.Parks {
+							fact.StatusMoveSeq = change.Seq
+						}
 					}
 					if change.Requester != "" {
 						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+					}
+					if change.Parks {
+						fact.ParkSeq = change.Seq
 					}
 				}
 			}

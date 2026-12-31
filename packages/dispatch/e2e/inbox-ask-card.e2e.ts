@@ -422,7 +422,7 @@ for (const width of [1440, 1024, 390]) {
   }) => {
     const { id, key } = await seedQuestion();
     const reason = "snoozed_until must be in the future, and this deployment refuses a past moment";
-    await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
+    await page.route(`**/api/v2/me/marks/ask/${id}`, (route: Route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: reason }),
         contentType: "application/json",
@@ -824,7 +824,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
       await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`);
     }
     if (control === "snooze") {
-      await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
+      await page.route(`**/api/v2/me/marks/ask/${id}`, (route: Route) =>
         route.fulfill({ json: { code: "ISSUE_CLOSED", error: reason }, status: 409 })
       );
     } else {
