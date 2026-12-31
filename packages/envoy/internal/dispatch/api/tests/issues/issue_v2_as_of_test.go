@@ -246,8 +246,7 @@ func TestAV2IssueAnswerAtACutLeavesOutExactlyTheMembersItsHeaderNames(t *testing
 
 // A write with no event changes the wording of one of two open asks after the cut, so no record gives
 // the wording at the cut. The issue then leaves out that ask's question, options, multiple and
-// urgency, which the /api/v2 document requires all the same, and its header names each. The other
-// ask keeps all four.
+// urgency, and its header names each. The other ask keeps all four.
 func TestAV2IssueAtACutNamesTheWordingOfAnAskThatNoRecordGives(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
