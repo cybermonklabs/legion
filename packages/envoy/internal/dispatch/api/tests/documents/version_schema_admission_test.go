@@ -394,17 +394,17 @@ func declaredApprovedCarry(t *testing.T) {
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 			document := approveThenChange(t, handler, "A carry over a declared version", "\n"+apitest.WaveAsk, waveBlock)
 			apitest.StoreDeclaredVersion(t, database, document.artifactID, 1, v)
-			edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.artifactID+"/edits", map[string]any{
+			edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.artifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{apitest.ReplaceOp("behind a flag and a canary.", "behind a flag, a canary and a dial.")},
 			})
-			requireDeclaredOutcome(t, "POST /api/v1/artifacts/{id}/edits (approvedVersion)", v, edited, http.StatusOK)
+			requireDeclaredOutcome(t, "POST /api/v2/artifacts/{id}/edits (approvedVersion)", v, edited, http.StatusOK)
 			live := testserver.DocumentMarkdown(t, handler, document.artifactID)
-			uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+document.issueKey+"/artifacts", map[string]any{
+			uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+document.issueKey+"/artifacts", map[string]any{
 				"actor": apitest.SessionActor(), "name": "spec.md", "content": strings.Replace(live, "The service ships", "The service now ships", 1),
 				"precondition": apitest.UploadBase(t, handler, document.artifactID),
 			})
-			requireDeclaredOutcome(t, "POST /api/v1/issues/{key}/artifacts (approvedVersion)", v, uploaded, http.StatusCreated)
+			requireDeclaredOutcome(t, "POST /api/v2/issues/{key}/artifacts (approvedVersion)", v, uploaded, http.StatusCreated)
 		})
 	}
 }
@@ -423,7 +423,7 @@ func declaredRestoredApproval(t *testing.T) {
 				t.Fatalf("review = %#v, want an approval of version 1", review)
 			}
 			apitest.StoreDeclaredVersion(t, database, artifactID, 1, v)
-			named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions",
+			named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/versions",
 				map[string]string{"summary": "nothing changed"}, "alice")
 			if named.Code != http.StatusCreated {
 				t.Fatalf("name a version over %s: status=%d body=%s", v.Name, named.Code, named.Body.String())
@@ -551,7 +551,7 @@ func declaredStoredText(t *testing.T) {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
-			for _, target := range []string{"/api/v1/artifacts/" + document.ID + "/text", "/api/v1/issues/" + issueKey + "/artifacts/" + document.Slug + "/text"} {
+			for _, target := range []string{"/api/v2/artifacts/" + document.ID + "?include=text", "/api/v1/issues/" + issueKey + "/artifacts/" + document.Slug + "/text"} {
 				broken.FailNextLoad(document.ID)
 				response := apitest.TextRead(t, handler, target, true)
 				requireDeclaredOutcome(t, "GET "+target+" over a history that does not load (storedAskedText)", v, response, http.StatusOK)
@@ -651,7 +651,7 @@ func declaredRebuild(t *testing.T) {
 			{"POST /api/v1/artifacts/{id}/rebuild with markdown", "/api/v1/artifacts/%s/rebuild", map[string]any{"markdown": "Rebuilt.\n"}},
 			{"POST /api/v2/artifacts/{id}/rebuilds with markdown", "/api/v2/artifacts/%s/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
 		} {
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 				"name": fmt.Sprintf("rebuild-%d-%d.md", index, at), "content": "Before.\n",
 			}, "alice")
 			if created.Code != http.StatusCreated {

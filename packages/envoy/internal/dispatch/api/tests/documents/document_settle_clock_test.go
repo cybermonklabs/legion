@@ -91,7 +91,7 @@ func TestTheFakeDocumentClock(t *testing.T) {
 		deps.Docs.(*docs.Service).BeforeSettleStartForTest(func(string) { starts.Add(1) })
 		artifact := create(t, handler, fake)
 		requireFakeDocumentState(t, readFakeDocumentState(t, database, artifact), true, seed)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 		}, "alice")
 		if response.Code != http.StatusOK {

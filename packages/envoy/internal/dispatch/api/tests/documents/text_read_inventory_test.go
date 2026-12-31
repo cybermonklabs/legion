@@ -977,7 +977,7 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 
 	onProject := func(name, kind, collection, login string, input map[string]any) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/"+collection, input, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/"+collection, input, login)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write %s on the project document: status=%d body=%s", name, response.Code, response.Body.String())
 		}

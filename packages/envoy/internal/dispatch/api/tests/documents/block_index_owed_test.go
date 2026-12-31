@@ -263,7 +263,7 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
 	read := func(on string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(on), nil, "alice")
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/lenses?on="+url.QueryEscape(on), nil, "alice")
 	}
 	invoke := func(on string) {
 		t.Helper()

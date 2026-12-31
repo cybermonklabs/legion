@@ -26,7 +26,7 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 	const callout = ":::callout{#decision}\nA note.\n:::\n"
 	insert := func(markdown string) func(*testing.T, http.Handler, string, string) *httptest.ResponseRecorder {
 		return func(t *testing.T, handler http.Handler, _, artifactID string) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "start", "markdown": markdown}},
 			}, "alice")
 		}
@@ -65,7 +65,7 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 			}},
 		{name: "an uploaded version", code: "INVALID_MARKDOWN",
 			write: func(t *testing.T, handler http.Handler, issueKey, artifactID string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", map[string]any{
 					"name": "spec.md", "content": callout + "\n" + testserver.DocumentMarkdown(t, handler, artifactID),
 					"precondition": apitest.UploadBase(t, handler, artifactID),
 				}, "alice")
@@ -185,7 +185,7 @@ func TestAnAcceptOverAHeadingsWholeTextGivesItsIDToNoWrittenBlock(t *testing.T) 
 	t.Parallel()
 	handler, _ := testserver.NewInteractionHandler(t, nil)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Blocks over a heading", "# T\n\n## Summary\n\nText.\n")
-	before := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text?blocks=true")
+	before := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text,blocks")
 	heading := blockWriting(t, before, "## Summary")
 	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "an introduction first", "anchor": map[string]any{"artifact": "spec", "quote": "Summary"},
@@ -201,7 +201,7 @@ func TestAnAcceptOverAHeadingsWholeTextGivesItsIDToNoWrittenBlock(t *testing.T) 
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the blocks over the heading's text: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	after := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text?blocks=true")
+	after := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text,blocks")
 	written := []model.ArtifactBlock{blockWriting(t, after, "New introduction."), blockWriting(t, after, "## Summary")}
 	for _, block := range written {
 		if block.ID == "" {
@@ -290,7 +290,7 @@ func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
 			if got := testserver.DocumentMarkdown(t, handler, seeded.PrimaryArtifactID); minted.ReplaceAllString(got, "<minted>") != minted.ReplaceAllString(want, "<minted>") {
 				t.Fatalf("seeded spec = %q, want %q", got, want)
 			}
-			uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+seeded.Key+"/artifacts", map[string]any{
+			uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+seeded.Key+"/artifacts", map[string]any{
 				"name": "notes.md", "content": test.markdown,
 			}, "alice")
 			if uploaded.Code != http.StatusCreated {
