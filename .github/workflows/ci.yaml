@@ -688,7 +688,8 @@ jobs:
           printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Locate Bazel test reports
-        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+        # With the selector's startup option (LEGION_HEAD_STARTUP), so that Bazel keeps the server for Build and test.
+        run: '"${BAZEL:-bazel}" ${LEGION_HEAD_STARTUP:+"$LEGION_HEAD_STARTUP"} info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
 
       - name: Start isolated test Docker
         id: test-docker

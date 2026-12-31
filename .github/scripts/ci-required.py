@@ -176,6 +176,16 @@ def build_service():
     return os.environ.get('LEGION_BUILD_SERVICE') == 'true' and bool(os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'))
 
 
+def head_startup():
+    """Build and test's Bazel startup options, for a query in the tested checkout.
+
+    At the build service, ci-build-and-test.sh gives Build and test's Bazel server an 8 GiB heap. A query here starts
+    that checkout's server first, so with the same option Bazel keeps it and the packages it loaded for the tests,
+    instead of restarting it.
+    """
+    return ['--host_jvm_args=-Xmx8g'] if build_service() else []
+
+
 def tree_files(commit):
     definitions, paths = {}, {}
     for entry in git('ls-tree', '-rtz', '--full-tree', commit).split('\0')[:-1]:
@@ -455,7 +465,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query',
+        '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
         '--noproto:rule_inputs_and_outputs', query,
     ], cwd=cwd, text=True)
