@@ -22,6 +22,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1842,7 +1843,10 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	if live != nil {
 		return s.liveTree(live)
 	}
-	document, err := s.preloaded(ctx, write)
+	document, err := func() (*LoadedDocument, error) {
+		defer accesslog.EditOf(ctx).Load()()
+		return s.preloaded(ctx, write)
+	}()
 	if err != nil {
 		return nil, editLoadError(clientEndedLoad(ctx, err))
 	}
@@ -2553,12 +2557,17 @@ func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 	return s.storedWithUpdates(ctx, artifactID, nil)
 }
 
-func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
-	var loaded LoadedDocument
-	err := whileLoading(ctx, func() (err error) {
+func (s *Service) loadStored(ctx context.Context, artifactID string) (loaded LoadedDocument, err error) {
+	defer accesslog.EditOf(ctx).Load()()
+	err = whileLoading(ctx, func() (err error) {
 		loaded, err = s.persistence.LoadDocument(ctx, artifactID)
 		return err
 	})
+	return loaded, err
+}
+
+func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
+	loaded, err := s.loadStored(ctx, artifactID)
 	if err != nil {
 		if store.ClientLeft(ctx, err) {
 			return nil, clientEndedLoad(ctx, err)

@@ -4,6 +4,7 @@ go_library(
     name = "documents",
     srcs = [
         "agent_artifacts.go",
+        "approval_request_replay.go",
         "artifact_changes.go",
         "artifact_items.go",
         "artifact_rebuild.go",

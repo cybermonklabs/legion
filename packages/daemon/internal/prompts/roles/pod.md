@@ -32,7 +32,7 @@
 
 #### Three rounds, then a step back
 
-1. Count each pull-request return for a tester failure or reviewer request for changes once. After the third return, no fourth round starts: use the joint repair below.
+1. Count one pull-request return for each round that ends with a changed result or a request for changes: a tester failure, a reviewer request for changes, or a CI fix that commits a change. A round with several of these is one return. A CI fix that commits no change and whose checks all pass is no return. After the third return, use the joint repair below. Legion sets no limit on further pull-request rounds.
 2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner task. Together they write and record one repair plan that covers every finding.
    You can diagnose the problem on a recovery branch.
 3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's pass, the reviewer's approval and passing required checks. Send defects found after the pass to the architect.
@@ -191,7 +191,7 @@
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly. Do not rebuild it.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
-- **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace in your brief's `Working copy:` line. Its `origin` uses the deployment's configured repository route.
+- **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace that your brief names, in its `Working copy:` line or in the line that says "Your task's branch is". Its `origin` uses the deployment's configured repository route.
   1. If your brief gives a working-copy command, run it before fetching the branch. If it shows `<revision>`, resolve it as the brief says. Use its `--base` and `--merged-head` command for a next change.
   2. If Legion does not support the brief's command, use its fallback.
      For a next change, follow the remedy it prints. Switch to a newer Legion binary if it tells you to.
