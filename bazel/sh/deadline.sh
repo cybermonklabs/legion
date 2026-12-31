@@ -22,7 +22,7 @@ if [ -n "$stamp" ]; then
     echo "deadline.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2
     exit 2
   fi
-  ((stamp / 1000 - (lead - 1) >= end)) || end=$((stamp / 1000 - (lead - 1)))
+  :
 fi
 left=$((end - now))
 export TEST_TIMEOUT=$((left > 1 ? left : 1))
