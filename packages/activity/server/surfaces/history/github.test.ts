@@ -9,6 +9,7 @@ import {
   pullWork,
   pushesToRead,
   suitesCut,
+  suitesQuery,
   withEarlierCommits,
 } from "./github";
 
@@ -68,6 +69,17 @@ describe("pullQuery", () => {
     expect(query).toContain("checkSuites(first: 100) { totalCount nodes {");
     expect(commitsQuery("acme/app#7", "CURSOR")).toContain(
       "checkSuites(first: 100) { totalCount nodes {"
+    );
+  });
+
+  test("asks again for the check suites of named pushes of one pull request, each under its own alias", () => {
+    const { query, aliases } = suitesQuery("acme/app#7", ["a1", "b2"]);
+    expect(aliases).toEqual(["c0", "c1"]);
+    expect(query).toContain(
+      'query { repository(owner: "acme", name: "app") { c0: object(oid: "a1")'
+    );
+    expect(query).toContain(
+      'c1: object(oid: "b2") { ... on Commit { checkSuites(first: 100) { totalCount nodes {'
     );
   });
 });
@@ -884,5 +896,123 @@ describe("pullWaits: check runs", () => {
         .filter((item) => item.state === "unknown")
         .map((item) => item.reason?.split(":")[0])
     ).toEqual(["Push b2"]);
+  });
+
+  // GitHub answers a query that runs past its resource limits with null in place of a push's
+  // check suites, or of their list, and an error "Resource limits for this query exceeded."
+  const missing = (oid: string, at: number, shape: "suites" | "list") => ({
+    commit: {
+      oid,
+      committedDate: t(at),
+      checkSuites: shape === "suites" ? null : { totalCount: 3, nodes: null },
+    },
+  });
+  const limits = "Resource limits for this query exceeded.";
+
+  test("a push whose check suites GitHub did not return (null, or a null list) is cut, has its check runs read, and counts them", () => {
+    expect(suitesCut(null)).toBe(true);
+    expect(suitesCut({ totalCount: 3, nodes: null })).toBe(true);
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 3,
+          nodes: [
+            missing("n1", 0, "suites"),
+            missing("n2", 100, "list"),
+            commit("c3", [suite(200, 210, "SUCCESS")]),
+          ],
+        },
+      }),
+      suitesErrors: { n1: limits, n2: limits },
+    };
+    expect(pushesToRead(record, ms(1000))).toEqual(["n1", "n2"]);
+    // Each push stands at its commit time; work counts each push.
+    expect(pullWork(record).map((item) => [item.at, item.ref.label])).toEqual([
+      [ms(0), "acme/app#7 opened"],
+      [ms(0), "acme/app#7 push n1"],
+      [ms(100), "acme/app#7 push n2"],
+      [ms(200), "acme/app#7 push c3"],
+    ]);
+    const withRuns: PullRecord = {
+      ...record,
+      checkRuns: { n1: read([run(1, 4)]), n2: read([run(101, 130)]) },
+    };
+    expect(pushesToRead(withRuns, ms(1000))).toEqual([]);
+    expect(ci(withRuns)).toEqual([
+      [ms(1), ms(4), "Checks ran"],
+      [ms(101), ms(130), "Checks ran"],
+      [ms(200), ms(210), "Checks ran"],
+    ]);
+    expect(pullWaits(withRuns, ms(1000)).filter((item) => item.state === "unknown")).toEqual([]);
+  });
+
+  test("a push whose check suites GitHub did not return and whose check runs it did not return either is not known, with GitHub's words, never zero", () => {
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 3,
+          nodes: [
+            missing("n1", 0, "suites"),
+            missing("n2", 100, "list"),
+            commit("c3", [suite(200, 210, "SUCCESS")]),
+          ],
+        },
+      }),
+      suitesErrors: { n1: limits },
+      checkRuns: { n1: { readAt: t(1000), error: "GitHub refused it: HTTP 502" } },
+    };
+    expect(
+      pullWaits(record, ms(1000))
+        .filter((item) => item.state === "unknown")
+        .map((item) => [item.from, item.to, item.what, item.reason, item.hides])
+    ).toEqual([
+      [
+        ms(0),
+        ms(100),
+        "Checks of acme/app#7",
+        "Push n1: GitHub returned no groups of checks for it (Resource limits for this query exceeded), and GitHub did not return its check runs (GitHub refused it: HTTP 502), so the time its checks ran is not known.",
+        "ci",
+      ],
+      [
+        ms(100),
+        ms(200),
+        "Checks of acme/app#7",
+        "Push n2: GitHub returned no groups of checks for it, and its check runs were not read, so the time its checks ran is not known.",
+        "ci",
+      ],
+    ]);
+    expect(ci(record)).toEqual([[ms(200), ms(210), "Checks ran"]]);
+  });
+
+  test("a failed check run on a push whose check suites GitHub did not return leaves the time to the next push not known, as a re-run may have fixed it", () => {
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 2,
+          nodes: [missing("n1", 0, "list"), commit("c2", [suite(300, 310, "SUCCESS")])],
+        },
+      }),
+      suitesErrors: { n1: limits },
+      checkRuns: { n1: read([run(1, 20, "failure"), run(1, 30), run(40, 60, "failure")]) },
+    };
+    const waits = pullWaits(record, ms(1000));
+    expect(waits.filter((item) => item.state === "failed")).toEqual([]);
+    expect(
+      waits
+        .filter((item) => item.state === "unknown")
+        .map((item) => [item.from, item.to, item.reason, item.hides])
+    ).toEqual([
+      [
+        ms(20),
+        ms(300),
+        "Push n1: a check failed, and GitHub returned no groups of checks for it (Resource limits for this query exceeded), so whether a re-run fixed it is not known.",
+        "ci",
+      ],
+    ]);
+    expect(ci(record)).toEqual([
+      [ms(1), ms(30), "Checks ran"],
+      [ms(40), ms(60), "Checks ran"],
+      [ms(300), ms(310), "Checks ran"],
+    ]);
   });
 });

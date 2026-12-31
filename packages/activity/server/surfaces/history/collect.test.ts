@@ -126,7 +126,7 @@ type Page = {
     commit: {
       oid: string;
       committedDate: string;
-      checkSuites: { totalCount?: number; nodes: SuiteOnGitHub[] };
+      checkSuites: { totalCount?: number; nodes: SuiteOnGitHub[] | null } | null;
     };
   }[];
 };
@@ -188,10 +188,13 @@ const nameOf = (owner: string, name: string, number: string) =>
 
 /**
  * A GitHub reader over `pulls`. It answers the batched pull request query (with the first page of
- * events), the earlier-pushes query and the later-events query; a pull request in `refused` comes
- * back as GitHub returns a missing one: null, with an error whose path names its alias. An owner
- * in `down` makes the whole call throw. For a pull request in `pushesDown`, the earlier-pushes
- * query throws or answers errors and no data.
+ * events), the earlier-pushes query, the later-events query and the query for some pushes' check
+ * suites; a pull request in `refused` comes back as GitHub returns a missing one: null, with an
+ * error whose path names its alias. An owner in `down` makes the whole call throw. For a pull
+ * request in `pushesDown`, the earlier-pushes query throws or answers errors and no data. A push
+ * in `suitesGone` comes back as GitHub returns one past its resource limits: its check suites
+ * null, or their list null, with an error whose path names them; asked again on its own, it
+ * comes back whole, unless `stillGone` holds GitHub's words for it.
  */
 function fakeGitHub(
   pulls: Record<string, PullOnGitHub>,
@@ -199,16 +202,61 @@ function fakeGitHub(
     refused = {},
     down = {},
     pushesDown = {},
+    suitesGone = {},
+    stillGone = {},
   }: {
     refused?: Record<string, string>;
     down?: Record<string, string>;
     pushesDown?: Record<string, "throws" | "errors">;
+    suitesGone?: Record<string, "suites" | "list">;
+    stillGone?: Record<string, string>;
   } = {}
 ) {
   const batches: { owner: string; ids: string[] }[] = [];
   const earlier: { owner: string; id: string; before: string }[] = [];
   const later: { id: string; after: string }[] = [];
+  const again: { repo: string; oids: string[] }[] = [];
+  const limits = "Resource limits for this query exceeded.";
+  /** A copy of `page` with the suites of each push in `suitesGone` left out, and the errors. */
+  const gone = (page: Page | undefined, at: unknown[]) => {
+    const copy = structuredClone(page);
+    const errors: { message: string; path: unknown[] }[] = [];
+    for (const [index, { commit }] of (copy?.nodes ?? []).entries()) {
+      const shape = suitesGone[commit.oid];
+      if (!shape) continue;
+      const path = [...at, "nodes", index, "commit", "checkSuites"];
+      if (shape === "suites") commit.checkSuites = null;
+      else commit.checkSuites = { totalCount: commit.checkSuites?.nodes?.length, nodes: null };
+      errors.push({ message: limits, path: shape === "suites" ? path : [...path, "nodes"] });
+    }
+    return { copy, errors };
+  };
   const graphql: GitHubGraphql = async (query, owner) => {
+    const suitesOf =
+      /^query \{ repository\(owner: ("[^"]*"), name: ("[^"]*")\) \{ c0: object\(oid:/.exec(query);
+    if (suitesOf) {
+      const repo = `${JSON.parse(suitesOf[1] as string)}/${JSON.parse(suitesOf[2] as string)}`;
+      const asked = [...query.matchAll(/(c\d+): object\(oid: ("[^"]*")\)/g)].map(
+        ([, alias, oid]) => [alias as string, JSON.parse(oid as string) as string] as const
+      );
+      again.push({ repo, oids: asked.map(([, oid]) => oid) });
+      const commits = Object.entries(pulls)
+        .filter(([id]) => id.startsWith(`${repo}#`))
+        .flatMap(([, pull]) => pull.pages.flatMap((page) => page.nodes));
+      const data: Record<string, unknown> = {};
+      const errors: { message: string; path: unknown[] }[] = [];
+      for (const [alias, oid] of asked) {
+        const found = commits.find(({ commit }) => commit.oid === oid)?.commit;
+        const words = stillGone[oid];
+        if (words) errors.push({ message: words, path: ["repository", alias, "checkSuites"] });
+        data[alias] = found
+          ? { checkSuites: words ? null : structuredClone(found.checkSuites) }
+          : null;
+      }
+      return errors.length > 0
+        ? { data: { repository: data }, errors }
+        : { data: { repository: data } };
+    }
     const older =
       /repository\(owner: ("[^"]*"), name: ("[^"]*")\) \{ pullRequest\(number: (\d+)\) \{ commits\(last: 100, before: ("[^"]*")\)/.exec(
         query
@@ -223,9 +271,9 @@ function fakeGitHub(
       const pages = pulls[id]?.pages ?? [];
       const index = pages.findIndex((page) => page.pageInfo.startCursor === before);
       if (index < 1) throw new Error(`No pushes before ${before} on ${id}`);
-      return {
-        data: { repository: { pullRequest: { commits: structuredClone(pages[index - 1]) } } },
-      };
+      const { copy, errors } = gone(pages[index - 1], ["repository", "pullRequest", "commits"]);
+      const data = { repository: { pullRequest: { commits: copy } } };
+      return errors.length > 0 ? { data, errors } : { data };
     }
     const next =
       /repository\(owner: ("[^"]*"), name: ("[^"]*")\) \{ pullRequest\(number: (\d+)\) \{ timelineItems\(first: 100, after: ("[^"]*")/.exec(
@@ -269,6 +317,8 @@ function fakeGitHub(
         continue;
       }
       const number = Number(id.split("#")[1]);
+      const page = gone(pull.pages.at(-1), [alias, "pullRequest", "commits"]);
+      errors.push(...page.errors);
       data[alias as string] = {
         pullRequest: {
           number,
@@ -280,14 +330,14 @@ function fakeGitHub(
           mergedAt: pull.state === "MERGED" ? (pull.ended ?? iso(90)) : null,
           closedAt: pull.state === "OPEN" ? null : (pull.ended ?? iso(90)),
           author: { login: "example-author" },
-          commits: structuredClone(pull.pages.at(-1)),
+          commits: page.copy,
           timelineItems: structuredClone(pull.timeline[0]),
         },
       };
     }
     return errors.length > 0 ? { data, errors } : { data };
   };
-  return { graphql, batches, earlier, later };
+  return { graphql, batches, earlier, later, again };
 }
 
 const noGitHub: GitHubGraphql = async () => {
@@ -1240,7 +1290,8 @@ describe("readTree: check runs of long CI suites", () => {
         c1: Array.from({ length: count }, () => actionsSuite(iso(0), iso(5))),
       });
       const push = (pull.pages[0] as Page).nodes[0] as Page["nodes"][number];
-      if (listed !== undefined) push.commit.checkSuites.totalCount = listed;
+      if (listed !== undefined && push.commit.checkSuites)
+        push.commit.checkSuites.totalCount = listed;
       return pull;
     };
     const read = async (pull: PullOnGitHub, cache: string) => {
@@ -1275,6 +1326,66 @@ describe("readTree: check runs of long CI suites", () => {
     expect(cached.asked).toEqual([]);
     expect(cached.rest.oids()).toEqual([]);
     expect(ciOf(cached.result.pulls.get(id))).toEqual([[minute(1), minute(3), "Checks ran"]]);
+  });
+
+  test("pushes whose check suites GitHub left out past its resource limits are asked again; one still without them has its check runs read, keeps GitHub's words and is not cached", async () => {
+    const id = "example-org/example-repo#91";
+    const records = world({ "EX-1": { pulls: [id] } });
+    const onGitHub = pullWithSuites({
+      back: [actionsSuite(iso(0), iso(5))],
+      list: [actionsSuite(iso(10), iso(15))],
+      gone: [actionsSuite(iso(20), iso(400))],
+      fine: [actionsSuite(iso(500), iso(510))],
+      lost: [actionsSuite(iso(600), iso(605))],
+    });
+    const limits = "Resource limits for this query exceeded.";
+    const timeout =
+      "Something went wrong while executing your query. This may be the result of a timeout.";
+    const read = async (cache: string, stillGone: Record<string, string>) => {
+      const github = fakeGitHub(
+        { [id]: onGitHub },
+        { suitesGone: { back: "suites", list: "list", gone: "list", lost: "suites" }, stillGone }
+      );
+      const rest = fakeRest({
+        gone: [wireRun(iso(21), iso(40))],
+        lost: [wireRun(iso(601), iso(603))],
+      });
+      const result = await readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github: github.graphql,
+        rest: rest.rest,
+        cacheDir: cache,
+      });
+      return { result, github, rest };
+    };
+    const cache = cacheDir();
+    const first = await read(cache, { gone: limits, lost: timeout });
+    expect(first.github.again).toEqual([
+      { repo: "example-org/example-repo", oids: ["back", "list", "gone", "lost"] },
+    ]);
+    const record = first.result.pulls.get(id);
+    expect(record?.suitesErrors).toEqual({ gone: limits, lost: timeout });
+    expect(first.rest.oids()).toEqual(["gone", "lost"]);
+    expect(ciOf(record)).toEqual([
+      [minute(0), minute(5), "Checks ran"],
+      [minute(10), minute(15), "Checks ran"],
+      [minute(21), minute(40), "Checks ran"],
+      [minute(500), minute(510), "Checks ran"],
+      [minute(601), minute(603), "Checks ran"],
+    ]);
+    // Not cached: the next read asks GitHub again. Asked again, all come back; then it is cached.
+    const second = await read(cache, {});
+    expect(second.github.batches.flatMap((call) => call.ids)).toEqual([id]);
+    expect(second.result.pulls.get(id)?.suitesErrors).toBeUndefined();
+    const third = await read(cache, {});
+    expect([third.github.batches, third.github.again]).toEqual([[], []]);
+    expect(ciOf(third.result.pulls.get(id))).toEqual([
+      [minute(0), minute(5), "Checks ran"],
+      [minute(10), minute(15), "Checks ran"],
+      [minute(21), minute(40), "Checks ran"],
+      [minute(500), minute(510), "Checks ran"],
+      [minute(600), minute(605), "Checks ran"],
+    ]);
   });
 
   test("a suite spanning two days whose jobs ran 1 and 44 minutes gives 45 minutes of CI", async () => {

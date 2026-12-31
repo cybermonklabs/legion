@@ -23,23 +23,29 @@ import {
   parsePull,
   pullQuery,
   pushesToRead,
+  type Suites,
   splitPull,
   suitesCut,
+  suitesOf,
+  suitesQuery,
   timelineQuery,
   withEarlierCommits,
   withLaterTimeline,
+  withSuites,
 } from "./github";
 
 /** Reads one Dispatch API path, such as `/api/v1/issues/KEY`, and returns its JSON. */
 export type DispatchGet = (path: string) => Promise<unknown>;
-/** Sends one GraphQL query; `owner` names the account whose repositories it reads. */
-export type GitHubGraphql = (
-  query: string,
-  owner: string
-) => Promise<{
+/** GitHub's answer to one GraphQL query: what it read, and its errors, each with its path. */
+export type GitHubAnswer = {
   data?: Record<string, unknown> | null;
   errors?: { message: string; path?: unknown[] }[];
-}>;
+};
+/** Sends one GraphQL query; `owner` names the account whose repositories it reads. */
+export type GitHubGraphql = (query: string, owner: string) => Promise<GitHubAnswer>;
+
+/** The pushes asked again in one query when GitHub left out their check suites. */
+const suitesBatch = 20;
 
 /**
  * Reads one GitHub REST path, such as `repos/OWNER/REPO/commits/OID/check-runs`, and returns its
@@ -60,7 +66,10 @@ export type TreeRecords = {
 export type ReadOptions = {
   dispatch: DispatchGet;
   github: GitHubGraphql;
-  /** Reads the check runs of a push whose Actions suites span over two hours. */
+  /**
+   * Reads the check runs of a push whose Actions suites span over an hour, or whose suites were
+   * not all read.
+   */
   rest: GitHubRest;
   cacheDir: string;
   origin?: string;
@@ -362,7 +371,8 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
       !(timeline?.pageInfo.hasNextPage && !timeline.pageInfo.endCursor) &&
       !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined) &&
       !cached.node.commits.nodes.some(
-        ({ commit }) => commit.checkSuites.totalCount === undefined && suitesCut(commit.checkSuites)
+        ({ commit }) =>
+          commit.checkSuites?.totalCount === undefined && suitesCut(commit.checkSuites)
       )
     ) {
       pulls.set(id, cached);
@@ -382,7 +392,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     for (let start = 0; start < list.length; start += batch) {
       const group = list.slice(start, start + batch);
       const { query, aliases } = pullQuery(group);
-      let answer: Awaited<ReturnType<GitHubGraphql>>;
+      let answer: GitHubAnswer;
       try {
         answer = await github(query, owner);
       } catch (cause) {
@@ -439,6 +449,42 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
             break;
           }
         }
+        // GitHub returns no check suites for some pushes (null) when a query runs past its
+        // resource limits. Those pushes are asked again, twenty a query; a push still without
+        // them keeps GitHub's words, its check runs are read instead, and the record stays out
+        // of the cache, so the next read asks again.
+        const missing = (record.node?.commits.nodes ?? []).flatMap(({ commit }) =>
+          suitesOf(commit) === null ? [commit.oid] : []
+        );
+        const suitesErrors: Record<string, string> = {};
+        for (let first = 0; first < missing.length; first += suitesBatch) {
+          const oids = missing.slice(first, first + suitesBatch);
+          const { query: again, aliases: commitAliases } = suitesQuery(id, oids);
+          let reply: GitHubAnswer;
+          try {
+            reply = await github(again, owner);
+          } catch (cause) {
+            reply = {
+              errors: [{ message: cause instanceof Error ? cause.message : String(cause) }],
+            };
+          }
+          const commits = reply.data?.repository as
+            | Record<string, { checkSuites?: Suites } | null>
+            | null
+            | undefined;
+          for (const [index, oid] of oids.entries()) {
+            const alias = commitAliases[index] as string;
+            const suites = commits?.[alias]?.checkSuites ?? null;
+            if (suites?.nodes) record = withSuites(record, oid, suites);
+            else
+              suitesErrors[oid] =
+                reply.errors?.find((item) => Array.isArray(item.path) && item.path[1] === alias)
+                  ?.message ??
+                reply.errors?.[0]?.message ??
+                "GitHub gave no reason.";
+          }
+        }
+        if (Object.keys(suitesErrors).length > 0) record = { ...record, suitesErrors };
         const runs = cachedRuns.get(id);
         if (record.node && runs) {
           const oids = new Set(record.node.commits.nodes.map(({ commit }) => commit.oid));
@@ -448,18 +494,19 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
           };
         }
         pulls.set(id, record);
-        if (record.node && answered) toCache.add(id);
+        if (record.node && answered && Object.keys(suitesErrors).length === 0) toCache.add(id);
       }
       readPulls += group.length;
       onProgress?.(`Read ${readPulls} of ${toRead.length} pull requests of ${root}`);
     }
   }
 
-  // Check runs, over REST, of each push whose Actions suites span over two hours (a suite runs
-  // until its last update, which can come days after its jobs), at most four reads at once. The
-  // cache keeps them, so a later read asks only for a push whose suites changed since or whose
-  // runs were still going. A read GitHub did not answer keeps GitHub's words, and that push's CI
-  // time stays its suites' span.
+  // Check runs, over REST, of each push whose Actions suites span over an hour (a suite runs until
+  // its last update, which can come days after its jobs) or whose suites were not all read, at
+  // most four reads at once. The cache keeps them, so a later read asks only for a push whose
+  // suites changed since or whose runs were still going. A read GitHub did not answer keeps
+  // GitHub's words, and that push's CI time stays its suites' span (or, for a push whose suites
+  // were not all read, is not known).
   const now = Date.now();
   const pushes = [...pulls.values()].flatMap((record) =>
     pushesToRead(record, now).map((oid) => ({ id: record.id, oid }))
