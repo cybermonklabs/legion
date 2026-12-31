@@ -1,9 +1,8 @@
 kind: Changed
 body: |-
   The dashboard reads the people it offers, a person's page, a project's architecture and the lines
-  of a GitHub link from the `/api/v2` routes. The page of another person says "Could not load this
-  page: not found" when it has nothing to list, also where that person wrote only questions, which
-  the page does not list. Such a page was empty before.
+  of a GitHub link from the `/api/v2` routes. A person's page with nothing to list says so, also for a
+  login that Dispatch does not know. For such a login it said "Could not load this page: not found".
 time: 2026-12-31T06:15:00Z
 custom:
   Issue: INFRA-10470

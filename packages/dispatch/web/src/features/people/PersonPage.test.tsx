@@ -6,7 +6,6 @@ import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type {
@@ -335,11 +334,10 @@ test("Show more is busy and takes no second press while the next page is out, an
   }
 });
 
-const alice: AuthenticatedUser = { event_head: "0", kind: "user", login: "alice" };
+const reader: AuthenticatedUser = { event_head: "0", kind: "user", login: "alice" };
 const EMPTY_PAGE = "Nothing this person wrote and nothing delivered to them is recorded yet.";
-const NOT_FOUND = "Could not load this page: not found";
 
-function openPerson(login: string, nodes: readonly PersonNode[], reader?: AuthenticatedUser) {
+function openPerson(login: string, nodes: readonly PersonNode[]) {
   const asked: string[] = [];
   answerRequests(
     http.get("/api/v2/nodes", ({ request }) => {
@@ -352,7 +350,7 @@ function openPerson(login: string, nodes: readonly PersonNode[], reader?: Authen
     })
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  if (reader !== undefined) client.setQueryData(["whoami"], reader);
+  client.setQueryData(["whoami"], reader);
   const view = render(
     <MemoryRouter initialEntries={[`/people/${encodeURIComponent(login)}`]}>
       <QueryClientProvider client={client}>
@@ -362,13 +360,13 @@ function openPerson(login: string, nodes: readonly PersonNode[], reader?: Authen
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { asked, client, view };
+  return { asked, view };
 }
 
 test("a person's nodes are read fifty at a time and drawn in the order the pages list them", async () => {
   const user = userEvent.setup();
   const nodes = Array.from({ length: 51 }, (_, index) => commentNode(`comment-${index}`));
-  const { asked, view } = openPerson("bob", nodes, alice);
+  const { asked, view } = openPerson("bob", nodes);
   const drawn = () =>
     view.getAllByRole("link", { name: "Open" }).map((link) => link.getAttribute("href"));
   try {
@@ -381,54 +379,19 @@ test("a person's nodes are read fifty at a time and drawn in the order the pages
   }
 });
 
-test("the page of a login the list holds nothing of says it was not found", async () => {
-  const { view } = openPerson("nobody", [], alice);
-  try {
-    expect(await view.findByText(NOT_FOUND)).toBeInTheDocument();
-    expect(view.queryByRole("heading")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-test.each(["alice", " Alice "])(
-  "a reader's own empty page, opened as '%s', is headed by her login and says that nothing is recorded yet",
-  async (login) => {
-    const { view } = openPerson(login, [], alice);
+test.each([
+  ["alice", "alice"],
+  [" Alice ", "alice"],
+  ["nobody", "nobody"],
+])(
+  "an empty page opened as '%s' is headed by the login and says that nothing is recorded yet",
+  async (login, heading) => {
+    const { view } = openPerson(login, []);
     try {
-      expect(await view.findByRole("heading", { name: "alice" })).toBeInTheDocument();
+      expect(await view.findByRole("heading", { name: heading })).toBeInTheDocument();
       expect(view.getByText(EMPTY_PAGE)).toBeInTheDocument();
     } finally {
       view.unmount();
-    }
-  }
-);
-
-type ReaderRead = ReturnType<typeof Promise.withResolvers<AuthenticatedUser>>;
-
-test.each<[string, (read: ReaderRead) => void, string]>([
-  ["names this person", (read) => read.resolve(alice), EMPTY_PAGE],
-  ["names somebody else", (read) => read.resolve({ ...alice, login: "bob" }), NOT_FOUND],
-  ["fails", (read) => read.reject(new Error("boom")), EMPTY_PAGE],
-])(
-  "an empty page says it is loading while the read of the reader is out, which then %s",
-  async (_end, finish, shown) => {
-    const read = Promise.withResolvers<AuthenticatedUser>();
-    const whoAmI = spyOn(api, "whoAmI").mockReturnValue(read.promise);
-    const { client, view } = openPerson("alice", []);
-    try {
-      await waitFor(() =>
-        expect(client.getQueryState(["people", "alice", "nodes"])?.status).toBe("success")
-      );
-      await afterFrameAndTasks();
-      expect(view.queryByText(NOT_FOUND)).toBeNull();
-      expect(view.getByRole("status", { name: "Loading this person's nodes" })).toBeInTheDocument();
-
-      finish(read);
-      expect(await view.findByText(shown)).toBeInTheDocument();
-    } finally {
-      view.unmount();
-      whoAmI.mockRestore();
     }
   }
 );

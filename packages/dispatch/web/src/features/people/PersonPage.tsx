@@ -1,8 +1,8 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
-import { nextOffsetPage, whoAmIQuery } from "../../api/queries";
+import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -22,7 +22,6 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -37,7 +36,6 @@ const RELATION_LABELS: Record<string, string> = {
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   const person = foldPerson(login.trim());
-  const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
     queryKey: ["people", login, "nodes"],
@@ -49,13 +47,10 @@ export function PersonPage(): ReactNode {
   if (nodes.isError) {
     return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
   }
-  const rows = (nodes.data?.pages ?? []).flatMap((page) => page.items ?? []);
-  if (nodes.isPending || (rows.length === 0 && reader.isPending)) {
+  if (nodes.isPending) {
     return <LoadingSkeleton label="Loading this person's nodes" />;
   }
-  if (rows.length === 0 && reader.data !== undefined && reader.data.login !== person) {
-    return <p className={dangerText}>Could not load this page: not found</p>;
-  }
+  const rows = nodes.data.pages.flatMap((page) => page.items ?? []);
 
   return (
     <section aria-label="Person">
