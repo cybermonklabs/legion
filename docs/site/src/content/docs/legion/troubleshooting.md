@@ -668,15 +668,18 @@ That warning has `reason` instead of `dispatch_answer`.
 Read an issue event yourself, with the warning's `issue` as `<KEY>` and its envelope id's number as `<id>`:
 
 ```sh
-dispatch api --path '/api/v1/issues/<KEY>/events?ids=<id>'
+dispatch api --path '/api/v2/issues/<KEY>/events?ids=<id>' | jq .items
 ```
 
 For a project update, read the global log instead.
 Replace `<id - 1>` with the envelope id's number minus one:
 
 ```sh
-dispatch api --path '/api/v1/events/log?after=<id - 1>&limit=1'
+dispatch api --path '/api/v2/events?after=<id - 1>&limit=1'
 ```
+
+The page's `items` holds the first event after `<id - 1>`.
+A `400` with `POSITION_INVALID` means that `<id - 1>` is above every event id Dispatch has written, so it stores no event of that id yet.
 
 An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
 The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.
@@ -1115,9 +1118,9 @@ What brings a root's architect back depends on where its tree stands:
   `todo`, once `legion state` shows the root's claims stopped.
 
   ```sh
-  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
+  dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts' | jq .last_seq
   dispatch issue-update --issue <KEY> --status backlog --expected-sequence <last_seq>
-  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
+  dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts' | jq .last_seq
   dispatch issue-update --issue <KEY> --status todo --expected-sequence <last_seq>
   ```
 

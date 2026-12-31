@@ -75,8 +75,9 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 1. **Load guidance.** Load the task's skills and docs before work. If it names no skills, find and load relevant repository and deployment skills. Read the repository's root guide and the guides for your paths and work. Before design, planning, review or a Dispatch ask, read `STRATEGY.md` and the `ARCHITECTURE.md` files for the components involved. Give each subagent the guidance paths its assignment requires.
 
-   If you are a controller, use `dispatch api --path /api/v1/projects` to find the project whose key matches `$LEGION_PROJECT` regardless of case.
-   Use its `default_repo` for repository reads.
+   If you are a controller, use `dispatch api --path '/api/v2/projects?limit=200'` to find the project whose key matches `$LEGION_PROJECT` regardless of case.
+   If `items` does not hold it and `total` is more than 200, read the next page with `&offset=200`, and so on.
+   Use its `default_repository` for repository reads.
    For a project with a default repository, read its root `AGENTS.md` at session start and its nested guides for the paths you work on.
    Before a Dispatch ask, read its root `STRATEGY.md`, root `ARCHITECTURE.md` and the architecture guides for the components involved.
    Read each file with `gh api "repos/OWNER/REPO/contents/PATH" -H 'Accept: application/vnd.github.raw+json'`.

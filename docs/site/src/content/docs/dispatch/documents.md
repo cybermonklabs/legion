@@ -119,12 +119,14 @@ version** for the one you want. Then choose **Upload** under the message, pick t
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 
-1. List the versions, and save the one you choose:
+1. Find the document's id, list its newest 200 versions, newest first, and save the one you choose:
 
    ```bash
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug> |
-     jq -c '.versions | map([.number, .created_at, .size])'
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug>/versions/<N> |
+   dispatch api --path '/api/v2/issues/<KEY>/artifacts?slug=<slug>' |
+     jq -r '.items[] | select(.slug == "<slug>").id'
+   dispatch api --path '/api/v2/artifacts/<id>/versions?sort=-number&limit=200' |
+     jq -c '.items | map([.number, .created_at, .size])'
+   dispatch api --path /api/v2/artifacts/<id>/versions/<N> |
      jq -rj .markdown > last-good.md
    ```
 

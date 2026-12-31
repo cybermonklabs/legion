@@ -316,7 +316,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
+            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'. " +
               "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
               "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +

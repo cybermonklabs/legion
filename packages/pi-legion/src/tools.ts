@@ -885,7 +885,7 @@ export function createLegionTool(deps: {
         "That architect stops the child's remaining tasks with `stop_task`, which holds the child. " +
         "To close a child you own before its work merges, write the status in Dispatch. " +
         "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work or work no longer needed. " +
-        "To fold a child, read its last_seq with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "To fold a child, read its last_seq with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "Otherwise ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch. " +
@@ -916,7 +916,7 @@ export function createLegionTool(deps: {
         "- Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
         "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
         "- Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`. " +
-        "For a conditional write, read `last_seq` with `dispatch api --path /api/v1/issues/<KEY>` and pass `--expected-sequence <last_seq>`. " +
+        "For a conditional write, read `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'` and pass `--expected-sequence <last_seq>`. " +
         "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
         "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
         "On `ISSUE_CHANGED`, read the issue again, decide again and write with its new `last_seq`. " +

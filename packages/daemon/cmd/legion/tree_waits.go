@@ -200,7 +200,7 @@ func (q *treeWaitQuery) issue(key string) *treeIssue {
 	}
 	i := new(treeIssue)
 	if !q.read("issue:"+key, treeWaitLink(key), i, func() bool { return i.Key == key },
-		"dispatch", "api", "--path", "/api/v1/issues/"+key+"?referenced_by_count=none") {
+		"dispatch", "api", "--path", "/api/v2/issues/"+key+"?exclude=artifacts") {
 		i = nil
 	}
 	q.issues[key] = i
@@ -241,17 +241,14 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 		return out
 	}
 	var note struct {
-		Comment struct {
-			ID      string          `json:"id"`
-			Issue   string          `json:"issue_key"`
-			Body    string          `json:"body"`
-			Deleted json.RawMessage `json:"deleted_at"`
-		} `json:"comment"`
+		ID      string          `json:"id"`
+		Issue   string          `json:"issue_key"`
+		Body    string          `json:"body"`
+		Deleted json.RawMessage `json:"deleted_at"`
 	}
 	if !q.read("result", ref, &note, func() bool {
-		c := note.Comment
-		return c.ID == noteID && c.Issue == noteIssue && string(c.Deleted) == "null" && strings.TrimSpace(c.Body) != ""
-	}, "dispatch", "api", "--path", "/api/v1/comments/"+noteID) {
+		return note.ID == noteID && note.Issue == noteIssue && string(note.Deleted) == "null" && strings.TrimSpace(note.Body) != ""
+	}, "dispatch", "api", "--path", "/api/v2/comments/"+noteID) {
 		out.Wait.Reason = "cannot verify the selected result record"
 		return out
 	}

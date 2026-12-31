@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The texts of the Dispatch tools name `/api/v2` routes for an issue's `last_seq`, a conversation's uploads and the lens catalogue.
+  A conversation's uploads come oldest first, 200 to a page, and the text says how to read the later ones.
+time: 2026-12-31T06:15:00Z
+custom:
+  Issue: INFRA-10463
