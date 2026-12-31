@@ -48,21 +48,22 @@ func (socket eventSocket) next(t *testing.T, event namingEvent) string {
 // socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so does an agent whose
 // token names only another project, though its person is on the list. What the event says of the visible project stays, and so do its
 // authors. An agent whose token lacks its person's scope gets no answer of the conversation with the visible agent, which acts for
-// another person. Controls: the member on the list and an agent of theirs on the project get each event whole, and so do the others once
-// the project is public.
+// another person. Controls: the member on the list and an agent of theirs on the project get each event whole but the title of a delivery
+// to a role, which nobody gets while a project is private, and the others get each whole once the project is public.
 func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
 	planted, after := plantNamingEvents(t, f)
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
+	public := false
 	require := func(reader eventReader, sees bool) {
 		t.Helper()
 		socket := openEventSocket(t, f, server, reader)
 		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 		for _, event := range planted {
 			if reader.gets(event.plantedEvent) {
-				event.check(t, socket.reader, socket.next(t, event), sees)
+				event.check(t, socket.reader, socket.next(t, event), public || sees && !event.forNobody)
 			}
 		}
 	}
@@ -74,6 +75,7 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	require(agentReader(t, f, f.Hidden.Key), true)
 	require(tokenReader(t, f, apitest.LiveNamedToken, f.Hidden.Key), true)
 	f.HiddenNoLonger(t)
+	public = true
 	for _, reader := range unseen {
 		require(reader, true)
 	}
@@ -82,7 +84,7 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 // TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject holds a socket's writes until the planted events of
 // TestEventListsNameNothingOfAHiddenProject wait behind the start of the page, and ends the access that the socket holds, so that the
 // server reads each waiting event again. An outsider gets each without what it holds of the hidden project. Control: the member on the
-// list gets each whole.
+// list gets each whole but the title of a delivery to a role.
 func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	for login, sees := range map[string]bool{apitest.SightOutsider: false, apitest.SightControl: true} {
@@ -109,7 +111,7 @@ func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) 
 			held.Release()
 			testserver.EventsStart(t, socket.SocketClient, "events")
 			for _, event := range planted {
-				event.check(t, socket.reader, socket.next(t, event), sees)
+				event.check(t, socket.reader, socket.next(t, event), sees && !event.forNobody)
 			}
 		})
 	}

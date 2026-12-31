@@ -32,6 +32,7 @@ type plantedEvent struct {
 	direct                         bool
 	id                             int64
 	seq                            int
+	forNobody                      bool
 }
 
 func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent) {
@@ -396,6 +397,12 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 			payload: map[string]any{"message_id": uuid.NewString(), "target": "session:" + f.HiddenSession, "session_id": f.HiddenSession, "envelope_id": envelope, "title": title,
 				"state": "failed", "error": refused}},
 			[]string{title, "does not advertise"}, []string{`"session_id":"` + f.HiddenSession + `"`, `"envelope_id":"` + envelope + `"`, `"title":`}, failed},
+		{plantedEvent{name: "a message to a role of no project that a hidden agent held", kind: "message.delivery", forNobody: true,
+			payload: map[string]any{"message_id": uuid.NewString(), "target": "role:ops", "session_id": "", "envelope_id": nil, "title": title, "state": "failed", "error": "not delivered in time"}},
+			[]string{title}, []string{"role:ops", "not delivered in time"}, `"title":""`},
+		{plantedEvent{name: "a message to a role of the visible project that a hidden agent held", kind: "message.delivery", forNobody: true,
+			payload: map[string]any{"message_id": uuid.NewString(), "target": "role:" + seenRole, "session_id": "", "envelope_id": nil, "title": title, "state": "failed", "error": "not delivered in time"}},
+			[]string{title}, []string{"role:" + seenRole, "not delivered in time"}, `"title":""`},
 		{plantedEvent{name: "a message that a visible agent refused", kind: "message.delivery",
 			payload: map[string]any{"message_id": uuid.NewString(), "target": "session:" + seen, "session_id": seen, "title": "A visible title", "state": "failed", "error": "a visible reason"}},
 			nil, []string{seen, "A visible title", "a visible reason"}, ""},
@@ -444,8 +451,9 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 // lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
 // authors, whatever project they are of. An answer in a conversation with a visible agent repeats the message that it answers to who
 // may read that message alone; an agent whose token lacks its person's scope gets no such answer, since the visible agent acts for
-// another person. Controls: the member on the list and an agent of theirs with either token on the project get each event
-// whole, and so do the others once the project is public.
+// another person. A delivery to a role that names no session does not say whose title it holds, so while a project is private nobody
+// gets that title. Controls: the member on the list and an agent of theirs with either token on the project get each other event
+// whole, and everyone gets each of them whole once the project is public.
 func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -460,6 +468,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	}
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
+	public := false
 	require := func(reader eventReader, sees bool) {
 		t.Helper()
 		for path, lists := range lists {
@@ -468,6 +477,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 			}
 			_, got := eventRows(t, f, path, reader)
 			for _, event := range planted {
+				sees := public || sees && !event.forNobody
 				row, held := got[event.id]
 				if want := lists(event.plantedEvent) && reader.gets(event.plantedEvent); held != want {
 					t.Errorf("%s as %s lists %s: %t, want %t", path, reader.name, event.name, held, want)
@@ -488,6 +498,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	require(agentReader(t, f, f.Hidden.Key), true)
 	require(tokenReader(t, f, apitest.LiveNamedToken, f.Hidden.Key), true)
 	f.HiddenNoLonger(t)
+	public = true
 	for _, reader := range unseen {
 		require(reader, true)
 	}

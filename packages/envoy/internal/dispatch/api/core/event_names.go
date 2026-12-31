@@ -108,7 +108,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 func sessionsBesideAuthors(cuts []eventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {
-		if _, err := frameprojects.HideSessions(cut.event.Type, cut.payload, func(string) bool { return true }, func(session string) bool {
+		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
 			named[session] = true
 			return true
 		}); err != nil {
