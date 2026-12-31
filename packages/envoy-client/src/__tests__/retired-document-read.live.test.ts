@@ -1,10 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  type Artifact,
-  DISPATCH_AS_OF_HEADER,
-  DISPATCH_DOCUMENT_RETIRED_HEADER,
-  DISPATCH_DOCUMENT_RETIRED_VALUE,
-} from "@legion/contracts";
+import type { Artifact, Version } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
   type CreatedIssue,
@@ -78,7 +74,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const uploaded = await upload(issue.key, NAME, PREMORTEM);
       const review = await asPerson<{ version: number; created_at: string }>(
         "POST",
-        `/api/v1/artifacts/${uploaded.artifact.id}/reviews`,
+        `/api/v2/artifacts/${uploaded.artifact.id}/reviews`,
         { state: "approved" }
       );
       await asPerson("POST", `/api/v1/issues/${issue.key}/artifacts/${SLUG}/premortem-convert`, {
@@ -106,16 +102,6 @@ describe.skipIf(!dispatchStackEnabled)(
         throw new Error(`dispatch ${command} ${args.join(" ")} was not refused: ${stdout}`);
       }
       return `${stderr}${stdout}`;
-    }
-
-    async function headersOf(route: string): Promise<Headers> {
-      if (stack === undefined) throw new Error("the Dispatch stack did not start");
-      const response = await fetch(`${stack.url}${route}`, {
-        headers: { "X-Dispatch-User": PERSON },
-      });
-      const body = await response.text();
-      if (!response.ok) throw new Error(`GET ${route}: ${response.status} ${body}`);
-      return response.headers;
     }
 
     beforeAll(async () => {
@@ -157,11 +143,11 @@ describe.skipIf(!dispatchStackEnabled)(
     test("a retired document stays out of its issue's lists, and a write to it is still refused", async () => {
       const retired = await retiredPremortem("Keep a retired pre-mortem out of the lists");
 
-      const listed = await asPerson<Artifact[]>(
+      const listed = await asPerson<{ items: ArtifactV2[] }>(
         "GET",
-        `/api/v1/issues/${retired.issue.key}/artifacts`
+        `/api/v2/issues/${retired.issue.key}/artifacts`
       );
-      expect(listed.map((artifact) => artifact.id)).not.toContain(retired.id);
+      expect(listed.items.map((artifact) => artifact.id)).not.toContain(retired.id);
       const read = await asPerson<{ artifacts: Artifact[] }>(
         "GET",
         `/api/v1/issues/${retired.issue.key}`
@@ -189,8 +175,11 @@ describe.skipIf(!dispatchStackEnabled)(
         "# Pre-mortem\n\nWritten again.\n",
       ]);
       expect(upload).toContain("DOCUMENT_RETIRED");
-      const stored = await asPerson<Artifact>("GET", `/api/v1/artifacts/${retired.id}`);
-      expect((stored.versions ?? []).map((version) => version.number)).toEqual([retired.version]);
+      const stored = await asPerson<{ items: Version[] }>(
+        "GET",
+        `/api/v2/artifacts/${retired.id}/versions`
+      );
+      expect(stored.items.map((version) => version.number)).toEqual([retired.version]);
     }, 120_000);
 
     test("a whole id names a retired document under its own issue alone", async () => {
@@ -204,15 +193,15 @@ describe.skipIf(!dispatchStackEnabled)(
 
     test("a retired document read at a cut before its retirement reads as it stood then", async () => {
       const retired = await retiredPremortem("Read a pre-mortem before it was retired");
-      const route = `/api/v1/issues/${retired.issue.key}/artifacts/${SLUG}`;
+      const retiredNow = async (id: string | undefined, query = "") => {
+        const read = await asPerson<ArtifactV2>("GET", `/api/v2/artifacts/${id}${query}`);
+        return read.retired;
+      };
 
-      const now = await headersOf(route);
-      expect(now.get(DISPATCH_DOCUMENT_RETIRED_HEADER)).toBe(DISPATCH_DOCUMENT_RETIRED_VALUE);
-      const then = await headersOf(`${route}?as_of=${encodeURIComponent(retired.approvedAt)}`);
-      expect(then.get(DISPATCH_AS_OF_HEADER)).not.toBeNull();
-      expect(then.get(DISPATCH_DOCUMENT_RETIRED_HEADER)).toBeNull();
-      const spec = await headersOf(`/api/v1/artifacts/${retired.issue.primary_artifact_id}`);
-      expect(spec.get(DISPATCH_DOCUMENT_RETIRED_HEADER)).toBeNull();
+      expect(await retiredNow(retired.id)).toBe(true);
+      const then = `?as_of=${encodeURIComponent(retired.approvedAt)}`;
+      expect(await retiredNow(retired.id, then)).toBeUndefined();
+      expect(await retiredNow(retired.issue.primary_artifact_id)).toBeUndefined();
 
       const atTheCut = await cli("doc-read", [
         "--issue",

@@ -260,20 +260,25 @@ const server = Bun.serve({
         const parent = url.searchParams.get("parent");
         return Response.json(ISSUES.filter((issue) => issue.parent === parent).map(summaryBody));
       }
-      const issue = /^\/api\/v1\/issues\/([^/]+)(\/artifacts)?$/.exec(pathname);
+      const issue = /^\/api\/v[12]\/issues\/([^/]+)(\/artifacts)?$/.exec(pathname);
       if (issue !== null && request.method === "GET") {
         const held = ISSUES.find((candidate) => candidate.key === issue[1]);
         if (issue[2] !== undefined) {
-          return Response.json(
-            held === undefined ? [] : held.artifacts.map((artifact) => artifactBody(held, artifact))
-          );
+          const items =
+            held === undefined
+              ? []
+              : held.artifacts.map((artifact) => {
+                  const { versions, ...row } = artifactBody(held, artifact);
+                  return { ...row, version_count: versions.length };
+                });
+          return Response.json({ items, limit: 200, offset: 0, total: items.length });
         }
         if (held === undefined) {
           return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
         }
         return Response.json(issueBody(held));
       }
-      const artifact = /^\/api\/v1\/artifacts\/([^/]+)\/(spec-form|approval-requests)$/.exec(
+      const artifact = /^\/api\/v2\/artifacts\/([^/]+)\/(spec-form|approval-requests)$/.exec(
         pathname
       );
       if (artifact !== null && artifact[2] === "spec-form" && request.method === "GET") {
@@ -389,7 +394,7 @@ describe("dispatch spec-form", () => {
     expect(stdout).toBe(
       "Dispatch read the form of 1 statement, 0 claims, 0 purposes and 0 definitions: no text breaks it.\n"
     );
-    expect(formReads()).toEqual(["/api/v1/artifacts/ACME-2-spec/spec-form"]);
+    expect(formReads()).toEqual(["/api/v2/artifacts/ACME-2-spec/spec-form"]);
   });
 
   test("a document that holds no text of The Spec says that Dispatch decided nothing about its form", async () => {
@@ -522,7 +527,7 @@ describe("dispatch spec-form", () => {
     const { code } = await run(["spec-form", "ACME-2", "--artifact", "spec.md", "--version", "2"]);
 
     expect(code).toBe(0);
-    expect(formReads()).toEqual(["/api/v1/artifacts/ACME-2-spec/spec-form?version=2"]);
+    expect(formReads()).toEqual(["/api/v2/artifacts/ACME-2-spec/spec-form?version=2"]);
   });
 
   test("--version with an issue, or a ref of an issue, and no --artifact is refused before any request, since a version belongs to one document", async () => {
@@ -601,8 +606,8 @@ describe("dispatch spec-form", () => {
       "",
     ]);
     expect(formReads().sort()).toEqual([
-      "/api/v1/artifacts/ACME-5-spec/spec-form",
-      "/api/v1/artifacts/ACME-5-verification/spec-form",
+      "/api/v2/artifacts/ACME-5-spec/spec-form",
+      "/api/v2/artifacts/ACME-5-verification/spec-form",
     ]);
   });
 
@@ -666,8 +671,8 @@ describe("dispatch spec-form", () => {
       "",
     ]);
     expect(formReads()).toEqual([
-      "/api/v1/artifacts/ACME-2-spec/spec-form",
-      "/api/v1/artifacts/ACME-4-spec/spec-form",
+      "/api/v2/artifacts/ACME-2-spec/spec-form",
+      "/api/v2/artifacts/ACME-4-spec/spec-form",
     ]);
   });
 
@@ -750,7 +755,7 @@ describe("dispatch spec-form --terms", () => {
       sessionLine,
       "",
     ]);
-    expect(formReads()).toEqual(["/api/v1/artifacts/ACME-2-spec/spec-form"]);
+    expect(formReads()).toEqual(["/api/v2/artifacts/ACME-2-spec/spec-form"]);
   });
 
   test("with no --artifact, prints the root's list once, from the spec of the issue", async () => {
@@ -771,7 +776,7 @@ describe("dispatch spec-form --terms", () => {
       sessionLine,
       "",
     ]);
-    expect(formReads()).toEqual(["/api/v1/artifacts/ACME-5-spec/spec-form"]);
+    expect(formReads()).toEqual(["/api/v2/artifacts/ACME-5-spec/spec-form"]);
   });
 
   test("prints the line of each approved version that Dispatch could not read before the list, since the list can lack its terms", async () => {
