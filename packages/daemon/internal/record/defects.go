@@ -207,11 +207,9 @@ func (s *Postgres) ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
 	}
-	tag, err := tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue, cleared)
-	if err != nil {
+	if _, err := changeIssue(ctx, tx, issue, "close_wait = $2", "true", cleared); err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
 	return nil
 }
 

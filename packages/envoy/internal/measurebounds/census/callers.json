@@ -145,6 +145,30 @@
   },
   {
     "Package": "cmd/listener",
+    "Function": "presenceWriter.stopped",
+    "Helper": "BoundedOnConnection",
+    "Calls": 1,
+    "RecoversIn": "none; warns, and the record reads as live until it ages",
+    "Kind": "write-twice-safe",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "cmd/listener.TestARegistrationWritesOnePresenceRecord",
+    "Source": "INFRA-9354"
+  },
+  {
+    "Package": "cmd/listener",
+    "Function": "presenceWriter.write",
+    "Helper": "BoundedOnConnection",
+    "Calls": 1,
+    "RecoversIn": "the session's next registration, which writes the record again",
+    "Kind": "write-twice-safe",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "cmd/listener.TestARegistrationWritesOnePresenceRecord",
+    "Source": "INFRA-9354"
+  },
+  {
+    "Package": "cmd/listener",
     "Function": "probeSessionConnection",
     "Helper": "RequestCore",
     "Calls": 1,
