@@ -24,7 +24,7 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		return true
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	if state == supervise.StateFailed || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
+	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {

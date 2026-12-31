@@ -99,11 +99,15 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
+	if m.ResumeArchitectExit() {
+		return releaseSettled
+	}
 	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m); exact || err != nil {
 		if err != nil {
 			s.log.Warn("recover the task process", "claim", token, "error", err)
 			return releaseRefused
 		}
+		m.ResumeArchitectExit()
 		return releaseSettled
 	}
 	released, err := m.ReleaseUnfinishedLaunch(ctx)
@@ -117,6 +121,9 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 	c := m.Claim()
 	if !released || c.State != supervise.StateQueued || c.Locator != nil {
 		s.log.Info("supervise: unrecorded launch settled without relaunch", "claim", token, "state", c.State)
+		return releaseSettled
+	}
+	if m.ResumeArchitectExit() {
 		return releaseSettled
 	}
 	return releaseQueued
@@ -136,7 +143,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if err != nil {
 		return true, err
 	}
-	recovering := !c.UnfinishedLaunch() && (c.State != supervise.StateFailed || c.Locator != nil)
+	recovering := !c.UnfinishedLaunch() && (!supervise.IsGone(c.State) || c.Locator != nil)
 	if recovering && !taskProcessSearchOwed(c, launches) {
 		return true, nil
 	}

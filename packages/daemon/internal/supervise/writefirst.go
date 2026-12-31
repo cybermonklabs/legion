@@ -14,6 +14,7 @@ type afterRecord struct {
 	forgetProcess bool
 	lost          *lostSession
 	told          *providerErrorNotice
+	architectExit bool
 }
 
 type lostSession struct {
@@ -33,11 +34,13 @@ func (a afterRecord) join(b afterRecord) afterRecord {
 	if b.told != nil {
 		a.told = b.told
 	}
+	a.architectExit = a.architectExit || b.architectExit
 	return a
 }
 
 func (a afterRecord) empty() bool {
-	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil
+	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
+		!a.architectExit
 }
 
 type processStop struct {
@@ -70,6 +73,10 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 		m.holdAfterRecord(after)
 	case writeFailureOf(err) == WriteOwed:
 		m.actOnHeld(ctx)
+		if after.architectExit {
+			m.holdAfterRecord(afterRecord{architectExit: true})
+			after.architectExit = false
+		}
 		m.act(ctx, after)
 	}
 }
@@ -87,7 +94,8 @@ func (m *Machine) holdAfterRecord(after afterRecord) {
 func (m *Machine) actOnHeld(ctx context.Context) {
 	if w := m.owedWrite; w != nil {
 		held := w.after
-		w.after = afterRecord{}
+		w.after = afterRecord{architectExit: held.architectExit}
+		held.architectExit = false
 		m.act(ctx, held)
 	}
 }
@@ -114,6 +122,9 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	}
 	if n := a.told; n != nil {
 		m.tellProviderErrorRun(*n)
+	}
+	if a.architectExit {
+		m.resumeArchitectExit()
 	}
 }
 

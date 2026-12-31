@@ -201,7 +201,7 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 		Outcomes: []ReleaseOutcome{"waiting", "deleted", "left"},
 		EndedBy:  []store.ProjectReleaseEnder{"boot"},
 		Ended: []ReleasedClaimEnd{"queued", "launching", "shim_connected", "registered", "ready", "working", "idle",
-			"failed", "project_release", "unrecorded"},
+			"failed", "exhausted", "project_release", "unrecorded"},
 	}
 	if !reflect.DeepEqual(words, want) {
 		t.Fatalf("the project release's words = %q, want the wire words %q", words, want)
