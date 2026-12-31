@@ -42,7 +42,7 @@ func TestAWaitForADirectSendRecordReadsOneThatLandsAnyTimeBeforeItsEnd(t *testin
 		reads := 0
 		conn, err := nats.Connect(nats.DefaultURL, nats.NoReconnect(), nats.InProcessServer(testnats.NewPipeServer(func(asked string) (string, bool) {
 			if asked == streamInfoSubject {
-				return `{"total":0,"state":{"messages":0},"cluster":{"leader":"stand-in"}}`, true
+				return `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + Stream + `","num_replicas":1},"total":0,"state":{"messages":0},"cluster":{"leader":"stand-in"}}`, true
 			}
 			reads++
 			if time.Now().Before(landsAt) {

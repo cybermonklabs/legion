@@ -279,9 +279,9 @@ export function untoldWithdrawals(
     const shown = await readAttempt(host.dispatch, sessionId, person);
     if (shown === undefined) return;
     const { body, delivery, isRetried } = shown;
-    let outcome = stopOutcome(shown, sessionId, person);
-    if (outcome?.kind === "withdrawn") return;
-    if (outcome === undefined) {
+    const told = stopOutcome(shown, sessionId, person);
+    if (told?.kind === "withdrawn") return;
+    if (told === undefined) {
       if (delivery.state === "failed" || delivery.reply_id != null) return;
       const { resource, id, attempt, mode, target } = person;
       const direct = resource === "comment";
@@ -298,9 +298,8 @@ export function untoldWithdrawals(
         isRetried ? STOP_WITHDREW : host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
       );
       if (isRetried) return;
-      outcome = notKnown(sessionId, person);
     }
-    await host.save(identity, outcome);
+    await host.save(identity, told ?? notKnown(sessionId, person));
   };
 
   let running: Promise<void> | undefined;
