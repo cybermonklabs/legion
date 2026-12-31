@@ -183,7 +183,7 @@ func (c *Codex) heard(agent string) map[string]bool {
 }
 
 // calls says when all calls of a request had their answers, for each request, and when a call that collects the
-// output of a command's process had its last answer. The answers of some calls name processes, each of which ran on.
+// output of a command's process had its last answer. An answer that names a process says that it runs on.
 type calls struct {
 	answered []time.Time
 	asked    map[string]time.Time
@@ -219,6 +219,7 @@ func readCalls(files []string) (calls, error) {
 				}
 				for _, name := range process.FindAllSubmatch(line.Payload.Output, -1) {
 					said.named[string(name[1])] = true
+					delete(said.asked, string(name[1]))
 				}
 			}
 			return true

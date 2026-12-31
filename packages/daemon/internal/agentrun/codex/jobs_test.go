@@ -276,8 +276,9 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		over []string
 		said bool
 	}{
-		"left out, and another call names it":         {[]string{left(3, `{}`), answered("37.000"), other, end, polled("function_call", "40.700")}, over, true},
-		"left out, and it ended beside a longer call": {[]string{left(3, `{}`), end, runsOnSays, answered("41.100")}, over, true},
+		"left out, and another call names it":                          {[]string{left(3, `{}`), answered("37.000"), other, end, polled("function_call", "40.700")}, over, true},
+		"left out, and it ended beside a longer call":                  {[]string{left(3, `{}`), end, runsOnSays, answered("41.100")}, over, true},
+		"left out, and an answer that says it runs came after its end": {[]string{left(3, `{}`), answered("37.000"), poll, end, strings.Replace(runsOnSays, "call_1", "call_2", 1)}, over, true},
 		"left out":                              {[]string{left(3, `{}`), answered("37.000"), end, answered("41.000")}, over, true},
 		"left out, and the model waited for it": {[]string{left(3, `{}`), end, answered("40.700")}, over, false},
 		"left out, and so short that the model waited for it":              {[]string{left(3, `{}`), answered("36.200"), end}, over, false},
