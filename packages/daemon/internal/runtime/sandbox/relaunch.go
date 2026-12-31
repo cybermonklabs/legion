@@ -161,6 +161,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
+			if guestRelease != nil {
+				r.settleRefusedAdoption(ctx, l, err)
+			}
 			return fail("ensure its sandbox", err)
 		}
 	}

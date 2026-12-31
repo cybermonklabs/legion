@@ -2,11 +2,13 @@ package sandbox
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -234,6 +236,62 @@ func TestALaunchOfATreeItsIssueLeftAdoptsNoWarmPod(t *testing.T) {
 	g.r.pool.mu.Unlock()
 	if adopted != 0 {
 		t.Fatalf("the pool records %d adoptions after the refused launch, want none", adopted)
+	}
+}
+
+// A launch whose issue moves to tree LEGION-300 after the launch adopted a warm pod, and before the
+// launch reads the issue's home again, is refused with runtime.ErrLaunchOfLeftTree. The warm pod then
+// keeps its uid and the issue's label and carries the label of tree LEGION-300, and the issue's next
+// launch, in tree LEGION-300, runs in that warm pod's pod and makes no Sandbox of the issue's own.
+// Where the patch of the tree label is refused, the warm pod is gone and the pool records no adoption
+// of the issue.
+func TestAWarmPodAdoptedByALaunchThatItsIssuesMoveRefusesIsLabelledForTheTreeTheIssueIsIn(t *testing.T) {
+	t.Parallel()
+	for name, refuseLabel := range map[string]bool{"labelled": false, "the label is refused": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newWarmRig(t, 1)
+			guest := g.awaitReadyGuests(1)[0]
+			podUID := g.pod(guest.Name).UID
+			if refuseLabel {
+				g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+					patch := a.(k8stesting.PatchAction)
+					if patch.GetName() != guest.Name || !strings.Contains(string(patch.GetPatch()), labelPatchPath(labelTree)) {
+						return false, nil, nil
+					}
+					return true, nil, errors.New("the admission policy refuses the tree label")
+				})
+			}
+			g.homeOf(testTree, testTree)
+			g.store.afterHomeRead(func() { g.homeOf(testTree, "LEGION-300") })
+			g.launcher(rootToken)
+			if _, err := g.r.Spawn(g.ctx, rootSpec(t)); !errors.Is(err, runtime.ErrLaunchOfLeftTree) {
+				t.Fatalf("a launch whose issue moved after it adopted a warm pod = %v, want %v", err, runtime.ErrLaunchOfLeftTree)
+			}
+			s := g.sandbox(guest.Name)
+			if refuseLabel {
+				g.r.pool.mu.Lock()
+				record, adopted := g.r.pool.adopted[labelValue(testTree)]
+				g.r.pool.mu.Unlock()
+				if s != nil && s.UID == guest.UID || adopted {
+					t.Fatalf("with its tree label refused the warm pod after the refused launch = %+v and the pool records adoption %+v (%t); want the warm pod gone and no adoption",
+						s, record, adopted)
+				}
+				return
+			}
+			if s == nil || s.UID != guest.UID || s.Labels[labelTree] != labelValue("LEGION-300") || s.Labels[labelIssue] != labelValue(testTree) {
+				t.Fatalf("the warm pod after the refused launch = %+v, want uid %s with the label of issue %s and of tree LEGION-300", s, guest.UID, testTree)
+			}
+			spec := rootSpec(t)
+			spec.Tree = "LEGION-300"
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if err != nil || loc.Sandbox == nil || loc.Sandbox.Name != guest.Name || loc.Sandbox.PodUID != string(podUID) {
+				t.Fatalf("the issue's next launch, in tree LEGION-300, = %+v, %v; want it in warm pod %s, pod %s", loc.Sandbox, err, guest.Name, podUID)
+			}
+			if own := g.sandbox(SandboxName(rootToken)); own != nil {
+				t.Fatalf("the issue's next launch made its own Sandbox %s beside the warm pod it adopted", own.Name)
+			}
+		})
 	}
 }
 

@@ -489,7 +489,8 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 // pool makes another warm pod in the adopted one's place (warmPool.refill). The adoption's other
 // half, the secrets and the launcher's adoption, is completeAdoption's, which every launch into an
 // adopted warm pod's live pod runs. A launch of a tree its issue left is refused before it takes
-// a warm pod (refuseLeftTree), so no warm pod is labelled for it and the pool makes none in its place.
+// a warm pod (refuseLeftTree), so no warm pod is labelled for it and the pool makes none in its place;
+// one the issue's move refuses after the adoption leaves the warm pod to settleRefusedAdoption.
 func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
 	if l.runsCodex() || !r.adopts(*l) {
 		return nil, nil
@@ -548,6 +549,75 @@ func (p *warmPool) unreserve(name string) {
 	p.mu.Lock()
 	delete(p.reserved, name)
 	p.mu.Unlock()
+}
+
+func (r *Runtime) settleRefusedAdoption(ctx context.Context, l launch, refused error) {
+	ctx = context.WithoutCancel(ctx)
+	u, err := r.strandedGuest(ctx, l, "")
+	if err != nil {
+		r.log.Warn("sandbox runtime: could not read a warm pod whose adopting launch was refused; the issue's next launch takes it",
+			"sandbox", l.name, "issue", l.spec.Issue, "refused", refused, "err", err)
+	}
+	if u == nil {
+		return
+	}
+	guest, err := decodeSandbox(u)
+	if err != nil {
+		r.log.Warn("sandbox runtime: could not decode a warm pod whose adopting launch was refused", "sandbox", l.name, "issue", l.spec.Issue, "err", err)
+		return
+	}
+	home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+	why := "its issue is in no tree"
+	if err == nil && home != "" {
+		patching, cancel := call(ctx)
+		_, err = r.patch(patching, guest, treeLabelOps(guest, home)...)
+		cancel()
+		if err == nil {
+			r.log.Info("sandbox runtime: labelled a warm pod whose adopting launch was refused for the tree its issue is in",
+				"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "tree", home, "refused", refused)
+			return
+		}
+		why = fmt.Sprintf("its label for tree %s was refused: %v", home, err)
+		if u, err = r.strandedGuest(ctx, l, guest.UID); err != nil || u == nil {
+			if err != nil {
+				r.log.Warn("sandbox runtime: could not read again a warm pod whose label for its issue's tree was refused",
+					"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "err", err)
+			}
+			return
+		}
+	} else if err != nil {
+		why = fmt.Sprintf("its issue's tree could not be read: %v", err)
+	}
+	if err := r.deleteSandbox(ctx, u); err != nil {
+		r.log.Warn("sandbox runtime: could not delete a warm pod whose adopting launch was refused",
+			"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "why", why, "err", err)
+		return
+	}
+	r.pool.mu.Lock()
+	if r.pool.adopted[labelValue(l.spec.Issue)].uid == guest.UID {
+		delete(r.pool.adopted, labelValue(l.spec.Issue))
+	}
+	r.pool.mu.Unlock()
+	r.log.Info("sandbox runtime: deleted a warm pod whose adopting launch was refused",
+		"sandbox", guest.Name, "uid", guest.UID, "issue", l.spec.Issue, "why", why, "refused", refused)
+}
+
+func (r *Runtime) strandedGuest(ctx context.Context, l launch, uid types.UID) (*unstructured.Unstructured, error) {
+	reading, cancel := call(ctx)
+	defer cancel()
+	u, err := r.sandboxClient().Get(reading, l.name, metav1.GetOptions{})
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	labels := u.GetLabels()
+	if uid != "" && u.GetUID() != uid || u.GetDeletionTimestamp() != nil ||
+		labels[labelPool] != poolGuest || labels[labelIssue] != labelValue(l.spec.Issue) || labels[labelTree] != "" {
+		return nil, nil
+	}
+	return u, nil
 }
 
 // adoptionLabelOps are the operations of the one JSON patch of a warm pod's Sandbox at its
