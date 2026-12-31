@@ -121,9 +121,6 @@ func (w *pauseTaskWork) give(issue string, role claim.Role) {
 	w.mu.Unlock()
 }
 
-// notifyTaskChanged publishes on the bus the notification Dispatch publishes when a task of the issue changes, at
-// the revision give shows, as when a planner's report makes the issue's next task ready. The daemon's Dispatch
-// consumer hands the issue to the task reconcile for a fresh read (intake taskIssueHint).
 func (w *pauseTaskWork) notifyTaskChanged(issue string) {
 	r := w.r
 	r.t.Helper()

@@ -28,6 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// TestPauseHoldsEveryStart checks the paths by which the daemon can start work while a project is paused.
+// X starts with a planner running work delivered by the previous daemon. Dispatch's report makes the next
+// task ready. Its workflow.task.changed notification makes the daemon read that task during the pause.
+// The check follows the task launch through the hold and until its process is bound after resume.
 func TestPauseHoldsEveryStart(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -47,7 +51,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
 	a := r.running(X, claim.RolePlanner, supervise.StateWorking)
 	a.Pending = &planning
-	// X's root stands at the revision the task reconcile reads from, as give requires of an issue whose work it shows.
 	xRoot := r.root(X, phase.Planning)
 	xRoot.LastDispatchSeq = pauseTaskWorkRevision
 	r.seed(xRoot, a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
@@ -106,14 +109,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.enqueue(Y, record.RoleMessage{Role: string(C), Body: "Read the issue before you continue."})
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
-	// Under task custody the planner's completion is its task report to Dispatch: Dispatch makes X's next task
-	// ready and publishes the change. give shows that task, and the change's notification cues the daemon's read
-	// of X while the pause holds it. No production entry point applies a positional HandoffComplete for A, whose
-	// work the previous daemon delivered. The handoff API stages A's report into the task import or answers 409
-	// HANDOFF_NO_RUN (api/handoff.go:58-105). Dispatch's run report of A reaches the report completer
-	// (api/report_completion.go:97) only when no task import holds A's run (workflow_reports.go:272-327,
-	// task_workflow_import_receipts.go:26-31), and the upgrade's capture records every issue that is not done with
-	// all of its step_starts runs (store/migrations/20261228153458_task_workflow_imports.up.sql:72-74, 162).
 	work.give(X, claim.RoleImplementer)
 	xWorkflow := "/api/v2/issues/" + X + "/workflow"
 	r.board.startCountingReads()
@@ -157,7 +152,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 				return fmt.Sprintf("%s (a %s row of %s for %s) is not among the rows the pause holds: %+v", want.what, want.kind, want.issue, want.claim, state.Paused.Held)
 			}
 		}
-		// The start of X's next phase is its task's launch, which the pause holds (task_launch.go taskWorkHold).
 		if launches, err := r.st.TaskClaimLaunches(r.ctx, implementerOfX); err != nil || len(launches) != 0 {
 			return fmt.Sprintf("X's next task has launches %+v (%v), want the pause to hold its launch", launches, err)
 		}
@@ -218,6 +212,15 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("the runtime deleted the pods of %v while the project is paused, want none", deleted)
 	}
 	held := r.state().Paused.Held
+	var nativeHeld []api.PauseHeldView
+	for _, row := range heldIn(held, "supervise", X) {
+		if row.Claim == implementerOfX {
+			nativeHeld = append(nativeHeld, row)
+		}
+	}
+	if len(nativeHeld) != 1 || nativeHeld[0].ID <= 0 {
+		t.Errorf("the pause view lists %+v, want exactly one held native start of %s for %s", held, X, implementerOfX)
+	}
 
 	r.claimsRowOf(q, qRow)
 
@@ -252,12 +255,14 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("k1 read %d held rows and %d stopped roles, want both above 0", len(held), stops)
 	}
 
-	// The resume lets out the launch the pause held.
-	r.resumeProject()
+	if resumed := r.resumeProject(); resumed.Released != len(held) {
+		t.Errorf("the resume released %d rows, want the view's %d held rows", resumed.Released, len(held))
+	}
 	r.awaitLaunch(implementerOfX, 1)
 	if launches, err := r.st.TaskClaimLaunches(r.ctx, implementerOfX); err != nil || len(launches) != 1 || launches[0].Issue != X || launches[0].ProcessGeneration == 0 {
 		t.Fatalf("after the resume X's implementer has launches %+v (%v), want its one task launch bound to a process", launches, err)
 	}
+	t.Logf("after resume, the native start of %s for %s is bound to its process", X, implementerOfX)
 }
 
 func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {

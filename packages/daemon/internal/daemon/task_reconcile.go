@@ -2196,11 +2196,22 @@ type taskIssueFacts struct {
 	releasedForWait bool
 }
 
-func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
+func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) (result error) {
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
-	outsideErr := w.applyOutsideTasks(ctx, snapshot, plans)
+	var starts *pausedTaskStarts
+	if w.pauses != nil {
+		if held, paused := w.pauses.service.Paused(); paused {
+			starts = &pausedTaskStarts{}
+			defer func() {
+				if result == nil {
+					result = w.bootStore.ReplacePauseTaskStarts(ctx, held, snapshot.Issue, starts.rows, w.clockNow())
+				}
+			}()
+		}
+	}
+	outsideErr := w.applyOutsideTasks(ctx, snapshot, plans, starts)
 	if snapshot.Project != w.dispatchProject {
 		return outsideErr
 	}
@@ -2246,7 +2257,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
 		case taskgraph.Launch:
-			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+			slot := slots[action.Task]
+			attempt, _ := taskAttemptOf(snapshot, slot.Attempt)
+			if err = starts.observe(ctx, w, snapshot, slot, attempt); err == nil {
+				err = w.launchSelectedTask(ctx, snapshot, slot)
+			}
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.RequestClose:

@@ -93,6 +93,9 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 	for key := range lanes {
 		p.workflow.wakeOutbox(key, record.OutboxKindSupervise)
 	}
+	if p.workflow.taskIssues != nil {
+		p.workflow.taskIssues.requestRoster()
+	}
 }
 
 func (p *projectPause) Resumed(ctx context.Context, ended store.Pause, owed []store.PauseLaunch) {
