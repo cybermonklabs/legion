@@ -148,7 +148,7 @@ func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 			return
 		}
 		fenced := r.WithContext(core.WithFencedWrite(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, judgedTransaction, s.AfterFenceGate)), project, epoch))
+			legion.TransactionStep(project, epoch, judgedTransaction, s.FenceStepHooks)), project, epoch))
 		if s.AfterFenceCheck != nil {
 			s.AfterFenceCheck()
 		}
@@ -170,7 +170,7 @@ func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 			contracts.LegionEpochHeader, project, epoch, fence, project)
 	case epoch > fence:
 		return checkOutcomeEpochNotRaised, core.Errorf(apicode.EpochNotRaised,
-			"this write's %s %s/%d is above the project's fence, epoch %d: raise the fence to it (PUT /api/v1/projects/%s/legion/fence) and send the write again; it changed nothing",
+			"this write's %s %s/%d is above the project's fence, epoch %d: raise the fence to it (PUT /api/v2/projects/%s/legion/fence) and send the write again; it changed nothing",
 			contracts.LegionEpochHeader, project, epoch, fence, project)
 	}
 	return legion.OutcomePassed, nil
@@ -240,7 +240,7 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, legion.RaiseHooks{AfterGate: s.AfterRaiseGate})
+	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, s.FenceRaiseHooks)
 	var notChecked *legion.FenceNotCheckedError
 	switch {
 	case errors.As(err, &notChecked):

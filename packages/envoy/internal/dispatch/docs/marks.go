@@ -145,12 +145,29 @@ func anchorQuote(covered string) string {
 	return lineending.ToLF(covered)
 }
 
+type ErrQuoteTakesNoMark struct {
+	Kind  MarkKind
+	Place string
+}
+
+func (e *ErrQuoteTakesNoMark) Error() string {
+	noun := anchorKinds[string(e.Kind)]
+	if e.Kind == MarkAsk {
+		noun = "question"
+	}
+	return fmt.Sprintf("A %s cannot stand on text in %s. Quote a paragraph or a heading beside it.", noun, e.Place)
+}
+
 func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
 	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
 	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
+		var notAllowed *pmdoc.MarkNotAllowedError
+		if errors.As(err, &notAllowed) {
+			return pmdoc.Range{}, &ErrQuoteTakesNoMark{Kind: spec.Kind, Place: notAllowed.Place()}
+		}
 		return pmdoc.Range{}, documentSchemaError(err)
 	}
 	return range_, nil
@@ -182,9 +199,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return Anchored{}, err
 	}
-	if s.afterReadWarm != nil {
-		s.afterReadWarm(artifactID)
-	}
+	s.serviceSeams.runAfterReadWarm(artifactID)
 
 	wait, stop := s.markTimer(s.markWait)
 	defer stop()
@@ -204,9 +219,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		if final {
 			return Anchored{}, ErrAnchorMissing
 		}
-		if s.afterMarkMiss != nil {
-			s.afterMarkMiss(artifactID)
-		}
+		s.serviceSeams.runAfterMarkMiss(artifactID)
 
 		select {
 		case <-updates:
@@ -349,6 +362,10 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return write(next, nil)
 		}
 
+		if pmdoc.HoldsUnreadNode(tree, range_) {
+			return &ErrInvalidOp{Field: "anchor", Reason: "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
+				"and accepting it would remove that; reject the suggestion, or make it again without it"}
+		}
 		with := pmdoc.LineFeeds(replaceWith)
 		budget := pmdoc.NewWriteBudget()
 		next, err := acceptedSuggestionTree(valid, range_, id, with, budget)
