@@ -309,7 +309,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				requireNewViolation(t, host, before, "Subscription", bus.TransferReplyPrefix+">")
 			})
 			t.Run("move-tool-moves-a-session", func(t *testing.T) {
-				const session, identity = "ses_moved", "log-one"
+				const session, identity, followed = "ses_moved", "log-one", "notifications.example.mail"
 				store := func(stream, subject string, value any) {
 					t.Helper()
 					raw, err := json.Marshal(value)
@@ -321,7 +321,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				admin := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 				_, err := rigJetStream(t, admin.Conn).UpdateStream(rigContext(t), log)
 				require.NoError(t, err)
-				store(kvStream(bus.InterestBucket), "$KV."+bus.InterestBucket+"."+session, envoystore.Interest{SessionID: session, MachineID: "machine", UpdatedAt: 1, Topics: []string{topic}})
+				store(kvStream(bus.InterestBucket), "$KV."+bus.InterestBucket+"."+session, envoystore.Interest{SessionID: session, MachineID: "machine", UpdatedAt: 1, Topics: []string{topic, followed}})
 				store(bus.Stream, bus.SessionResumeSubject(session), bus.SessionResumeRecord{Floor: 1, StreamID: identity})
 
 				signIn := sessionmovetest.NewSignIn(time.Now, 0)
@@ -344,7 +344,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				record, err := native.DecodeTransfer(last.Data)
 				require.NoError(t, err)
 				require.Equal(t, native.TransferClosed, record.State)
-				require.Equal(t, &native.TransferStart{Seq: 1, Source: native.StartSourceNote, Log: identity, Topics: []string{topic}}, record.Change.Start)
+				require.Equal(t, &native.TransferStart{Seq: 1, Source: native.StartSourceNote, Log: identity, Topics: []string{followed}}, record.Change.Start)
 			})
 
 			writers := maps.Clone(readers)
