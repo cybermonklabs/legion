@@ -1,4 +1,6 @@
-package api
+//go:build testhooks
+
+package legion_test
 
 import (
 	"slices"
@@ -6,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -74,7 +77,7 @@ func TestChangedPlanApprovalsTakeCarriedHeadsInPrimaryKeyOrder(t *testing.T) {
 	previous := &workflowstore.Plan{Tasks: []workflowstore.PlanTask{{ID: "join", Role: "joiner", Merges: new(true)}}}
 	answered := make(chan error, 1)
 	go func() {
-		answered <- endChangedPlanApprovals(ctx, writer, "LEG-1", previous, &workflowstore.Plan{})
+		answered <- api.EndChangedPlanApprovalsForTest(ctx, writer, "LEG-1", previous, &workflowstore.Plan{})
 	}()
 	if err, early := storetest.WaitForQueuedBehind(t, holder, writer.Conn().PgConn().PID(), answered); early {
 		t.Fatalf("the plan change answered %v before waiting for the first carried head", err)

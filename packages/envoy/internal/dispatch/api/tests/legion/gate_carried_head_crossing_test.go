@@ -1,8 +1,11 @@
-package api
+//go:build testhooks
+
+package legion_test
 
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -71,7 +74,7 @@ func TestAPlanChangeAndAPassThatEndsTheCreditOfItsPullRequestsBothFinish(t *test
 	go func() {
 		err := store.LockOwners(ctx, saver, store.IssueOwner("GDGT-1"))
 		if err == nil {
-			err = endChangedPlanApprovals(ctx, saver, "GDGT-1",
+			err = api.EndChangedPlanApprovalsForTest(ctx, saver, "GDGT-1",
 				&workflowstore.Plan{Tasks: []workflowstore.PlanTask{{ID: "join", Role: "joiner", Merges: new(true)}}}, &workflowstore.Plan{})
 		}
 		if err == nil {
