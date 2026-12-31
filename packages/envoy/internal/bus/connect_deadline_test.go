@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/testdial"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,36 +25,11 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-type countingDialer struct{ dialled, open, most atomic.Int32 }
-
-type countedConn struct {
-	net.Conn
-	closed atomic.Bool
-	open   *atomic.Int32
-}
-
-func (c *countedConn) Close() error {
-	if c.closed.CompareAndSwap(false, true) {
-		c.open.Add(-1)
-	}
-	return c.Conn.Close()
-}
-
-func (d *countingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	d.dialled.Add(1)
-	d.most.Store(max(d.most.Load(), d.open.Add(1)))
-	return &countedConn{Conn: conn, open: &d.open}, nil
-}
-
 // nats.go sets no deadline of its own until the TLS handshake of a wss:// connection has ended.
 func TestAConnectWhoseTLSHandshakeIsNeverAnsweredEndsAtItsTimeoutWithNoConnection(t *testing.T) {
 	t.Parallel()
 	silent := tlstimeouttest.Silent(t)
-	dials := &countingDialer{}
+	dials := &testdial.Counting{Dial: (&net.Dialer{}).DialContext}
 	ended := make(chan error, 1)
 	go func() {
 		_, err := connectTrying(context.Background(), 2, 0, clock.Real(), newCallbackLines(slog.Default(), "mute-tls"), "mute-tls",
@@ -61,7 +37,7 @@ func TestAConnectWhoseTLSHandshakeIsNeverAnsweredEndsAtItsTimeoutWithNoConnectio
 		ended <- err
 	}()
 	require.ErrorIs(t, testwait.Receive(t, "the connect to end at its timeout", ended), os.ErrDeadlineExceeded)
-	require.EqualValues(t, []int32{2, 1, 0}, []int32{dials.dialled.Load(), dials.most.Load(), dials.open.Load()}, "the dials, the connections at once and those left open")
+	require.Equal(t, testdial.Counts{Dialled: 2, Most: 1, Open: 0}, dials.Counts())
 }
 
 func refuseEachLoginButTheFirst(t *testing.T) (address string, refused <-chan struct{}) {
@@ -98,7 +74,7 @@ func refuseEachLoginButTheFirst(t *testing.T) (address string, refused <-chan st
 func TestAClientWhoseLoginIsRefusedAtEachReconnectHoldsOneConnection(t *testing.T) {
 	t.Parallel()
 	address, refused := refuseEachLoginButTheFirst(t)
-	dials := &countingDialer{}
+	dials := &testdial.Counting{Dial: (&net.Dialer{}).DialContext}
 	conn, err := connectTrying(testwait.Context(t), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "refused"), "refused", []string{"nats://" + address},
 		allOf(nats.Timeout(time.Minute), nats.ReconnectWait(time.Millisecond), nats.MaxReconnects(-1), nats.IgnoreAuthErrorAbort()),
 		&socks5Dialer{proxy: dials, timeout: time.Minute, lastErr: new(atomic.Pointer[error])}, connectCallbacks{}, nil)
@@ -107,9 +83,10 @@ func TestAClientWhoseLoginIsRefusedAtEachReconnectHoldsOneConnection(t *testing.
 	for range 5 {
 		testwait.Receive(t, "the server to refuse a login", refused)
 	}
-	require.EqualValues(t, 1, dials.most.Load(), "the connections at once in %d dials", dials.dialled.Load())
+	counts := dials.Counts()
+	require.Equal(t, 1, counts.Most, "the connections at once in %d dials", counts.Dialled)
 	conn.Close()
-	require.Zero(t, dials.open.Load(), "the connections open after the client was closed")
+	require.Zero(t, dials.Counts().Open, "the connections open after the client was closed")
 }
 
 func TestAClientMadeFromTheOptionsOfAnotherLeavesItsConnection(t *testing.T) {

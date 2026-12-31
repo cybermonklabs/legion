@@ -110,8 +110,8 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 	return act(ctx, call)
 }
 
-func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn, error) {
-	options := []nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.MaxReconnects(0), nats.ReconnectBufSize(-1)}
+func connectMarks(servers, tokenFile, seedFile, inboxPrefix string, more ...nats.Option) (*nats.Conn, error) {
+	options := append([]nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.MaxReconnects(0), nats.ReconnectBufSize(-1)}, more...)
 	if inboxPrefix == "" && tokenFile != "" {
 		inboxPrefix = natsgrant.OperatorInbox
 	}
@@ -174,9 +174,8 @@ func writeComplete(ctx context.Context, call marksCall) int {
 	}
 	fmt.Fprintf(call.stdout, "read: %s\n", describe(reading))
 	for _, entry := range entries {
-		at := markstore.Reading{Owner: owner, Session: entry.Session, Store: reading.Store, Complete: reading.Complete, Mark: entry.Value}
-		if standing, _ := at.Judge(nil); standing.Counts() {
-			fmt.Fprintf(call.stdout, "goes on counting: %s\n", describe(at))
+		if standing, _ := entry.Judge(); standing.Counts() {
+			fmt.Fprintf(call.stdout, "goes on counting: %s\n", describe(markstore.Reading{Owner: owner, Session: entry.Session, Mark: entry.Value}))
 		}
 	}
 	if len(entries) == 0 && reading.Complete.Data == nil && !reading.Complete.IsUnreadable {

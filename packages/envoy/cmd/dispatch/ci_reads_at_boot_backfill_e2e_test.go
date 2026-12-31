@@ -312,7 +312,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	app := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.boot-reads-backfill", "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": github.counter.URL()}
 	binary := cmdtest.Build(t, "envoy-dispatch")
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: app, Binary: binary})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: app, Binary: binary, ListedSettingsOnly: true})
 	logOutputOnFailureEvent(t, "envoy-dispatch, the production build of the backfill step", process)
 	process.waitHealthy(t)
 	bootReadsAwaitBound(t, js, database.Pool)
@@ -455,7 +455,7 @@ func bootReadsBackfillStep(t *testing.T) {
 		if lastAnswer == 0 {
 			t.Fatal("the backfill stored no answers on the notification stream")
 		}
-		bootReadsAwait(t, "the repair durable to acknowledge the backfill's answers", func() (string, bool) {
+		testwait.Until(t, "the repair durable to acknowledge the backfill's answers", func() (string, bool) {
 			info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 			if err != nil {
 				return err.Error(), false

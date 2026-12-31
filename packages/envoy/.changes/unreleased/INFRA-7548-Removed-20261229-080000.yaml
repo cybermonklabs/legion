@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  No `/api/v1` answer of an issue carries `eligible` or `unmet_blockers`: `GET /api/v1/issues` and
+  `GET /api/v1/issues/{key}`, now and at a past time, the replies of the writes that answer an issue and
+  their replays, and the payloads of the issue events that `/api/v1` lists. A list of `/api/v1` reads
+  only the keys of its issues' blockers. `/api/v2` answers both members as before, and the event
+  `issue.eligibility_changed` keeps both in each version.
+time: 2026-12-29T08:00:00Z
+custom:
+  Issue: INFRA-7548

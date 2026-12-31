@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The conversation read (`GET /api/v2/issues/{key}/tree?view=conversation`) gives a requirement
+  `informed_by`: the canonical address of each ask, comment, message or constraint its writer named
+  as informing it beside its source, in the order they were named, but one the reader may not see
+  or that is gone or deleted.
+time: 2026-12-29T03:52:04Z
+custom:
+  Issue: INFRA-1253

@@ -22,8 +22,9 @@ import (
 // object's own reason, and target the target its signed locations name.
 //
 // Both checks need the same two readings, and this makes each once for the two: the principal
-// as the policy sees it (requesterFor, one read of this session's live withheld names on the
-// pool) and the policy's answer for the request's names (evaluate). A request that names neither
+// as the policy sees it (requesterForNames, one read of this session's live withheld names on
+// the pool, and of its placement role where a name needs one) and the policy's answer for the
+// request's names (evaluate). A request that names neither
 // kind makes neither reading. The transaction reads both again under its locks and decides the
 // request itself; this pass decides only whether to check, so a withhold that commits beside it
 // changes nothing but whether one check runs.
@@ -57,7 +58,7 @@ func (m *Machine) checkBeforeCreate(ctx context.Context, principal SessionPrinci
 		return false, nil
 	}
 	var e evaluation
-	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 	if err == nil {
 		e, err = m.evaluate(set, names, requester, reason)
 	} else if profiled {

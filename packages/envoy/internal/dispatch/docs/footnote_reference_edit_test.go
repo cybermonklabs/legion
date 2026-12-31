@@ -2,6 +2,7 @@ package docs
 
 import (
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -187,7 +188,7 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			batch, err := applyBatch(newBatchTree(tree), test.ops, nil, "")
+			batch, err := applyBatch(newBatchTree(tree), test.ops, nil, "", notInTransaction)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -266,13 +267,75 @@ func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = applyBatch(newBatchTree(tree), ops, nil, "")
+			_, err = applyBatch(newBatchTree(tree), ops, nil, "", notInTransaction)
 			var invalid *ErrInvalidOp
 			want := "operation 0: invalid document operation field \"" + test.field + "\": " + misread
 			if !errors.As(err, &invalid) || err.Error() != want {
 				t.Fatalf("the batch answered %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+func TestRefersAheadAgreesWithAComparisonOfEveryLabelPair(t *testing.T) {
+	t.Parallel()
+	pairwise := func(fragment, out *pmdoc.Node, footnotes []string) bool {
+		var referred []string
+		pmdoc.Walk(fragment, func(node *pmdoc.Node) bool {
+			if footnote, ok := node.Attrs.Core.(pmdoc.FootnoteAttrs); ok && node.Type == "footnote_reference" {
+				if label, held := footnote.Label.Get(); held {
+					referred = append(referred, label)
+				}
+			}
+			return true
+		})
+		var defined []string
+		pmdoc.Walk(out, func(node *pmdoc.Node) bool {
+			if footnote, ok := node.Attrs.Core.(pmdoc.FootnoteAttrs); ok && node.Type == "footnote_definition" {
+				if label, held := footnote.Label.Get(); held {
+					defined = append(defined, label)
+				}
+			}
+			return true
+		})
+		defines := func(labels []string, reference string) bool {
+			return slices.ContainsFunc(labels, func(label string) bool {
+				return pmdoc.FootnoteLabelKey(label) == pmdoc.FootnoteLabelKey(reference)
+			})
+		}
+		return slices.ContainsFunc(referred, func(reference string) bool {
+			return defines(footnotes, reference) && !defines(defined, reference)
+		})
+	}
+	spellings := []string{"a note", "A Note", "a  note", " a note ", "b", "B", "stra\u00dfe", "STRASSE", "c", "d"}
+	random := rand.New(rand.NewPCG(1, 2))
+	labels := func(most int) []string {
+		picked := make([]string, random.IntN(most+1))
+		for index := range picked {
+			picked[index] = spellings[random.IntN(len(spellings))]
+		}
+		return picked
+	}
+	tree := func(nodeType string, labels []string) *pmdoc.Node {
+		doc := &pmdoc.Node{Type: "doc"}
+		for _, label := range labels {
+			node := &pmdoc.Node{Type: nodeType, Attrs: pmdoc.Attrs{Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some(label)}}}
+			doc.Children = append(doc.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{node}})
+		}
+		return doc
+	}
+	answers := map[bool]int{}
+	for range 5000 {
+		references, definitions, footnotes := labels(4), labels(4), labels(4)
+		fragment, out := tree("footnote_reference", references), tree("footnote_definition", definitions)
+		want := pairwise(fragment, out, footnotes)
+		if got := refersAhead(fragment, out, footnotes); got != want {
+			t.Fatalf("a write referring to %q, in a document defining %q, whose batch defines %q, refers ahead: %t, want %t", references, definitions, footnotes, got, want)
+		}
+		answers[want]++
+	}
+	if answers[true] < 500 || answers[false] < 500 {
+		t.Fatalf("the random labels gave the answers %v, want at least 500 of each", answers)
 	}
 }
 
@@ -533,14 +596,24 @@ func TestAnAcceptedSuggestionSpellsAReferenceLinkInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := acceptedSuggestionTree(valid, match, "s1", "[r]: /u\n\n [text][r] ")
+	next, err := acceptedSuggestionTree(valid, match, "s1", "[r]: /u\n\n [text][r] ", pmdoc.NewWriteBudget())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if markdown, err := renderTree(next); err != nil || markdown != "Hello  [text](/u) .\n" {
 		t.Errorf("the document reads %q (%v), want the link inline", markdown, err)
 	}
-	if next, err := acceptedSuggestionTree(valid, match, "s1", "[][r]\n\n[r]: /u"); err == nil {
+	next, err = acceptedSuggestionTree(valid, match, "s1", "[TODO]: fix", pmdoc.NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if markdown, err := renderTree(next); err != nil || markdown != "Hello \\[TODO]: fix.\n" {
+		t.Errorf("the document reads %q (%v), want the definition nothing uses kept as text", markdown, err)
+	}
+	if next, err := acceptedSuggestionTree(valid, match, "s1", "[a]: /u\n\"words\" [b]: /v", pmdoc.NewWriteBudget()); err == nil || !strings.Contains(err.Error(), "line 2 stands among link reference definitions") {
+		t.Errorf("a suggestion that would lose a line leaves %v (%v), want it refused naming line 2", next, err)
+	}
+	if next, err := acceptedSuggestionTree(valid, match, "s1", "[][r]\n\n[r]: /u", pmdoc.NewWriteBudget()); err == nil {
 		t.Errorf("a suggestion of a link without text leaves %v, want it refused and the text kept", next)
 	}
 }

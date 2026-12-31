@@ -76,13 +76,28 @@ export function FieldEmpty({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
+function breakingAfterAt(words: string): ReactNode {
+  const at = words.indexOf("@") + 1;
+  return at === 0 ? (
+    words
+  ) : (
+    <>
+      {words.slice(0, at)}
+      <wbr />
+      {words.slice(at)}
+    </>
+  );
+}
+
 export function FieldChoice({
   active,
   held = false,
+  whole = false,
   words,
   ...option
 }: Omit<ListboxOptionProps, "children" | "className"> & {
   held?: boolean;
+  whole?: boolean;
   words: string;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -90,13 +105,20 @@ export function FieldChoice({
     ? `${held ? textMutedOnSurface : textSecondaryOnSurfaceMuted} ${surfaceMutedHoverBg} ${active ? selectedCardBg : ""}`
     : `${held ? ON_PAGE.quiet : ON_PAGE.choice} ${active ? ON_PAGE.active : ""}`;
   return (
-    <ListboxOption {...option} active={active} className={`${FIELD_CHOICE_SHAPE} ${colours}`}>
-      {tooltips ? (
+    <ListboxOption
+      {...(whole ? { "aria-label": words } : {})}
+      {...option}
+      active={active}
+      className={`${FIELD_CHOICE_SHAPE} ${colours}`}
+    >
+      {tooltips && !whole ? (
         <TruncatedText className="min-w-0" title={words}>
           {words}
         </TruncatedText>
       ) : (
-        <span className="min-w-0 [overflow-wrap:anywhere]">{words}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {whole ? breakingAfterAt(words) : words}
+        </span>
       )}
     </ListboxOption>
   );
@@ -131,14 +153,14 @@ export function FieldSearch({
   const boxId = useId();
   return (
     <label
-      className={`field-search ${FIELD_NOTE} sticky top-0 z-(--layer-popup) items-center py-0 ${tooltips ? card : ON_PAGE.panel}`}
+      className={`field-search ${FIELD_NOTE} sticky -top-1 z-(--layer-popup) -mt-1 items-center any-pointer-coarse:pointer-fine:py-2 ${tooltips ? card : ON_PAGE.panel}`}
       htmlFor={boxId}
       ref={headRef}
     >
       <SearchMark />
       <ListboxSearch
         {...input}
-        className={`bar-control block w-full border-b text-sm outline-none ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
+        className={`bar-control block w-full border-b text-sm outline-none [&::-webkit-search-cancel-button]:ml-3 ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
         id={boxId}
       />
     </label>

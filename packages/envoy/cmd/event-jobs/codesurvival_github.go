@@ -143,15 +143,26 @@ func sleepOrDone(ctx context.Context, d time.Duration) error {
 }
 
 type githubToken struct {
-	value string
-	file  string
+	value  string
+	file   string
+	scoped *boundProofToken
 }
 
 func (t githubToken) get() (string, error) {
+	if t.scoped != nil {
+		return "", errors.New("a scoped GitHub token requires a request path")
+	}
 	if t.file == "" {
 		return t.value, nil
 	}
 	return readTokenFile(t.file)
+}
+
+func (t githubToken) getFor(ctx context.Context, requestPath string) (string, error) {
+	if t.scoped != nil {
+		return t.scoped.forPath(ctx, requestPath)
+	}
+	return t.get()
 }
 
 type tokenTransport struct {
@@ -168,7 +179,7 @@ func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.reserve.hold(req.Context()); err != nil {
 		return nil, err
 	}
-	token, err := t.token.get()
+	token, err := t.token.getFor(req.Context(), req.URL.EscapedPath())
 	if err != nil {
 		return nil, err
 	}

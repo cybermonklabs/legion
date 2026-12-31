@@ -956,6 +956,9 @@ const dispatchFrameSchemaJSON = `{
         "payload_omitted": {
           "type": "boolean"
         },
+        "under": {
+          "type": "string"
+        },
         "issue_key": {
           "anyOf": [
             {

@@ -3,7 +3,8 @@ body: |-
   Claude Code and Codex sessions send their to-do list and their subagents to the live agent view,
   as a whole `plan` frame and a whole `subagents` frame on each change, and both again after each
   replay the session answers. From the history a host reads when it starts or follows another
-  session, it sends only the lists as they stand at the end of that read, not each change in it.
+  session, it sends only the lists as they stand at the end of that read, and for Codex after the
+  first read of each listed subagent's own rollout, not each change in it.
   With default settings, a Codex session and a Claude Code session on a model newer than Opus 4.7
   show their subagents and no to-do list: Codex 0.174.0 offers `update_plan` only with
   `[tools.update_plan] enabled = true`, which Legion does not set, and in Code Mode a plan leaves no
@@ -11,24 +12,60 @@ body: |-
   Haiku 4.5 and earlier models, unless the session opts in. Where a list shows, a Claude Code
   session's comes from its task tools or TodoWrite, and a task that a Claude Code subagent creates
   or closes does not show until the main agent reads the list again with TaskList; a Codex session's
-  comes from `update_plan`. A subagent that started before the host started and has no recorded end
-  shows as incomplete. Except as the limits below say, an interrupted, stopped or denied subagent,
+  comes from `update_plan`. A Claude Code subagent that started before the host started and has no
+  recorded end shows as incomplete. A Codex subagent is measured against the start of the Codex
+  process that holds it, not the host start, so a host that starts again while a session runs, as
+  when a standby takes over, shows the subagents of that process as they stand and reads their own
+  rollouts; one whose records are older than the Codex process and that has no recorded end, as
+  after a resume, shows as incomplete. A host that starts after the last record that shows a Codex
+  subagent running shows it as incomplete, as before, when its first read of the subagent's own
+  rollout gives no turn start or end, until that rollout gives one or a later dated record in the
+  main agent's rollout gives it a state. That turn start or end first puts the running state back,
+  unless another main record about the subagent counted in between, and the rule on dated records
+  below then decides, so a subagent whose own records are all older than the main agent's last one
+  shows as running although its own rollout records an end. Where that process start cannot be
+  read, the host start stands as before.
+  Except as the limits below say, an interrupted, stopped or denied subagent,
   and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
   shows as failed, and a subagent that SendMessage resumes after its end, or that followup_task or
   send_input gives more work, runs again. A Codex subagent's state follows a notice only where
   Codex itself delivers it, which is a user record whose content item kind is
   `multi_agent.subagent_notification` and whose whole text is the notice, so a rollout that
-  records no content item kinds gives none. A local command such as /context starts no turn. Four
-  limits remain: a Codex subagent that gets a second task can show as completed, failed or
-  incomplete while it works on it, and in a later turn it may not show at all; a Codex subagent that
-  fails while the main agent is idle shows as running until the main agent's next turn; a Codex
-  subagent that something other than the main agent stops, or a multi-agent v1 subagent that
-  finishes a send_input task the main agent does not wait for, shows as running; a Claude Code
-  subagent that works again after an end that the main transcript records keeps showing that end
-  (completed, failed or incomplete) while it works, and once a new turn starts it may not show at
-  all: one that ends its turn while a command it started still runs, one that a message from
-  SendMessage or from a person reaches while it runs and that ends its run before it reads the
-  message, and one that a person resumes from its transcript view.
+  records no content item kinds gives none. While a Codex subagent's row shows, the host also reads
+  the subagent's own rollout in the session's Codex home: its turn start shows it as running, and
+  its turn end as completed, failed or incomplete. A dated record about a Codex subagent, from the
+  main agent's rollout or from its own, counts only when it is not older than the last dated one
+  that counted, and at equal times its own record wins, while an undated record counts in the order
+  it is read but does not by itself make a subagent show as running; a record that keeps an end,
+  such as a notice that the ended subagent shut down, still counts. So a Codex subagent runs until
+  its own turn ends after a second task, and shows its end when it fails while the main agent is
+  idle, when a person or Guardian stops it, and when it finishes a send_input task that the main
+  agent does not wait for.
+  While a Claude Code subagent's row shows, the host also reads the subagent's own transcript, which
+  Claude Code writes beside the session's: a user or assistant row there shows it as running, under
+  the same rule about record times, except an assistant row that ends its run, a reply or summary
+  that Claude Code writes itself, and a row that only closes, skips or refuses a request or call.
+  So a Claude Code subagent runs again when its own command
+  wakes it after its end, when it reads a message after its run ended, and when a person resumes it
+  from its transcript view, and it shows its end at its next notice.
+  A local command such as /context starts no turn. A Codex rollout that exists and cannot be
+  opened gives a warning when it fails for a reason other than the one before, so the same reason
+  twice in a row gives one warning, and an open that succeeds clears the reason. Five limits
+  remain: a Codex subagent whose own rollout the host does not find as `rollout-*.jsonl` under the
+  `sessions` directory of the session's Codex home, such as a compressed one, or finds and cannot
+  open, or finds empty or holding no record newer than the main agent's, shows only what the main
+  agent's rollout records, except for a host that started after that record, as said above, so it
+  can show an end while it works on a second task and show as running after an end that only its
+  own rollout records; a Codex subagent whose row left the list
+  and that then works on a task that the main agent's rollout does not record as one, such as a
+  task given from Code Mode, does not show; a record in the main agent's rollout that reports an
+  earlier state of a Codex subagent
+  after the subagent's own later record, such as an error notice of an earlier task or a
+  close_agent result that reports it as running, shows until a later record about the subagent; a
+  Claude Code subagent that a person or the main agent stops, with TaskStop, by stopping all
+  agents, or by a notice that reports it killed, shows as incomplete while its own transcript
+  records more work, until SendMessage resumes it; and a Claude Code subagent whose row left the
+  list does not show when it works again.
 time: 2026-12-28T22:48:12Z
 custom:
   Issue: LINUX-2501

@@ -42,6 +42,10 @@ func decodedChildMove(t *testing.T, actor map[string]any, status, statusRole str
 	return issue
 }
 
+// nextChildSeq is the revision Dispatch gives the child's next move: the one after every event on
+// its log, the daemon's own status writes among them.
+func nextChildSeq(rig *childArchitectRig) int64 { return rig.board.revision(doorChild) + 1 }
+
 func runningChild(t *testing.T, taskSync bool) *childArchitectRig {
 	t.Helper()
 	rig := newChildArchitectRig(t)
@@ -74,14 +78,14 @@ func TestAManagingSessionsTodoReentersTheChildItParkedOnce(t *testing.T) {
 			t.Parallel()
 			rig := runningChild(t, taskSync)
 
-			rig.move("managing-park", decodedChildMove(t, managingActor, "backlog", "managing_parent", 3))
+			rig.move("managing-park", decodedChildMove(t, managingActor, "backlog", "managing_parent", nextChildSeq(rig)))
 			parked := readIssue(t, rig.pool, doorChild)
 			if parked.Phase != phase.Done || parked.Status != "backlog" || parked.StoppedBy != "" {
 				t.Fatalf("premise: the managing park left the child %s/%s stopped by %q, want done/backlog with no mark", parked.Phase, parked.Status, parked.StoppedBy)
 			}
 
 			writes := len(rig.dispatch.statuses)
-			todo := decodedChildMove(t, managingActor, "todo", "", 4)
+			todo := decodedChildMove(t, managingActor, "todo", "", nextChildSeq(rig))
 			rig.move("managing-todo", todo)
 			child := readIssue(t, rig.pool, doorChild)
 			if !record.InWorkflow(*child) || child.Generation != parked.Generation+1 {
@@ -93,20 +97,21 @@ func TestAManagingSessionsTodoReentersTheChildItParkedOnce(t *testing.T) {
 			}
 
 			rig.move("managing-todo-redelivered", todo)
-			rig.move("managing-todo-listed", intake.ObservedIssue(childAt("todo", 4)))
+			rig.move("managing-todo-listed", intake.ObservedIssue(childAt("todo", todo.Seq)))
 			if got := readIssue(t, rig.pool, doorChild); got.Generation != child.Generation || !record.InWorkflow(*got) {
 				t.Fatalf("a redelivered and a listed todo left the child %s/%s at generation %d, want generation %d kept", got.Phase, got.Status, got.Generation, child.Generation)
 			}
 
-			rig.move("managing-park-again", decodedChildMove(t, managingActor, "backlog", "managing_parent", 5))
+			parkAgain := decodedChildMove(t, managingActor, "backlog", "managing_parent", nextChildSeq(rig))
+			rig.move("managing-park-again", parkAgain)
 			again := readIssue(t, rig.pool, doorChild)
 			if again.Phase != phase.Done || again.Status != "backlog" {
 				t.Fatalf("premise: the second managing park left the child %s/%s, want done/backlog", again.Phase, again.Status)
 			}
 			rig.move("managing-todo-replayed", todo)
 			if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" || got.Generation != again.Generation {
-				t.Fatalf("the replayed todo at 4 moved the child parked again at 5 to %s/%s at generation %d, want it parked at generation %d",
-					got.Phase, got.Status, got.Generation, again.Generation)
+				t.Fatalf("the replayed todo at %d moved the child parked again at %d to %s/%s at generation %d, want it parked at generation %d",
+					todo.Seq, parkAgain.Seq, got.Phase, got.Status, got.Generation, again.Generation)
 			}
 		})
 	}
@@ -119,13 +124,13 @@ func TestAManagingSessionsTodoNeitherUndoesAnotherStopNorRestartsARunningChild(t
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		park func(*testing.T) intake.DispatchIssue
+		park func(*testing.T, *childArchitectRig) intake.DispatchIssue
 	}{
-		{name: "a person's park", park: func(t *testing.T) intake.DispatchIssue {
-			return decodedChildMove(t, personActor, "backlog", "", 3)
+		{name: "a person's park", park: func(t *testing.T, rig *childArchitectRig) intake.DispatchIssue {
+			return decodedChildMove(t, personActor, "backlog", "", nextChildSeq(rig))
 		}},
-		{name: "the controller's park", park: func(t *testing.T) intake.DispatchIssue {
-			return decodedChildMove(t, controllerActor, "backlog", string(claim.RoleController), 3)
+		{name: "the controller's park", park: func(t *testing.T, rig *childArchitectRig) intake.DispatchIssue {
+			return decodedChildMove(t, controllerActor, "backlog", string(claim.RoleController), nextChildSeq(rig))
 		}},
 		{name: "a running child"},
 	} {
@@ -133,16 +138,14 @@ func TestAManagingSessionsTodoNeitherUndoesAnotherStopNorRestartsARunningChild(t
 			t.Run(tc.name+"/"+managingRoutes[taskSync], func(t *testing.T) {
 				t.Parallel()
 				rig := runningChild(t, taskSync)
-				seq := int64(3)
 				if tc.park != nil {
-					rig.move("park", tc.park(t))
+					rig.move("park", tc.park(t, rig))
 					if held := readIssue(t, rig.pool, doorChild); held.StoppedBy != doorChild || held.Phase != phase.Done {
 						t.Fatalf("premise: %s left the child %s/%s stopped by %q, want done and held by its own stop", tc.name, held.Phase, held.Status, held.StoppedBy)
 					}
-					seq = 4
 				}
 				before := readIssue(t, rig.pool, doorChild)
-				rig.move("managing-todo", decodedChildMove(t, managingActor, "todo", "", seq))
+				rig.move("managing-todo", decodedChildMove(t, managingActor, "todo", "", nextChildSeq(rig)))
 				got := readIssue(t, rig.pool, doorChild)
 				if got.Generation != before.Generation || got.Phase != before.Phase || got.StoppedBy != before.StoppedBy {
 					t.Fatalf("after %s the managing session's todo moved the child from %s at generation %d stopped by %q to %s at generation %d stopped by %q; want it kept",
@@ -154,9 +157,8 @@ func TestAManagingSessionsTodoNeitherUndoesAnotherStopNorRestartsARunningChild(t
 }
 
 // TestR35ManagingSessionTodoReachesChildReentry is FEATURE-TREE's real-decoder probe of R35 gap 3
-// (Dispatch artifact feature-tree-e6-probes-r35-gap3-8b, r35_daemon_probe_test.go). This rig starts
-// no architect claim for a released child, so the probe checks the child's re-entry and the daemon's
-// status writes, not a resume of the architect's session.
+// (Dispatch artifact feature-tree-e6-probes-r35-gap3-8b, r35_daemon_probe_test.go). The probe checks
+// the child's re-entry and the daemon's status writes, not a resume of the architect's session.
 func TestR35ManagingSessionTodoReachesChildReentry(t *testing.T) {
 	rig := newChildArchitectRig(t)
 	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
@@ -191,7 +193,7 @@ func TestR35ManagingSessionTodoReachesChildReentry(t *testing.T) {
 		rig.apply(id, issue)
 	}
 
-	apply("managing-parent-park", "backlog", "managing_parent", 3)
+	apply("managing-parent-park", "backlog", "managing_parent", nextChildSeq(rig))
 	rig.drain()
 	parked := readIssue(t, rig.pool, doorChild)
 	if parked.Status != "backlog" || parked.Phase != phase.Done {
@@ -199,7 +201,7 @@ func TestR35ManagingSessionTodoReachesChildReentry(t *testing.T) {
 	}
 
 	writes := len(rig.dispatch.statuses)
-	apply("managing-parent-todo", "todo", "", 4)
+	apply("managing-parent-todo", "todo", "", nextChildSeq(rig))
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
 	if !record.InWorkflow(*child) || child.Generation != parked.Generation+1 || slices.Contains(rig.dispatch.statuses[writes:], "backlog") {

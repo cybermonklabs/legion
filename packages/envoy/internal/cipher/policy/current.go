@@ -237,10 +237,12 @@ func (c *Current) reloadEvery(ctx context.Context) {
 // to stop before it served.
 var ErrActivationStopped = errors.New("the activation of this process's profile generation was stopped before it served")
 
-// ErrPrepareAgain is what Activation.Wait answers when the candidacy it waits on is not the one
-// the other addresses offer, though they offer one of its generation, profile file and
-// configuration: the store moved between their loads, and a load now brings them together.
-var ErrPrepareAgain = errors.New("the other serving addresses offer another snapshot of this generation; load again")
+// ErrPrepareAgain is what an Activation answers when this process must take its offer back. Wait
+// answers it when the other addresses offer another snapshot of the candidacy's generation, profile
+// file and configuration, since the store moved between their loads and a load now brings them
+// together. Both Wait and Announce answer it when the NATS hub refuses the process while its offer
+// stands.
+var ErrPrepareAgain = errors.New("this process's offer no longer stands; take it back and load again")
 
 // PrepareEvery is how long a staged Current waits on its prepared load before it loads again, so
 // the candidate it offers stays close to the store, and the validation a commit of it stamps (the
@@ -267,11 +269,11 @@ func (c *Current) Activated() <-chan struct{} { return c.activated }
 // over, or adopts the head another process committed of that same snapshot, and publishes it,
 // with no read of the secret store, since every address had a process ready for that snapshot
 // before the head moved. A head that moved otherwise (a revision of the old generation, or a
-// snapshot of another listing), and a wait of PrepareEvery, make it prepare again (prepareAgain)
-// and offer the new candidate. Then it starts the reload on ctx, the serving context. until is the
-// process's signal: once it ends, nothing more is offered, the wait and any load end with it, and
-// Activate answers ErrActivationStopped. A Current with no Loader.Activation activates nothing and
-// is never staged.
+// snapshot of another listing), and a load that turns PrepareEvery old, also before its offer was
+// recorded, make it prepare again (prepareAgain) and offer the new candidate. Then it starts the
+// reload on ctx, the serving context. until is the process's signal: once it ends, nothing more is
+// offered, the wait and any load end with it, and Activate answers ErrActivationStopped. A Current
+// with no Loader.Activation activates nothing and is never staged.
 func (c *Current) Activate(ctx, until context.Context) error {
 	if c.loader.Activation == nil {
 		return nil
@@ -314,18 +316,22 @@ func (c *Current) Activate(ctx, until context.Context) error {
 		if err := c.lock(active); err != nil {
 			return stopped(err)
 		}
-		candidacy, age, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.now().Sub(c.preparedAt), c.prepared.Full
+		candidacy, preparedAt, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.preparedAt, c.prepared.Full
 		c.unlock()
-		if age >= PrepareEvery || !full {
+		if c.now().Sub(preparedAt) >= PrepareEvery || !full {
 			prepare = true
 			continue
 		}
-		if err := c.loader.Activation.Announce(active, candidacy); err != nil {
+		offer, cancelOffer := c.clk.WithTimeout(active, PrepareEvery-c.now().Sub(preparedAt))
+		err := c.loader.Activation.Announce(offer, candidacy)
+		if err != nil && offer.Err() == nil && !errors.Is(err, ErrPrepareAgain) {
+			cancelOffer()
 			return stopped(err)
 		}
-		wait, cancelWait := c.clk.WithTimeout(active, PrepareEvery-age)
-		err := c.loader.Activation.Wait(wait, candidacy)
-		cancelWait()
+		if err == nil {
+			err = c.loader.Activation.Wait(offer, candidacy)
+		}
+		cancelOffer()
 		switch {
 		case active.Err() != nil:
 			return stopped(active.Err())
@@ -699,18 +705,23 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		c.warnRedundantProxies()
 	}
 	if c.loader.Groups != nil {
-		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
+		names := c.loader.effective(c.base).GroupNames()
 		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
 }
 
 // warnRedundantProxies writes ProxyKindRedundantMessage for each profile of the live set whose
-// proxy names a kind its source already holds.
+// proxy names a kind its source already holds. It skips a name the live set does not serve as a
+// profile, so a refusal that runs after the profiles are applied and leaves a name in the list
+// writes no line for it and reads no Profile it does not hold.
 func (c *Current) warnRedundantProxies() {
 	live := c.Get()
 	for _, name := range live.redundantProxy {
-		served := live.Secrets[name]
+		served, ok := live.Secrets[name]
+		if !ok || served.Profile == nil {
+			continue
+		}
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
 }
@@ -1480,7 +1491,7 @@ func (c *Current) withhold() *Set {
 		withheld.Secrets, withheld.Refused = served, refused
 		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
+	return c.loader.effective(set)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next

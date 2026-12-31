@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -23,12 +22,12 @@ import (
 )
 
 // intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
-// listings tell the intake's connection from the delivery intakes' and from Dispatch's publisher.
+// listings tell the intake's connection from the delivery intake's and from Dispatch's publisher.
 const intakeConnectionName = "dispatch-legion-intake"
 
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
 // the generated contract the daemon's publish names too (contracts.LegionStateSubject).
-const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
+var stateSubject = contracts.LegionStateSubject("*")
 
 // The durable's flow control. A message is applied in one short transaction, and a message whose
 // apply waits on the database says so every applyLastRetry at the most (InProgress), so
@@ -126,7 +125,7 @@ const (
 // refusedLine is the log line of a message the database refused for good, at WARN, on the delivery
 // that acknowledges it. A delivery that sends the message back to the stream, because it holds its
 // project's owed read, logs heldLine instead, and the message's next delivery is refused again.
-const refusedLine = "legion intake: the database refuses a state message for good, so it is finished and the project is read whole"
+const refusedLine = "legion intake: the database refuses a state message for good, so it is finished"
 
 // heldLine is the log line of a message that goes back to the stream unacknowledged because it
 // holds its project's owed whole read (cursor.readFor), at INFO, once each time it goes back: once
@@ -207,25 +206,13 @@ type Intake struct {
 	log *slog.Logger
 	// stateOptions are the options of the Client a whole read calls its daemon with (fetchWhole):
 	// none in a program, so every read shares the default transport and its production
-	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
-	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
+	// RequestTimeout.
 	stateOptions []Option
 	// stateReaders is what a whole read presents to each project's daemon (fetchWhole): the
 	// read-only bearers of DISPATCH_LEGION_STATE_TOKEN_DIR, each only to the daemon URL
 	// DISPATCH_LEGION_STATE_TOKEN_URLS binds it to; the zero value presents none.
 	stateReaders StateReaders
-	// takeOverHook, when set, is handed takenOver's body at each take-over and runs it, at once or
-	// later, so a test can hold the body back until the messages its schedule needs are keyed. Nil
-	// outside tests: takenOver then runs its body itself.
-	takeOverHook func(body func())
-	// callQueued, when set, runs each time callRead has queued a project's starting point on the
-	// project's runner and the durable took it, with the project, so a test counts the calls
-	// queued. Nil outside tests.
-	callQueued func(project string)
-	// wakeHandled, when set, runs each time Run's wake loop has handled a signal of settingsWake,
-	// once SettingsChanged has returned, so each configured project's starting point is queued by
-	// then: a test knows from it that a wake it sent has been handled. Nil outside tests.
-	wakeHandled func()
+	intakeHooks
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -263,8 +250,7 @@ func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.Durable
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake and
 // presenting the read-only bearers readers holds (the zero value for none), with every field
 // NewIntake makes but the durable: the wall clock, the hand-back, the retry waits and every map.
-// NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs on no
-// runner of a durable.
+// NewIntake completes it with the durable.
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}, readers StateReaders) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, stateReaders: readers, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
@@ -338,9 +324,7 @@ func (in *Intake) Run(ctx context.Context) {
 					return
 				case <-in.settingsWake:
 					in.SettingsChanged(ctx)
-					if in.wakeHandled != nil {
-						in.wakeHandled()
-					}
+					in.intakeHooks.afterWakeHandled()
 				}
 			}
 		})
@@ -390,15 +374,9 @@ func (in *Intake) subscribing() {
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
 // bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
 // runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
-// settings read and does not make it. Where a test set takeOverHook, takenOver hands it that body
-// to run instead of running it.
+// settings read and does not make it.
 func (in *Intake) takenOver() {
-	body := func() { in.durable.Queue(settingsKey, in.SettingsChanged) }
-	if in.takeOverHook != nil {
-		in.takeOverHook(body)
-		return
-	}
-	body()
+	in.intakeHooks.runAfterTakeOver(func() { in.durable.Queue(settingsKey, in.SettingsChanged) })
 }
 
 // startingPoint reads project's daemon whole where its observations have no starting point
@@ -486,9 +464,7 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		return msg.Subject, nil, true
 	}
-	var head struct {
-		Project string `json:"project"`
-	}
+	var head StateMessageHead
 	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" {
 		return msg.Subject, &envelope, true
 	}
@@ -588,7 +564,11 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 		}
 		return
 	}
-	m.Ack()
+	if attempt.released || attempt.lost {
+		m.GiveUp()
+	} else {
+		m.Ack()
+	}
 	if attempt.released {
 		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
 			"handBacks", attempt.holds}, sequences...)...)

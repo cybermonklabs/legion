@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -37,7 +38,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	defer cancel()
 	const backlogTransactions, concurrentTransactions = 1_002, 204
 	type transaction struct {
-		events    []stateEvent
+		events    []stateevent.Event
 		ids       []int64
 		oversized bool
 		messages  int
@@ -55,7 +56,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want.events = append(want.events, stateEvent{Kind: "admission", Admission: block})
+				want.events = append(want.events, stateevent.Event{Kind: "admission", Admission: block})
 			}
 			want.messages = 2
 		} else {
@@ -64,7 +65,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 				if j > 0 {
 					old = json.RawMessage(fmt.Sprintf("%d", j-1))
 				}
-				want.events = append(want.events, stateEvent{Kind: "change", Issue: key,
+				want.events = append(want.events, stateevent.Event{Kind: "change", Issue: key,
 					Changes: []record.StateFieldChange{{Field: record.StateFieldSlot, Old: old, New: json.RawMessage(fmt.Sprintf("%d", j))}}})
 			}
 		}

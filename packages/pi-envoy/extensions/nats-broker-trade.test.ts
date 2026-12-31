@@ -5,6 +5,7 @@ import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/si
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { TRADE_DEADLINE_MS } from "@legion/envoy-client/nats-credential";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { errors } from "@nats-io/nats-core";
@@ -22,6 +23,7 @@ import {
   rowSessionShutdown,
   sessionContext,
   setNatsConnectForTests,
+  settle,
   useExtensionHarness,
   withEnvoyTimings,
 } from "../test/extension-harness";
@@ -413,7 +415,14 @@ describe("envoy OMP extension", () => {
       setNatsConnectForTests(
         natsStandIn,
         { firstDelayMs: 5, maxDelayMs: 5, budgetMs: 30_000 },
-        { delay: async () => {}, random: () => 0 }
+        {
+          delay: async () => {
+            if (natsState.failConnects > 0) return;
+            await turnsUntil("the trade the drop started", () => minted.size === 2);
+            await settle();
+          },
+          random: () => 0,
+        }
       );
       const warnings: string[] = [];
       const stopSink = rowLogSink((entry) => {
@@ -431,11 +440,9 @@ describe("envoy OMP extension", () => {
           clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context))
         );
         expect(natsState.failConnects, notifications.join(" | ")).toBe(0);
-        await until(
-          "the trade the drop started",
-          rowProbe(() => minted.size === 2)
-        );
+        const [refused, next] = [...minted.keys()];
         expect([...minted.values()]).toEqual(["ses_first_dial_refused", "ses_first_dial_refused"]);
+        expect(natsState.presented).toEqual([refused, refused, next]);
         expect(
           warnings.filter((message) => message.includes(NATS_DIAL_TOKEN_DROPPED))
         ).toHaveLength(1);
@@ -864,7 +871,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, resumed);
@@ -890,7 +897,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, resumed);
@@ -937,7 +944,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, switched);
@@ -1008,7 +1015,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => earlier,
-          getEntries: () => earlier,
+          getEntries: () => [...earlier, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, rolledBack);
@@ -1062,7 +1069,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => transcript,
-          getEntries: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
         },
       };
       await fixture.handlers.get("session_start")?.({}, watched);

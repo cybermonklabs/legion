@@ -59,8 +59,8 @@ const EndChildRule = "The child's managing architect records a fold in Dispatch.
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
+	"Use your managing architect session to move an active child to backlog. " +
+	"To resume a child you parked, move it to todo in Dispatch when it can run. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 	"After each move, read the child back (dispatch read --issue <KEY>)."
@@ -73,6 +73,10 @@ func InWorkflow(issue Issue) bool {
 
 func VerificationParked(issue Issue) bool {
 	return issue.Phase == phase.Verifying && (issue.Status == "backlog" || issue.Status == "icebox")
+}
+
+func CheckerStartsIn(issue Issue) bool {
+	return issue.StoppedBy == "" && !VerificationParked(issue)
 }
 
 func RunsAgain(issue Issue) bool {
@@ -355,6 +359,7 @@ type LineFacts struct {
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
 	BlockerWaiters      []string
+	VisibleBlockers     map[string]VisibleBlockers
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
 	childrenFirst       map[string]ChildWait
@@ -609,6 +614,17 @@ func (g TreeGate) Open() bool {
 
 func (g TreeGate) ToldOpen() bool {
 	return g.openBy(ToldStanding)
+}
+
+// PublishedOpen is the readiness the pull request check reads: a later draft does not close it while
+// the approval of an earlier version stands, so a draft removes no queued pull request. A verdict, a
+// basis or a carried copy decides as GateOpen does, as Dispatch or the ancestor answers for those.
+func (g TreeGate) PublishedOpen() bool {
+	return g.openBy(func(gate DesignGate) bool {
+		underDraft := gate.Verdict == nil && gate.Basis == nil && !gate.Carried && gate.EverOpened &&
+			gate.ApprovedVersion != nil && *gate.ApprovedVersion < gate.LatestVersion
+		return GateOpen(gate) || underDraft
+	})
 }
 
 func (g TreeGate) openBy(open func(DesignGate) bool) bool {

@@ -265,25 +265,15 @@ export function AskResolutionLine({
 
 export type AgentPart = string | AgentRef;
 
-export function AgentParts({
-  parts,
-  text,
-}: {
-  parts: readonly AgentPart[];
-  text?: (part: string, index: number) => ReactNode;
-}): ReactNode {
+export function sessionPart(sessionId: string | null | undefined): AgentPart {
+  return sessionId ? { sessionId, storedTitle: undefined } : "an agent";
+}
+
+export function AgentParts({ parts }: { parts: readonly AgentPart[] }): ReactNode {
   return parts.map((part, index) => (
     // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
-      {typeof part === "string" ? (
-        text === undefined ? (
-          part
-        ) : (
-          text(part, index)
-        )
-      ) : (
-        <AgentName {...part} inline />
-      )}
+      {typeof part === "string" ? part : <AgentName {...part} inline />}
     </Fragment>
   ));
 }

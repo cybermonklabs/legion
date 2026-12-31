@@ -122,6 +122,9 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (as
 	if refusal := count.refusal(body, 1); refusal != nil {
 		return nil, nil, refusal
 	}
+	if !budget.spendDisplayLinks(root) {
+		return nil, nil, ErrTooManyElements
+	}
 	return root, context, nil
 }
 

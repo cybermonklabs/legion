@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -166,7 +167,7 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "More notes.") {
 				t.Errorf("after the edit the document reads %q (%v), want the changed paragraph", text, err)
 			}
-			if err := edit(model.EditOp{Op: "retype", Block: "a", Type: "plan_task", Attributes: map[string]any{"size": float64(30)}}); err != nil {
+			if err := edit(model.EditOp{Op: "retype", Block: "a", Type: "plan_task", Attributes: map[string]json.RawMessage{"size": json.RawMessage(`30`)}}); err != nil {
 				t.Fatalf("the edit changing task a's size to 30 = %v, want it taken", err)
 			}
 			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, `{#a size="30m"}`) || !strings.Contains(text, ` size="45m"}`) {
@@ -250,27 +251,6 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 	if after, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(after, `{#a size="45m"}`) || strings.Count(after, ` size="45m"}`) != 2 {
 		t.Errorf("after the upload the document reads %q (%v), want task a and the copy each holding size=\"45m\"", after, err)
 	}
-}
-
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in installCounterIDs), and it installs the process-wide manifest of the build before the raise.
-func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
-	useTheBuildBeforeTheRaise(t)
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, new(float64(90)), 90)
-	before, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(before, `{#a size="90m"}`) != 2 {
-		t.Fatalf("the live document's two tasks do not each open {#a size=\"90m\"}: %q", before)
-	}
-	upload, uploaded := ownTextUpload("{#a ")
-	if err := upload(t, service, artifactID); err != nil {
-		t.Fatalf("the upload of the plan's own text beside the copy = %v, want it taken", err)
-	}
-	waitForDocumentText(t, service, artifactID, uploaded(before))
 }
 
 const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"

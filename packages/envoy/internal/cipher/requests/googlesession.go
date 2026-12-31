@@ -64,9 +64,9 @@ func (m *Machine) checkGoogleSessionGrants(ctx context.Context, set *policy.Set,
 		if served.Type() != policy.TypeGoogleSession {
 			continue
 		}
-		mint, err := m.minterOf(decision.Name, policy.TypeGoogleSession)
-		if err != nil {
-			return err
+		mint := m.Minters[policy.TypeGoogleSession].Mint
+		if mint == nil {
+			return fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", decision.Name, policy.TypeGoogleSession)
 		}
 		_, source, _, err := policy.ParseTypeSource(decision.Source)
 		if err != nil {

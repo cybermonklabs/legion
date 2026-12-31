@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Two reads of an issue's or a project's documents use an index. Before, each of them read every document that Dispatch holds. The first is the lookup by name or slug that an upload or a rename makes. It can now read only the documents of that issue or project, so its cost still grows with their number. The second is `GET /api/v1/projects/{key}/artifacts?unlinked=true`, the list of a project's documents that belong to no issue. The same list without `unlinked=true` is unchanged.
+  Where two documents of one issue or project have the name that an upload gives, and neither has it as its slug, the lookup now always finds the older one. Before, either could be found. The same now holds for two files of one agent's conversation.
+  An upload that gives a project's key as the issue key, and whose Idempotency-Key expires while its body arrives, now gets 404. Before, it could get a refusal about a document of that project, such as 400 `ARTIFACT_KIND_MISMATCH`. All other answers of these two reads are unchanged.
+time: 2026-12-30T02:45:00Z
+custom:
+  Issue: INFRA-7170
