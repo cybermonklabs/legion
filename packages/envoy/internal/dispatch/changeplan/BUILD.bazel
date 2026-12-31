@@ -6,6 +6,7 @@ go_library(
         "asking.go",
         "blockers.go",
         "chosen.go",
+        "copied.go",
         "creates.go",
         "drafts.go",
         "edits.go",
