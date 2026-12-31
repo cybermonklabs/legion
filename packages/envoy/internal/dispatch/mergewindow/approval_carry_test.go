@@ -491,7 +491,7 @@ func TestAQueuedOutcomeOffTheDefaultBranchTakesNoQueuePlace(t *testing.T) {
 		{"in no stack", 0, "b1", false},
 		{"control: in a stack on main", 1, "main", true},
 	} {
-		v, _ := w.world(facts, []int{1, row.stack}, nil, nil, []StackPlace{{Number: 7, Trunk: "main"}}, nil)
+		v, _ := w.world(facts, []int{1, row.stack}, nil, nil, [][]StackPlace{nil, {{Number: 7, Trunk: "main"}}}, nil)
 		if !v.prs[1].Queued || v.trunk[1] != row.trunk {
 			t.Fatalf("%s: #2 queued %t on trunk %q; want queued on %q", row.name, v.prs[1].Queued, v.trunk[1], row.trunk)
 		}

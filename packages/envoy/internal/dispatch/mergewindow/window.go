@@ -1592,6 +1592,9 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 // base-settled member that is Not judged as a conflict with the default branch: GitHub holds that
 // run until the default branch is merged in, whatever the unread fact says. Only the published
 // verdict changes; the head's judgement, the replay and the queue cap's admissions keep Not judged.
+// It publishes only the names of possible holders that are by a fact the verdict lists
+// (listedAsked), whatever path judged it: a shared head's verdict, for one, lists the facts of its
+// top subjects, not those that a member's own judgement named a holder by.
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
@@ -1600,7 +1603,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes(), pulls: j.unread.pulls(), Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes(), pulls: j.unread.pulls(), Asked: listedAsked(j.asked, j.unread), Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].judgedNotJudged = published
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
@@ -1631,6 +1634,18 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	}
 	verdict.Summary = summary(verdict.PullRequests)
 	return verdict
+}
+
+// listedAsked keeps the names in asked that are by a fact of unread, as PullRequestVerdict.Asked
+// says: a name by a fact the verdict does not list would name a holder for a wait it does not show.
+func listedAsked(asked map[string]int, unread facts) map[string]int {
+	var kept map[string]int
+	for fact, n := range asked {
+		if slices.Contains(unread.names, fact) {
+			kept = recordAsked(kept, n, fact)
+		}
+	}
+	return kept
 }
 
 func (w *window) tops(members []int) []int {
