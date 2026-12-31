@@ -67,6 +67,46 @@ func TestAnImportedLaunchGoesOnInTheSessionTheBootResumed(t *testing.T) {
 	}
 }
 
+// The resumed worker holds the imported launch at its process's generation, and that launch's attempt
+// is no longer current (Dispatch made the next attempt, or receipted its report). The next attempt of
+// the task goes to the same claim, and its launch has no placement yet, so the daemon places it at the
+// issue's key. Both launches are in the issue's own workspace, so the worker keeps its session, as it
+// does between two launches that Dispatch placed (TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently).
+func TestTheNextLaunchKeepsTheSessionThatHeldAnImportedLaunch(t *testing.T) {
+	t.Parallel()
+	const issue, task = "LEGION-72", "default/a"
+	repository := ghrepo.MustParse("example-org/source")
+	worker := claim.Token("legion-legion-legion-72-task-imported")
+	locator := runtime.Locator{Claim: worker, Incarnation: "pod-1/2"}
+	resumed := supervise.Claim{Issue: issue, Tree: issue, Role: claim.RoleImplementer, Token: worker, Session: "ses_implementer",
+		Generation: 2, Locator: &locator, WorkingRepository: &repository, State: supervise.StateReady,
+		SessionRun: supervise.SessionRun{Role: claim.RoleImplementer}}
+	held := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: task, Attempt: "imported-attempt", Launch: 1},
+		Claim: worker, Session: resumed.Session, TeamRun: "team", BindingID: "imported-binding",
+		ProcessGeneration: resumed.Generation, ProcessLocator: &locator}
+	retry := dispatch.WorkflowAttempt{ID: "retry-attempt", TaskKey: task, TeamRun: "team", Previous: held.Attempt}
+	next := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: task, Attempt: retry.ID, Launch: 1},
+		Claim: worker, TeamRun: "team"}
+	for _, place := range importedIssuePlaces(issue, task) {
+		t.Run(place.name, func(t *testing.T) {
+			t.Parallel()
+			imported := dispatch.WorkflowAttempt{ID: held.Attempt, TaskKey: task, TeamRun: "team",
+				Launches: []dispatch.WorkflowLaunch{{Number: held.Launch, Session: resumed.Session, Agent: string(worker),
+					Placement: &report.Placement{Workspace: "issue", PlaceKey: place.key, Repository: repository.String()}}}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{imported, retry}}
+			matches := taskSessionPlacementMatches(snapshot, resumed, []store.SavedTaskLaunch{held}, next, retry, repository.String())
+			if place.issues && !matches {
+				t.Fatalf("the session that held the launch placed at %q is not kept for the next launch at the issue's key %q, "+
+					"both %s's own workspace: runSelectedTask replaces the session (%q)",
+					place.key, issue, issue, "the live session is not in this task's bound workspace")
+			}
+			if !place.issues && matches {
+				t.Fatalf("the session that held a launch placed at %q, another workspace, was kept for the next launch at %q", place.key, issue)
+			}
+		})
+	}
+}
+
 // nonmergingIssueBranches makes the same comparison as taskSessionPlacementMatches
 // (verification_branch_entries.go:130), so it must read the same three names as the issue's own
 // workspace.
