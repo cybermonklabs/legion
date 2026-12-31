@@ -30,7 +30,6 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"dispatch-listener test": "listener: hub",
 		"dispatch-sender test":   "listener: room-sync sender",
 		"dispatch-event-relay":   "listener: event relay",
-		"dispatch-delivery-hub":  "listener: delivery hub",
 		"dispatch-outbox-listen": "listener: outbox LISTEN",
 	}
 	wantFields["listen"] = len(listeners)
@@ -96,11 +95,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		leaseCallers int
 	}{
 		{roles.Of(roles.API), 78, 0},
-		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 142, 52},
+		{roles.Of(roles.Rooms), 71, 0},
+		{roles.Of(roles.Worker), 143, 52},
 		{roles.Of(roles.API, roles.Rooms), 78, 0},
 		{roles.Of(roles.API, roles.Worker), 144, 52},
-		{roles.Of(roles.Rooms, roles.Worker), 142, 52},
+		{roles.Of(roles.Rooms, roles.Worker), 143, 52},
 		{roles.All, 144, 52},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
@@ -165,8 +164,8 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
 // pool and that pool hold together the size the setting gives, so a worker process that sets 16
-// opens 110 connections. The control is a rule that keeps a set size as set, under which that
-// process opens the six beside it, 116.
+// opens 111 connections. The control is a rule that keeps a set size as set, under which that
+// process opens the six beside it, 117.
 func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -193,8 +192,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 110 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 110", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 111 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 111", got)
 	}
 }
 
@@ -471,7 +470,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = roomsPool.Horizon()
 	checkOutsideRoles(t, err, "event horizon", rooms)
 	checkListenerOutsideRoles(t, roomsPool, RelayListenerApplicationName, "listener: event relay", rooms)
-	checkListenerOutsideRoles(t, roomsPool, DeliveryHubListenerApplicationName, "listener: delivery hub", rooms)
+	openTestPool(t, roomsPool.EventWakes)
 
 	workerPool.Close()
 	if _, err := workerPool.Leases(); !errors.Is(err, ErrPoolClosed) {
@@ -532,7 +531,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				want string
 			}{
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
-				{DeliveryHubListenerApplicationName, prefixed("dispatch-delivery-hub")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
 				{"dispatch-listener test", "dispatch-listener test"},
 				{"dispatch-sender test", "dispatch-sender test"},
@@ -633,6 +631,7 @@ func roleTestPools(p *Pool) []testPoolOpener {
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
 		{compactionPool, "dispatch-compaction", p.Compaction},
 		{horizonPool, "dispatch-horizon", p.Horizon},
+		{eventWakesPool, "dispatch-event-wakes", p.EventWakes},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
 		{textTreesPool, "dispatch-text-trees", unwrap(p.TextTrees)},
 		{indexBuildsPool, "dispatch-background-builds", p.IndexBuilds},
