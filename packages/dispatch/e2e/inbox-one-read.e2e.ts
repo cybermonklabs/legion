@@ -8,11 +8,12 @@ import {
   createIssue,
   createProject,
   getInbox,
+  markThreadRead,
   patchIssue,
   requestApproval,
 } from "./api";
 import { resizeTo } from "./frames";
-import { inboxPane, readingView } from "./inbox-pane";
+import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -370,11 +371,16 @@ async function expectOpenedCardCounted(page: Page): Promise<void> {
   }
 }
 
-// SLOW(>=2s): the shared seed, then the ask opened, its issue's subscribers held, left and opened again.
-test("opening an ask draws its whole thread from the list's answer and reads nothing but its issue's subscribers, once though it opens again, and nothing moves when Reaches comes @phone", async ({
+// SLOW(>=2s): the shared seed and an ask with no reply, then the ask opened, its issue's subscribers held, left and opened again, then the ask with no reply opened.
+test("opening an ask draws its whole thread from the list's answer and reads its issue's subscribers and, as someone else replied after the reader, that thread's mark, each once though it opens again; an ask with no reply from someone else reads its issue's subscribers alone; and nothing moves when Reaches comes @phone", async ({
   browser,
 }) => {
   const seeded = await seed();
+  const quietIssue = await createIssue(
+    { project: "CORE", title: "Alice's canary" },
+    { login: "alice" }
+  );
+  const quiet = await createAsk(quietIssue.key, { question: "Which canary window?" }, asSession());
   const phone = test.info().project.name === "iphone";
   const context = await asUser(
     browser,
@@ -465,14 +471,19 @@ test("opening an ask draws its whole thread from the list's answer and reads not
     }
     await expectLoadSettled(traffic);
     const reads = traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)));
+    const mark = `/api/v2/me/marks/thread/${seeded.question}`;
     expect(
-      reads.filter((path) => path !== subscribers),
-      "the opening's reads but its issue's subscribers"
+      reads.filter((path) => path !== subscribers && path !== mark),
+      "the opening's reads but its issue's subscribers and its thread's mark"
     ).toEqual([]);
     expect(
       reads.filter((path) => path === subscribers).length,
       "the opening's reads of its issue's subscribers"
     ).toBeLessThanOrEqual(1);
+    expect(
+      reads.filter((path) => path === mark),
+      "the opening's reads of its thread's mark, as someone else replied after the reader"
+    ).toEqual([mark]);
 
     traffic.reset();
     if (phone) {
@@ -499,6 +510,154 @@ test("opening an ask draws its whole thread from the list's answer and reads not
       "the reads of opening the ask again"
     ).toEqual([]);
     expect(subscriberReads, "the reads of the subscribers in all").toHaveLength(1);
+
+    traffic.reset();
+    if (phone) {
+      await page.getByRole("button", { name: "Back to the Inbox list" }).click();
+      await rowOf(page, quiet.id).tap();
+    } else {
+      await rowOf(page, quiet.id).locator("time").first().click();
+    }
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("item"), {
+        message: "the ask with no reply opened",
+      })
+      .toBe(quiet.id);
+    await expect(
+      page.getByTestId(`ask-${quiet.id}`).getByText("Which canary window?", { exact: true })
+    ).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect(
+      traffic.gets
+        .filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))
+        .filter((path) => path !== `/api/v1/issues/${quietIssue.key}/subscribers`),
+      "the reads of opening an ask with no reply from someone else: its issue's subscribers alone"
+    ).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+async function askWithReplies(
+  title: string,
+  question: string,
+  replies: readonly string[],
+  readThrough: number
+): Promise<{ id: string; replies: readonly string[] }> {
+  const issue = await createIssue({ project: "LATE", title }, { login: "alice" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question },
+    asSession()
+  );
+  const written: { created_at: string }[] = [];
+  for (const body of replies) {
+    written.push(await createComment(issue.key, { ask_id: ask.id, body }, asSession()));
+  }
+  const through = written[readThrough - 1]?.created_at;
+  if (through === undefined) throw new Error("the read mark names no reply");
+  await markThreadRead(ask.id, through);
+  return { id: ask.id, replies };
+}
+
+const UNREAD_MARKS = "[data-reply-unread], [data-inbox-thread-unread], [data-foot-line-unread]";
+
+// SLOW(>=2s): an ask with no reply and two asks with replies seeded, the first one's mark held while it is used and while the second opens.
+test("while an ask's thread mark is read, its question and replies are drawn and take an answer; the late mark marks nothing on the ask opened next; the list reads no mark, and each ask's mark is read once", async ({
+  browser,
+}) => {
+  await createProject({ key: "LATE", name: "Late" }, { login: "alice" });
+  const quietIssue = await createIssue({ project: "LATE", title: "Rack plan" }, { login: "alice" });
+  const quiet = await createAsk(quietIssue.key, { question: "Which rack?" }, asSession());
+  const first = await askWithReplies(
+    "Ledger hold",
+    "Hold the ledger?",
+    ["The mirror is behind.", "It caught up at noon."],
+    1
+  );
+  const second = await askWithReplies(
+    "Mirror move",
+    "Move the mirror?",
+    ["The rack is free.", "The cables are in."],
+    2
+  );
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await holdReadMarks(page);
+    const markOf = (id: string) => `/api/v2/me/marks/thread/${id}`;
+    const markReads: string[] = [];
+    const firstAsked = Promise.withResolvers<void>();
+    const firstHeld = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname.startsWith("/api/v2/me/marks/thread/"),
+      async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (route.request().method() === "GET") markReads.push(path);
+        if (path === markOf(first.id)) {
+          firstAsked.resolve();
+          await firstHeld.promise;
+        }
+        await route.fallback();
+      }
+    );
+    const traffic = watchTraffic(page);
+    await page.goto(`/?${new URLSearchParams({ item: quiet.id })}`);
+    await expect(
+      inboxPane(page).locator(`[data-ask-card="${quiet.id}"]`).getByText("Which rack?", {
+        exact: true,
+      })
+    ).toBeVisible();
+    await expect(rowOf(page, first.id)).toHaveCount(1);
+    await expect(rowOf(page, second.id)).toHaveCount(1);
+    await expectLoadSettled(traffic);
+    expect(markReads, "the list's reads of thread marks").toEqual([]);
+
+    const pane = inboxPane(page);
+    await selectRow(page, first.id);
+    await firstAsked.promise;
+    const firstCard = pane.locator(`[data-ask-card="${first.id}"]`);
+    await expect(firstCard.getByText("Hold the ledger?", { exact: true })).toBeVisible();
+    await expect(firstCard.locator("[data-held-foot]")).toContainText("It caught up at noon.");
+    await firstCard.getByRole("radio", { name: "Ship" }).check();
+    await expect(firstCard.getByRole("radio", { name: "Ship" })).toBeChecked();
+    await expect(
+      firstCard.getByRole("button", { exact: true, name: "Answer" }),
+      "Answer takes a press while the mark is read"
+    ).not.toHaveAttribute("aria-disabled", "true");
+    await expect(pane.locator(UNREAD_MARKS), "no unread mark before the mark is read").toHaveCount(
+      0
+    );
+
+    await selectRow(page, second.id);
+    const secondCard = pane.locator(`[data-ask-card="${second.id}"]`);
+    await expect(secondCard.getByText("Move the mirror?", { exact: true })).toBeVisible();
+    const late = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith(markOf(first.id))
+    );
+    firstHeld.resolve();
+    await late;
+    await expectLoadSettled(traffic);
+    await page.evaluate(() => {
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      return frames.promise;
+    });
+    await expect(secondCard).toBeVisible();
+    await expect(
+      pane.locator(UNREAD_MARKS),
+      "the first ask's late mark marks nothing on the second"
+    ).toHaveCount(0);
+
+    await selectRow(page, first.id);
+    await expect(
+      firstCard.locator(UNREAD_MARKS).first(),
+      "the first ask's reply after its mark shows as unread"
+    ).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect([...markReads].sort(), "each ask's mark, read once").toEqual(
+      [markOf(first.id), markOf(second.id)].sort()
+    );
   } finally {
     await context.close();
   }
