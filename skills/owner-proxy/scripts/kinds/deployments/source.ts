@@ -53,7 +53,6 @@ function scanProgress(scope: string, targets: number, value: unknown): ScanProgr
   ) {
     const repository = resumeRepository(structuredClone(field(value, "repository")));
     if (repository) {
-      progress.repositories.fill(null, 0, target);
       progress.repositories[target] = repository;
       progress.population = population;
     }
@@ -69,7 +68,7 @@ export function createDeploymentSource(
 ) {
   async function readWaiting(scope: SourceScope, continuation?: unknown): Promise<SourceResult> {
     const scan: DeploymentScan = { items: new Map(), gateErrors: {}, failures: [] };
-    const { items, gateErrors, failures } = scan;
+    const { items, gateErrors } = scan;
     const ambiguities: ProjectAmbiguities = {};
     try {
       const repositories = configuredDeployments(scope.config);
@@ -84,10 +83,12 @@ export function createDeploymentSource(
       const progress = scanProgress(scopeKey, targets.length, continuation);
       const scopedRead = boundedGitHubSourceRead(read, remainingMs);
       let deadlineFailure: string | undefined;
+      const visited: RepositoryProgress[] = [];
       try {
         for (const [index, { repository, project }] of targets.entries()) {
-          const checkpoint = progress.repositories[index];
-          if (!checkpoint) continue;
+          const checkpoint = progress.repositories[index] ?? repositoryProgress();
+          progress.repositories[index] = checkpoint;
+          visited.push(checkpoint);
           const api = new DeploymentReads(scope.config, repository, scopedRead);
           if (await readWaitingRepository(api, scope, project, checkpoint, scan, clock)) {
             progress.repositories[index] = null;
@@ -100,12 +101,15 @@ export function createDeploymentSource(
           deadlineFailure = `${scan.paused}: ${error.message}`;
       }
       const { paused } = scan;
-      if (deadlineFailure) failures.push(deadlineFailure);
-      const unread = [...new Set(failures)];
+      if (deadlineFailure) scan.failures.push(deadlineFailure);
+      const failures = [...new Set(scan.failures)];
+      const unread = [...failures];
       if (paused && !deadlineFailure) unread.push(`Wake deadline reached before reading ${paused}`);
       const incomplete = progress.repositories.some((checkpoint) => checkpoint !== null);
-      const population = progress.population + items.size;
-      progress.population = population;
+      const population = Math.max(
+        progress.population,
+        visited.reduce((count, checkpoint) => count + (checkpoint.observed?.length ?? 0), 0)
+      );
       return {
         ok: true,
         count: items.size,

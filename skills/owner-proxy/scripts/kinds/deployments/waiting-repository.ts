@@ -2,15 +2,14 @@ import { GitHubSourceDeadline, observeGitHubReadFailure } from "../github/source
 import type { SourceItem, SourceScope } from "../registry.ts";
 import {
   type DeploymentReads,
+  deploymentRepository,
   deploymentUrl,
   type PendingGate,
   pendingDeploymentEndpoint,
   pendingEnvironments,
   type Run,
-  runOf,
   type WorkflowCursor,
   workflowCursor,
-  workflowPage,
 } from "./api.ts";
 import { unreadable } from "./candidate-gate.ts";
 import {
@@ -20,20 +19,24 @@ import {
   gateProof,
   gateProofProgress,
 } from "./gate.ts";
-
-const waitingEndpoint = "/actions/runs?status=waiting&per_page=100";
+import { readWaitingPage, type WaitingPages } from "./waiting-pages.ts";
 
 type GateWork = { gate: PendingGate; proof?: GateProofProgress };
 type RunWork = {
   run: Run;
-  pending?: { gates: GateWork[]; at: string; refresh: boolean; done: number[] };
+  pending?: {
+    gates: GateWork[];
+    unreadable?: GateWork[];
+    at: string;
+    refresh: boolean;
+    done: number[];
+  };
 };
 
-export type RepositoryProgress = {
-  cursor: WorkflowCursor;
-  seen: number[];
+export type RepositoryProgress = WaitingPages & {
   runs: RunWork[];
-  retryIds?: number[];
+  completed?: Record<number, string>;
+  observed?: string[];
 };
 
 export type DeploymentScan = {
@@ -78,59 +81,12 @@ export function resumeRepository(value: unknown): RepositoryProgress | undefined
   };
 }
 
-async function readWaitingPage(
-  api: DeploymentReads,
-  scope: SourceScope,
-  state: RepositoryProgress,
-  scan: DeploymentScan
-): Promise<boolean> {
-  const cursor = { ...state.cursor };
-  if (cursor.page === null) return false;
-  const label = `waiting deployments in ${api.repository} page ${cursor.page}`;
-  const path = api.pagePath(waitingEndpoint, cursor.page);
-  scan.paused = label;
-  try {
-    const page = await workflowPage(api, waitingEndpoint, cursor);
-    const failures = page.failures.map((failure) => `${label}: ${failure}`);
-    const ids = new Set<number>();
-    for (const row of page.entries) {
-      try {
-        const run = runOf(row);
-        if (run.status !== "waiting")
-          throw new Error("GitHub returned a run outside the waiting filter");
-        if (ids.has(run.id) || (state.seen.includes(run.id) && !state.retryIds?.includes(run.id))) {
-          throw new Error(`GitHub repeated workflow run ${run.id}`);
-        }
-        ids.add(run.id);
-        if (state.seen.includes(run.id)) continue;
-        state.seen.push(run.id);
-        state.runs.push({ run });
-      } catch (error) {
-        failures.push(unreadable(label, error));
-      }
-    }
-    scan.failures.push(...failures);
-    scope.observeGitHubRead?.({ path, ...(failures.length && { error: failures.join("\n") }) });
-    if (failures.length) {
-      state.retryIds = [...new Set([...(state.retryIds ?? []), ...ids])];
-      return false;
-    }
-    state.cursor = cursor;
-    state.retryIds = undefined;
-    return true;
-  } catch (error) {
-    observeGitHubReadFailure(scope.observeGitHubRead, path, label, error);
-    if (error instanceof GitHubSourceDeadline) throw error;
-    scan.failures.push(unreadable(label, error));
-    return false;
-  }
-}
-
 async function readWaitingRun(
   api: DeploymentReads,
   scope: SourceScope,
   project: string,
   work: RunWork,
+  observed: string[],
   scan: DeploymentScan,
   clock: () => Date
 ): Promise<boolean> {
@@ -143,6 +99,7 @@ async function readWaitingRun(
     try {
       const { gates, failures } = await pendingEnvironments(api, run.id);
       const previous = work.pending;
+      const known = [...(previous?.gates ?? []), ...(previous?.unreadable ?? [])];
       const done = previous?.done ?? [];
       const invalid = failures.map(
         ({ id, reason }) => `${label}${id ? ` environment ${id}` : ""}: ${reason}`
@@ -152,12 +109,17 @@ async function readWaitingRun(
       work.pending = {
         at: previous?.at ?? clock().toISOString(),
         refresh: invalid.length > 0,
+        unreadable: known.filter(
+          ({ gate }) =>
+            !gates.some(({ environment }) => environment.id === gate.environment.id) &&
+            failures.some(({ id }) => id === undefined || id === gate.environment.id)
+        ),
         done,
         gates: gates
           .filter(({ owned, environment }) => owned && !done.includes(environment.id))
           .map((gate) => ({
             gate,
-            proof: previous?.gates.find(
+            proof: known.find(
               ({ gate: saved }) =>
                 saved.environment.id === gate.environment.id &&
                 saved.environment.name === gate.environment.name
@@ -185,6 +147,7 @@ async function readWaitingRun(
       pending.done.push(environment.id);
     } catch (error) {
       if (error instanceof GitHubSourceDeadline) throw error;
+      pending.refresh = true;
       const cause = error instanceof Error ? error.message : String(error);
       scan.gateErrors[item] = cause;
       scan.failures.push(`${item}: ${cause}`);
@@ -201,6 +164,7 @@ async function readWaitingRun(
       }),
       revision: deploymentRevision(run, environment, proof?.job),
     });
+    if (!observed.includes(item)) observed.push(item);
   }
   return !pending.refresh && pending.gates.length === 0;
 }
@@ -215,15 +179,67 @@ export async function readWaitingRepository(
 ): Promise<boolean> {
   let index = 0;
   let readable = true;
-  while (index < state.runs.length || (readable && state.cursor.page !== null)) {
+  let canRestart = true;
+  let refresh = state.cursor.page === null;
+  let retry = (state.failedPages ?? []).filter(({ cursor }) => cursor.page !== state.cursor.page);
+  const completed: Record<number, string> = {};
+  state.observed ??= [];
+  const binding = ({ attempt, head }: Run) => `${attempt}:${head}`;
+  while (true) {
     const work = state.runs[index];
-    if (!work) {
-      readable = await readWaitingPage(api, scope, state, scan);
-    } else if (await readWaitingRun(api, scope, project, work, scan, clock)) {
-      state.runs.splice(index, 1);
-    } else {
-      index++;
+    if (work) {
+      if (await readWaitingRun(api, scope, project, work, state.observed, scan, clock)) {
+        const revision = binding(work.run);
+        completed[work.run.id] = revision;
+        state.completed ??= {};
+        state.completed[work.run.id] = revision;
+        state.runs.splice(index, 1);
+      } else index++;
+      continue;
+    }
+    const page = retry.shift();
+    if (!page && (!readable || state.cursor.page === null)) {
+      if (!refresh || (!state.runs.length && !state.failedPages?.length)) break;
+      refresh = false;
+      readable = true;
+      state.cursor = workflowCursor();
+      state.seen = [];
+      state.observed = [...scan.items.keys()].filter(
+        (item) => deploymentRepository(item) === api.repository
+      );
+      state.completed = completed;
+      state.failedPages = [];
+      continue;
+    }
+    const result = await readWaitingPage(
+      api,
+      scope.observeGitHubRead,
+      state,
+      scan,
+      page,
+      canRestart
+    );
+    if (result.next === "restart") {
+      canRestart = false;
+      refresh = false;
+      readable = true;
+      retry = [];
+      state.cursor = workflowCursor();
+      state.seen = [];
+      state.failedPages = [];
+      continue;
+    }
+    if (!page) readable = result.next !== "blocked";
+    for (const run of result.runs) {
+      if (state.completed?.[run.id] === binding(run)) continue;
+      const prior = state.runs.findIndex((entry) => entry.run.id === run.id);
+      if (prior !== -1) {
+        if (binding(state.runs[prior].run) === binding(run)) continue;
+        state.runs.splice(prior, 1);
+        index--;
+      }
+      state.runs.push({ run });
     }
   }
-  return state.cursor.page === null && state.runs.length === 0;
+  return state.cursor.page === null && !state.failedPages?.length && state.runs.length === 0;
 }

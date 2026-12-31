@@ -76,7 +76,7 @@ export async function workflowPage(api: DeploymentReads, endpoint: string, curso
   if (next === null && cursor.total !== null && cursor.listed !== cursor.total) {
     failures.push(`GitHub returned ${cursor.listed} of ${cursor.total} workflow_runs`);
   }
-  return { entries, failures, path };
+  return { entries, failures, path, total };
 }
 
 export type Environment = {

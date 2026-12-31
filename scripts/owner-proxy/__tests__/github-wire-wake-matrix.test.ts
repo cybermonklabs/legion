@@ -28,7 +28,6 @@ const transportOnly = [
   "/repos/example/managed/pulls?state=open&page=2",
 ];
 const namedArgs = ["--github-event-json", "-"];
-const cliTestTimeoutMs = 120_000;
 
 function latestItem(rows: readonly ProxyEntry[], item: string) {
   return rows.findLast(
@@ -70,54 +69,50 @@ test("every inventory shape has its own command path or an independent transport
   expect([...runnable].sort()).toEqual([...inventory].sort());
 });
 
-test(
-  "a genuine named review reads the named pull and never starts listing, searches, or deployment discovery",
-  async () => {
-    const listing = reviewCases.find(
-      ({ url }) => url === "/orgs/example/repos?type=all&per_page=100"
-    );
-    if (!listing) throw new Error("The wire inventory lacks an organization repository listing");
-    const review = await listing.profile();
-    if (!review.delivery) throw new Error("The listing profile has no named review event");
-    const deployment = await deploymentCases[0].profile();
-    const driver = await createGithubWireWakeDriver({
-      ...deployment.options,
-      kinds: { deployments: "shadow", code_owner_reviews: "shadow" },
-      projects: review.options.projects,
-      projectRepositories: {
-        ...deployment.options.projectRepositories,
-        ...review.options.projectRepositories,
-      },
-      routes: [...deployment.responses, ...review.responses].map(([path, reply]) =>
-        route(path, reply)
-      ),
+test("a genuine named review reads the named pull and never starts listing, searches, or deployment discovery", async () => {
+  const listing = reviewCases.find(
+    ({ url }) => url === "/orgs/example/repos?type=all&per_page=100"
+  );
+  if (!listing) throw new Error("The wire inventory lacks an organization repository listing");
+  const review = await listing.profile();
+  if (!review.delivery) throw new Error("The listing profile has no named review event");
+  const deployment = await deploymentCases[0].profile();
+  const driver = await createGithubWireWakeDriver({
+    ...deployment.options,
+    kinds: { deployments: "shadow", code_owner_reviews: "shadow" },
+    projects: review.options.projects,
+    projectRepositories: {
+      ...deployment.options.projectRepositories,
+      ...review.options.projectRepositories,
+    },
+    routes: [...deployment.responses, ...review.responses].map(([path, reply]) =>
+      route(path, reply)
+    ),
+  });
+  try {
+    const result = await driver.wake(namedArgs, review.delivery);
+    const actual = result.trace.map(({ url }) => canonicalGitHubWireRoute(url));
+    expect(result.exitCode).toBe(0);
+    expect(result.work.map(({ item }) => item)).toEqual([review.item]);
+    expect(actual).toContain("/repos/{org}/{repo}/pulls/{number}");
+    expect(actual).toContain("/repos/{org}/{repo}/issues/{number}/events?per_page=100");
+    const prohibited = cases.filter(({ named }) => named !== true);
+    expect(
+      actual.filter((shape) =>
+        prohibited.some(({ url }) => canonicalGitHubWireRoute(url) === shape)
+      )
+    ).toEqual([]);
+    for (const url of transportOnly) expect(actual).not.toContain(canonicalGitHubWireRoute(url));
+    emitGitHubWireEvidence({
+      outcome: "named-routing",
+      run: result.run,
+      item: review.item,
+      requests: result.trace.map(traceEvidence),
     });
-    try {
-      const result = await driver.wake(namedArgs, review.delivery);
-      const actual = result.trace.map(({ url }) => canonicalGitHubWireRoute(url));
-      expect(result.exitCode).toBe(0);
-      expect(result.work.map(({ item }) => item)).toEqual([review.item]);
-      expect(actual).toContain("/repos/{org}/{repo}/pulls/{number}");
-      expect(actual).toContain("/repos/{org}/{repo}/issues/{number}/events?per_page=100");
-      const prohibited = cases.filter(({ named }) => named !== true);
-      expect(
-        actual.filter((shape) =>
-          prohibited.some(({ url }) => canonicalGitHubWireRoute(url) === shape)
-        )
-      ).toEqual([]);
-      for (const url of transportOnly) expect(actual).not.toContain(canonicalGitHubWireRoute(url));
-      emitGitHubWireEvidence({
-        outcome: "named-routing",
-        run: result.run,
-        item: review.item,
-        requests: result.trace.map(traceEvidence),
-      });
-    } finally {
-      await driver.close();
-    }
-  },
-  cliTestTimeoutMs
-);
+  } finally {
+    await driver.close();
+  }
+});
 
 async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) {
   const evidence: Record<string, unknown> = {
@@ -388,83 +383,75 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
   }
 }
 
-test(
-  "a failed deployment comparison never replays an independently proven rejection",
-  async () => {
-    const profile = await definitiveDeploymentProfile();
-    const driver = await createGithubWireWakeDriver({
-      ...profile.options,
-      routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
-    });
-    try {
-      const wake = await driver.wake();
-      expect(wake.exitCode, wake.stdout + wake.stderr).toBe(0);
-      const work = wake.work.find(({ item }) => item === profile.item);
-      if (!work) throw new Error(`The periodic wake did not queue ${profile.item}`);
+test("a failed deployment comparison never replays an independently proven rejection", async () => {
+  const profile = await definitiveDeploymentProfile();
+  const driver = await createGithubWireWakeDriver({
+    ...profile.options,
+    routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
+  });
+  try {
+    const wake = await driver.wake();
+    expect(wake.exitCode, wake.stdout + wake.stderr).toBe(0);
+    const work = wake.work.find(({ item }) => item === profile.item);
+    if (!work) throw new Error(`The periodic wake did not queue ${profile.item}`);
 
-      const failed = route(profile.failedComparison, { status: 503, fault: "503" });
-      driver.setRoute(failed);
-      const judge = await driver.judge(work);
-      const target = judge.trace.find(
-        ({ url, method, status, fault }) =>
-          method === "GET" && url === failed.url && status === 503 && fault === "503"
-      );
-      if (!target) throw new Error(`The judge did not send GET ${failed.url}`);
-      const rows = await driver.ledger();
-      expect(confirmedGitHubWireFailure(driver.receipts(), target, rows, profile)).toBeDefined();
-      const verdict = judge.terminal;
-      if (!verdict) throw new Error(`The judge did not finish ${profile.item}`);
-      expect(verdict).toMatchObject({
-        type: "verdict",
-        verdict: "act",
-        action: "reject",
-        supersession: expect.arrayContaining([
-          expect.objectContaining({
-            item: "https://github.com/example/service/actions/runs/41#environment-5",
-            confirmation: "approved",
-          }),
-        ]),
-      });
-      const clean = profile.responses.get(profile.failedComparison);
-      if (!clean) throw new Error("Missing clean deployment comparison fixture");
-      driver.setRoute(route(profile.failedComparison, clean));
-      driver.advanceWall(60_000);
-      const next = await driver.wake();
-      expect(next.exitCode, next.stdout + next.stderr).toBe(0);
-      expect(next.work.some(({ item }) => item === profile.item)).toBe(false);
-      const replay = await driver.judge(work);
-      expect(replay.exitCode).toBe(1);
-      expect(replay.trace).toEqual([]);
-      expect(replay.stdout + replay.stderr).toContain("Item already has a judge or verdict");
-      const verdicts = (await driver.ledger()).filter(
-        ({ type, item }) => type === "verdict" && item === profile.item
-      );
-      expect(verdicts.map(({ id }) => id)).toEqual([verdict.id]);
-      emitGitHubWireEvidence({
-        outcome: "definitive-no-replay",
-        item: profile.item,
-        faultRequest: traceEvidence(target),
-        verdict,
-        nextWake: next.run,
-        replay: replay.run,
-      });
-    } finally {
-      await driver.close();
-    }
-  },
-  cliTestTimeoutMs
-);
+    const failed = route(profile.failedComparison, { status: 503, fault: "503" });
+    driver.setRoute(failed);
+    const judge = await driver.judge(work);
+    const target = judge.trace.find(
+      ({ url, method, status, fault }) =>
+        method === "GET" && url === failed.url && status === 503 && fault === "503"
+    );
+    if (!target) throw new Error(`The judge did not send GET ${failed.url}`);
+    const rows = await driver.ledger();
+    expect(confirmedGitHubWireFailure(driver.receipts(), target, rows, profile)).toBeDefined();
+    const verdict = judge.terminal;
+    if (!verdict) throw new Error(`The judge did not finish ${profile.item}`);
+    expect(verdict).toMatchObject({
+      type: "verdict",
+      verdict: "act",
+      action: "reject",
+      supersession: expect.arrayContaining([
+        expect.objectContaining({
+          item: "https://github.com/example/service/actions/runs/41#environment-5",
+          confirmation: "approved",
+        }),
+      ]),
+    });
+    const clean = profile.responses.get(profile.failedComparison);
+    if (!clean) throw new Error("Missing clean deployment comparison fixture");
+    driver.setRoute(route(profile.failedComparison, clean));
+    driver.advanceWall(60_000);
+    const next = await driver.wake();
+    expect(next.exitCode, next.stdout + next.stderr).toBe(0);
+    expect(next.work.some(({ item }) => item === profile.item)).toBe(false);
+    const replay = await driver.judge(work);
+    expect(replay.exitCode).toBe(1);
+    expect(replay.trace).toEqual([]);
+    expect(replay.stdout + replay.stderr).toContain("Item already has a judge or verdict");
+    const verdicts = (await driver.ledger()).filter(
+      ({ type, item }) => type === "verdict" && item === profile.item
+    );
+    expect(verdicts.map(({ id }) => id)).toEqual([verdict.id]);
+    emitGitHubWireEvidence({
+      outcome: "definitive-no-replay",
+      item: profile.item,
+      faultRequest: traceEvidence(target),
+      verdict,
+      nextWake: next.run,
+      replay: replay.run,
+    });
+  } finally {
+    await driver.close();
+  }
+});
 
 for (const scenario of cases) {
   const shape = canonicalGitHubWireRoute(scenario.url);
   const paths: WakePath[] = scenario.named === true ? ["periodic", "named"] : ["periodic"];
   for (const path of paths) {
     for (const fault of faultKinds) {
-      test(
-        `${path} ${fault} ${scenario.name} ${shape}`,
-        () => exercise(scenario, path, fault),
-        cliTestTimeoutMs
-      );
+      test(`${path} ${fault} ${scenario.name} ${shape}`, () => exercise(scenario, path, fault));
     }
   }
 }

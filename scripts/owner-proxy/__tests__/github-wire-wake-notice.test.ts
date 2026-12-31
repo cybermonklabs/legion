@@ -101,7 +101,7 @@ test("a named review's failed packet read creates a confirmed receipt before jud
   } finally {
     await driver.close();
   }
-}, 120_000);
+}, 45_000);
 
 test("the next periodic wake delivers the original report after SIGKILL interrupts judge delivery", async () => {
   const driver = await fixture();
@@ -173,7 +173,7 @@ test("the next periodic wake delivers the original report after SIGKILL interrup
   } finally {
     await driver.close();
   }
-}, 120_000);
+}, 45_000);
 
 test("a named review wake reads an admitted repository and skips one outside scope", async () => {
   const driver = await fixture();
@@ -189,4 +189,4 @@ test("a named review wake reads an admitted repository and skips one outside sco
   } finally {
     await driver.close();
   }
-}, 120_000);
+}, 45_000);
