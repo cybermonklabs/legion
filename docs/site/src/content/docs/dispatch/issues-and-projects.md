@@ -461,10 +461,6 @@ longer see the issue. The first try may have been saved then, so the corner list
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
 some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
 refusal shown after a lost answer reads that way.
-A text that the page kept before an update of Dispatch can go to a new address after it. Where
-Dispatch had already answered the first try, the corner says **Dispatch answered an earlier try, so
-look there before you write it again.** It shows your text and offers **Discard** but no **Retry**,
-because a Retry could save the text twice.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
