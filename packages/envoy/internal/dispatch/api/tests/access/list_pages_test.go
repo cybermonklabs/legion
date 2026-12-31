@@ -556,7 +556,7 @@ func positionReads(t *testing.T, database *store.Store, statements []storetest.S
 	}
 	defer connection.Release()
 	reads := []positionRead{{mode: "force_custom_plan"}, {mode: "force_generic_plan"}}
-	for number, statement := range apitest.EachCommand(statements) {
+	for number, statement := range statements {
 		if statement.SQL == storetest.PoolPing || statement.Failed || !apitest.ReadVerbs[apitest.StatementVerb(statement.SQL)] {
 			continue
 		}
