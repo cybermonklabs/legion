@@ -223,11 +223,11 @@ var prebuiltLeased atomic.Bool
 
 // liveMigrated holds whether, since this process last reset a store, a Start reset the two replicas
 // and its first migration applied Options.Migrations migrations while each replica ran: MigrateSchema
-// checks the count, each replica's ledger and each replica's uptime before and after the migration,
-// and fails the case when one differs. The next Start of the two replicas with KeepSchema then keeps
-// that schema, emptied of rows, rather than reset it, and clears liveMigrated, so a second such Start
-// resets. A stop or a kill of a replica clears it too, so no Start keeps a pair one of whose replicas
-// was stopped or killed after the migration.
+// checks the count, each replica's ledger and, on each replica, a mark it wrote into a Memory table
+// before the migration and reads after it, and fails the case when one differs. The next Start of the
+// two replicas with KeepSchema then keeps that schema, emptied of rows, rather than reset it, and
+// clears liveMigrated, so a second such Start resets. A stop or a kill of a replica clears it too, so
+// no Start keeps a pair one of whose replicas was stopped or killed after the migration.
 var liveMigrated atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
@@ -601,12 +601,12 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
 	live := s.reset && s.managedReplicas && len(s.down) == 0
 	s.reset = false
-	var started []uptimeRead
+	var mark string
 	if live {
 		if s.migrations <= 0 {
 			t.Fatalf("the two-replica store was reset, but Options.Migrations is %d, so whether its first migration applies every one is unknown", s.migrations)
 		}
-		started = s.serverUptimes(t)
+		mark = s.markServers(t)
 	}
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
@@ -632,55 +632,35 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 			t.Fatalf("the store was reset, so its first migration applies every version that each replica's ledger then holds, but %s holds %s and the migration applied %v", server.Name, held, applied)
 		}
 	}
-	ended := s.serverUptimes(t)
-	for i, after := range ended {
-		before := started[i]
-		between := int64(after.sent.Sub(before.answered) / time.Second)
-		if after.uptime < before.uptime+between-1 {
-			t.Fatalf("%s started again during the migration: it had run %d s before it and %d s after it, which came %d s or more later, so the migration did not run on two live replicas", s.servers[i].Name, before.uptime, after.uptime, between)
+	for _, server := range s.servers {
+		if held := s.QueryOn(t, server.Name, Admin, "SELECT arrayStringConcat(groupArray(token), ',') FROM "+liveMark); held != mark {
+			t.Fatalf("%s started again after the store marked it before the migration: its Memory table %s holds %q, not the mark %s, so the migration did not run on two live replicas", server.Name, liveMark, held, mark)
+		}
+		if err := s.ServerClient(t, server.Name, Admin).Exec(t.Context(), "DROP TABLE "+liveMark+" SYNC"); err != nil {
+			t.Fatalf("drop %s on %s: %v", liveMark, server.Name, err)
 		}
 	}
-	t.Logf("the two replicas ran from before the migration to after it (uptimes %v s before it and %v s after it), and each one's ledger holds the %d versions it applied", uptimes(started), uptimes(ended), len(applied))
+	t.Logf("the two replicas ran from before the migration to after it (each still held the mark %s), and each one's ledger holds the %d versions it applied", mark, len(applied))
 	liveMigrated.Store(true)
 	return applied
 }
 
-// uptimeRead is one read of a server's uptime() (whole seconds, on its monotonic clock) with when it
-// was sent and when its answer came, on this process's monotonic clock.
-type uptimeRead struct {
-	uptime         int64
-	sent, answered time.Time
-}
+// liveMark is the Memory table into which markServers writes its mark.
+const liveMark = "default.telemetrytest_live_mark"
 
-// serverUptimes reads each of the store's servers' uptime once it has run 3 seconds, in a read that
-// takes under half a second. Between two such reads that come d seconds apart, a server that ran on
-// has an uptime at least d - 1 seconds greater, while one that started again has an uptime of at most
-// d + 1, less than the first read's 3 + d - 1.
-func (s *Store) serverUptimes(t testing.TB) []uptimeRead {
+// markServers writes a new mark into liveMark on each of the store's servers and returns it. A server
+// keeps the rows of a Memory table only while it runs, so one that starts again after the mark holds
+// none, however soon it starts again.
+func (s *Store) markServers(t testing.TB) string {
 	t.Helper()
-	reads := make([]uptimeRead, len(s.servers))
-	for i, server := range s.servers {
-		testwait.Until(t, server.Name+" to have run 3 seconds, read in under half a second, so that a start of it again shows", func() (string, bool) {
-			sent := time.Now()
-			answer := s.QueryOn(t, server.Name, Admin, "SELECT uptime()")
-			answered := time.Now()
-			ran, err := strconv.ParseInt(answer, 10, 64)
-			if err != nil {
-				t.Fatalf("%s answered its uptime as %q: %v", server.Name, answer, err)
-			}
-			reads[i] = uptimeRead{uptime: ran, sent: sent, answered: answered}
-			return answer, ran >= 3 && answered.Sub(sent) < time.Second/2
-		})
+	mark := uuid.NewString()
+	statement := "CREATE OR REPLACE TABLE " + liveMark + " (token String) ENGINE = Memory AS SELECT '" + mark + "' AS token"
+	for _, server := range s.servers {
+		if err := s.ServerClient(t, server.Name, Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("mark %s before the migration: %s: %v", server.Name, statement, err)
+		}
 	}
-	return reads
-}
-
-func uptimes(reads []uptimeRead) []int64 {
-	seconds := make([]int64, len(reads))
-	for i, read := range reads {
-		seconds[i] = read.uptime
-	}
-	return seconds
+	return mark
 }
 
 func (s *Store) GrantReaders(t testing.TB) {
