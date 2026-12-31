@@ -1291,41 +1291,88 @@ func TestAStatementOverKeysAnswersByItsOwnPgxBatch(t *testing.T) {
 	}
 }
 
+type pgxBatchEnd uint8
+
+const (
+	contextEnds pgxBatchEnd = iota
+	connectionCloses
+	backendEnds
+)
+
+var pgxBatchEnds = []pgxBatchEnd{contextEnds, connectionCloses, backendEnds}
+
+func (e pgxBatchEnd) String() string {
+	switch e {
+	case contextEnds:
+		return "its context ended before the send"
+	case connectionCloses:
+		return "its connection closed before the send"
+	}
+	return "its backend ended before the send"
+}
+
+func (r timerTest) between(e pgxBatchEnd, tx pgx.Tx, cancel context.CancelFunc) func() {
+	switch e {
+	case contextEnds:
+		return cancel
+	case connectionCloses:
+		return func() { must(r.t, tx.Conn().Close(r.ctx)) }
+	}
+	pid := tx.Conn().PgConn().PID()
+	return func() {
+		var ended bool
+		must(r.t, r.pool.QueryRow(r.ctx, `select pg_terminate_backend($1, 10000)`, pid).Scan(&ended))
+		if !ended {
+			r.t.Fatalf("backend %d did not end within 10 s", pid)
+		}
+	}
+}
+
+func (r timerTest) prepare(tx pgx.Tx, sql string) {
+	r.t.Helper()
+	_, err := tx.Conn().Prepare(r.ctx, sql, sql)
+	must(r.t, err)
+}
+
 // A statement over keys that is the first statement of its own pgx batch, behind a first pgx batch
-// that ran its probe, did not run where pgx does not send that pgx batch, though in
-// QueryExecModeExec pgx reads it there and answers it the failure to send. In pgx's default mode
-// and in QueryExecModeExec: where the part's context ended before the second pgx batch, a wait
-// answers ErrNotRun, in which errors.As finds no *pgconn.PgError, lists and was granted nothing,
-// and leaves the transaction no lock, its row observes no wait and no hold, it counts one
-// cancellation, and nothing is recorded; where the connection closed before the second pgx batch, a
-// wait behind a try of project-copies, which the first pgx batch ran against the part's T0, answers
-// ErrNotRun alone and lists and was granted nothing, its row observes no wait and no hold, nothing
-// counts as cancelled, and the recorder writes the try alone.
+// that ran its probe, holds nothing where pgx does not send that pgx batch or the connection ends
+// before it, though pgx reads it there, in QueryExecModeExec always and in pgx's default mode where
+// the connection ends after the send, and answers it that failure. In pgx's default mode and in
+// QueryExecModeExec, with the statement prepared on its connection so that its pgx batch needs no
+// round trip of its own: where the part's context ended before the second pgx batch, a wait answers
+// ErrNotRun, in which errors.As finds no *pgconn.PgError, lists and was granted nothing, and leaves
+// the transaction no lock, its row observes no wait and no hold, it counts one cancellation, and
+// nothing is recorded; where the connection closed before the second pgx batch, a wait behind a try
+// of project-copies, which the first pgx batch ran against the part's T0, answers ErrNotRun alone
+// and lists and was granted nothing, its row observes no wait and no hold, nothing counts as
+// cancelled, and the recorder writes the try alone; where another session ended the backend between
+// the two pgx batches, whose fatal failure (SQLSTATE 57P01) closes the connection and the batch
+// answers, a wait answers ErrNotRun alone and lists and was granted nothing, its row observes no
+// wait and no hold, nothing counts as cancelled, and nothing is recorded.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysFirstInAPgxBatchNeverSentDidNotRun(t *testing.T) {
 	for _, mode := range execModes(t) {
-		for _, ended := range []bool{true, false} {
-			name := mode.name + "/its connection closed before the send"
-			if ended {
-				name = mode.name + "/its context ended before the send"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, end := range pgxBatchEnds {
+			t.Run(mode.name+"/"+end.String(), func(t *testing.T) {
 				r := instrumented(t, mode.pool)
 				dir := recordInto(t)
 				tx := r.tx()
 				ctx, cancel := context.WithCancel(r.ctx)
 				defer cancel()
-				between := func() { must(t, tx.Conn().Close(r.ctx)) }
 				var locks Batch
 				batch := &pgx.Batch{}
-				if ended {
-					between = cancel
-				} else {
+				if end == connectionCloses {
 					locks.Queue(batch, TryProjectCopies("UNSENT"))
 				}
-				answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("UNSENT").Keys(), []Mode{Exclusive}))
-				if err := locks.Send(ctx, cutSender{q: tx, cut: keysAt(&locks), between: between}, batch).Close(); err == nil {
+				s := WaitKeys(LockSpecTerms("UNSENT").Keys(), []Mode{Exclusive})
+				r.prepare(tx, s.sql)
+				answer := locks.QueueKeys(batch, s)
+				err := locks.Send(ctx, cutSender{q: tx, cut: keysAt(&locks), between: r.between(end, tx, cancel)}, batch).Close()
+				switch {
+				case end == backendEnds && !sqlstate.Read(err).Is(pgerrcode.AdminShutdown):
+					t.Errorf("the batch answered %v, want the ended backend's SQLSTATE %s", err, pgerrcode.AdminShutdown)
+				case err == nil:
 					t.Error("the batch answered no error, want pgx's failure to send the wait's pgx batch")
 				}
 				var server *pgconn.PgError
@@ -1336,15 +1383,18 @@ func TestAStatementOverKeysFirstInAPgxBatchNeverSentDidNotRun(t *testing.T) {
 					t.Errorf("the unsent wait listed %v and was granted %v, want nothing", listed, granted)
 				}
 				var want []recordLine
-				if ended {
+				switch end {
+				case contextEnds:
 					if held := r.held(tx); len(held) != 0 {
 						t.Errorf("the transaction holds %+v, want no lock from a pgx batch pgx never sent", held)
 					}
 					must(t, tx.Rollback(r.ctx))
 					r.cancelledOnce(&SpecTerms)
-				} else {
+				case connectionCloses:
 					r.cancelledNone()
 					want = []recordLine{{ProjectCopies.Name, "", true}}
+				default:
+					r.cancelledNone()
 				}
 				r.counts(&SpecTerms, 0, 0)
 				if got := r.records(dir); !slices.Equal(got, want) {
@@ -1352,6 +1402,27 @@ func TestAStatementOverKeysFirstInAPgxBatchNeverSentDidNotRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A statement over keys that a caller sends without Batch.Send, which the registry then does not
+// answer exactly, is read without a panic where pgx does not send its pgx batch. In
+// QueryExecModeExec, which still reads it there, a wait on a connection closed before the send
+// answers an error, and so does the batch.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary reaches.
+func TestAStatementOverKeysSentWithoutSendIsRead(t *testing.T) {
+	r := instrumented(t, execModes(t)[1].pool)
+	tx := r.tx()
+	var locks Batch
+	batch := &pgx.Batch{}
+	answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("BARE").Keys(), []Mode{Exclusive}))
+	must(t, tx.Conn().Close(r.ctx))
+	if err := tx.SendBatch(r.ctx, batch).Close(); err == nil {
+		t.Error("the batch answered no error, want pgx's failure to send it on a closed connection")
+	}
+	if answer.Err() == nil {
+		t.Error("the wait answered no error, want one for a pgx batch pgx never sent")
 	}
 }
 

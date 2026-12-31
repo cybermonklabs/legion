@@ -591,17 +591,19 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 
 // TraceBatchQuery times and records each take of a part that Batch.Send sent as pgx reads it
 // (attempt.finish). A take that is the first statement of its pgx batch, which pgx answers no
-// complete result but a failure that is not the server's, holds nothing: pgx did not send that pgx
-// batch, or the connection broke or the part's context ended before the take answered. It observes
-// no wait and starts no hold, and counts as cancelled where the part's context ended
-// (attempt.cancel), as a statement over keys first in its pgx batch does (Batch.QueueKeys).
+// complete result but a failure that is not the server's, or one that closed the connection, holds
+// nothing: pgx did not send that pgx batch, or the connection broke or ended, or the part's
+// context ended, before the take answered. It observes no wait and starts no hold, and counts as
+// cancelled where the part's context ended (attempt.cancel), as a statement over keys first in its
+// pgx batch does (Batch.QueueKeys). A take that fails on the server with its connection left open
+// keeps its own failure and its wait.
 func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	s := tracked(conn)
 	if s.batch != nil && s.batchIndex < s.batch.Len() {
 		q, first := s.batch.QueuedQueries[s.batchIndex], s.batchIndex == 0
 		s.batchIndex++
 		if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
-			if a := p.takes[q]; a != nil && !(first && data.CommandTag.String() == "" && p.unsent(a, s, data.Err)) {
+			if a := p.takes[q]; a != nil && !(first && data.CommandTag.String() == "" && p.unsent(a, conn, s, data.Err)) {
 				a.finish(ctx, conn, s, time.Now(), data.Err, true)
 			}
 		}
@@ -614,11 +616,11 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 // TraceBatchEnd ends one pgx batch of a part that Batch.Send sent. Where the part's context ended
 // the batch, each take of the part that has not answered is cancelled (attempt.cancel). Otherwise
 // a take whose statement has not run stays open on the connection, for a later pgx batch of the
-// same transaction that runs it to time and record it, as a sender that sends the part as several
-// pgx batches does. The end of the transaction or of the connection abandons each take still open
-// (connection.endTx), and so does the close of the part's results. Where the part's context ended
-// the batch, each statement over keys of the part's batch (QueueKeys) that has not answered is
-// cancelled too, in this part or a later one.
+// same transaction that runs it to time and record it, as a sender that keeps Batch.Send's rule
+// and sends the part as several pgx batches does. The close of the part's results abandons each
+// take still open, and so does the end of its connection (connection.endTx). Where the part's
+// context ended the batch, each statement over keys of the part's batch (QueueKeys) that has not
+// answered is cancelled too, in this part or a later one.
 func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {
