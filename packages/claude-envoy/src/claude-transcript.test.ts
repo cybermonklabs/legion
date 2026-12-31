@@ -3103,7 +3103,7 @@ type PlanRow = Parameters<PlanIndex["take"]>[0]
 function planIndexRows(
   pairs: number,
   rows = taskRows(pairs),
-  name = (index: number) => (index === 0 ? "TaskCreate" : "TaskUpdate"),
+  name: (index: number) => string = (index) => (index === 0 ? "TaskCreate" : "TaskUpdate"),
 ): { row: PlanRow; data: Record<string, unknown> }[] {
   const indexed: { row: PlanRow; data: Record<string, unknown> }[] = []
   for (const [at, data] of rows.slice(1).entries()) {
