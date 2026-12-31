@@ -90,12 +90,6 @@ func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T
 	if calls := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "app_coverage"}); calls == 0 {
 		t.Error("envoy_dispatch_github_requests_total counts no call of the first pass's check of the App under caller app_coverage")
 	}
-	for _, sample := range samples {
-		if sample.labels["caller"] == "ci_results_repair" {
-			t.Errorf("/metrics names the caller ci_results_repair: %s %v", sample.name, sample.labels)
-			break
-		}
-	}
 }
 
 type appInstallation struct {

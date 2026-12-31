@@ -291,7 +291,7 @@ A claim records when its write ran (`claimed_at`, the database's `clock_timestam
 It also records the earliest time the claim's read answer can have been stored (`answer_after`): for a claim this release takes, the same clock reading as `claimed_at`, and none where that time is unknown.
 A receipt that inherits a claim takes its boundary, its time, `lease_through` and `answer_after` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
 The read stores GitHub's answer in `ci_repair_outbox`, unless GitHub answered with a server error, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; it deletes the row once the broker has stored the answer.
-The claim then stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
+The claim then stays for as long as the receipt is kept, so an object that GitHub answers with 404, or with more than the client reads, is not read again.
 Each pass first publishes the answers the outbox still holds, oldest first and 1,000 at a time, until none is left or a quarter of the pass's time is over, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
 A publish that fails ends that turn, and the answers left stay stored for the next pass.
 So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
@@ -301,7 +301,6 @@ A claim with no lease of its own, one with no time or whose time belongs to anot
 Each pass, before its reads, gives back the claims whose lease is 30 minutes or more old, the longest lapsed first, 100 to a transaction, so their receipts are owed again and their objects read once more.
 The claims of a query or a list are written as if their 30 minutes were over, so where the process stops before the answer, the next pass gives them back.
 A pass does not look for an answer in the stream: an answer is stored together with the end of its claim, before it is published, so a claim that still has a lease has none there that settles it.
-Releases before `ci_repair_outbox` published without that, so an object that they read and that GitHub answered with a 404 is read one more time.
 A pass gives claims back for a quarter of its time at most, and the rest waits for the next pass.
 An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it: none, its read's own, or a later read's.
 Where the pass does not get the locks of 100 claims within 10 seconds, those claims stay for the next pass.

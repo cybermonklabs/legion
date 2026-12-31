@@ -834,7 +834,7 @@ The three share one module, which pins their dependency versions, and one image;
   The model counts a commit status with the most bytes of any other kind, because nobody has measured one.
 
 - Each installation's repair is one loop that asks `nextRead` in `repair_budget.go` before each request whose turn it is (`internal/dispatch/cievents/repair_turns.go`).
-  With the objects that the record proves owed first, those took every request that a scarce limit left, and one lost object waited for hours.
+  Its kinds of read take turns: with the objects that the record proves owed always first, those would take every request that a scarce limit leaves, and one lost object would wait for hours.
   `nextRead` has no database, so the model of the recovery's tests calls the same rule.
   The turns are stored in `ci_repair_turns`, because a pass that may send one request would otherwise always begin with the same kind.
   The heads of open pull requests go by their oldest receipt, whether it is read or not: by what is still owed, two heads would change places after each read, and both would be complete late.
@@ -855,7 +855,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_budget.go`).
   GitHub keeps two counters for one limit, and its answers, `GET /rate_limit` included, can name the lower one for many minutes, so the pass goes by the higher one although the newest answer named less.
-  A count that was good for 1 minute alone ended whole passes for that reason, and lost objects of a long outage then came later than they did before the repair had this check.
+  A count that is good for 1 minute alone would end whole passes for that reason, and the lost objects of a long outage would come late.
   An older count hides more of what other callers have sent since, and no stop can bound that, so the promise is about the count that is known and not about GitHub's own.
   A limit without such a count stops only its own reads, since the other limit's count says enough about the other reads.
   One failed `GET /rate_limit` is asked again only while a limit has no good count: one reading serves both limits, and a wait for a limit that has a count could only make it older.

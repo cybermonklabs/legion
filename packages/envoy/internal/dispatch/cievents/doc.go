@@ -28,13 +28,15 @@
 //   - repair.go runs the bounded repair in the delivery reconcile pass (RepairStep.Run).
 //     It reads an object only when the record proves it incomplete (ci_repair_needs) or its
 //     unapplied copy is known lost, and publishes the answer for the intake to apply.
-//     repair_needs.go chooses the objects that the record owes, repair_needs_read.go reads them, and
-//     repair_gave_up.go reports those that the repair gave up on, and repair_gap_reads.go the start and the
-//     end of the reads after a recorded gap; repair_loss.go and
-//     repair_receipts.go recover lost copies.
-//     repair_readers.go holds the reader of each object kind (Readers), and repair_budget.go each
-//     installation's allowance, workers and pace in a pass and the report of what it still owes.
-//     repair_stream.go stops the reads before the stream of the answers is full.
+//     repair_needs.go chooses the objects that the record owes, repair_needs_read.go reads them,
+//     repair_gave_up.go reports those that the repair gave up on, and repair_gap_reads.go starts and
+//     ends the reads after a recorded gap. repair_loss.go and repair_receipts.go recover lost copies,
+//     repair_groups.go the commit statuses together, and repair_lists.go the other objects by GitHub's
+//     lists. repair_outbox.go keeps each answer until it is published. repair_readers.go holds the
+//     reader of each object kind (Readers). repair_budget.go holds each installation's requests, pace
+//     and choice of the next read, repair_turns.go its one loop of reads, and repair_passes.go the
+//     limits that hold across passes. repair_stream.go stops the reads before the stream of the
+//     answers is full.
 //   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
 //     required check judged as GitHub's required check judges it, every other name by the
 //     selection (cichecks.Select), and a name a gap touches unread.

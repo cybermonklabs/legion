@@ -40,4 +40,3 @@ Neither yes of `recovered-current` waits on a listener settlement: the listener 
 
 **Negative controls.**
 Each is a planted fault in the product code of `packages/envoy`, run alone, with the driver unchanged: a settler that reads a commit's check runs from GitHub fails `record-only` at `settler-requests`; a run not completed read as a pass fails `late-terminal` at `no-yes-before-terminal`; H2's record read for H1 fails `former-head` at `no-yes-at-h1`; and a backfill that skips heads with no row fails `recovered-current` at `current-yes`.
-Need 9 removed from `ci_repair_needs` fails no row of this case: the CI repair step reads GitHub only for receipt recovery (`RepairStep.recoverLoss`, need 11), and nothing reads need 9 to make a GitHub read.
