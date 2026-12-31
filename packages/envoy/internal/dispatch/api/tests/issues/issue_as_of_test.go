@@ -118,7 +118,7 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
 	const project = "ASCM"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Components read at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Components read at a cut"}, "alice")
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
 			values ('ASCM', 1, 'example/architecture', 'main', 1, '{"kind":"system","id":"test"}')`,
