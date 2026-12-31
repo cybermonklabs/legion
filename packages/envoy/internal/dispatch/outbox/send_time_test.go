@@ -726,7 +726,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				releaseSend := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseSend)
 				var answered atomic.Int32
-				rig.deps.afterIntentSend = func(model.DeliveryIntent) { answered.Add(1) }
+				setAfterIntentSend(t, &rig.deps, func(model.DeliveryIntent) { answered.Add(1) })
 				rig.deps.Intents = func(
 					ctx context.Context, _ model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 				) (model.IntentOutcome, error) {
@@ -735,7 +735,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(kind)
-					fence.Answered()
+					fence.RunAfterAnswered()
 					close(sent)
 					<-release
 					if settleFails {

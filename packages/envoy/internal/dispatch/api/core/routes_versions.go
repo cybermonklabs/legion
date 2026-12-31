@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -33,6 +32,7 @@ type Successor struct {
 	Path    map[string]string
 	Deleted bool
 	None    string
+	Threads string
 }
 
 func SuccessorIs(method, target string, bindings ...string) Successor {
@@ -56,6 +56,12 @@ func DeletedFor(method, target string, bindings ...string) Successor {
 
 func (next Successor) WhenNone(pattern string) Successor {
 	next.None = pattern
+	return next
+}
+
+// ThreadsAt names the route that answers ?order=activity of a list whose other forms next answers.
+func (next Successor) ThreadsAt(pattern string) Successor {
+	next.Threads = pattern
 	return next
 }
 
@@ -245,6 +251,8 @@ type RouteRow struct {
 	TargetsPathIssue    bool
 	SendsOnLaterPost    bool
 	OutsideTeam         OutsideTeam
+	ApproveOnly         bool
+	ApproveStates       []string
 
 	CLI        []CliBinding
 	NoCommand  string
@@ -293,11 +301,7 @@ type ApiRoute struct {
 	Version   ApiVersion
 	Successor Successor
 	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
-	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
-	ApproveStates       []string
+	ResultsScope        bool
 	ApproveApprovalAsks bool
 	Delegation          DelegationWriteForAPI
 	DelegationState     string
@@ -317,9 +321,6 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	}
 	if !route.Columns {
 		return shape
-	}
-	if route.RefusalFormForAPI() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
-		shape.Refusals = append(slices.Clone(shape.Refusals), RouteAnswer{Status: apicode.ArtifactDeleted.Status(), Body: ArtifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {
@@ -363,6 +364,9 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+	}
+	if declaration.Describe != nil {
+		row.Description = declaration.Describe(s)
 	}
 	switch {
 	case declaration.HandlerKey != "":

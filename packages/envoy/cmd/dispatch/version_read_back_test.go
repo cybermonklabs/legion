@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -205,6 +206,9 @@ func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
 }
 
 func answerDifference(read versionRead, base, other versionAnswer, builds readingBuilds) (string, []string) {
+	if key := gainedQueryKey(read, base, other); builds == acrossBuilds && key != "" {
+		return "", []string{"query key " + key}
+	}
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
 			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
@@ -404,7 +408,7 @@ func declaredKeysAdded(base, other any) (string, []string) {
 		if slices.Contains(baseKeys, key) {
 			kept = append(kept, key)
 		} else {
-			additions = append(additions, "/declared/"+strconv.Itoa(index))
+			additions = append(additions, "member /declared/"+strconv.Itoa(index))
 		}
 	}
 	if !slices.Equal(kept, baseKeys) {
@@ -436,6 +440,157 @@ func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
 		keys = append(keys, key)
 	}
 	return refusal, keys, true
+}
+
+func gainedQueryKey(read versionRead, base, other versionAnswer) string {
+	key := unknownQueryKey(read, base)
+	if !takesAnswerToKeyPreviousReleaseLacks(other) {
+		return ""
+	}
+	return key
+}
+
+func unknownQueryKey(read versionRead, answer versionAnswer) string {
+	refused, err := decodeVersionJSON(answer.body)
+	if err != nil || answer.status != http.StatusBadRequest {
+		return ""
+	}
+	refusal, _, unknown := queryKeyRefusal(refused)
+	target, err := url.ParseRequestURI(read.target)
+	if err != nil || !unknown {
+		return ""
+	}
+	if key, _ := refusal["key"].(string); target.Query().Has(key) {
+		return key
+	}
+	return ""
+}
+
+func (m versionManifest) missingVersionKey(read versionRead, base, other versionAnswer) string {
+	key := unknownQueryKey(read, base)
+	target, err := url.ParseRequestURI(read.target)
+	if key == "" || err != nil || read.route != "GET /api/v2/artifacts/{id}/versions/{number}" ||
+		other.status != http.StatusNotFound || refusalCode(other) != "VERSION_NOT_FOUND" {
+		return ""
+	}
+	target.Path = strings.Replace(target.Path, "/api/v2/", "/api/v1/", 1)
+	target.RawQuery = url.Values{key: target.Query()[key]}.Encode()
+	old := m.answers[versionRead{target: target.RequestURI()}.key()]
+	if old.status != http.StatusNotFound || refusalCode(old) != "NOT_FOUND" {
+		return ""
+	}
+	return key
+}
+
+func refusalCode(answer versionAnswer) string {
+	var refusal struct{ Code string }
+	if json.Unmarshal(answer.body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
+}
+
+func takesAnswerToKeyPreviousReleaseLacks(answer versionAnswer) bool {
+	if answer.status == http.StatusOK {
+		return true
+	}
+	code := refusalCode(answer)
+	return answer.status == http.StatusBadRequest && (code == contracts.DispatchAsOfNotServed || code == contracts.DispatchInvalidAsOf)
+}
+
+func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing.T) {
+	t.Parallel()
+	const refused = `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares include","key":"as_of","declared":["include"]}`
+	const served = `{"id":"a1"}`
+	const elsewhere = `{"code":"AS_OF_NOT_SERVED","error":"this read has no text at a past time"}`
+	for _, row := range []struct {
+		name, query       string
+		builds            readingBuilds
+		oldStatus, status int
+		old, current      string
+		want              string
+		additionOfTheKey  bool
+	}{
+		{name: "this build answers it", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, additionOfTheKey: true},
+		{name: "this build refuses it for another reason", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: elsewhere, additionOfTheKey: true},
+		{name: "this build cannot read that past time", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: `{"code":"INVALID_AS_OF"}`, additionOfTheKey: true},
+		{name: "this build refuses the query with another code", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: `{"code":"INVALID_QUERY"}`, want: "INVALID_QUERY"},
+		{name: "this build refuses it with no JSON", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: "bad request", want: "bad request"},
+		{name: "this build refuses it too", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: refused},
+		{name: "one build answers it later", query: "?as_of=2026-12-01", builds: oneBuild, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, want: "it answered 200"},
+		{name: "this build fails", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusInternalServerError, current: `{"code":"INTERNAL"}`, want: "it answered 500"},
+		{name: "this build finds nothing", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusNotFound, current: `{"code":"NOT_FOUND"}`, want: "it answered 404"},
+		{name: "the read does not send the key", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, want: "it answered 200"},
+		{name: "the previous release refused for another reason", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: elsewhere, status: http.StatusOK, current: served, want: "it answered 200"},
+		{name: "this build no longer serves it", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusOK, old: served, status: http.StatusBadRequest, current: refused, want: "it answered 400"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{subject: "plan.md", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/a1" + row.query}
+			reading := func(status int, body string) versionManifest {
+				return readEvery([]versionRead{read}, func(versionRead) versionAnswer {
+					return versionAnswer{status: status, header: http.Header{"Content-Type": {"application/json"}, "Vary": slices.Clone(callerVaryFields)}, body: []byte(body)}
+				})
+			}
+			line, additions := reading(row.oldStatus, row.old).difference(read, reading(row.status, row.current), row.builds)
+			if (line == "") != (row.want == "") || !strings.Contains(line, row.want) {
+				t.Errorf("the comparison fails with %q; want %q", line, row.want)
+			}
+			var want []string
+			if row.additionOfTheKey {
+				want = []string{read.subject + ", " + read.String() + ", query key as_of"}
+			}
+			if !slices.Equal(additions, want) {
+				t.Errorf("the comparison names the additions %q; want %q", additions, want)
+			}
+		})
+	}
+}
+
+func TestPreviousComparisonHoldsAMissingVersionToTheOldRoutesAnswer(t *testing.T) {
+	t.Parallel()
+	const refused = `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares include","key":"as_of","declared":["include"]}`
+	const missing = `{"code":"VERSION_NOT_FOUND","error":"plan.md has no version 4"}`
+	const oldMissing = `{"code":"NOT_FOUND","error":"not found"}`
+	const versionRoute = "GET /api/v2/artifacts/{id}/versions/{number}"
+	for _, row := range []struct {
+		name, route string
+		builds      readingBuilds
+		oldStatus   int
+		old, answer string
+		passes      bool
+	}{
+		{name: "the old route does not find it either", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusNotFound, old: oldMissing, answer: missing, passes: true},
+		{name: "the old route answers it", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusOK, old: `{"number":4}`, answer: missing},
+		{name: "the old route finds no document", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusNotFound, old: `{"code":"ARTIFACT_NOT_FOUND"}`, answer: missing},
+		{name: "this build finds no document", route: versionRoute, builds: acrossBuilds, oldStatus: http.StatusNotFound, old: oldMissing, answer: `{"code":"ARTIFACT_NOT_FOUND"}`},
+		{name: "one build stops finding it", route: versionRoute, builds: oneBuild, oldStatus: http.StatusNotFound, old: oldMissing, answer: missing},
+		{name: "another route", route: "GET /api/v2/artifacts/{id}", builds: acrossBuilds, oldStatus: http.StatusNotFound, old: oldMissing, answer: missing},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{subject: "plan.md version 4", route: row.route, target: "/api/v2/artifacts/a1/versions/4?as_of=2026-12-01T05%3A00%3A00Z&include=blocks"}
+			twin := versionRead{subject: read.subject, route: "GET /api/v1/artifacts/{id}/versions/{number}", target: "/api/v1/artifacts/a1/versions/4?as_of=2026-12-01T05%3A00%3A00Z"}
+			reading := func(status int, body string) versionManifest {
+				return readEvery([]versionRead{read, twin}, func(request versionRead) versionAnswer {
+					answer := versionAnswer{status: status, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
+					if request == twin {
+						answer.status, answer.body = row.oldStatus, []byte(row.old)
+					}
+					return answer
+				})
+			}
+			line, additions := reading(http.StatusBadRequest, refused).difference(read, reading(http.StatusNotFound, row.answer), row.builds)
+			if (line == "") != row.passes || !row.passes && !strings.Contains(line, "it answered 404") {
+				t.Errorf("the comparison fails with %q; want it to pass: %t", line, row.passes)
+			}
+			var want []string
+			if row.passes {
+				want = []string{read.subject + ", " + read.String() + ", query key as_of"}
+			}
+			if !slices.Equal(additions, want) {
+				t.Errorf("the comparison names the additions %q; want %q", additions, want)
+			}
+		})
+	}
 }
 
 func problemOfARefusal(route string, base, other versionAnswer) bool {
@@ -499,7 +654,7 @@ func versionJSONDifference(base, other any, builds readingBuilds) (string, []str
 				case baseHeld:
 					compare(member, baseMember, otherMember)
 				case builds == acrossBuilds:
-					additions = append(additions, member)
+					additions = append(additions, "member "+member)
 				default:
 					differs("%s is %s, and is not in the manifest's answer", member, abbreviatedValue(otherMember))
 				}
@@ -566,11 +721,15 @@ func (m versionManifest) difference(read versionRead, reading versionManifest, b
 	case !answered:
 		difference = "the reading holds no answer to it"
 	default:
+		if key := m.missingVersionKey(read, base, other); builds == acrossBuilds && key != "" {
+			additions = []string{"query key " + key}
+			break
+		}
 		difference, additions = answerDifference(read, base, other, builds)
 	}
 	named := read.subject + ", " + read.String()
-	for index, pointer := range additions {
-		additions[index] = named + ", member " + pointer
+	for index, addition := range additions {
+		additions[index] = named + ", " + addition
 	}
 	if difference == "" {
 		return "", additions

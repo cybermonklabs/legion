@@ -7,6 +7,8 @@ import (
 
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
@@ -35,7 +37,9 @@ func (s *Server) RefusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, s.SocketCheckRefusal(r, ended))
+	refusal := s.SocketCheckRefusal(r, ended)
+	core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
+	s.WriteAuthenticationError(w, r, refusal)
 	return true
 }
 

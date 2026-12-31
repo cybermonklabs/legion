@@ -18,12 +18,18 @@ Every pod of a machine id, active or standby:
 
 - serves `/v1`, `/healthz`, `/metrics` and the webhook routes;
 
+- with `ENVOY_DISPATCH_ENDPOINTS=on`, answers Dispatch's request subjects (`dispatch_endpoints.go`), since they run the functions of the `/v1` routes;
+  the pods share one queue group, so each request reaches one pod, and `dispatch_endpoints` in `/healthz` says of each pod whether it serves them;
+
 - authenticates `/v1` by the same settings and counts what it admits in its own `envoy_listener_requests_total` (`apiauth.go`), warning once a minute of its own shared-token, credential-less and unverified broker-token admissions;
   a census of the shared token, the open `/v1` or an unverified broker token therefore reads every pod's `/metrics`, never one pod's;
 
 - is a member of the role lane's core-NATS queue group: `envoy-roles` (`bus.RoleLaneQueue`), the one every listener of every machine shares, or, where its NATS user may not subscribe in that group, its machine's `envoy-listener-<machine id>`, chosen in that order at its start (`bus.ConnectRoleLane`) and at each resend of a subscription the server refused (`bus.Client.ResendRefusedCore`, which the self-health check calls);
   NATS hands each message of a queue group to one member, so two pods in one group never both forward a role message,
   and listeners left in different groups each forward it, of which the stream keeps one copy for the holder by the forward's `Nats-Msg-Id` (`roleForward.msgID`, `role_lane.go`);
+
+- takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
+  it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
 
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
 
@@ -308,7 +314,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 3. the session relays stop, and each returns with a nak what it still holds;
 
-4. the HTTP server shuts down within what is left of the budget;
+4. the HTTP server shuts down within what is left of the budget, and then the endpoints for Dispatch take no further request and answer those they have begun within the same budget;
 
 5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
 
@@ -532,8 +538,6 @@ A send retried against another pod of the machine forwards again, and the stream
 An echo that reaches the other pod, after a take-over say, finds no forward recorded there under its request:
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
-
-An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
 
 ### When a session can see a message twice
 

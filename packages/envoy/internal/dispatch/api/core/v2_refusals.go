@@ -59,18 +59,7 @@ func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	)
 }
 
-var (
-	AsOfUnreadableRefusal      = apicode.Refusal{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf}
-	FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
-)
-
-// DocumentAtACutRefusals adds the refusals of an /api/v2 row that reads documents and answers a past
-// time: DocumentRefusals, an as_of it cannot read, and a version that stores nothing.
-func DocumentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return DocumentRefusals(append(more, AsOfUnreadableRefusal,
-		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
-		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
-}
+var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
 
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
@@ -93,7 +82,6 @@ func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
 		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
 		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
-		apicode.Refusal{Condition: apicode.PlanHolderIssueLocked, Code: apicode.StateStale},
 		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 	)
 }

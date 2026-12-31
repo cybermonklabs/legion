@@ -97,6 +97,7 @@ go_test(
         "content_write_routes_test.go",
         "conversation_read_callers_test.go",
         "conversion_approval_test.go",
+        "decision_keep_v2_test.go",
         "deleted_document_reads_test.go",
         "deleted_document_routes_test.go",
         "display_link_bound_test.go",
@@ -126,6 +127,7 @@ go_test(
         "edit_schema_install_test.go",
         "edit_time_measure_hooks_test.go",
         "edit_time_rig_hooks_test.go",
+        "edit_time_rows_hooks_test.go",
         "empty_document_test.go",
         "every_content_write_test.go",
         "every_document_route_admitted_test.go",
@@ -163,6 +165,7 @@ go_test(
         "rebuild_hooks_test.go",
         "rebuild_test.go",
         "removal_indexed_check_test.go",
+        "retired_document_v2_test.go",
         "review_event_time_hooks_test.go",
         "reviews_content_test.go",
         "reviews_mine_test.go",
@@ -219,7 +222,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 3,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -282,6 +285,7 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/routing",
