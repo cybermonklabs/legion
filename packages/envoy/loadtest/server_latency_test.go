@@ -518,6 +518,34 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "1 malformed request line") || !strings.Contains(out, "malformed request line 4:") {
 		t.Errorf("a cut JSON line was not refused and named: %v\n%s", err, out)
 	}
+	at := time.Date(2026, 12, 18, 17, 42, 14, 0, time.UTC)
+	cut, longer := jsonLine[:len(jsonLine)/2], strings.Replace(jsonLine, `dispatch: request"`, `dispatch: request authenticated with a previous shared agent token"`, 1)
+	frontLost := func(line string) string { return line[strings.Index(line, "INFO")+2:] }
+	for _, tc := range []struct {
+		name, line                string
+		from                      time.Time
+		malformed, outside, other int
+	}{
+		{"a cut Cloud line inside the window", cut, at, 1, 0, 0},
+		{"a cut Cloud line outside the window", cut, at.Add(time.Second), 0, 1, 0},
+		{"a cut Cloud line that lost its time too", strings.Replace(cut, `"time":"2026-12-18T17:42:14Z",`, "", 1), at.Add(time.Second), 1, 0, 0},
+		{"a Cloud line that lost its front", frontLost(jsonLine), at, 1, 0, 0},
+		{"a Cloud line behind another writer's partial line", "gc 52 @0.554s 28%: 0.18" + jsonLine, at, 1, 0, 0},
+		{"a Cloud line behind a partial Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"IN` + jsonLine, at, 1, 0, 0},
+		{"a Cloud line inside the last member of a Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"INFO","message":"dispatch: roles","roles":` + jsonLine, at, 1, 0, 0},
+		{"a Cloud line that mentions the message inside another value", strings.Replace(jsonLine, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":"\"message\":\"dispatch: request\""`, 1), at, 0, 0, 1},
+		{"a Cloud line with a longer message", longer, at, 0, 0, 1},
+		{"a Cloud line with a longer message that lost its front", frontLost(longer), at, 0, 0, 1},
+	} {
+		got, err := readLatencyLog(strings.NewReader(tc.line), tc.from, time.Time{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.malformed) != tc.malformed || got.outside != tc.outside || got.other != tc.other || got.inWindow != 0 {
+			t.Errorf("%s: %d malformed, %d outside, %d unrelated, %d in the window; want %d, %d, %d, 0",
+				tc.name, len(got.malformed), got.outside, got.other, got.inWindow, tc.malformed, tc.outside, tc.other)
+		}
+	}
 	numbered, err := parseRequestLine(strings.Replace(jsonLine, `"user_agent":"loadgen test"`, `"user_agent":"loadgen/1 measured 7","db_wait_ms":140`, 1))
 	if err != nil || numbered.agent != "loadgen/1 measured 7" || !numbered.hasDBWait || numbered.dbWaitMs != 140 {
 		t.Errorf("a numbered JSON line reads as %+v, %v; want its user agent and its 140 ms of pool wait", numbered, err)

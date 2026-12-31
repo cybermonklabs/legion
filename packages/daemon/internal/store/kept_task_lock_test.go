@@ -235,7 +235,7 @@ func (r *keptRig) namedTask(tree string) (supervise.Claim, supervise.Delivery) {
 
 func (r *keptRig) waiting() int {
 	var blocked int
-	if err := r.store.Pool().QueryRow(r.ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked); err != nil {
+	if err := r.store.Pool().QueryRow(r.ctx, lockwaittest.CountWaiting).Scan(&blocked); err != nil {
 		return -1
 	}
 	return blocked + r.store.Pool().FactGateWaiting()
