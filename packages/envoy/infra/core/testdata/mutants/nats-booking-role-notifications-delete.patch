@@ -6,10 +6,10 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -354,6 +354,7 @@
- 
- 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
- 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+@@ -419,6 +419,7 @@
+ 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+ 	}
+ 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
 +	b.service(holder(bus.Stream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+bus.Stream, Response{})
  
  	targets := catchupTargets()
