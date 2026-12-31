@@ -53,9 +53,10 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	}
 	requireListed("all three live", graphstore.StateLive)
 
+	routes := apitest.NodeRoutes{Version: "v1"}
 	addresses := []string{d1, g1, graphstore.KindAsk + "/" + askID}
 	for _, address := range addresses {
-		if response := apitest.WriteStateAs(t, handler, issue.Key, address, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
+		if response := routes.WriteStateAs(t, handler, issue.Key, address, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("write proposed on %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}
 	}
@@ -68,7 +69,7 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	}
 	requireListed("all three settled", graphstore.StateSettled)
 	for _, address := range addresses {
-		if response := apitest.WriteStateAs(t, handler, issue.Key, address, graphstore.StateOvertaken, "alice"); response.Code != http.StatusOK {
+		if response := routes.WriteStateAs(t, handler, issue.Key, address, graphstore.StateOvertaken, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("write overtaken on %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}
 	}
@@ -80,7 +81,7 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 		t.Fatalf("the first version of drops.md is indexed at %v, want 1, by its own write", indexed)
 	}
 	kept, dropped := refs.BlockNodeKind+":"+drops.Address("d1"), refs.BlockNodeKind+":"+drops.Address("d2")
-	if response := apitest.WriteStateAs(t, handler, issue.Key, drops.Address("d2"), graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
+	if response := routes.WriteStateAs(t, handler, issue.Key, drops.Address("d2"), graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("write proposed on d2: status=%d body=%s", response.Code, response.Body.String())
 	}
 	testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the proposed d2", dropped)

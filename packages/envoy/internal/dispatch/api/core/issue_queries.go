@@ -104,6 +104,11 @@ const issueListLabelFilter = `($5::text[] = '{}' or (cardinality(i.labels) > 0 a
 
 var IssueListOrder = IssueStatusCase + `, i.rank asc, i.created_at asc, i.key asc`
 
+// IssueListRowColumns are the columns of an issue's row that a list reads for each issue of its page.
+const IssueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
+
 const IssueClaimColumns = `i.claimed_by, i.claimed_at`
 
 const issueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`

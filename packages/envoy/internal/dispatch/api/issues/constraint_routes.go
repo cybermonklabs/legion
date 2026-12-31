@@ -146,10 +146,6 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	if err := s.RefuseMissingIssueOnPool(ctx, key); err != nil {
-		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
-		return
-	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

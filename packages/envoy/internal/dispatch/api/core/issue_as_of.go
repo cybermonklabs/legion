@@ -120,11 +120,11 @@ const IssueListOpenFilterAtCut = `(not $6::boolean or i.open)`
 // ListingChangedAtCut names the term of a list at a past time that holds the issues changed since then.
 const ListingChangedAtCut = "changed_issues"
 
-// ListingChangedTermAtCut builds the issues of projectFilter that changed since the cut, once for every
-// read of asof.IssueRowsAtCut in the statement. Each column that no filter of the request names stays
-// empty, since building it reads the events of each of those issues; updatedAsked says whether one names
-// the time of the last update.
-func ListingChangedTermAtCut(cut, projectFilter, updatedAsked string) string {
+// ListingChangedTermAtCut builds the issues that changed since the cut and that filter, a condition on
+// the issue i, admits, once for every read of asof.IssueRowsAtCut in the statement. Each column that no
+// filter of the request names stays empty, since building it reads the events of each of those issues;
+// updatedAsked says whether one names the time of the last update.
+func ListingChangedTermAtCut(cut, filter, updatedAsked string) string {
 	const byPriority = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
 	return ListingChangedAtCut + ` as materialized (
 		select i.key, i.project_key, i.status, i.rank, i.created_at,
@@ -135,7 +135,7 @@ func ListingChangedTermAtCut(cut, projectFilter, updatedAsked string) string {
 		       case when $6::boolean then i.closed_at is null end as open,
 		       case when $9::timestamptz is not null or $10::timestamptz is not null then i.closed_at end as closed_at
 		from issues i
-		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + projectFilter + `
+		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + filter + `
 	)`
 }
 

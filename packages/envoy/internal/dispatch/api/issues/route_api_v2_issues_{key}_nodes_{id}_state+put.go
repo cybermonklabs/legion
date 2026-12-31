@@ -29,7 +29,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the words a node nobody wrote answers but for the id. " + core.BlockIndexOwedDescription("A block", core.BlockIndexOwedResolved) +
 			". A node that stands on a deleted document is 410 ARTIFACT_DELETED, naming who deleted the document and when. An " +
 			"issue that does not exist, and one the caller may not see, are the same 404 ISSUE_NOT_FOUND. A refused write stores " +
-			"nothing. The write appends no event but one node.changed of the issue for a requirement or a check. Answers 200 " +
+			"nothing, and no write appends an event. A requirement or a check of the issue's conversation is no node of this " +
+			"route, and is 404 NOT_FOUND: POST /issues/{key}/node-operations writes its state. Answers 200 " +
 			"{node: {address, kind, state, visibility}, previous}, previous the state it held before.",
 		Handler:  (&Server{Server: s}).putNodeStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
@@ -47,6 +48,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeStateFixed, Code: apicode.NodeStateNotWritable},
 			{Condition: apicode.AskBlockState, Code: apicode.AskHoldsState},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

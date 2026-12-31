@@ -311,7 +311,7 @@ func TestALensOnAFindingGoesGoneWithTheFinding(t *testing.T) {
 		return fmt.Sprintf("%s's %s once the finding's lens is gone answers %s, want 404 NOT_FOUND as for a lens nobody wrote", login, read, status)
 	}, testserver.LensReader{Login: "alice", As: rig.As(), Lens: onFinding})
 	apitest.RequireGoneRefused(t, "overtaken on the lens on the gone finding",
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, onFinding.Address, graphstore.StateOvertaken, "alice"), onFinding.Address)
+		rig.Routes.WriteStateAs(t, rig.Handler, rig.Issue, onFinding.Address, graphstore.StateOvertaken, "alice"), onFinding.Address)
 }
 
 func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {

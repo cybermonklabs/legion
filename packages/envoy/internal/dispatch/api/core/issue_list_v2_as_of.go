@@ -67,11 +67,6 @@ const (
 	issueListV2ChainAtCut       = "subjects_chain"
 )
 
-// IssueListRowColumns are the columns of an issue's row that a list reads for each issue of its page.
-const IssueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
-		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
-
 var issueProgressLateralV2AtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
@@ -97,17 +92,18 @@ func issueListV2AtCutQuery(order v2Order) string {
 	const chain = issueListV2ChainAtCut
 	param := NextParameters(issueListV2SharedParameters)
 	keys, cut := param(), param()+`::timestamptz`
+	named := `(` + keys + `::text[] is null or i.key = any(` + keys + `))`
 	rows := asof.IssueRowsAtCut(cut, ListingChangedAtCut)
 	values := listingValuesSeenV2
 	values.RankRevision = store.StoredIssueRankRevision("i.key")
 	return `with recursive ` + PrioritiesLiveAtCutTerm + `, ` +
 		IssueAdvancesFilterTermsWalking(`priorities_live_at_cut n on n.id = newest.to_id`, true, issueSeenV2("$19")) + `, ` +
-		ListingChangedTermAtCut(cut, issueListProjectFilterV2, `($4::timestamptz is not null or $18::timestamptz is not null)`) + `, ` +
+		ListingChangedTermAtCut(cut, issueListProjectFilterV2+` and `+named, `($4::timestamptz is not null or $18::timestamptz is not null)`) + `, ` +
 		IssuePriorityFilterTermsAtCut(rows, cut, issueListProjectFilterV2) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + issueListFiltersV2AtCut + `
-		  and (` + keys + `::text[] is null or i.key = any(` + keys + `))
+		  and ` + named + `
 	), page as (
 		select i.key from matched i
 		order by ` + order.terms() + `

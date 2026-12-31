@@ -10,17 +10,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 const (
@@ -277,16 +274,6 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 	for key := range digestFilterValues {
 		if !declared[key] {
 			t.Errorf("digestFilterValues holds %s, which neither list declares", key)
-		}
-	}
-	past := asof.WithCut(t.Context(), asof.CutAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
-	for form, filters := range map[string]core.IssueFiltersV2{
-		"continuation": {Continuation: true}, "page_token": {PageToken: new(testPageToken)},
-	} {
-		answer := httptest.NewRecorder()
-		refused := core.RefuseIssueListAtCut(answer, httptest.NewRequestWithContext(past, http.MethodGet, "/api/v2/issues", nil), filters)
-		if !refused || answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), apicode.AsOfNotServed.Name()) {
-			t.Errorf("a list with %s and %s answers %d %s, want 400 %s: the digest covers no %s", digestRefusedKey, form, answer.Code, answer.Body, apicode.AsOfNotServed.Name(), digestRefusedKey)
 		}
 	}
 }

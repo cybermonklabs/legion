@@ -205,7 +205,7 @@ func declaredLatestFootnotes(t *testing.T) {
 	for index := range variants {
 		issue := apitest.DeclaredIssue(t, handler, "SVL", ":::requirement{#r1}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+apitest.FootnoteDefinedOutside)
 		requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
-		if proposed := apitest.WriteStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
+		if proposed := (apitest.NodeRoutes{Version: "v1"}).WriteStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
 			t.Fatalf("propose %s: status=%d body=%s", requirement, proposed.Code, proposed.Body.String())
 		}
 		peer := apitest.ConnectBrowserPeer(t, documents, issue.PrimaryArtifactID)
