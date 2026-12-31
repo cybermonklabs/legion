@@ -5,6 +5,6 @@
 --
 -- begin;
 -- alter table claims drop column if exists exhausted_at;
--- delete from schema_version where version = 20261231044402;
+-- delete from schema_version where version = 20261231045000;
 -- commit;
 alter table claims add column exhausted_at timestamptz;
