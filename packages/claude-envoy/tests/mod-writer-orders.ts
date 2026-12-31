@@ -119,7 +119,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   let refusals = 0
   let isLosing = false
   let losses = 0
-  let isEntering = false
   let switches = 0
 
   const fault = (text: string): void => void faults.push(text)
@@ -131,12 +130,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const writtenIn = (text: string): Message | undefined =>
     messages.find(({ words }) => text === words || text === personRow(words))
 
-  const refuses = (message: Message | undefined): boolean => {
+  const refuses = (): boolean => {
     const refused = isRefusing
     isRefusing = false
-    if (refused && message?.kind === "person's message" && (turn !== undefined || isEntering)) {
-      message.waitsForTurn = true
-    }
     return refused
   }
 
@@ -192,6 +188,15 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       writtenIn(textOf(event.message.content))?.uuids.add(event.uuid)
       return
     }
+    if (event.kind === "rows-given-back") {
+      for (const message of messages) {
+        const isGivenBack =
+          event.messageIds.includes(message.id) ||
+          event.uuids.some((uuid) => message.uuids.has(uuid))
+        if (isGivenBack && message.state === "open") message.state = "to write"
+      }
+      return
+    }
     if (event.kind !== "rows-read" && event.kind !== "rows-let-go") return
     for (const message of messages) {
       if (!event.uuids.some((uuid) => message.uuids.has(uuid))) continue
@@ -208,7 +213,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       return { saved: true }
     }
     if (message.state === "told") return { saved: false, ended: true }
-    if (!refuses(message)) return { saved: true }
+    if (!refuses()) return { saved: true }
     message.comesAgain = true
     return { saved: false }
   }
@@ -222,7 +227,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       append: ({ message }) =>
         alive((): SessionAppendResult => {
           const text = textOf(message.content)
-          if (refuses(writtenIn(text))) return { deny: "not now" }
+          if (refuses()) return { deny: "not now" }
           const { uuid } = addRow(text, true)
           return { uuid, message: { ...message, isMeta: true, role: "user" } }
         }),
@@ -327,7 +332,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     const token = claim?.name?.token
     const isRefused =
       token === undefined
-        ? refuses(writtenIn(text))
+        ? refuses()
         : !(await attribute({ token, uuid, door: "prompt", submitted: true, phase: "before-next" }))
             .saved
     if (isRefused) {
@@ -430,9 +435,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     },
     "a person presses Enter": async () => {
       isStopped = false
-      isEntering = true
       await writer.promptEnters()
-      isEntering = false
       keepRows(({ isCutNext }) => !isCutNext)
       entered = addRow("the words that a person typed")
     },

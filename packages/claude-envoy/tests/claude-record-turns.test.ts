@@ -25,7 +25,7 @@ import {
   ModRequestNotSentError,
   ModRequestUnansweredError,
 } from "../src/mod-link"
-import { type ModSession, modSession } from "../src/mod-session"
+import { type ModSession, modSession, NoteRefused } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
   createUserTurnRouter,
@@ -312,6 +312,38 @@ test("a Stop that ends as not known during the hand-over refuses the write and s
   if (prepared === undefined) throw new Error("expected accepted person turn")
   const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
   expect((await work.effect).kind).toBe("stop-not-known")
+})
+
+test("a message that the mod gives back is not answered, and is no possible repeat after a restart", async () => {
+  const f = await fixture("late words")
+  const end = Promise.withResolvers<never>()
+  end.promise.catch(() => undefined)
+  let replies = 0
+  const router = routerOn(f, f.runtime, {
+    deliver: async ({ saveAttempt }) => {
+      await saveAttempt?.()
+      return { end: end.promise }
+    },
+    reply: async () => {
+      replies++
+    },
+  })
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  await work.admitted
+  end.reject(new NoteRefused("Claude Code refused the message's row"))
+  await expect(work.effect).rejects.toThrow("Claude Code refused the message's row")
+  expect(replies).toBe(0)
+  const opened = await f.runtime.read()
+  const restarted = createClaudeRecordRuntime({
+    binding,
+    records: f.records,
+    now: f.runtime.now,
+    opened,
+  })
+  runtimes.add(restarted)
+  expect(restarted.mayBeRepeat(f.identity)).toBe(false)
 })
 
 test("a send the mod never answered is settled by its row, with no refusal posted", async () => {

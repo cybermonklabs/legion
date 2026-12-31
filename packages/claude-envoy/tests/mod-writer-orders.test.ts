@@ -27,6 +27,11 @@ const BEHIND_ENTER: Start = {
   mail: ["card", "card", "person's message"],
   before: ["a person presses Enter", "a message comes", "a message comes", "a turn begins"],
 }
+const PERSON_BETWEEN: Start = {
+  ...BEHIND_ENTER,
+  name: "a typed turn, a card and a person's message after the person's Enter",
+  mail: ["card", "person's message", "card"],
+}
 const TYPED: Start = {
   ...NEWEST,
   name: "a typed turn, a direct message before its first step",
@@ -78,11 +83,7 @@ const AFTER_ANSWER: Start = {
 const STARTS: readonly Start[] = [
   IDLE,
   BEHIND_ENTER,
-  {
-    ...BEHIND_ENTER,
-    name: "a typed turn, a card and a person's message after the person's Enter",
-    mail: ["card", "person's message", "card"],
-  },
+  PERSON_BETWEEN,
   TYPED,
   AFTER_ANSWER,
   BY_DIRECT,
@@ -112,6 +113,45 @@ test.each(STARTS.map((start) => [start.name, start] as const))(
     expect(runs).toBeGreaterThan(100)
   },
 )
+
+const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
+  [
+    "each message starts at most one more turn over a /clear and a /resume back",
+    PERSON_BETWEEN,
+    ["the turn fails", "a message comes", "a /clear", "a /resume back"],
+  ],
+  [
+    "each message starts at most one more turn over a /resume and a /resume back",
+    PERSON_BETWEEN,
+    ["the turn fails", "a message comes", "a /resume", "a /resume back"],
+  ],
+  [
+    "a person's message whose row is refused comes again where only another message's turn ran",
+    IDLE,
+    ["a message comes", "a message comes", "a write is refused"],
+  ],
+  [
+    "a held card whose row is refused comes again where another prompt still waits",
+    PERSON_BETWEEN,
+    [
+      "a Stop that Claude Code answers late",
+      "a message comes",
+      "a turn begins",
+      "a write is refused",
+    ],
+  ],
+  [
+    "a card behind a quote starts a turn where the quote is refused",
+    BY_PERSON,
+    ["the turn fails", "a message comes", "a write is refused"],
+  ],
+]
+
+test.each(FOUND)("%s", async (_, start, events) => {
+  const before = [...start.before, ...events]
+  const { found } = await searchOrders({ ...start, before }, 0, createMessageWriter)
+  expect(found).toEqual([])
+})
 
 test.each(["a /clear", "a /resume"] as const)(
   "a person's message whose old prompt waits over %s and a /resume back has an end",

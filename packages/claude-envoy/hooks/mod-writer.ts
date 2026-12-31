@@ -98,7 +98,7 @@ interface WatchedRow {
   readonly message: ModUnreadMessage
   isHeld: boolean
   isOpen: boolean
-  isPointed?: boolean
+  quote?: "sent" | "dropped"
   isStored: boolean
 }
 
@@ -430,28 +430,44 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const hold = (row: WatchedRow): void => {
     row.isHeld = true
     row.isLeft = false
-    delete row.isPointed
+    delete row.quote
   }
 
-  const pointAtUnread = (
-    leaves: (uuid: string, row: WatchedRow) => boolean,
-    quotesHeldCards = false,
-  ): void => {
+  const giveBack = (messages: readonly { message: ModUnreadMessage; id?: string }[]): void => {
+    if (messages.length === 0) return
+    send({
+      kind: "rows-given-back",
+      uuids: messages.flatMap(({ message, id }) => (message.kind === "card" ? (id ?? []) : [])),
+      messageIds: messages.flatMap(({ message }) =>
+        message.kind === "person" ? message.messageId : [],
+      ),
+    })
+  }
+
+  const isIdleByItself = (): boolean => turn === undefined && !interrupted
+
+  const giveBackHeld = (): void => {
+    if (!isIdleByItself()) return
+    const held = [...watched].filter(([, { isHeld, isOpen }]) => isHeld && isOpen)
+    for (const [key] of held) watched.delete(key)
+    giveBack(held.map(([, row]) => row))
+  }
+
+  const pointAtUnread = (leaves: (uuid: string, row: WatchedRow) => boolean): void => {
     const unread: [string, WatchedRow][] = []
     for (const entry of watched) {
       const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
       delete row.turnId
-      const isQuotable = !row.isHeld || (quotesHeldCards && row.message.kind === "card")
-      if (isQuotable && row.isPointed !== true && !isInDoubt(row)) unread.push(entry)
+      if (!row.isHeld && row.quote === undefined && !isInDoubt(row)) unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
 
-  const stopPrompting = (point = true): void => {
+  const stopPrompting = (): void => {
     prompting = false
     promptEpoch += 1
-    if (point) pointAtUnread((_, row) => row.turnId === undefined)
+    pointAtUnread((_, row) => row.turnId === undefined)
   }
 
   const guardTurnStart = (): void => {
@@ -473,7 +489,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     readonly row: PromptRow | Promise<PromptRow>
   }> => {
     prompting = true
-    const { stamp } = claim
     const session = sessionsEnded
     const row = awaitRow(text, claim)
     let answer: PromptSubmitResult
@@ -481,12 +496,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       answer = await engine.submit({ text, ...(asUser ? { asUser: true as const } : {}) })
     } catch (error) {
       row.drop()
-      stopPrompting(stamp.wrote !== "pointer")
+      stopPrompting()
       throw error
     }
     if (answer.drop !== undefined) {
       row.drop()
-      stopPrompting(stamp.wrote !== "pointer")
+      stopPrompting()
       return {
         drop: answer.drop,
         isForeign: session !== sessionsEnded,
@@ -501,17 +516,18 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const pointAt = (rows: readonly [string, WatchedRow][]): void => {
     const engine = options.engine()
     if (engine === undefined) return
-    const run = async (): Promise<void> => {
-      const { drop, isForeign } = await submitPrompt(
-        engine,
-        unreadRowPrompt(rows.map(([, row]) => row.message)),
-        false,
-        { stamp: { wrote: "pointer" } },
-      )
-      if (drop !== undefined || isForeign) return
-      for (const [, row] of rows) row.isPointed = true
+    for (const [, row] of rows) row.quote = "sent"
+    const dropped = (): void => {
+      for (const [, row] of rows) row.quote = "dropped"
     }
-    const pending = run().catch(() => undefined)
+    const pending = submitPrompt(
+      engine,
+      unreadRowPrompt(rows.map(([, row]) => row.message)),
+      false,
+      { stamp: { wrote: "pointer" } },
+    ).then(({ drop }) => {
+      if (drop !== undefined) dropped()
+    }, dropped)
     pointing = pending
     void pending.then(() => {
       if (pointing === pending) pointing = undefined
@@ -757,7 +773,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     prompt.keeping = true
     try {
       const result = await writeRow(engine, prompt.message, [], prompt.name, { dropped: prompt })
-      if (result.deny !== undefined && result !== ENDED) return
+      if (result.deny !== undefined && result !== ENDED) {
+        if (isIdleByItself() && turnPrompts.delete(prompt)) giveBack([prompt])
+        return
+      }
       turnPrompts.delete(prompt)
       if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
     } catch {
@@ -1156,9 +1175,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     readStep = undefined
     leavePrompts(turnId, reason)
     const leaveTurn = (): Promise<void> => {
-      writingHeld = writingHeld.then(() =>
-        reason === "aborted" ? keepOrHold(turnId, engine) : askOnceMore(engine),
-      )
+      writingHeld = writingHeld
+        .then(() => (reason === "aborted" ? keepOrHold(turnId, engine) : askOnceMore(engine)))
+        .then(giveBackHeld)
       return writingHeld
     }
     if (
@@ -1199,6 +1218,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         row.awaitsAnswer = row.isBelowPrompt === true
         row.isBelowPrompt = false
         row.isCarried = false
+        if (row.quote === "dropped") delete row.quote
       }
       for (const prompt of storedPrompts.values()) {
         prompt.turnId ??= turnId
@@ -1210,7 +1230,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     turnEnded,
     pointAtTurnEnd: (turnId): void => {
       if (![...turnPrompts].some(({ dropped }) => !dropped)) {
-        pointAtUnread((_, row) => row.turnId === turnId, true)
+        pointAtUnread((_, row) => row.turnId === turnId)
         return
       }
       for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
