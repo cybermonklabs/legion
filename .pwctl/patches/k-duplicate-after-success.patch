@@ -1,0 +1,34 @@
+diff --git a/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go b/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
+index 12a2dbb62483cc4f15d93ffa3d00be6302122066..63b7b92d28cefb8f44792d4ac90e8aea08063dab 100644
+--- a/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
++++ b/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
+@@ -1118,6 +1118,14 @@ func TestParentWaitsLive(t *testing.T) {
+ 		testwait.Eventually(t, root+" done in Dispatch", func() bool { return p.board.statusOf(root) == record.DoneStatus })
+ 	})
+ 	p.step("step6-each-start-and-effect-happened-once", func() {
++		p.front.mu.Lock()
++		team := p.front.issues[root].task("waiting").team
++		p.front.mu.Unlock()
++		_, revision := p.front.boardState(child)
++		p.front.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+root+"/tasks/waiting/take",
++			strings.NewReader(`{"team_run":"`+team+`","request_id":"again"}`)))
++		p.front.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+child+"/close",
++			strings.NewReader(fmt.Sprintf(`{"request_id":"again","expected_revision":%d}`, revision))))
+ 		p.finalLedger(map[string]int{root + "/preceding": 1, root + "/independent": 1, root + "/waiting": 1, child + "/original": 1},
+ 			map[string][]string{root: {"other CLOSE_CHILD_OPEN", "own closed"}, child: {"own closed"}})
+ 		var broken string
+@@ -1195,6 +1203,14 @@ func TestParentWaitsWithoutAChildInputLive(t *testing.T) {
+ 		}
+ 	})
+ 	p.step("step4-each-take-and-close-happened-once", func() {
++		p.front.mu.Lock()
++		team := p.front.issues[ownerParent].task("checker").team
++		p.front.mu.Unlock()
++		_, revision := p.front.boardState(defaultParent)
++		p.front.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+ownerParent+"/tasks/checker/take",
++			strings.NewReader(`{"team_run":"`+team+`","request_id":"again"}`)))
++		p.front.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+defaultParent+"/close",
++			strings.NewReader(fmt.Sprintf(`{"request_id":"again","expected_revision":%d}`, revision))))
+ 		p.finalLedger(map[string]int{defaultParent + "/independent": 1, ownerParent + "/independent": 1, ownerParent + "/checker": 1},
+ 			map[string][]string{defaultParent: {"own CLOSE_CHILD_OPEN", "own closed"}, ownerParent: {"own CLOSE_CHILD_OPEN", "own closed"}})
+ 		p.noDuplicateEffects(0, defaultParent, ownerParent)

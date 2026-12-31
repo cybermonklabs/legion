@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go b/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go
+index 8e38f07612e0d216fbd47031a9bf036660507da2..26dc5ba98bd2d8b1898d579e3e7667681dd21f35 100644
+--- a/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go
++++ b/packages/daemon/internal/daemon/parent_waits_close_orders_live_test.go
+@@ -305,7 +305,7 @@ func (p *parentWaitsTree) deliver(tree *orderTree) {
+ 	case echoThenClose:
+ 		p.front.sendHeld(heldOf(tree.child))
+ 	case closeThenEcho:
+-		p.front.sendHeld(heldOf(tree.child, "issue.closed"))
++		p.front.sendHeld(heldOf(tree.child, "issue.updated"))
+ 		p.front.sendHeld(heldOf(tree.child))
+ 	}
+ 	p.front.unhold(tree.child, tree.root)

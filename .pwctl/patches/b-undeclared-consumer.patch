@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go b/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
+index 12a2dbb62483cc4f15d93ffa3d00be6302122066..6cfb52f1d0a39db3c87fbccf5d292ec7092b1f79 100644
+--- a/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
++++ b/packages/daemon/internal/daemon/parent_waits_tasks_live_test.go
+@@ -1035,7 +1035,7 @@ func TestParentWaitsLive(t *testing.T) {
+ 	p := newParentWaitsTree(t)
+ 	root, child := p.key(1), p.key(2)
+ 	p.seedTaskRoot(root, treePlan(root, "default", 1,
+-		treeWork("preceding", "implementer"), treeDelegated("delegated", child), treeWork("waiting", "tester", "delegated")))
++		treeWork("preceding", "implementer"), treeDelegated("delegated", child), treeWork("waiting", "tester")))
+ 	p.seedChild(child, root, true, treePlan(child, "owner", 1, treeWork("original", "implementer")))
+ 	p.architectClaim(root)
+ 	p.boot()

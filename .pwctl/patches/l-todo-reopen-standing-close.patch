@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 46ca7c656302e6557114093f0693310a3fc7249d..71e80a8b481e14a1b0f145eb8b8b4298aeea3b22 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2379,7 +2379,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		})
+ 		slots[slot.Key] = slot
+ 	}
+-	if local.newWorkOwed {
++	if false && local.newWorkOwed {
+ 		facts.SelectedWork, facts.AllTasksCancelled = nil, false
+ 	}
+ 	return facts, slots, waitingOn

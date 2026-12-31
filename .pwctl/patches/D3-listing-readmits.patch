@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index 1a32932ec29e8772077deaac2d60fa1e4787729f..e30164dd40c9bf61860baf64485f14f199591482 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1149,6 +1149,10 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
+ 	if err != nil {
+ 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
+ 	}
++	if stored != nil && summary.Status == "todo" && summary.HandedOver && stored.Readmittable() {
++		return summaryApplied, a.readmit(ctx, tx, *stored, observed{Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank,
++			Status: "todo", Shown: summary.Status, HandedOver: true, Seq: max(stored.LastDispatchSeq, summary.Seq)}, false)
++	}
+ 	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
+ 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
+ 		return summaryAwaitingReopen, nil

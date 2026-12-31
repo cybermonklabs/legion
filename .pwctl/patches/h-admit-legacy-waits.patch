@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index 1a32932ec29e8772077deaac2d60fa1e4787729f..43f604a3d8b73d0245206012fc84da5c719e9331 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -225,7 +225,7 @@ func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue
+ 		return true
+ 	}
+ 	read, known := knownTaskAdmission(ctx, issue)
+-	return known && dispatch.NoRouteAtV2(read.err)
++	return known && read.fromOlderWire()
+ }
+ 
+ func (a *Admission) readTaskAfterCommit(ctx context.Context, issue string) {

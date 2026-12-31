@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index 1a32932ec29e8772077deaac2d60fa1e4787729f..3df06d0fc868c21e2a7e4785144a026e89f8b82f 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -2920,6 +2920,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
+ 					if err := a.enqueue(ctx, tx, issue.Key, workflow.ChildAdmittedNotice(issue.Key, issue.Tree, rows[issue.Key].Blockers), now); err != nil {
+ 						return admitted, released, err
+ 					}
++					if err := a.enqueue(ctx, tx, issue.Key, workflow.ChildAdmittedNotice(issue.Key, issue.Tree, rows[issue.Key].Blockers), now); err != nil {
++						return admitted, released, err
++					}
+ 				}
+ 				if !takes {
+ 					a.readTaskAfterCommit(ctx, issue.Key)

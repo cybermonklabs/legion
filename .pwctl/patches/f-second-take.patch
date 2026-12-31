@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index c855be33ac2d9ceba8c57a61b48bdad62ccfc5ba..e6abed7f3ea0d3d58e881bfae0747535629f4f46 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -75,6 +75,9 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
+ 		if err := w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
+ 			return err
+ 		}
++		_, _ = client.TakeTask(ctx, saved.Issue, saved.Task, dispatch.TaskTake{
++			TeamRun: saved.TeamRun, RequestID: saved.RequestID + "-again", ReadinessRevision: saved.ReadinessRevision, DependencyInputs: inputs,
++		})
+ 		if w.life != nil {
+ 			go w.wakeTaskObservation(w.life, snapshot.Issue)
+ 		}

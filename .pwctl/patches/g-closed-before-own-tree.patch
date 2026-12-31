@@ -1,0 +1,24 @@
+diff --git a/packages/daemon/internal/record/children_first.go b/packages/daemon/internal/record/children_first.go
+index 1e934c8c314d4d10c87c64bd160e20b3a733efbc..0780f78a75534cfd3fa16f7ba88fa6316069456b 100644
+--- a/packages/daemon/internal/record/children_first.go
++++ b/packages/daemon/internal/record/children_first.go
+@@ -100,9 +100,6 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
+ 	if recorded != nil && (recorded.Phase == phase.Verifying || recorded.StoppedBy != "") {
+ 		return false
+ 	}
+-	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
+-		return InWorkflow(*recorded)
+-	}
+ 	// A child the daemon closed on its checks has finished its work, and the daemon no longer
+ 	// commits done itself: its status stays at the phase it ended in until Dispatch's close
+ 	// arrives. Its parent is not held through that interval, unless the record has taken the child
+@@ -116,6 +113,9 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
+ 		}
+ 		return recorded.DispatchStatus == DoneStatus && recorded.Behind(child.Seq) && !OutOfWorkflow(child.Status)
+ 	}
++	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
++		return InWorkflow(*recorded)
++	}
+ 	switch child.Status {
+ 	case "backlog", "triage":
+ 		return recorded == nil || InWorkflow(*recorded)
