@@ -201,6 +201,13 @@ func attribute(line, key string) (string, bool) {
 	return value, true
 }
 
+func loggedMessage(line string) (string, bool) {
+	if message, ok := attribute(line, "msg"); ok || !strings.HasPrefix(line, "{") {
+		return message, ok
+	}
+	return attribute(line, "message")
+}
+
 func readOutput(out string, served, cut, answered int, p process) ([]naming, map[string]int) {
 	named, logged := map[string]naming{}, map[string]int{}
 	offset := 0
@@ -213,7 +220,7 @@ func readOutput(out string, served, cut, answered int, p process) ([]naming, map
 			}
 			named[store] = n
 		}
-		if message, ok := attribute(strings.TrimSpace(line), "msg"); ok && (slices.Contains(p.success, message) || slices.Contains(p.refused, message) && (offset < cut || offset >= answered)) {
+		if message, ok := loggedMessage(strings.TrimSpace(line)); ok && (slices.Contains(p.success, message) || slices.Contains(p.refused, message) && (offset < cut || offset >= answered)) {
 			logged[message]++
 		}
 		offset += len(line)
@@ -499,7 +506,7 @@ func TestATraceLineGivesTheClientsRequest(t *testing.T) {
 }
 
 func TestAnOutputGivesEachStoreNamedAndEachWholeMessage(t *testing.T) {
-	const failed = `time=2026-12-25T02:31:55Z level=WARN msg="sweep failed" error=x` + "\n"
+	const failed = `{"time":"2026-12-25T02:31:55Z","severity":"WARNING","message":"sweep failed","error":"x"}` + "\n"
 	named := `time=2026-12-25T02:31:51.1Z level=WARN msg="a pass failed" error="` + bus.MissingStore("KV_legion_agents", true, true, nil).Error() + "\"\n"
 	before := named +
 		`{"time":"2026-12-25T02:31:52Z","level":"INFO","msg":"opened"}` + "\n" +
