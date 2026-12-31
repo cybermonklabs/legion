@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func shipAsk(blockID string) string {
@@ -348,6 +350,43 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 	}
 }
 
+var placementAdviceCompanion string
+
+func newPlacementAdviceService(t *testing.T) *Service {
+	t.Helper()
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "placement advice companion document",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			createDocument(t, database, "# First")
+			state, err := placementAdviceCompanionState(ctx, database)
+			if err == nil {
+				placementAdviceCompanion = state
+			}
+			return err
+		},
+	})
+	if state, err := placementAdviceCompanionState(t.Context(), database); err != nil || state == "" || state != placementAdviceCompanion {
+		t.Fatalf("the cloned companion document differs from its template: %v", err)
+	}
+	return newTestServiceOn(t, database)
+}
+
+func placementAdviceCompanionState(ctx context.Context, database *store.Store) (string, error) {
+	var state string
+	err := database.Pool.QueryRow(ctx, `
+		select jsonb_agg(jsonb_build_object(
+			'project', to_jsonb(p), 'issue', to_jsonb(i), 'artifact', to_jsonb(a),
+			'versions', (select jsonb_agg(to_jsonb(v) order by v.number) from artifact_versions v where v.artifact_id = a.id),
+			'updates', (select jsonb_agg(to_jsonb(u) order by u.version) from doc_updates u where u.artifact_id = a.id)
+		) order by a.id)::text
+		from projects p
+		join issues i on i.project_key = p.key
+		join artifacts a on a.issue_key = i.key
+		where p.key = 'DOC' and i.key = 'DOC-1'
+	`).Scan(&state)
+	return state, err
+}
+
 // If this test fails because it is brittle, delete it.
 func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 	t.Parallel()
@@ -378,7 +417,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									continue
 								}
 								t.Run(anchor.field, func(t *testing.T) {
-									service, _ := newTestService(t)
+									service := newPlacementAdviceService(t)
 									service.settle = time.Hour
 									document := createIssueDocument(t, service.store, 2, "# Initial")
 									ctx := context.Background()
