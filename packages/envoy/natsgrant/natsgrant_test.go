@@ -67,7 +67,7 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
-// The records of moves are read at their stream's leader by the five listener sets and Dispatch's:
+// The records of moves are read at their stream's leader by the six listener sets and Dispatch's:
 // each names the bucket in the two leader reads and in nothing else, and no entry of its publish,
 // less its denies, reaches a write of a record, a direct get or a call on a consumer of the stream.
 // The move tool's set writes the records. No other set that natsgrant builds names the bucket,
@@ -85,6 +85,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 		"WebhookListenerHost(m)": reads,
 		"Edge(m, PRIV)":          reads,
 		"Dispatch(m)":            reads,
+		"DispatchListener(m)":    reads,
 		"SessionMove()":          append([]string{records}, reads...),
 	}
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
@@ -1103,7 +1104,7 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 func listenerStreamOwners() []string {
 	var names []string
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"} {
 			names = append(names, grant+"("+id+")")
 		}
 	}
@@ -1398,7 +1399,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchListener" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

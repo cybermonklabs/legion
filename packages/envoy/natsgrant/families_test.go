@@ -21,7 +21,7 @@ type earlyFamilyRow struct {
 }
 
 func earlyFamilyRows() []earlyFamilyRow {
-	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
 	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
 	const storage = "kind:role-storage"
 	held := []string{"Operator(held)", "OperatorHeldIn"}
@@ -131,6 +131,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		"WebhookListener":     natsgrant.WebhookListener(machine, storeWords),
 		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine, storeWords),
 		"Dispatch":            natsgrant.Dispatch(machine, storeWords),
+		"DispatchListener":    natsgrant.DispatchListener(machine, storeWords),
 	}
 	host := natsgrant.Host(machine)
 	for name, built := range listeners {
@@ -218,11 +219,11 @@ func TestEarlyFamilyExports(t *testing.T) {
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "CatchupStore", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
-		"Dispatch", "Edge",
+		"Dispatch", "DispatchListener", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
-		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionMove", "SessionPattern",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionMove", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 		"WithinProjects(Daemon)", "kind:broker-wake", "kind:role-storage",
 	}, names)

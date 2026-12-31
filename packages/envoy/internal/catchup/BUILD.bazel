@@ -66,6 +66,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
         "@com_github_nats_io_jwt_v2//:jwt",

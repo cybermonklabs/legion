@@ -20,6 +20,7 @@ envoy-audit-reader \
   --replica "$POD_NAME" \
   --listen :8080 \
   --maker dispatch/dispatch \
+  --maker dispatch-listener/dispatch \
   --maker UAEXAMPLEPUBLICKEYOFASTATICUSER
 ```
 
@@ -38,6 +39,7 @@ envoy-audit-reader \
 
 - `--maker`: an identity that may write a stream, exactly as the hub names it in `client.user`: `<kind>/<machine id>` or `<kind>/<account>` for a service of the callout, or the public key of a static user.
   Repeat it for each one.
+  Dispatch and the listener beside it are two identities where that listener has an entry of its own kind, `dispatch-listener`.
   A reader with no maker does not start.
 
 - `--listen`: the address of `GET /readyz`, `:8080` by default.

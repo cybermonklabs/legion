@@ -54,7 +54,7 @@ To enable that service with `BROKER_NATS_URLS`, also provide nonempty
 and configured listeners.
 Project keys are separated by spaces or commas.
 Machine ids use that form for service ids, or `json=` followed by a JSON string array for static ids with interior spaces.
-Every listener, webhook-listener, dispatch and edge-listener entry of `BROKER_NATS_SERVICES`
+Every listener, webhook-listener, dispatch, dispatch-listener and edge-listener entry of `BROKER_NATS_SERVICES`
 must have its machine id in the second list, and every proof-frontier entry's project in the first.
 
 ## Start the stack
