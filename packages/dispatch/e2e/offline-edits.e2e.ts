@@ -4,8 +4,8 @@ import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
 import { admittedSocket, lastSocket, socketAnswers } from "./document-checks";
 import {
   connectedDot,
-  documentEditor,
   type DocumentTransport,
+  documentEditor,
   documentTransport,
   typeAtEnd,
 } from "./editor";
