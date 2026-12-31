@@ -1268,7 +1268,10 @@ for (const [pageProcess, assetProcess] of [
 
 test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
   await createProject({ key: "CLOSED", name: "Closed work" });
-  const issue = await createIssue({ project: "CLOSED", title: "An issue from the shared database" });
+  const issue = await createIssue({
+    project: "CLOSED",
+    title: "An issue from the shared database",
+  });
   await patchIssue(issue.key, { status: "done" });
   const context = await browser.newContext();
   try {
