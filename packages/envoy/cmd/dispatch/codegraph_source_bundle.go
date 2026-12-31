@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -195,12 +196,16 @@ func writeCodegraphBundle(ctx context.Context, work, repo, commit, token string,
 		procgroup.Prepare(cmd)
 		cmd.WaitDelay = time.Second
 		cmd.Env, cmd.Dir = env, dir
-		cmd.Stderr = io.Discard
+		var stderr codegraphGitStderr
+		cmd.Stderr = &stderr
 		out, err := cmd.Output()
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		if err != nil {
+			if class := codegraphGitRefusal(stderr.Bytes()); class != "" {
+				return "", fmt.Errorf("source bundle git %s: %w: %s", args[0], err, class)
+			}
 			return "", fmt.Errorf("source bundle git %s: %w", args[0], err)
 		}
 		return strings.TrimSpace(string(out)), nil
@@ -240,6 +245,44 @@ func writeCodegraphBundle(ctx context.Context, work, repo, commit, token string,
 		return "", err
 	}
 	return path, nil
+}
+
+const codegraphGitStderrLimit = 64 << 10
+
+type codegraphGitStderr struct{ bytes.Buffer }
+
+func (s *codegraphGitStderr) Write(p []byte) (int, error) {
+	if room := codegraphGitStderrLimit - s.Len(); room > 0 {
+		s.Buffer.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+var codegraphGitRefusals = []struct {
+	pattern *regexp.Regexp
+	class   string
+}{
+	{regexp.MustCompile(`CONNECT tunnel failed, response ([0-9]{3})|Received HTTP code ([0-9]{3}) from proxy after CONNECT`), "the proxy refused the tunnel with HTTP"},
+	{regexp.MustCompile(`The requested URL returned error: ([0-9]{3})`), "the fetch was answered with HTTP"},
+	{regexp.MustCompile(`Could(?: not|n't) connect to server|Connection refused`), "could not connect"},
+	{regexp.MustCompile(`Could(?: not|n't) resolve (?:host|proxy)`), "could not resolve the host"},
+	{regexp.MustCompile(`Timeout was reached|Operation timed out|Connection timed out`), "timed out"},
+}
+
+func codegraphGitRefusal(stderr []byte) string {
+	for _, refusal := range codegraphGitRefusals {
+		match := refusal.pattern.FindSubmatch(stderr)
+		if match == nil {
+			continue
+		}
+		for _, status := range match[1:] {
+			if len(status) > 0 {
+				return refusal.class + " " + string(status)
+			}
+		}
+		return refusal.class
+	}
+	return ""
 }
 
 func (b *codegraphBackend) ensureSourceBundle(ctx context.Context, request codegraphsched.JobRequest, prepare func(context.Context) (string, error)) error {
