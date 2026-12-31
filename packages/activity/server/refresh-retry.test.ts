@@ -90,57 +90,51 @@ async function firstMatch(stream: ReadableStream<Uint8Array>, patterns: readonly
   }
 }
 
-test(
-  "the writer process retries a store read the door refused, at the same cut",
-  async () => {
-    useRowGuard(processRowMs);
-    const store = restartingStore();
-    const writer = Bun.spawn({
-      cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
-      env: {
-        ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
-        ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
-        ACTIVITY_REFRESH_SECONDS: "3600",
-      },
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    try {
-      const logged = await settled(
-        "the writer to log its first store failure",
-        firstMatch(writer.stderr, [/Activity store read failed.*/, /Activity refresh failed.*/])
-      );
-      expect(logged).toEndWith("try 2 of 5 in 5 s at the same cut");
-      expect(store.requests()).toBe(1);
-    } finally {
-      writer.kill("SIGKILL");
-      await writer.exited;
-      await store.server.stop(true);
-    }
-  },
-  processRowMs
-);
+test("the writer process retries a store read the door refused, at the same cut", async () => {
+  useRowGuard(processRowMs);
+  const store = restartingStore();
+  const writer = Bun.spawn({
+    cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
+    env: {
+      ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
+      ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
+      ACTIVITY_REFRESH_SECONDS: "3600",
+    },
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  try {
+    const logged = await settled(
+      "the writer to log its first store failure",
+      firstMatch(writer.stderr, [/Activity store read failed.*/, /Activity refresh failed.*/])
+    );
+    expect(logged).toEndWith("try 2 of 5 in 5 s at the same cut");
+    expect(store.requests()).toBe(1);
+  } finally {
+    writer.kill("SIGKILL");
+    await writer.exited;
+    await store.server.stop(true);
+  }
+}, 20_000);
 
-test(
-  "a read worker process makes one store try, so a read the door refused answers 503 at once",
-  async () => {
-    useRowGuard(processRowMs);
-    let requests = 0;
-    const store = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch() {
-        requests++;
-        return new Response("", { status: 503 });
-      },
-    });
-    const database = join(temp(), "model.sqlite");
-    openModel(database).close();
-    // A surface whose route reads the store once, through the reader the read worker builds.
-    const entry = join(entries(), "entry.ts");
-    await Bun.write(
-      entry,
-      `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
+test("a read worker process makes one store try, so a read the door refused answers 503 at once", async () => {
+  useRowGuard(processRowMs);
+  let requests = 0;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      requests++;
+      return new Response("", { status: 503 });
+    },
+  });
+  const database = join(temp(), "model.sqlite");
+  openModel(database).close();
+  // A surface whose route reads the store once, through the reader the read worker builds.
+  const entry = join(entries(), "entry.ts");
+  await Bun.write(
+    entry,
+    `import { z } from ${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))};
 import { defineRoute } from ${JSON.stringify(join(import.meta.dir, "http.ts"))};
 import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
 const storeProbe = {
@@ -156,39 +150,33 @@ const storeProbe = {
 };
 await runService(() => ({ path: import.meta.path, surfaces: [storeProbe] }));
 `
+  );
+  const env = {
+    ACTIVITY_DB_PATH: database,
+    ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
+  };
+  const pool = await startReadPool({
+    size: 1,
+    spawn: (receive, lane) =>
+      Bun.spawn({
+        cmd: [process.execPath, entry, "--read", lane],
+        env,
+        serialization: "advanced",
+        stdio: ["ignore", "inherit", "inherit"],
+        ipc: (message) => receive(message),
+      }),
+  });
+  try {
+    // The deadline outlasts the writer's first retry delay of 5 s.
+    const handle = createHandler(pool, { deadlineMs: 8_000 });
+    const response = await handle(
+      new Request("http://localhost/api/store-probe", {
+        headers: { "Tailscale-User-Login": "operator@example.com" },
+      })
     );
-    const env = {
-      ACTIVITY_DB_PATH: database,
-      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
-    };
-    const pool = await startReadPool({
-      size: 1,
-      spawn: (receive, lane) =>
-        Bun.spawn({
-          cmd: [process.execPath, entry, "--read", lane],
-          env,
-          serialization: "advanced",
-          stdio: ["ignore", "inherit", "inherit"],
-          ipc: (message) => receive(message),
-        }),
-    });
-    try {
-      // The deadline outlasts the writer's first retry delay of 5 s.
-      const handle = createHandler(pool, { deadlineMs: 8_000 });
-      const response = await handle(
-        new Request("http://localhost/api/store-probe", {
-          headers: { "Tailscale-User-Login": "operator@example.com" },
-        })
-      );
-      expect([response.status, response.headers.get("Retry-After"), requests]).toEqual([
-        503,
-        "2",
-        1,
-      ]);
-    } finally {
-      await pool.close();
-      await store.stop(true);
-    }
-  },
-  processRowMs
-);
+    expect([response.status, response.headers.get("Retry-After"), requests]).toEqual([503, "2", 1]);
+  } finally {
+    await pool.close();
+    await store.stop(true);
+  }
+}, 20_000);

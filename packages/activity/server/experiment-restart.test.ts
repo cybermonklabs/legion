@@ -46,71 +46,67 @@ async function firstRefreshAt(stream: ReadableStream<Uint8Array>) {
   }
 }
 
-test(
-  "a writer that restarts with another legacy trial root refreshes at once, and one with the same root waits",
-  async () => {
-    useRowGuard(processRowMs);
-    const store = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: withReplicaFixture(() => storeAnswer("")),
+test("a writer that restarts with another legacy trial root refreshes at once, and one with the same root waits", async () => {
+  useRowGuard(processRowMs);
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: withReplicaFixture(() => storeAnswer("")),
+  });
+  const legacy = (root: string) => ({
+    ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
+    ACTIVITY_LEGACY_EXPERIMENT_HOST: "legacy-host",
+    ACTIVITY_LEGACY_EXPERIMENT_ROOT: root,
+  });
+  const directory = temp();
+  const saved = join(directory, "saved.sqlite");
+  const reader = createReader(legacy("/trials/old"));
+  const writer = registerSurfaces([timeline], reader).openWriter(saved);
+  const to = Date.now();
+  const generation = await writer
+    .refresh(
+      createSources(legacy("/trials/old"), reader),
+      { from: to - 3_600_000, to },
+      new AbortController().signal
+    )
+    .finally(() => writer.close());
+  const paths = {
+    changed: join(directory, "changed.sqlite"),
+    same: join(directory, "same.sqlite"),
+  };
+  for (const path of Object.values(paths)) copyFileSync(saved, path);
+  const refreshSeconds = 3600;
+  const start = (path: string, root: string) =>
+    Bun.spawn({
+      cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
+      env: {
+        ...inherited,
+        ...legacy(root),
+        ACTIVITY_DB_PATH: path,
+        ACTIVITY_REFRESH_HOURS: "1",
+        ACTIVITY_REFRESH_SECONDS: String(refreshSeconds),
+      },
+      stdout: "pipe",
+      stderr: "ignore",
     });
-    const legacy = (root: string) => ({
-      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
-      ACTIVITY_LEGACY_EXPERIMENT_HOST: "legacy-host",
-      ACTIVITY_LEGACY_EXPERIMENT_ROOT: root,
-    });
-    const directory = temp();
-    const saved = join(directory, "saved.sqlite");
-    const reader = createReader(legacy("/trials/old"));
-    const writer = registerSurfaces([timeline], reader).openWriter(saved);
-    const to = Date.now();
-    const generation = await writer
-      .refresh(
-        createSources(legacy("/trials/old"), reader),
-        { from: to - 3_600_000, to },
-        new AbortController().signal
-      )
-      .finally(() => writer.close());
-    const paths = {
-      changed: join(directory, "changed.sqlite"),
-      same: join(directory, "same.sqlite"),
-    };
-    for (const path of Object.values(paths)) copyFileSync(saved, path);
-    const refreshSeconds = 3600;
-    const start = (path: string, root: string) =>
-      Bun.spawn({
-        cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
-        env: {
-          ...inherited,
-          ...legacy(root),
-          ACTIVITY_DB_PATH: path,
-          ACTIVITY_REFRESH_HOURS: "1",
-          ACTIVITY_REFRESH_SECONDS: String(refreshSeconds),
-        },
-        stdout: "pipe",
-        stderr: "ignore",
-      });
-    const restarted = Date.now();
-    const writers = [start(paths.changed, "/trials/new"), start(paths.same, "/trials/old")];
-    try {
-      const [changed, same] = await settled(
-        "each writer to log its first refresh",
-        Promise.all(writers.map((child) => firstRefreshAt(child.stdout)))
-      );
-      expect(changed).toBeGreaterThanOrEqual(restarted);
-      expect(changed).toBeLessThanOrEqual(Date.now());
-      expect(same).toBe(generation.publishedAt + refreshSeconds * 1000);
-      await until(
-        "the writer with another root to publish",
-        () => generationOf(paths.changed) !== generation.id
-      );
-      expect(generationOf(paths.same)).toBe(generation.id);
-    } finally {
-      for (const child of writers) child.kill("SIGKILL");
-      await Promise.all(writers.map((child) => child.exited));
-      await store.stop(true);
-    }
-  },
-  processRowMs
-);
+  const restarted = Date.now();
+  const writers = [start(paths.changed, "/trials/new"), start(paths.same, "/trials/old")];
+  try {
+    const [changed, same] = await settled(
+      "each writer to log its first refresh",
+      Promise.all(writers.map((child) => firstRefreshAt(child.stdout)))
+    );
+    expect(changed).toBeGreaterThanOrEqual(restarted);
+    expect(changed).toBeLessThanOrEqual(Date.now());
+    expect(same).toBe(generation.publishedAt + refreshSeconds * 1000);
+    await until(
+      "the writer with another root to publish",
+      () => generationOf(paths.changed) !== generation.id
+    );
+    expect(generationOf(paths.same)).toBe(generation.id);
+  } finally {
+    for (const child of writers) child.kill("SIGKILL");
+    await Promise.all(writers.map((child) => child.exited));
+    await store.stop(true);
+  }
+}, 20_000);

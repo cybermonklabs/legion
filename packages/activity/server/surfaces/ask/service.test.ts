@@ -142,54 +142,50 @@ describe("", () => {
     },
     (fixture) => fixture.stop()
   );
-  test(
-    "while an Ask store read is in flight the preview and Timeline answer within 300 ms, and cancel hangs up that read",
-    async () => {
-      restartRowGuard(processRowMs);
-      const { at, selection, asked, stop } = getFixture();
-      try {
-        const started = await timed(at(`/api/ask?${selection}`), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: "Merged pull request number 999999999" }),
-        });
-        expect(started.status).toBe(200);
-        expect(started.ms).toBeLessThan(300);
-        const { id } = askJobSchema.parse(started.body);
-        const { url: read, hungUp } = await settled("the Ask child to start its store read", asked);
-        expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
-        const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
-        expect(limit).toBeGreaterThanOrEqual(1);
-        expect(limit).toBeLessThanOrEqual(90);
+  test("while an Ask store read is in flight the preview and Timeline answer within 300 ms, and cancel hangs up that read", async () => {
+    restartRowGuard(processRowMs);
+    const { at, selection, asked, stop } = getFixture();
+    try {
+      const started = await timed(at(`/api/ask?${selection}`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: "Merged pull request number 999999999" }),
+      });
+      expect(started.status).toBe(200);
+      expect(started.ms).toBeLessThan(300);
+      const { id } = askJobSchema.parse(started.body);
+      const { url: read, hungUp } = await settled("the Ask child to start its store read", asked);
+      expect(read.searchParams.get("query_id")).toBe(`activity-ask-${id}-1`);
+      const limit = Number(read.searchParams.get("max_execution_time") ?? Number.NaN);
+      expect(limit).toBeGreaterThanOrEqual(1);
+      expect(limit).toBeLessThanOrEqual(90);
 
-        const guide = await fetch(at("/api"), { headers });
-        expect(guide.headers.get("content-type")).toStartWith("text/markdown");
-        expect(guide.status).toBe(200);
-        expect(await guide.text()).toContain("# Activity for agents");
+      const guide = await fetch(at("/api"), { headers });
+      expect(guide.headers.get("content-type")).toStartWith("text/markdown");
+      expect(guide.status).toBe(200);
+      expect(await guide.text()).toContain("# Activity for agents");
 
-        const preview = await timed(at("/api/preview"));
-        const timeline = await timed(at(`/api/timeline/summary?${selection}`));
-        expect(preview.status).toBe(200);
-        expect(timeline.status).toBe(200);
-        expect(preview.ms).toBeLessThan(300);
-        expect(timeline.ms).toBeLessThan(300);
-        expect((await timed(at(`/api/ask/status?id=${id}`))).body.status).toBe("reading");
+      const preview = await timed(at("/api/preview"));
+      const timeline = await timed(at(`/api/timeline/summary?${selection}`));
+      expect(preview.status).toBe(200);
+      expect(timeline.status).toBe(200);
+      expect(preview.ms).toBeLessThan(300);
+      expect(timeline.ms).toBeLessThan(300);
+      expect((await timed(at(`/api/ask/status?id=${id}`))).body.status).toBe("reading");
 
-        const cancelledAt = performance.now();
-        const cancelled = await timed(at(`/api/ask/cancel?id=${id}`), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-        });
-        expect(cancelled.body).toMatchObject({ id, status: "cancelled" });
-        const closedAt = await settled("the same store read to hang up", hungUp);
-        expect(closedAt).toBeGreaterThanOrEqual(cancelledAt);
-        expect(closedAt - cancelledAt).toBeLessThan(5_000);
-      } finally {
-        await stop();
-      }
-    },
-    processRowMs
-  );
+      const cancelledAt = performance.now();
+      const cancelled = await timed(at(`/api/ask/cancel?id=${id}`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      expect(cancelled.body).toMatchObject({ id, status: "cancelled" });
+      const closedAt = await settled("the same store read to hang up", hungUp);
+      expect(closedAt).toBeGreaterThanOrEqual(cancelledAt);
+      expect(closedAt - cancelledAt).toBeLessThan(5_000);
+    } finally {
+      await stop();
+    }
+  }, 20_000);
 });
 
 function restrictAskLaunch(control: AskSpawnControl, onClose?: () => void) {
@@ -577,50 +573,46 @@ describe("", () => {
 
 // Fails if Ask depends on a read worker: while every read worker is kept stopped, the service
 // reports itself not ready, but an Ask question runs in its own process and must still answer.
-test(
-  "an Ask question answers while every read worker is kept stopped",
-  async () => {
-    useRowGuard(processRowMs);
-    const { service, at, selection, stop } = await startAsk(() => storeAnswer(""));
-    const stopWorkers = () => {
-      const workers = childProcesses(process.pid)
-        .split("\n")
-        .filter((line) => line.includes("--read"));
-      for (const line of workers) process.kill(Number(line.split(" ")[0]), "SIGKILL");
-      return workers.length;
+test("an Ask question answers while every read worker is kept stopped", async () => {
+  useRowGuard(processRowMs);
+  const { service, at, selection, stop } = await startAsk(() => storeAnswer(""));
+  const stopWorkers = () => {
+    const workers = childProcesses(process.pid)
+      .split("\n")
+      .filter((line) => line.includes("--read"));
+    for (const line of workers) process.kill(Number(line.split(" ")[0]), "SIGKILL");
+    return workers.length;
+  };
+  try {
+    await service.ready;
+    expect(stopWorkers()).toBeGreaterThan(0);
+    const states = new Set<string>();
+    const health = async () => {
+      const state = (await (await fetch(at("/healthz"))).json()).state;
+      states.add(state);
+      return state;
     };
-    try {
-      await service.ready;
-      expect(stopWorkers()).toBeGreaterThan(0);
-      const states = new Set<string>();
-      const health = async () => {
-        const state = (await (await fetch(at("/healthz"))).json()).state;
-        states.add(state);
-        return state;
-      };
-      // The control: the pool noticed the stops, so read-worker routes cannot all be served.
-      await until("the service reports its stopped read workers", async () => {
-        stopWorkers();
-        return (await health()) !== "ready";
-      });
-      const started = await timed(at(`/api/ask?${selection}`), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: "How many issues are in scope?" }),
-      });
-      expect(started.status).toBe(200);
-      const { id } = askJobSchema.parse(started.body);
-      const job = await until("the question finishes with its read workers stopped", async () => {
-        stopWorkers();
-        await health();
-        const state = askJobSchema.parse((await timed(at(`/api/ask/status?id=${id}`))).body);
-        return state.status === "planning" || state.status === "reading" ? undefined : state;
-      });
-      expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });
-      expect([...states].some((state) => state !== "ready")).toBe(true);
-    } finally {
-      await stop();
-    }
-  },
-  processRowMs
-);
+    // The control: the pool noticed the stops, so read-worker routes cannot all be served.
+    await until("the service reports its stopped read workers", async () => {
+      stopWorkers();
+      return (await health()) !== "ready";
+    });
+    const started = await timed(at(`/api/ask?${selection}`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "How many issues are in scope?" }),
+    });
+    expect(started.status).toBe(200);
+    const { id } = askJobSchema.parse(started.body);
+    const job = await until("the question finishes with its read workers stopped", async () => {
+      stopWorkers();
+      await health();
+      const state = askJobSchema.parse((await timed(at(`/api/ask/status?id=${id}`))).body);
+      return state.status === "planning" || state.status === "reading" ? undefined : state;
+    });
+    expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });
+    expect([...states].some((state) => state !== "ready")).toBe(true);
+  } finally {
+    await stop();
+  }
+}, 20_000);

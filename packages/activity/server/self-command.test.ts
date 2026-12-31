@@ -22,16 +22,14 @@ test("a compiled entry runs itself with the arguments only; a script entry passe
   ]);
 });
 
-test(
-  "a compiled executable that starts itself through selfCommand gives the child its own mode",
-  async () => {
-    useRowGuard(processRowMs);
-    const directory = await temp();
-    const entry = join(directory, "entry.ts");
-    // The child prints the arguments after its own path; the parent starts one child only.
-    await Bun.write(
-      entry,
-      `import { selfCommand } from ${JSON.stringify(join(import.meta.dir, "self-command.ts"))};
+test("a compiled executable that starts itself through selfCommand gives the child its own mode", async () => {
+  useRowGuard(processRowMs);
+  const directory = await temp();
+  const entry = join(directory, "entry.ts");
+  // The child prints the arguments after its own path; the parent starts one child only.
+  await Bun.write(
+    entry,
+    `import { selfCommand } from ${JSON.stringify(join(import.meta.dir, "self-command.ts"))};
 if (process.env.ACTIVITY_SELF_COMMAND_CHILD) {
   console.log(JSON.stringify(process.argv.slice(2)));
   process.exit(0);
@@ -43,39 +41,33 @@ const child = Bun.spawn({
 });
 process.stdout.write(await new Response(child.stdout).text());
 `
-    );
-    const executable = join(directory, "entry");
-    const build = Bun.spawnSync({
-      cmd: [process.execPath, "build", entry, "--compile", "--outfile", executable],
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect([build.exitCode, build.stderr.toString()]).toEqual([0, ""]);
-    const run = Bun.spawn({ cmd: [executable], stdout: "pipe", stderr: "inherit" });
-    const printed = await new Response(run.stdout).text();
-    expect(await run.exited).toBe(0);
-    expect(JSON.parse(printed)).toEqual(["--refresh", "x"]);
-  },
-  processRowMs
-);
+  );
+  const executable = join(directory, "entry");
+  const build = Bun.spawnSync({
+    cmd: [process.execPath, "build", entry, "--compile", "--outfile", executable],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect([build.exitCode, build.stderr.toString()]).toEqual([0, ""]);
+  const run = Bun.spawn({ cmd: [executable], stdout: "pipe", stderr: "inherit" });
+  const printed = await new Response(run.stdout).text();
+  expect(await run.exited).toBe(0);
+  expect(JSON.parse(printed)).toEqual(["--refresh", "x"]);
+}, 20_000);
 
-test(
-  "the service starts its writer, read workers and surface children through selfCommand",
-  async () => {
-    useRowGuard(processRowMs);
-    const command = spyOn(self, "selfCommand");
-    const service = await startService(await temp());
-    try {
-      expect((await service.get("/api/probe/ask?question=where")).status).toBe(200);
-      const modes = () => command.mock.calls.map(([, ...args]) => args.join(" "));
-      await until("the writer to start", () => modes().includes("--refresh"));
-      expect(new Set(modes())).toEqual(
-        new Set(["--read model", "--read store", "--refresh", "--surface probe"])
-      );
-    } finally {
-      command.mockRestore();
-      await service.stop();
-    }
-  },
-  processRowMs
-);
+test("the service starts its writer, read workers and surface children through selfCommand", async () => {
+  useRowGuard(processRowMs);
+  const command = spyOn(self, "selfCommand");
+  const service = await startService(await temp());
+  try {
+    expect((await service.get("/api/probe/ask?question=where")).status).toBe(200);
+    const modes = () => command.mock.calls.map(([, ...args]) => args.join(" "));
+    await until("the writer to start", () => modes().includes("--refresh"));
+    expect(new Set(modes())).toEqual(
+      new Set(["--read model", "--read store", "--refresh", "--surface probe"])
+    );
+  } finally {
+    command.mockRestore();
+    await service.stop();
+  }
+}, 20_000);

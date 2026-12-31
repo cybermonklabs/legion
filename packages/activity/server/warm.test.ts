@@ -80,123 +80,107 @@ async function afterServerStop(server: { stop(closeActiveConnections: boolean): 
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-test(
-  "the service warms its read model file before it serves data or starts a read worker",
-  async () => {
-    useRowGuard(processRowMs);
-    const realWarm = warm.warmFile;
-    const gate = Promise.withResolvers<void>();
-    const warmed: string[] = [];
-    const warmUp = spyOn(warm, "warmFile").mockImplementation(async (path, onProgress, signal) => {
-      warmed.push(path);
-      onProgress(0.4);
-      await gate.promise;
-      await realWarm(path, onProgress, signal);
-    });
-    const running = await startWithStore();
-    try {
-      const waiting = await running.get("/api/eager");
-      expect([waiting.status, (await waiting.json()).error.code]).toEqual([503, "warming"]);
-      expect(warmed).toEqual([running.settings.ACTIVITY_DB_PATH]);
-      expect(childProcesses(process.pid)).not.toContain("--read");
-      gate.resolve();
-      await running.service.ready;
-      const served = await running.get("/api/eager");
-      expect([served.status, await served.json()]).toEqual([200, 1]);
-    } finally {
-      gate.resolve();
-      warmUp.mockRestore();
-      await running.stop();
-    }
-  },
-  processRowMs
-);
+test("the service warms its read model file before it serves data or starts a read worker", async () => {
+  useRowGuard(processRowMs);
+  const realWarm = warm.warmFile;
+  const gate = Promise.withResolvers<void>();
+  const warmed: string[] = [];
+  const warmUp = spyOn(warm, "warmFile").mockImplementation(async (path, onProgress, signal) => {
+    warmed.push(path);
+    onProgress(0.4);
+    await gate.promise;
+    await realWarm(path, onProgress, signal);
+  });
+  const running = await startWithStore();
+  try {
+    const waiting = await running.get("/api/eager");
+    expect([waiting.status, (await waiting.json()).error.code]).toEqual([503, "warming"]);
+    expect(warmed).toEqual([running.settings.ACTIVITY_DB_PATH]);
+    expect(childProcesses(process.pid)).not.toContain("--read");
+    gate.resolve();
+    await running.service.ready;
+    const served = await running.get("/api/eager");
+    expect([served.status, await served.json()]).toEqual([200, 1]);
+  } finally {
+    gate.resolve();
+    warmUp.mockRestore();
+    await running.stop();
+  }
+}, 20_000);
 
-test(
-  "a stop during warm-up ends the read and is not a failure to load",
-  async () => {
-    useRowGuard(processRowMs);
-    // A warm-up that ends only when its signal aborts, as a long read of a cold file does. The test
-    // ends it itself when it cleans up, so a failure does not leave the stop waiting.
-    const cleanup = new AbortController();
-    const warmUp = spyOn(warm, "warmFile").mockImplementation((_path, _onProgress, signal) => {
-      const ended = Promise.withResolvers<void>();
-      for (const stop of [signal, cleanup.signal])
-        stop?.addEventListener("abort", () => ended.reject(stop.reason), { once: true });
-      return ended.promise;
-    });
-    const running = await startWithStore();
-    try {
-      expect(warmUp).toHaveBeenCalledTimes(1);
-      await settled("the stop to end the warm-up", running.stop());
-      await running.service.ready;
-      expect(childProcesses(process.pid)).not.toContain("--read");
-    } finally {
-      cleanup.abort();
-      warmUp.mockRestore();
-      await running.stop();
-    }
-  },
-  processRowMs
-);
+test("a stop during warm-up ends the read and is not a failure to load", async () => {
+  useRowGuard(processRowMs);
+  // A warm-up that ends only when its signal aborts, as a long read of a cold file does. The test
+  // ends it itself when it cleans up, so a failure does not leave the stop waiting.
+  const cleanup = new AbortController();
+  const warmUp = spyOn(warm, "warmFile").mockImplementation((_path, _onProgress, signal) => {
+    const ended = Promise.withResolvers<void>();
+    for (const stop of [signal, cleanup.signal])
+      stop?.addEventListener("abort", () => ended.reject(stop.reason), { once: true });
+    return ended.promise;
+  });
+  const running = await startWithStore();
+  try {
+    expect(warmUp).toHaveBeenCalledTimes(1);
+    await settled("the stop to end the warm-up", running.stop());
+    await running.service.ready;
+    expect(childProcesses(process.pid)).not.toContain("--read");
+  } finally {
+    cleanup.abort();
+    warmUp.mockRestore();
+    await running.stop();
+  }
+}, 20_000);
 
-test(
-  "a stop during warm-up waits for the warm-up to end",
-  async () => {
-    useRowGuard(processRowMs);
-    // A warm-up that ends only when the test lets it, as a chunk read already in progress does.
-    const gate = Promise.withResolvers<void>();
-    const warmUp = spyOn(warm, "warmFile").mockImplementation(() => gate.promise);
-    const running = await startWithStore();
-    let stopped = false;
-    try {
-      const stopping = running.stop().then(() => {
-        stopped = true;
-      });
-      await afterServerStop(running.service.server);
-      expect(stopped).toBe(false);
-      gate.resolve();
-      await settled("the stop to end", stopping);
-      await running.service.ready;
-      expect(childProcesses(process.pid)).not.toContain("--read");
-    } finally {
-      gate.resolve();
-      warmUp.mockRestore();
-      await running.stop();
-    }
-  },
-  processRowMs
-);
-
-test(
-  "a stop while read workers start waits for their start to end",
-  async () => {
-    useRowGuard(processRowMs);
-    const gate = Promise.withResolvers<void>();
-    const warmUp = spyOn(warm, "warmFile").mockResolvedValue(undefined);
-    // A read pool that is still starting, and that stops starting only when the test lets it.
-    const pool = spyOn(readPool, "startReadPool").mockImplementation(async () => {
-      await gate.promise;
-      throw new Error("The read pool stopped before it started.");
+test("a stop during warm-up waits for the warm-up to end", async () => {
+  useRowGuard(processRowMs);
+  // A warm-up that ends only when the test lets it, as a chunk read already in progress does.
+  const gate = Promise.withResolvers<void>();
+  const warmUp = spyOn(warm, "warmFile").mockImplementation(() => gate.promise);
+  const running = await startWithStore();
+  let stopped = false;
+  try {
+    const stopping = running.stop().then(() => {
+      stopped = true;
     });
-    const running = await startWithStore();
-    let stopped = false;
-    try {
-      await until("the read workers to start", () => pool.mock.calls.length > 0);
-      const stopping = running.stop().then(() => {
-        stopped = true;
-      });
-      await afterServerStop(running.service.server);
-      expect(stopped).toBe(false);
-      gate.resolve();
-      await settled("the stop to end", stopping);
-      await running.service.ready;
-    } finally {
-      gate.resolve();
-      pool.mockRestore();
-      warmUp.mockRestore();
-      await running.stop();
-    }
-  },
-  processRowMs
-);
+    await afterServerStop(running.service.server);
+    expect(stopped).toBe(false);
+    gate.resolve();
+    await settled("the stop to end", stopping);
+    await running.service.ready;
+    expect(childProcesses(process.pid)).not.toContain("--read");
+  } finally {
+    gate.resolve();
+    warmUp.mockRestore();
+    await running.stop();
+  }
+}, 20_000);
+
+test("a stop while read workers start waits for their start to end", async () => {
+  useRowGuard(processRowMs);
+  const gate = Promise.withResolvers<void>();
+  const warmUp = spyOn(warm, "warmFile").mockResolvedValue(undefined);
+  // A read pool that is still starting, and that stops starting only when the test lets it.
+  const pool = spyOn(readPool, "startReadPool").mockImplementation(async () => {
+    await gate.promise;
+    throw new Error("The read pool stopped before it started.");
+  });
+  const running = await startWithStore();
+  let stopped = false;
+  try {
+    await until("the read workers to start", () => pool.mock.calls.length > 0);
+    const stopping = running.stop().then(() => {
+      stopped = true;
+    });
+    await afterServerStop(running.service.server);
+    expect(stopped).toBe(false);
+    gate.resolve();
+    await settled("the stop to end", stopping);
+    await running.service.ready;
+  } finally {
+    gate.resolve();
+    pool.mockRestore();
+    warmUp.mockRestore();
+    await running.stop();
+  }
+}, 20_000);

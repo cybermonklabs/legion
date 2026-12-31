@@ -56,35 +56,33 @@ test("a test store setting that is no URL is refused by name", () => {
   );
 });
 
-test(
-  "a store-fixture case skips with the deployment's settings and runs on the test store alone",
-  async () => {
-    useRowGuard(processRowMs);
-    const credentials: (string | null)[] = [];
-    let deploymentRequests = 0;
-    const testServer = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (request) => {
-        credentials.push(request.headers.get("Authorization"));
-        return storeAnswer('{"value":1}\n');
-      },
-    });
-    const deploymentServer = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => {
-        deploymentRequests++;
-        return storeAnswer('{"value":2}\n');
-      },
-    });
-    try {
-      const cwd = temporary();
-      const token = join(cwd, "token");
-      await Bun.write(token, "deployment-token\n");
-      await Bun.write(
-        join(cwd, "probe.test.ts"),
-        `import { expect } from "bun:test";
+test("a store-fixture case skips with the deployment's settings and runs on the test store alone", async () => {
+  useRowGuard(processRowMs);
+  const credentials: (string | null)[] = [];
+  let deploymentRequests = 0;
+  const testServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      credentials.push(request.headers.get("Authorization"));
+      return storeAnswer('{"value":1}\n');
+    },
+  });
+  const deploymentServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      deploymentRequests++;
+      return storeAnswer('{"value":2}\n');
+    },
+  });
+  try {
+    const cwd = temporary();
+    const token = join(cwd, "token");
+    await Bun.write(token, "deployment-token\n");
+    await Bun.write(
+      join(cwd, "probe.test.ts"),
+      `import { expect } from "bun:test";
 import { inline, runOn, storeTest } from ${JSON.stringify(helper)};
 storeTest("probe", async () => {
   const rows = await runOn("SELECT n AS value FROM events.probe", {
@@ -93,55 +91,53 @@ storeTest("probe", async () => {
   expect(rows).toEqual([{ value: 1 }]);
 });
 `
-      );
-      const stores = {
-        TRANSCRIPT_STORE_URL: deploymentServer.url.href,
-        TRANSCRIPT_STORE_TOKEN_FILE: token,
-        ACTIVITY_TRANSCRIPT_STORE_URL: deploymentServer.url.href,
-        ACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE: token,
-      };
-      const probe = async (env: Record<string, string>) => {
-        const child = Bun.spawn([process.execPath, "test", "./probe.test.ts"], {
-          cwd,
-          env: {
-            PATH: process.env.PATH ?? "",
-            TMPDIR: cwd,
-            BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-            ...stores,
-            ...env,
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const [code, out, err] = await settled(
-          "the store-fixture probe to exit",
-          Promise.all([
-            child.exited,
-            new Response(child.stdout).text(),
-            new Response(child.stderr).text(),
-          ])
-        );
-        return { code, text: `${out}${err}` };
-      };
-
-      const skipped = await probe({});
-      expect(skipped.text).toMatch(/^\s*1 skip$/m);
-      expect(skipped.code).toBe(0);
-      const ran = await probe({ ACTIVITY_TEST_STORE_URL: testServer.url.href });
-      expect(ran.text).toMatch(/^\s*1 pass$/m);
-      expect(ran.code).toBe(0);
-      const refused = await probe({ ACTIVITY_TEST_STORE_URL: "http://store.example/" });
-      expect(refused.text).toContain(
-        "ACTIVITY_TEST_STORE_URL names store.example, which is not a loopback host."
-      );
-      expect(refused.code).not.toBe(0);
-      expect({ credentials, deploymentRequests }).toEqual({
-        credentials: [null],
-        deploymentRequests: 0,
+    );
+    const stores = {
+      TRANSCRIPT_STORE_URL: deploymentServer.url.href,
+      TRANSCRIPT_STORE_TOKEN_FILE: token,
+      ACTIVITY_TRANSCRIPT_STORE_URL: deploymentServer.url.href,
+      ACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE: token,
+    };
+    const probe = async (env: Record<string, string>) => {
+      const child = Bun.spawn([process.execPath, "test", "./probe.test.ts"], {
+        cwd,
+        env: {
+          PATH: process.env.PATH ?? "",
+          TMPDIR: cwd,
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+          ...stores,
+          ...env,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
       });
-    } finally {
-      await Promise.all([testServer.stop(true), deploymentServer.stop(true)]);
-    }
-  },
-  processRowMs
-);
+      const [code, out, err] = await settled(
+        "the store-fixture probe to exit",
+        Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ])
+      );
+      return { code, text: `${out}${err}` };
+    };
+
+    const skipped = await probe({});
+    expect(skipped.text).toMatch(/^\s*1 skip$/m);
+    expect(skipped.code).toBe(0);
+    const ran = await probe({ ACTIVITY_TEST_STORE_URL: testServer.url.href });
+    expect(ran.text).toMatch(/^\s*1 pass$/m);
+    expect(ran.code).toBe(0);
+    const refused = await probe({ ACTIVITY_TEST_STORE_URL: "http://store.example/" });
+    expect(refused.text).toContain(
+      "ACTIVITY_TEST_STORE_URL names store.example, which is not a loopback host."
+    );
+    expect(refused.code).not.toBe(0);
+    expect({ credentials, deploymentRequests }).toEqual({
+      credentials: [null],
+      deploymentRequests: 0,
+    });
+  } finally {
+    await Promise.all([testServer.stop(true), deploymentServer.stop(true)]);
+  }
+}, 20_000);

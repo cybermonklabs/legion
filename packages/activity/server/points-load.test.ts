@@ -144,91 +144,81 @@ await runService(async () => {
   };
 }
 
-test(
-  "a model-lane worker loads a new generation's points within its check, and until then answers from the old generation's points or SQLite, never a mix",
-  async () => {
-    useRowGuard(processRowMs);
-    const running = await startWithModel();
-    try {
-      await running.service.ready;
-      const g1 = running.first.id;
-      expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
-        200,
-        {
-          pid: expect.any(Number),
-          openedWith: g1,
-          current: g1,
-          points: { [g1]: digest("a", oldCount) },
-        },
-      ]);
-      const g2 = (await running.publish("b", newCount, 300)).id;
-      const published = performance.now();
-      const answers: Answer[] = [];
-      // Two reads at a time, so both model-lane workers that serve answer, also during their
-      // loads. A worker that opened with the old generation loads the new points itself; a
-      // restarted worker, which loads them when it opens, does not count.
-      await until("a model-lane worker to load the new generation's points", async () => {
-        const batch = await Promise.all(
-          [1, 2].map(() => running.get(`/api/points?ids=${g1},${g2}`))
-        );
-        for (const [status, answer] of batch) {
-          expect(status).toBe(200);
-          answers.push(answer);
-        }
-        return batch.some(([, answer]) => answer.openedWith === g1 && answer.points[g2] !== null);
-      });
-      // The worker checks every second. The guard allows time to load points under contention
-      // and still catches a check that runs only every 15 s.
-      expect(performance.now() - published).toBeLessThan(10_000);
-      // Each answer holds exactly one generation's whole points: the old generation's until the
-      // worker's load completes, then the new one's, never both and never none.
-      for (const { points } of answers) {
-        const held = [g1, g2].filter((id) => points[id] !== null);
-        expect(held).toHaveLength(1);
-        if (points[g1] !== null) expect(points[g1]).toBe(digest("a", oldCount));
-        if (points[g2] !== null) expect(points[g2]).toBe(digest("b", newCount));
+test("a model-lane worker loads a new generation's points within its check, and until then answers from the old generation's points or SQLite, never a mix", async () => {
+  useRowGuard(processRowMs);
+  const running = await startWithModel();
+  try {
+    await running.service.ready;
+    const g1 = running.first.id;
+    expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
+      200,
+      {
+        pid: expect.any(Number),
+        openedWith: g1,
+        current: g1,
+        points: { [g1]: digest("a", oldCount) },
+      },
+    ]);
+    const g2 = (await running.publish("b", newCount, 300)).id;
+    const published = performance.now();
+    const answers: Answer[] = [];
+    // Two reads at a time, so both model-lane workers that serve answer, also during their
+    // loads. A worker that opened with the old generation loads the new points itself; a
+    // restarted worker, which loads them when it opens, does not count.
+    await until("a model-lane worker to load the new generation's points", async () => {
+      const batch = await Promise.all([1, 2].map(() => running.get(`/api/points?ids=${g1},${g2}`)));
+      for (const [status, answer] of batch) {
+        expect(status).toBe(200);
+        answers.push(answer);
       }
-      // A worker that opened with the old generation never goes back to it after its load.
-      for (const pid of new Set(answers.map((answer) => answer.pid))) {
-        const seen = answers
-          .filter((answer) => answer.pid === pid && answer.openedWith === g1)
-          .map(({ points }) => (points[g2] === null ? "old" : "new"));
-        const loadedAt = seen.indexOf("new");
-        if (loadedAt >= 0) expect(seen.slice(loadedAt)).not.toContain("old");
-      }
-      expect(answers.some(({ points }) => points[g2] === digest("b", newCount))).toBe(true);
-    } finally {
-      await running.stop();
+      return batch.some(([, answer]) => answer.openedWith === g1 && answer.points[g2] !== null);
+    });
+    // The worker checks every second. The guard allows time to load points under contention
+    // and still catches a check that runs only every 15 s.
+    expect(performance.now() - published).toBeLessThan(10_000);
+    // Each answer holds exactly one generation's whole points: the old generation's until the
+    // worker's load completes, then the new one's, never both and never none.
+    for (const { points } of answers) {
+      const held = [g1, g2].filter((id) => points[id] !== null);
+      expect(held).toHaveLength(1);
+      if (points[g1] !== null) expect(points[g1]).toBe(digest("a", oldCount));
+      if (points[g2] !== null) expect(points[g2]).toBe(digest("b", newCount));
     }
-  },
-  processRowMs
-);
+    // A worker that opened with the old generation never goes back to it after its load.
+    for (const pid of new Set(answers.map((answer) => answer.pid))) {
+      const seen = answers
+        .filter((answer) => answer.pid === pid && answer.openedWith === g1)
+        .map(({ points }) => (points[g2] === null ? "old" : "new"));
+      const loadedAt = seen.indexOf("new");
+      if (loadedAt >= 0) expect(seen.slice(loadedAt)).not.toContain("old");
+    }
+    expect(answers.some(({ points }) => points[g2] === digest("b", newCount))).toBe(true);
+  } finally {
+    await running.stop();
+  }
+}, 20_000);
 
-test(
-  "a store-lane worker opens the read model without points and answers store routes",
-  async () => {
-    useRowGuard(processRowMs);
-    const running = await startWithModel();
-    try {
-      await running.service.ready;
-      const g1 = running.first.id;
-      // A model-lane worker holds the generation's points; the store-lane worker does not.
-      expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
-        200,
-        {
-          pid: expect.any(Number),
-          openedWith: g1,
-          current: g1,
-          points: { [g1]: digest("a", oldCount) },
-        },
-      ]);
-      expect(await running.get(`/api/points-store?ids=${g1}`)).toEqual([
-        200,
-        { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: null } },
-      ]);
-    } finally {
-      await running.stop();
-    }
-  },
-  processRowMs
-);
+test("a store-lane worker opens the read model without points and answers store routes", async () => {
+  useRowGuard(processRowMs);
+  const running = await startWithModel();
+  try {
+    await running.service.ready;
+    const g1 = running.first.id;
+    // A model-lane worker holds the generation's points; the store-lane worker does not.
+    expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
+      200,
+      {
+        pid: expect.any(Number),
+        openedWith: g1,
+        current: g1,
+        points: { [g1]: digest("a", oldCount) },
+      },
+    ]);
+    expect(await running.get(`/api/points-store?ids=${g1}`)).toEqual([
+      200,
+      { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: null } },
+    ]);
+  } finally {
+    await running.stop();
+  }
+}, 20_000);
