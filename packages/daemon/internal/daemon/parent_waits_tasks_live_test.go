@@ -1035,7 +1035,7 @@ func TestParentWaitsLive(t *testing.T) {
 	p := newParentWaitsTree(t)
 	root, child := p.key(1), p.key(2)
 	p.seedTaskRoot(root, treePlan(root, "default", 1,
-		treeWork("preceding", "implementer"), treeDelegated("delegated", child), treeWork("waiting", "tester", "delegated")))
+		treeWork("preceding", "implementer"), treeDelegated("delegated", child), treeWork("waiting", "tester")))
 	p.seedChild(child, root, true, treePlan(child, "owner", 1, treeWork("original", "implementer")))
 	p.architectClaim(root)
 	p.boot()
