@@ -27,6 +27,7 @@ go_test(
     size = "small",
     srcs = [
         "main_test.go",
+        "metadata_principal_test.go",
         "session_cache_rig_test.go",
         "session_command_test.go",
         "session_rig_test.go",
@@ -43,7 +44,10 @@ go_test(
     deps = [
         ":cipherclient",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",

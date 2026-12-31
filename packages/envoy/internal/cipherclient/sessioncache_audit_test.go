@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 // Not parallel: the metadata fixture changes the process environment.
@@ -34,8 +35,33 @@ func TestSessionCacheAuditRotatingMachineIdentity(t *testing.T) {
 			case "pane":
 				env[IdentityVar], env[PaneRegistrarVar] = "pane", "account:system:serviceaccount:example-ns:legion-daemon"
 			case "enrolled":
-				env[IdentityVar], env[MachineAudienceVar] = "metadata", "https://broker.example"
-				t.Setenv(googleidentity.MetadataHostVar, newStubMetadata(t, env[MachineAudienceVar], "fixture.metadata.token"))
+				const account, audience = "fixture-box@example.iam.gserviceaccount.com", "https://broker.example"
+				env[IdentityVar], env[MachineAudienceVar] = "metadata", audience
+				issuer := oidctest.New(t)
+				token := issuer.Mint(t, issuer.PublishKey(t, "metadata-key"), map[string]any{
+					"iss": issuer.URL(), "sub": account, "email": account, "email_verified": true, "aud": audience,
+					"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(),
+				})
+				metadata := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Metadata-Flavor") != "Google" {
+						http.Error(w, "no Metadata-Flavor header", http.StatusForbidden)
+						return
+					}
+					w.Header().Set("Metadata-Flavor", "Google")
+					switch r.URL.Path {
+					case "/computeMetadata/v1/instance/service-accounts/default/email":
+						_, _ = io.WriteString(w, account)
+					case "/computeMetadata/v1/instance/service-accounts/default/identity":
+						if r.URL.Query().Get("audience") != audience || r.URL.Query().Get("format") != "full" {
+							http.Error(w, "invalid identity request", http.StatusBadRequest)
+							return
+						}
+						_, _ = io.WriteString(w, token)
+					default:
+						http.NotFound(w, r)
+					}
+				})
+				t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata, "http://"))
 				writeTradeFixture(t, filepath.Join(env[KeyDirVar], "enrollment"), []byte("fixture-enrollment\n"))
 			}
 			cfg := cacheAuditConfig(t, env)

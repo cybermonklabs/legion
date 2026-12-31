@@ -235,8 +235,34 @@ func (s resolvedSessionSource) Token(context.Context) (string, string, error) {
 	return s.token, s.kind, nil
 }
 
+type sessionMetadataSource struct {
+	*MetadataIdentity
+	account string
+}
+
+func (s sessionMetadataSource) Token(ctx context.Context) (string, string, error) {
+	token, kind, err := s.MetadataIdentity.Token(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	payload := sessionJWTPayload(token)
+	var claims map[string]json.RawMessage
+	var account string
+	if !uniqueJSON(payload) || json.Unmarshal(payload, &claims) != nil ||
+		json.Unmarshal(claims["email"], &account) != nil || account != s.account {
+		return "", "", errors.New("the metadata identity token does not match the default metadata service account")
+	}
+	return token, kind, nil
+}
+
 func resolveSessionSource(ctx context.Context, source Source) (Source, string, error) {
 	switch current := source.(type) {
+	case *MetadataIdentity:
+		account, err := googleidentity.Probe(ctx)
+		if err != nil {
+			return nil, "", fmt.Errorf("read the default metadata service account: %w", err)
+		}
+		return sessionMetadataSource{MetadataIdentity: current, account: account}, account, nil
 	case *PoolIdentity:
 		resolved, identity, err := resolveSessionSource(ctx, current.Subject)
 		if err != nil {
