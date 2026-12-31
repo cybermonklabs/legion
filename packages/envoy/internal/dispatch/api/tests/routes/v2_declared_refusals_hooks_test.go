@@ -32,11 +32,14 @@ const heldGroups = 4
 // the write and the code. A row in the problem form that no request reaches fails too. The requests
 // run in heldGroups subtests beside each other, each on a route tour of its own, which keeps the
 // case within the 60-second cap of a Bazel test case. A row in the plain form is held to no policy.
+// A hosted CI row is left out: no tour step's credential is an Actions OIDC token, so no request
+// of this test reaches one, and TestEveryHostedCIRouteAnswersItsContract (api/tests/access) sends
+// each with an admitted token instead.
 func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
 	rows := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.ReadOnlyTable() {
-		if api.RouteRefusalPolicyForTest(route) != nil {
+		if api.RouteRefusalPolicyForTest(route) != nil && route.Caller.Kind != core.CallerHostedCI {
 			rows[route.Method+" "+route.Pattern] = route
 		}
 	}
