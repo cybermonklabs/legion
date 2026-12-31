@@ -132,9 +132,18 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
+	seedHiddenNearCopyCheck(f)
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
+}
+
+func seedHiddenNearCopyCheck(f *testserver.SightFixture) {
+	check := f.Lookup(`select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`, apitest.SightHidden)
+	f.WalkMarkers = append(f.WalkMarkers, check)
+	for _, version := range []string{"v1", "v2"} {
+		f.WalkValues["GET /api/"+version+"/near-copy-checks/{id} {id}"] = check
+	}
 }
 
 func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
