@@ -797,6 +797,25 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 
 type guardCoverage struct {
 	covered, required, uncovered, rewritten map[string]struct{}
+	operations                              int
+	refused                                 error
+}
+
+func watchedGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
+	if precondition.Document != "" {
+		return nil
+	}
+	return newGuardCoverage(precondition)
+}
+
+func (g *guardCoverage) watch(current *batchTree, op model.EditOp) {
+	if g == nil || g.refused != nil {
+		return
+	}
+	if err := g.collect(current, op); err != nil {
+		g.refused = stampOperation(g.operations, err)
+	}
+	g.operations++
 }
 
 func newGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
@@ -833,6 +852,12 @@ func (g *guardCoverage) collect(current *batchTree, op model.EditOp) error {
 }
 
 func (g *guardCoverage) unguarded(start *batchTree, before string) ([]model.EditBlockPrecondition, error) {
+	if g == nil {
+		return nil, nil
+	}
+	if g.refused != nil {
+		return nil, g.refused
+	}
 	if missing := unnamedBlocks(g.required, g.covered); len(missing) > 0 {
 		return nil, &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
 	}
@@ -865,30 +890,21 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 	return coverage.unguarded(tree, before)
 }
 
-func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (batch editBatch, unguarded []model.EditBlockPrecondition, err error) {
-	if precondition.Document != "" {
-		batch, err = applyBatch(start, ops, nil, before, working)
-		return batch, nil, err
-	}
-	coverage := newGuardCoverage(precondition)
-	var refused error
-	operation := -1
-	batch, err = applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
-		operation++
-		if refused == nil {
-			if err := coverage.collect(current, op); err != nil {
-				refused = stampOperation(operation, err)
+func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, checkTables operationValidator, before string, working stillWorking) (editBatch, []model.EditBlockPrecondition, error) {
+	coverage := watchedGuardCoverage(precondition)
+	batch, err := applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
+		if checkTables != nil {
+			if err := checkTables(current, op); err != nil {
+				return err
 			}
 		}
+		coverage.watch(current, op)
 		return nil
 	}, before, working)
-	if err == nil {
-		err = refused
-	}
 	if err != nil {
 		return editBatch{}, nil, err
 	}
-	unguarded, err = coverage.unguarded(start, before)
+	unguarded, err := coverage.unguarded(start, before)
 	return batch, unguarded, err
 }
 
@@ -2036,20 +2052,35 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
-func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, working stillWorking) ([]tableAnchorSnapshot, error) {
-	snapshots := make([]tableAnchorSnapshot, 0)
-	_, err := applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+type prevalidatedBatch struct {
+	schema    pmdoc.Schema
+	batch     editBatch
+	coverage  *guardCoverage
+	snapshots []tableAnchorSnapshot
+}
+
+func (p *prevalidatedBatch) serves(start *pmdoc.Node, before string) bool {
+	return p != nil && p.schema == pmdoc.ServedSchema() && p.batch.before == before && p.batch.beforeTree.EqualWithBlockIDs(start)
+}
+
+func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
+	run := &prevalidatedBatch{schema: pmdoc.ServedSchema(), coverage: watchedGuardCoverage(precondition)}
+	var err error
+	run.batch, err = applyBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, table, err := s.prevalidateTableEditAnchor(ctx, artifactID, current, op)
-		if err != nil || !table {
+		if err != nil {
 			return err
 		}
-		snapshots = append(snapshots, snapshot)
+		if table {
+			run.snapshots = append(run.snapshots, snapshot)
+		}
+		run.coverage.watch(current, op)
 		return nil
 	}, "", working)
 	if err != nil {
 		return nil, err
 	}
-	return snapshots, nil
+	return run, nil
 }
 
 func (s *Service) prevalidateTableEditAnchor(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) (tableAnchorSnapshot, bool, error) {
@@ -2116,26 +2147,19 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
-func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots []tableAnchorSnapshot, before string, working stillWorking) error {
-	index := 0
-	_, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+func checkTableSnapshots(snapshots []tableAnchorSnapshot) operationValidator {
+	checked := 0
+	return func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
 		if err != nil || !table {
 			return err
 		}
-		if index >= len(snapshots) || snapshots[index].signature != snapshot.signature {
+		if checked >= len(snapshots) || snapshots[checked].signature != snapshot.signature {
 			return &ErrInvalidOp{Field: "index", Reason: "table anchors changed during validation; retry"}
 		}
-		index++
+		checked++
 		return nil
-	}, before, blockReadBacks{}, working)
-	if err != nil {
-		return err
 	}
-	if index != len(snapshots) {
-		return &ErrInvalidOp{Field: "index", Reason: "table anchors changed during validation; retry"}
-	}
-	return nil
 }
 
 func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, working stillWorking) (editBatch, error) {
