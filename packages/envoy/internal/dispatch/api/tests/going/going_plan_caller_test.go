@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -222,7 +223,7 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				from going_runs r where r.id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&state, &reason, &row, &landings); err != nil {
 				t.Fatal(err)
 			}
-			wantState, wantReason := "failed", agentwire.CodeWriteNotApproved
+			wantState, wantReason := "failed", apicode.AgentWriteNotApproved.FrameName()
 			if tc.browser {
 				wantState, wantReason = "stopped", core.GoingGrantSessionEndedForTest
 			}
@@ -242,9 +243,9 @@ func TestARowCheckTellsAnApprovalTheIssuerCannotConfirmFromAnEndedSignIn(t *test
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	run := strings.TrimPrefix(w.ApproveClose(t, issue), apitest.CommandBarRuns+"/")
-	check := func() *agentwire.Error {
+	check := func() *apirefusal.AgentRefusal {
 		if err := core.ServerConfirmGoingApprovalForTest(w.Server.Server, ctx, w.Db.Pool, run, 1, apitest.CommandWitnessAlice); err != nil {
-			return core.GoingRowCheckRefusalForTest(run, "the reviewer's sign-in is no longer current", err)
+			return core.ServerGoingRowCheckRefusalForTest(w.Server.Server, run, "the reviewer's sign-in is no longer current", err)
 		}
 		return nil
 	}
@@ -252,14 +253,14 @@ func TestARowCheckTellsAnApprovalTheIssuerCannotConfirmFromAnEndedSignIn(t *test
 		t.Fatalf("a standing approval answers %v", refusal)
 	}
 	apitest.SeedExec(t, w.Db, "lapse the approver's membership", `update people set confirmed_at = now() - interval '2 hours' where email = $1`, apitest.CommandWitnessAlice)
-	if refusal := check(); refusal == nil || refusal.Code != agentwire.CodeSignInUnavailable {
-		t.Fatalf("an approval the issuer cannot confirm now answers %v, want %s", refusal, agentwire.CodeSignInUnavailable)
+	if refusal := check(); refusal == nil || refusal.Code != apicode.AgentSignInUnavailable.FrameName() {
+		t.Fatalf("an approval the issuer cannot confirm now answers %v, want %s", refusal, apicode.AgentSignInUnavailable.FrameName())
 	}
 	if err := api.ServerDepsForTest(w.Server).Identity.(identity.CookieIdentity).Sessions.RevokeSessions(ctx, apitest.CommandWitnessAlice); err != nil {
 		t.Fatal(err)
 	}
-	if refusal := check(); refusal == nil || refusal.Code != agentwire.CodeWriteNotApproved {
-		t.Fatalf("an approval whose sign-in ended answers %v, want %s", refusal, agentwire.CodeWriteNotApproved)
+	if refusal := check(); refusal == nil || refusal.Code != apicode.AgentWriteNotApproved.FrameName() {
+		t.Fatalf("an approval whose sign-in ended answers %v, want %s", refusal, apicode.AgentWriteNotApproved.FrameName())
 	}
 }
 
@@ -289,7 +290,7 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			path := w.ApproveClose(t, issue)
 			before := w.Issues(t)
-			writes := w.AnswerFirstWrite(tc.code.Status(), core.ErrorBodyForTest{Code: tc.code.Name(), Error: tc.words})
+			writes := w.AnswerFirstWrite(tc.code, tc.words)
 			w.PlannerCarriesOut(t, 0)
 			if row := w.ReadPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
 				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after one", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told)
@@ -331,7 +332,7 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 				apitest.RequireCommandStatus(t, "approve both closes", w.Review(t, path, w.ReadPlan(t, path),
 					apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 				before := w.Issues(t)
-				w.AnswerWritesTo(first, refusal.code.Status(), core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.reason})
+				w.AnswerWritesTo(first, refusal.code, refusal.reason)
 				for range 2 {
 					w.PlannerCarriesOut(t, 0)
 					if rows := w.ReadPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
@@ -367,7 +368,7 @@ func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed
 	path := w.ApproveClose(t, issue)
 	before := w.Issues(t)
 	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-	w.AnswerWritesTo(issue, apicode.SigninUnavailable.Status(), core.ErrorBodyForTest{Code: apicode.SigninUnavailable.Name(), Error: "the sign-in could not be confirmed"})
+	w.AnswerWritesTo(issue, apicode.SigninUnavailable, "the sign-in could not be confirmed")
 	w.PlannerCarriesOut(t, 0)
 	w.RequireStillApproved(t, path, before, apicode.SigninUnavailable.Name())
 }
@@ -383,7 +384,7 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 		if writes.Add(1) > 1 {
 			routes.ServeHTTP(httptest.NewRecorder(), r)
 		}
-		core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
+		core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
 	})
 	*api.ServerGoingWritesForTest(w.Server) = losing
 	w.PlannerCarriesOut(t, 0)

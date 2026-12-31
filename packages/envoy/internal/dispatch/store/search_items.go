@@ -17,14 +17,16 @@ import (
 )
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
-// with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
-// space at either end. Every stored name goes through it (SearchNameOfIssue,
+// with each `-`, `_`, `.` and `/` read as a space, each run of white space read as one space, and
+// no space at either end. Every stored name goes through it (SearchNameOfIssue,
 // SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
-// `infra-controller` are the one name `infra controller`.
+// `infra-controller` are the one name `infra controller`. PostgreSQL's parser reads
+// "dispatch/legion" or "main.go" as one token, so a name left whole there would match none of its
+// words.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
-		case '-', '_', '.':
+		case '-', '_', '.', '/':
 			return true
 		}
 		return unicode.IsSpace(r)

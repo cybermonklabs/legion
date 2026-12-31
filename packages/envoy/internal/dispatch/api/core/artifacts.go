@@ -2487,7 +2487,7 @@ func (s *Server) artifactForRequest(
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
 	var owner documentOwnerKind
-	if route, mounted := mountedRoute(r.Context()); mounted {
+	if route, mounted := MountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
 	return s.documentOfPath(ctx, q, r, owner, r.Pattern, bySlug, byID, onMatch)
