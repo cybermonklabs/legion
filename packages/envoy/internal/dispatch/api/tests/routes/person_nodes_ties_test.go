@@ -81,7 +81,9 @@ func (p tiedPerson) plans(t *testing.T, reader string, settings ...string) []jso
 }
 
 // Each write that a session proves states its tie to its person again, so a person's sessions hold
-// many equal ties, and a list that visits each of them slows with every write.
+// many equal ties, and a list that visits each of them slows with every write. The bound rests on the
+// ties that stand as well as on the first count, since a nested loop can read one tie many times
+// where each session holds one, and a bound on that count alone would then allow each repeated tie.
 func TestThePersonNodesVisitNoRepeatedTie(t *testing.T) {
 	t.Parallel()
 	const sessions, repeats = 60, 40
@@ -89,26 +91,29 @@ func TestThePersonNodesVisitNoRepeatedTie(t *testing.T) {
 	readers := []string{"alice", "carol"}
 	tiesRead := func(reader string) float64 {
 		t.Helper()
-		var visited float64
+		var most float64
 		for _, plan := range person.plans(t, reader, "set local enable_seqscan = off") {
+			var visited float64
 			for _, read := range explaintest.ScanReads(t, plan) {
 				if read.Relation == "graph_tuples" {
 					visited += read.RowsRead
 				}
 			}
+			most = max(most, visited)
 		}
-		return visited
+		return most
 	}
 
+	standing := float64(sessions + person.comments)
 	once := map[string]float64{}
 	for _, reader := range readers {
 		once[reader] = tiesRead(reader)
 	}
 	person.tieEachSession(t, sessions, repeats-1)
 	for _, reader := range readers {
-		if repeated := tiesRead(reader); once[reader] == 0 || repeated > 2*once[reader] {
-			t.Errorf("%s's list visits %.0f ties where each session holds one and %.0f where each holds %d, want at most twice as many",
-				reader, once[reader], repeated, repeats)
+		if repeated := tiesRead(reader); once[reader] == 0 || repeated > 2*min(once[reader], standing) {
+			t.Errorf("a statement of %s's list visits %.0f ties where each session holds one and %.0f where each holds %d, want at most twice as many, and at most twice the %.0f that stand",
+				reader, once[reader], repeated, repeats, standing)
 		}
 	}
 }
