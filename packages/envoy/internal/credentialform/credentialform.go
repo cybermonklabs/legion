@@ -192,9 +192,9 @@ const maskCutReads = 16 << 10
 // character, and whether the cut left anything out. It is for a text that somebody else sent and the
 // log keeps in part: a cut before the mask leaves the start of a credential that the mask no longer
 // knows. It reads the first 16 KiB of text and no more, since a sender chooses how long the text is,
-// and it masks a credential that only begins there too. A text that is cut and is the base64 of bytes
-// that open a credential keeps nothing, since the mask of a line knows base64 by the whole of it. The
-// result is a copy, so keeping it keeps no other part of text in memory.
+// and it masks a credential that only begins there too. A text that is cut or masked and is the base64
+// of bytes that open a credential keeps nothing, since the mask of a line knows base64 by the whole of
+// it. The result is a copy, so keeping it keeps no other part of text in memory.
 func MaskCut(text string, limit int) (masked string, cut bool) {
 	read := upTo(text, maskCutReads)
 	whole := read
@@ -209,7 +209,7 @@ func MaskCut(text string, limit int) (masked string, cut bool) {
 	}
 	masked = upTo(whole, limit)
 	cut = len(read) < len(text) || len(masked) < len(whole)
-	if cut && opensInBase64(read) {
+	if (cut || whole != read) && opensInBase64(read) {
 		return "", true
 	}
 	return strings.Clone(masked), cut

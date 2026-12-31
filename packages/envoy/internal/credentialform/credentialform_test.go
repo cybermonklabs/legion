@@ -171,6 +171,18 @@ func TestACutTextThatIsTheBase64OfACredentialKeepsNothing(t *testing.T) {
 			}
 		}
 	}
+	for _, planted := range credentialformtest.Planteds(t) {
+		hidden := planted.Text + strings.Repeat("!", 3+(3-len(planted.Text)%3)%3)
+		for _, form := range []string{"AKIA", "ASIA"} {
+			for _, size := range []int{limit - 4, limit, limit + 4, 4 * limit, 16 << 10, 1 << 16} {
+				text := base64.StdEncoding.EncodeToString([]byte(hidden)) + form
+				text += strings.Repeat("Z", max(16, size-len(text)))
+				if kept, _ := credentialform.MaskCut(text, limit); kept != "" {
+					t.Errorf("MaskCut of the base64 of %s with %s behind it, %d bytes in all, = %q; want nothing", planted.Name, form, len(text), kept)
+				}
+			}
+		}
+	}
 	ordinary := base64.StdEncoding.EncodeToString([]byte("no credential " + rest))
 	if kept, cut := credentialform.MaskCut(ordinary, limit); kept != ordinary[:limit] || !cut {
 		t.Errorf("MaskCut of base64 that holds no credential = %q, %t; want its first %d bytes, true", kept, cut, limit)
@@ -180,8 +192,7 @@ func TestACutTextThatIsTheBase64OfACredentialKeepsNothing(t *testing.T) {
 func TestABoundTextNamesItsLengthOnlyWhereItIsCut(t *testing.T) {
 	t.Parallel()
 	const limit = 64
-	planteds := credentialformtest.Planteds(t)
-	key := planteds[len(planteds)-1].Text
+	key := credentialformtest.Named(t, "a PEM private key").Text
 	for _, row := range []struct{ text, want string }{
 		{strings.Repeat("a", limit), strings.Repeat("a", limit)},
 		{strings.Repeat("a", limit+1), strings.Repeat("a", limit) + "… (65 bytes)"},

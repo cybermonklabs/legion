@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1064,28 +1066,36 @@ func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
 			"a person": {kind: KindUser, id: id}, "a session": {kind: KindSession, id: id}, "a token": {kind: KindToken, tokenID: id},
 			"a session that a token acts for": {kind: KindToken, actingSession: id}, "an address": {},
 		} {
-			if _, key := caller.chargeKey(id); key != id {
-				t.Errorf("%s, %s, is charged under the key %q, want its own id", name, id, key)
+			shares := NewShares(metrics.New(), clocktest.New(testMinute))
+			kind, charged := caller.charged(id)
+			shares.charge(kind, charged, time.Second)
+			if callers := shares.minutes[0].callers; callers[chargedCaller{kind, id}] == nil {
+				t.Errorf("%s, %s, is charged under the keys %v, want its own id", name, id, slices.Collect(maps.Keys(callers)))
 			}
 		}
 	}
 }
 
-func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
-	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
-	if len(sent) != 300 {
-		t.Fatalf("the text sent is %d bytes, want 300", len(sent))
+func TestTheRequestLineShowsWhatClipShownKeeps(t *testing.T) {
+	split := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300)
+	for name, clip := range map[string]func(string) string{"ClipID": ClipID, "ClipShown": ClipShown} {
+		if got, want := clip(split), split[:fieldBytes-1]; got != want {
+			t.Errorf("%s of a text with a character across byte %d = %q, want its first %d bytes", name, fieldBytes, got, fieldBytes-1)
+		}
 	}
-	if got, want := Clip(sent), sent[:fieldBytes-1]; got != want {
-		t.Fatalf("Clip of 300 bytes with a character across byte %d = %q, want its first %d bytes %q", fieldBytes, got, fieldBytes-1, want)
-	}
+	sent := acrossTheCut(t)
 	logged := capture(t)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
 	request.Header.Set("User-Agent", sent)
+	request.RemoteAddr = sent
 	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSession, sent)
 	}), nil).ServeHTTP(httptest.NewRecorder(), request)
-	carries(t, line(t, logged), `user_agent=`+Clip(sent), `caller=`+Clip(sent))
+	carries(t, line(t, logged), `user_agent=`+ClipShown(sent), `caller=`+ClipShown(sent), `peer=`+ClipShown(sent))
+}
+
+func acrossTheCut(t *testing.T) string {
+	return strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " " + credentialformtest.Planteds(t)[0].Text
 }
 
 func TestTheLineNamesThePagesBuild(t *testing.T) {

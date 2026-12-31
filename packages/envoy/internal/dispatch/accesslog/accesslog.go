@@ -799,7 +799,7 @@ func NoteActingSession(ctx context.Context, session string) {
 // the one a personal or service-account token, or the shared token, acts for, as NoteActingSession
 // or a Note of KindSession put it there, and the one a broker token proved, where NoteActingSession
 // noted that the request names it as well. It is "" for a broker token's request that names no
-// session, and for any other caller. It is cut as Shares cuts it (Clip), since a
+// session, and for any other caller. It is cut as Shares cuts it (ClipID), since a
 // request may name an id as long as its body. The keyed layer stores it with a request's key when
 // the request commits a write and when its answer is stored. From then on, each answer of the key
 // to a repeat whose content it has matched, sent with a personal token, a service-account token or
@@ -818,16 +818,16 @@ func ActingSession(ctx context.Context) string {
 	}
 	switch credentialKind, _, _ := strings.Cut(credential, ":"); credentialKind {
 	case KindToken, KindService, KindSharedToken:
-		return Clip(id)
+		return ClipID(id)
 	case KindBrokerToken:
 		if rec.caller.namedSession == id {
-			return Clip(id)
+			return ClipID(id)
 		}
 	}
 	return ""
 }
 
-// ChargedSession is the session the request's line is charged to, cut as Shares cuts it (Clip):
+// ChargedSession is the session the request's line is charged to, cut as Shares cuts it (ClipID):
 // the session a broker token proved, whether or not the request names it, or for a delegated token
 // the session that acts for it, the one a token acts for (NoteActingSession), or the one a Note of
 // KindSession named. It is "" for a line charged to no session, and for a context no request made.
@@ -845,11 +845,11 @@ func ChargedSession(ctx context.Context) string {
 	if kind != KindSession {
 		return ""
 	}
-	return Clip(id)
+	return ClipID(id)
 }
 
 // ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as Shares
-// cuts it (Clip). For a delegated token it is the session the token acts for, where ChargedSession
+// cuts it (ClipID). For a delegated token it is the session the token acts for, where ChargedSession
 // is the session that sends the request. It is "" for any other caller, also once a later Note
 // replaces the broker token.
 func ProvedSession(ctx context.Context) string {
@@ -862,7 +862,7 @@ func ProvedSession(ctx context.Context) string {
 	if rec.caller.kind != KindBrokerToken {
 		return ""
 	}
-	return Clip(rec.caller.provedSession)
+	return ClipID(rec.caller.provedSession)
 }
 
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
@@ -876,13 +876,13 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
 // NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
-// line's cut (Clip). A search's record reads it, so a broker token whose proved session was noted
-// through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a token whose acting
-// session NoteActingSession noted still reports its own kind and id, until a later Note replaces
-// the caller, keeping search_records' person-visibility rule intact while the access line and
-// Shares name the session. A request nothing was noted on, a context no request made and
-// one Detached masks answer KindAnonymous and "", which is what the line of a request nothing was
-// noted on names.
+// line masks and cuts it (ClipShown). A search's record reads it, so a broker token whose proved
+// session was noted through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a
+// token whose acting session NoteActingSession noted still reports its own kind and id, until a
+// later Note replaces the caller, keeping search_records' person-visibility rule intact while the
+// access line and Shares name the session. A request nothing was noted on, a context no request
+// made and one Detached masks answer KindAnonymous and "", which is what the line of a request
+// nothing was noted on names.
 func Caller(ctx context.Context) (kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1254,7 +1254,7 @@ func NoteCut(ctx context.Context, source CutSource) {
 // of its request's answer and not that answer, and nor does a writer this package did not wrap
 // and that hides what it wraps (a buffer, httptest.ResponseRecorder), whose answer is not sent as
 // the request's. A RefusalHolder is handed the name and the walk goes no further. The last call
-// wins. The line cuts name to fieldBytes (Clip).
+// wins. The line masks name and cuts it to fieldBytes (ClipShown).
 func NoteRefusal(w http.ResponseWriter, name string) {
 	for {
 		switch layer := w.(type) {
@@ -2032,8 +2032,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if page := continuationPage(rec.route, query); page != "" {
 		attrs = append(attrs, slog.String(fieldContinuation, page))
 	}
-	kind, key := caller.chargeKey(address)
-	shares.charge(kind, key, database)
+	kind, id := caller.charged(address)
+	shares.charge(kind, id, database)
 	attrs = appendRequestStart(attrs, r)
 	if rec.stream.stopWatch != nil {
 		rec.stream.stopWatch()
@@ -2113,7 +2113,7 @@ func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
-	return Clip(r.RemoteAddr)
+	return ClipShown(r.RemoteAddr)
 }
 
 func pageBuild(route string, r *http.Request) string {
@@ -2123,13 +2123,13 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// Clip cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells
+// ClipID cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells
 // callers apart takes it: the share a request is charged to, and a search's record, whose caller id
 // and session say whose search it is. It masks nothing, since a mask gives two ids that hold a
 // credential's form one text. The record keeps the id byte for byte for text a database column can
 // store, and with each run of bytes that are not UTF-8, and each U+0000, replaced before the cut
 // (searchorigin).
-func Clip(id string) string {
+func ClipID(id string) string {
 	if len(id) <= fieldBytes {
 		return id
 	}

@@ -64,7 +64,7 @@ func Caller(ctx context.Context) (kind, id string) {
 }
 
 func keepID(id string) string {
-	return accesslog.Clip(text.StorableReplacement(id))
+	return accesslog.ClipID(text.StorableReplacement(id))
 }
 
 func WithAnswerer(ctx context.Context, origin Origin) context.Context {

@@ -98,7 +98,7 @@ func boundList[T any](list []T, bound func(T) any) []any {
 	for i, item := range list {
 		entry := bound(item)
 		encoded, _ := json.Marshal(entry)
-		if size += len(encoded) + len(","); i > 0 && size > listBytes {
+		if size += len(encoded) + len(","); size > listBytes {
 			return append(kept, fmt.Sprintf("… and %d more", len(list)-i))
 		}
 		kept = append(kept, entry)
