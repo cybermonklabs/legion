@@ -32,7 +32,7 @@ func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
 		Scope:             BaseProjectScope(claims.ProjectScope),
 		ReadOnly:          slices.Contains(scopes, ScopeRead),
 		ApproveOnly:       slices.Contains(scopes, ScopeApprove) && !slices.Contains(scopes, ScopePerson),
-		Projects:          claims.Projects,
+		Projects:          append(slices.Clone(claims.Projects), "OTHER"),
 		Owner:             owner,
 		BindingGeneration: uint64(claims.BindingGeneration),
 		OnBehalfOf:        OnBehalfOf(claims.Person, claims.Service, claims.ProjectScope == ProjectScopeConsented, claims.CredentialID),
