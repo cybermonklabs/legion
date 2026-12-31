@@ -534,7 +534,7 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	merged := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 21, merged, deployedIssue)
 	broker := events.NewBroker()
-	shipped := shippedPullRequest{Repo: "acme/widgets", Number: 21, IssueKey: deployedIssue, RunID: 901, CompletedAt: merged.Add(time.Hour)}
+	shipped := seedShippedPullRequest(t, ctx, pool, "acme/widgets", 21, 901, merged.Add(time.Hour))
 	issue := deployedIssue
 	created := merged.Add(-time.Hour)
 	retitled := DeliveryPullRequest{

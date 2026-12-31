@@ -27,6 +27,13 @@ const attributionPassCalls = 100
 
 const attributionTurnCalls = 10
 
+const mergeOfPullRequest = `(
+				select merged.merge_commit_sha from delivery_pull_requests merged
+				where lower(merged.repo) = lower(pr.repo) and merged.number = pr.number and merged.merged_at is not null
+				order by merged.merged_at desc, nullif(merged.merge_commit_sha, '') is null
+				limit 1
+			)`
+
 const unattributedPullRequestsQuery = `
 	select repo, number, merge_commit_sha, merged_at
 	from (
@@ -41,6 +48,7 @@ const unattributedPullRequestsQuery = `
 				select 1 from delivery_pull_requests other
 				where lower(other.repo) = lower(pr.repo) and other.number = pr.number and other.deploy_id is not null
 			)
+			and pr.merge_commit_sha = ` + mergeOfPullRequest + `
 			and exists (
 				select 1 from deploys d
 				where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
@@ -76,10 +84,14 @@ const foundDeployQuery = `
 			select 1 from delivery_pull_requests attributed
 			where lower(attributed.repo) = lower($1) and attributed.number = $2 and attributed.deploy_id is not null
 		)
-		and exists (
-			select 1 from delivery_pull_requests listed
-			where lower(listed.repo) = lower($1) and listed.number = $2 and listed.merge_commit_sha = $3
-		)
+		and $3 = ` + mergeOfPullRequest + `
+	returning pr.repo, pr.number, pr.merged_at`
+
+const deployOfAnotherMergeQuery = `
+	update delivery_pull_requests pr
+	set deploy_id = null, deploy_merge_sha = null, deploy_attributed_at = null, deployed_event_at = null
+	where lower(pr.repo) = lower($1) and pr.number = $2 and pr.deploy_merge_sha <> ''
+		and pr.deploy_merge_sha <> nullif(` + mergeOfPullRequest + `, '')
 	returning pr.repo, pr.number, pr.merged_at`
 
 type unattributedPullRequest struct {
@@ -281,8 +293,7 @@ func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
 
 func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) (stored bool, err error) {
 	err = duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select from delivery_pull_requests where lower(repo) = lower($1) and number = $2
-			order by repo collate "C" for no key update`, pr.repo, pr.number); err != nil {
+		if err := lockPullRequestRows(ctx, tx, pr.repo, pr.number); err != nil {
 			return err
 		}
 		written, err := writeAttributions(ctx, tx, foundDeployQuery, pr.repo, pr.number, pr.merge, deploy)
@@ -290,6 +301,12 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	})
 	return stored, err
+}
+
+func lockPullRequestRows(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	_, err := tx.Exec(ctx, `select from delivery_pull_requests where lower(repo) = lower($1) and number = $2
+		order by repo collate "C" for no key update`, repo, number)
+	return err
 }
 
 func writeAttributions(ctx context.Context, tx pgx.Tx, update string, args ...any) (written int, err error) {
