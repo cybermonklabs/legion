@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -253,6 +255,34 @@ func TestAnElementIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds(t *testin
 						}
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestAnEnumsChoiceIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds(t *testing.T) {
+	t.Parallel()
+	own := BlockAttributeSchema{Choices: []string{"low", "high"}, ChoiceVersions: map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}}
+	for _, row := range []struct {
+		name         string
+		stored, want map[string]BlockElementVersions
+	}{
+		{"the store gives no choice a version", nil, map[string]BlockElementVersions{"high": {CreatableSince: 5}}},
+		{"the store creates the choice as soon as it is read", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 3}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}},
+		{"the store creates the choice from this build's version", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}}},
+		{"the store creates the choice from a later version", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 7}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 7}}},
+		{"the store has a choice that this build does not declare", map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}, "newest": {Since: 6, CreatableSince: 7}}, map[string]BlockElementVersions{"high": {Since: 3, CreatableSince: 5}, "newest": {Since: 6, CreatableSince: 7}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			choices := append(slices.Clone(own.Choices), slices.Sorted(maps.Keys(row.stored))...)
+			before := maps.Clone(row.stored)
+			served := BlockAttributeSchema{Choices: slices.Compact(slices.Sorted(slices.Values(choices))), ChoiceVersions: row.stored}
+			holdBackAttribute(&served, own)
+			if !maps.Equal(served.ChoiceVersions, row.want) {
+				t.Errorf("the choices are created from %+v, want %+v", served.ChoiceVersions, row.want)
+			}
+			if !maps.Equal(row.stored, before) {
+				t.Errorf("the store's own versions changed to %+v from %+v", row.stored, before)
 			}
 		})
 	}

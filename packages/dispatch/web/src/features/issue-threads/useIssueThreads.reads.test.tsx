@@ -1840,6 +1840,46 @@ test("a scroll leaves no held row on the screen when the rows it draws are lower
   }
 });
 
+test("a scroll over rows that stay held after they are drawn looks once more and ends", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  const hasAttribute = Element.prototype.hasAttribute;
+  const inList = (element: Element) =>
+    element.parentElement?.getAttribute("aria-label") === "Threads";
+  const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  let looks = 0;
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = scrollerOf();
+    if (scroller === null) throw new Error("the list has no scroller");
+    Element.prototype.hasAttribute = function (this: Element, name: string) {
+      return (name === "data-inbox-row-held" && inList(this)) || hasAttribute.call(this, name);
+    };
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this === scroller) {
+        looks += 1;
+        if (looks > 50) throw new Error("the scroll looks at its rows without end");
+        return new DOMRect(0, 0, 800, 100);
+      }
+      if (!inList(this)) return measure.call(this);
+      const at = Array.from(this.parentElement?.children ?? []).indexOf(this);
+      return new DOMRect(0, 40 * at - scroller.scrollTop, 800, 40);
+    };
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1_200 });
+    act(() => {
+      scroller.scrollTop = 800;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(looks).toBe(2);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    Element.prototype.hasAttribute = hasAttribute;
+    control.restore();
+  }
+});
+
 test("a scroll draws the held rows on the screen and two screens above it before it returns and leaves the scroller where the reader put it, a scroll that reached the end keeps the end in view, and Home and End go to the top and the end at once", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;

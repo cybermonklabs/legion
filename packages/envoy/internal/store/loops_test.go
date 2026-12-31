@@ -90,9 +90,8 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		interests := newHeldStopBucket(t, bus.InterestBucket)
 		defer interests.end()
 		timers := clocktest.New(registryClockStart)
-		logs := &lockedBuffer{}
 		registry := &Registry{
-			log:    slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			log:    slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 			now:    timers.Now,
 			timers: timers,
 		}
@@ -100,18 +99,7 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		done := registry.StartInterestMarkerCollector(ctx, func() natsgo.JetStreamContext { return nil }, time.Hour)
-		testwait.Receive(t, "the collector's scan to stop its watch", interests.entered)
-		synctest.Wait()
-		select {
-		case <-done:
-			t.Fatalf("the interest marker collector reported done while its scan's Stop was still held: the listener drains NATS once done closes, so the scan's consumer delete would still be in flight under that drain. The collector logged:\n%s", logs)
-		default:
-		}
-		interests.releaseStop()
-		testwait.Receive(t, "the collector's end once its scan's Stop was released", done)
-		if !interests.stopReturned() {
-			t.Fatal("the interest marker collector reported done before its scan's Stop returned")
-		}
+		endsAfterTheHeldStop(t, interests, "the interest marker collector", done, "the listener drains NATS once it is done")
 	})
 }
 
@@ -121,10 +109,9 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		roles := newHeldStopBucket(t, bus.RoleClaimBucket)
 		defer roles.end()
 		timers := clocktest.New(registryClockStart)
-		logs := &lockedBuffer{}
 		registry := &Registry{
 			roleKV: roles.kv,
-			log:    slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			log:    slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
 			now:    timers.Now,
 			timers: timers,
 		}
@@ -136,17 +123,7 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		timers.Advance(interval)
 		testwait.Receive(t, "the reaper's scan to stop its watch", roles.entered)
 		cancel()
-		synctest.Wait()
-		select {
-		case <-done:
-			t.Fatalf("the role claim reaper reported done while its scan's Stop was still held: the listener drains NATS once done closes, so the scan's consumer delete would still be in flight under that drain. The reaper logged:\n%s", logs)
-		default:
-		}
-		roles.releaseStop()
-		testwait.Receive(t, "the reaper's end once its scan's Stop was released", done)
-		if !roles.stopReturned() {
-			t.Fatal("the role claim reaper reported done before its scan's Stop returned")
-		}
+		endsAfterTheHeldStop(t, roles, "the role claim reaper", done, "the listener drains NATS once it is done")
 	})
 }
 
@@ -162,21 +139,27 @@ func TestARaiseOfTheHolderEpochsWaitsForItsScansHeldStop(t *testing.T) {
 			_, err := registry.RaiseHolderEpochs(context.Background())
 			answered <- err
 		}()
-		testwait.Receive(t, "the raise's scan to stop its watch", roles.entered)
-		synctest.Wait()
-		select {
-		case err := <-answered:
-			t.Fatalf("the raise returned (%v) while its scan's Stop was still held: raise-holder-epochs closes its client once the raise returns, so the scan's consumer delete would fail on a stopped client", err)
-		default:
-		}
-		roles.releaseStop()
-		if err := testwait.Receive(t, "the raise to return once its scan's Stop was released", answered); err != nil {
+		if err := endsAfterTheHeldStop(t, roles, "the raise", answered, "raise-holder-epochs closes its client once it returns"); err != nil {
 			t.Fatalf("raise the holder epochs of a bucket with no claim: %v", err)
 		}
-		if !roles.stopReturned() {
-			t.Fatal("the raise returned before its scan's Stop returned")
-		}
 	})
+}
+
+func endsAfterTheHeldStop[T any](t testing.TB, bucket *heldStopBucket, what string, ended <-chan T, then string) T {
+	t.Helper()
+	testwait.Receive(t, "the scan of "+what+" to stop its watch", bucket.entered)
+	synctest.Wait()
+	select {
+	case <-ended:
+		t.Fatalf("%s ended while its scan's Stop was still held: %s, so the scan's consumer delete would meet a client that drains or is closed", what, then)
+	default:
+	}
+	bucket.releaseStop()
+	answer := testwait.Receive(t, "the end of "+what+" once its scan's Stop was released", ended)
+	if !bucket.returned.Load() {
+		t.Fatalf("%s ended before its scan's Stop returned", what)
+	}
+	return answer
 }
 
 type heldStopBucket struct {
@@ -202,8 +185,6 @@ func newHeldStopBucket(t testing.TB, bucket string) *heldStopBucket {
 }
 
 func (b *heldStopBucket) releaseStop() { b.releasing.Do(func() { close(b.release) }) }
-
-func (b *heldStopBucket) stopReturned() bool { return b.returned.Load() }
 
 func (b *heldStopBucket) end() {
 	b.releaseStop()

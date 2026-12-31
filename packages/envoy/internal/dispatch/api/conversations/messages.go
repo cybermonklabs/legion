@@ -185,17 +185,6 @@ func (s *Server) requireReadReplyParent(ctx context.Context, id string) error {
 	return err
 }
 
-func attemptAsCommitted(deliveries []model.MessageDelivery) []model.MessageDelivery {
-	if len(deliveries) == 0 {
-		return deliveries
-	}
-	first := deliveries[0]
-	return []model.MessageDelivery{{
-		MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
-		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy,
-	}}
-}
-
 func noteAgentSend(ctx context.Context, message *model.Message) {
 	if len(message.Deliveries) != 0 {
 		attempt := &message.Deliveries[0]
@@ -230,7 +219,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 	}
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
-		message.Deliveries = attemptAsCommitted(message.Deliveries)
+		message.Deliveries = core.AttemptsAsCommitted(message.Deliveries)
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
@@ -289,6 +278,10 @@ func (s *Server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 			s.WriteMissingMessage(w, r, core.ErrLaterPost)
 		}
 		return
+	}
+	if err == nil && status == http.StatusOK && reply.IssueKey == nil {
+		// A repeated report of a delivery gives out the answer that another agent can have written.
+		err = core.RefuseUnreadDirectMessage(r.Context(), s.Deps.Store.Pool, reply.ID, core.ErrMessageMissing)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -374,10 +367,12 @@ func (s *Server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r))
+	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r), core.Errorf(apicode.NotFound, "message not found"))
 }
 
-func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+// readableThreadAs answers the thread of message id. Its opening message is another one where id is a reply, and a caller who
+// may not read that one gets missing: the thread stands on it.
+func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string, missing error) (messageRead, bool) {
 	ctx := r.Context()
 	var rootID string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
@@ -394,6 +389,12 @@ func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return messageRead{}, false
+	}
+	if root.IssueKey == nil && root.ID != id {
+		if err := core.RefuseUnreadDirectMessage(ctx, s.Deps.Store.Pool, root.ID, missing); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
 	}
 	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
 	if needsParticipant {
@@ -486,21 +487,36 @@ func (s *Server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 	return reads[0], nil
 }
 
+type messageThreadRows struct {
+	roots      []model.Message
+	deliveries map[string][]model.MessageDelivery
+	replies    map[string][]model.Message
+}
+
+func (s *Server) readMessageThreadRows(ctx context.Context, q core.Queryer, who model.Actor, roots []model.Message) (messageThreadRows, error) {
+	deliveries, replies, err := s.HydrateMessageThreadRows(ctx, q, who, roots)
+	return messageThreadRows{roots: roots, deliveries: deliveries, replies: replies}, err
+}
+
+func (s *Server) shapeMessageThreads(ctx context.Context, rows messageThreadRows, trees bool) []messageRead {
+	reader := s.ReadDisplayTrees(ctx, trees)
+	reads := make([]messageRead, len(rows.roots))
+	for index, root := range rows.roots {
+		root.Deliveries = rows.deliveries[root.ID]
+		reads[index].Message.Message = root
+		reads[index].Message.Shape(reader)
+		reads[index].Replies = core.ShapedMessages(rows.replies[root.ID], reader)
+	}
+	reader.Resolve()
+	return reads
+}
+
 func (s *Server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
-	deliveries, replies, err := s.HydrateMessageThreadRows(ctx, s.Deps.Store.Pool, who, roots)
+	rows, err := s.readMessageThreadRows(ctx, s.Deps.Store.Pool, who, roots)
 	if err != nil {
 		return nil, err
 	}
-	reader := s.ReadDisplayTrees(ctx, trees)
-	reads := make([]messageRead, len(roots))
-	for index, root := range roots {
-		root.Deliveries = deliveries[root.ID]
-		reads[index].Message.Message = root
-		reads[index].Message.Shape(reader)
-		reads[index].Replies = core.ShapedMessages(replies[root.ID], reader)
-	}
-	reader.Resolve()
-	return reads, nil
+	return s.shapeMessageThreads(ctx, rows, trees), nil
 }
 
 var listIssueRootMessagesQuery = `
@@ -610,9 +626,8 @@ func agentConversationRoots(readable string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(`m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4"))
-	seenConversationRootsCTE  = agentConversationRoots(`(select ` + access.SessionClause("$3::text", "$4") + ` and ` +
-		access.SessionContentClause("$3::text", "$4") + `) and ` + access.MessageClause("m", "$4"))
+	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"))
+	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"))
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)
@@ -670,7 +685,7 @@ func conversationViewer(ctx context.Context, q store.Queryer) (model.Viewer, err
 }
 
 func (s *Server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}

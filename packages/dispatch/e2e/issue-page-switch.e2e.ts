@@ -5,6 +5,7 @@ import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import { openRail } from "./rail";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser, signIn, withAlice } from "./users";
@@ -44,6 +45,7 @@ async function openSettings(page: Page): Promise<void> {
     await links.getByRole("link", { exact: true, name: "Settings" }).click();
   }
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await settingsDrawn(page);
 }
 
 async function openIssue(page: Page, key: string): Promise<void> {

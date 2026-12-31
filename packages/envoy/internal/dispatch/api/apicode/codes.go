@@ -85,9 +85,7 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError avoids a selector named Internal: the leak guard's private-host rule
-	// (.github/private-names.toml, private_host_rule) reads that selector followed by a method
-	// call as a host under the internal domain and refuses the push.
+	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -250,8 +248,9 @@ var (
 	//carry:part identity_codes.go
 
 	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or a
-	// parameter that a read at a cut cannot answer (apiform.RefuseAtCut). A row whose query the decoder reads refuses as_of, unless it declares it,
-	// as it refuses any key it does not declare (QueryKeyUnknown).
+	// parameter that a read at a cut cannot answer (apiform.RefuseFormAtCut). A row whose query the
+	// decoder reads and that answers no past time refuses as_of as it refuses any key it does not
+	// declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
 	//carry:part legion_codes.go
 

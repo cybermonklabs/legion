@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
@@ -43,7 +43,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2",
     id: "CORE-2",
     kind: "issue",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1,
     snippet: "The relay drops a reply",
   },
@@ -51,7 +51,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.09,
     snippet: "I told the <mark>relay</mark> to retry",
   },

@@ -286,7 +286,8 @@ func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 
 func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	claim := apitest.NewHeldStatement(t, "insert into request_keys")
+	rig := testserver.NewKeyedRigWith(t, testserver.TestServerOptions{Tracer: claim}, apitest.KeyedRigPattern, testserver.AnswerRun)
 	ctx := context.Background()
 	hold, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
@@ -298,6 +299,11 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 		values ('alice', 'cut-claim', 'held', 'POST', '/test/a/writes')
 	`); err != nil {
 		t.Fatalf("hold the key: %v", err)
+	}
+	claiming := make(chan context.Context, 1)
+	claim.When = func(ctx context.Context, _ *pgx.Conn) bool {
+		claiming <- ctx
+		return false
 	}
 	client, giveUp := context.WithCancel(ctx)
 	defer giveUp()
@@ -312,9 +318,15 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 		rig.Handler.ServeHTTP(response, request)
 	}()
 	apitest.WaitForDatabaseLocks(t, hold, 1)
+	claimed := testwait.Receive(t, "the claim's insert to start", claiming)
+	gaveUp := make(chan struct{})
+	context.AfterFunc(client, func() { close(gaveUp) })
 	giveUp()
-	testwait.Span(t, 300*time.Millisecond, "pgx delivers a context cancellation by setting the statement's connection deadline asynchronously. "+
-		"No state exposes that deadline, no later test action is ordered after it, and synctest cannot reach the PostgreSQL socket.")
+	testwait.Receive(t, "the client's end to reach what watches its request", gaveUp)
+	apitest.WaitForDatabaseLocks(t, hold, 1)
+	if err := claimed.Err(); err != nil {
+		t.Fatalf("the claim's insert, still waiting on the held key, ended with its client: %v", err)
+	}
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatalf("release the hold: %v", err)
 	}

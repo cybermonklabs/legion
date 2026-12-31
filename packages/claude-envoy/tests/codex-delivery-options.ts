@@ -37,6 +37,7 @@ export function codexDelivery(
     passOn: () => undefined,
     settle: async () => ({ kind: "give", wasGiven: false }),
     entry: takenIsShownIn(() => ({ isPod: true, role: "none" })),
+    move: () => "next",
     warn: () => undefined,
     ...given,
   })

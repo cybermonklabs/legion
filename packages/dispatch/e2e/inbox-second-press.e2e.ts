@@ -79,7 +79,8 @@ async function pressTwice(
   page: Page,
   press: (page: Page, spot: Spot) => Promise<void>,
   spot: Spot,
-  next: Locator
+  next: Locator,
+  second: Spot = spot
 ): Promise<() => Promise<void>> {
   await press(page, spot);
   await next.waitFor({ state: "visible" });
@@ -89,11 +90,11 @@ async function pressTwice(
     ({ control, spot: { x, y } }) =>
       control.getAttribute("aria-disabled") !== "true" &&
       control.contains(document.elementFromPoint(x, y)),
-    { control: nextControl, spot },
+    { control: nextControl, spot: second },
     { polling: "raf" }
   );
-  await press(page, spot);
-  return () => press(page, spot);
+  await press(page, second);
+  return () => press(page, second);
 }
 
 async function twoPicked(page: Page, place: "drawer" | "reading pane") {
@@ -238,4 +239,159 @@ test("the second click on Answer never posts the reply typed on the next item", 
 
   await pressAgain();
   await expect.poll(posted).toBe(1);
+});
+
+// SLOW(>=2s): seeds a document, presses Cancel twice, and waits out the hold on Reply.
+// If this test fails because it is brittle, delete it.
+test("the second click on Cancel never posts the reason as a reply", async ({ page }) => {
+  const words = "The clock section is wrong.";
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = await approval("Ledger");
+  await page.goto("/");
+  await selectRow(page, asked);
+  const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
+  const button = (name: string) => card.getByRole("button", { exact: true, name });
+  await expect(button("Approve")).not.toHaveAttribute("aria-disabled", "true");
+  await button("Request changes").click();
+  await card.locator("textarea:visible").fill(words);
+  const { height, width, x, y } = await boxOf(button("Cancel"));
+  const posted = async () =>
+    ((await getAsk(asked)).replies ?? []).filter(({ body }) => body === words).length;
+
+  const spot = { x: x + width / 4, y: y + height / 2 };
+  const pressAgain = await pressTwice(page, POINTERS.click, spot, button("Reply"));
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await posted()).toBe(0);
+
+  await pressAgain();
+  await expect.poll(posted).toBe(1);
+});
+
+// SLOW(>=2s): seeds a question, opens and closes its Decline dialog, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("the second click beside the Decline dialog never presses the Answer under it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = await question("ledger");
+  await page.goto("/");
+  await selectRow(page, asked);
+  const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
+  await card.getByRole("radio", { name: "Ship" }).check();
+  const answer = card.getByRole("button", { exact: true, name: "Answer" });
+  const spot = await centreOf(answer);
+  await card.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+  const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+  await expect(dialog).toBeVisible();
+  const pressAgain = await pressTwice(page, POINTERS.click, spot, answer);
+  await expect(dialog).toHaveCount(0);
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await stateOf(asked)).toBe("open");
+
+  await pressAgain();
+  await expect.poll(() => stateOf(asked)).toBe("answered");
+});
+
+test.describe("on a phone", () => {
+  test.use({ isMobile: true, viewport: { height: 664, width: 390 } });
+
+  const approve = (page: Page, askId: string) =>
+    page
+      .getByTestId("inbox-reading-view")
+      .locator(`[data-ask-card="${askId}"]`)
+      .getByRole("button", { exact: true, name: "Approve" });
+
+  async function openFirst(page: Page, titles: readonly string[]): Promise<string[]> {
+    await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+    const asked: string[] = [];
+    for (const title of titles) asked.push(await approval(title));
+    await page.goto("/");
+    const rows = page.locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(asked.length);
+    const listed = await rows.evaluateAll((all) =>
+      all.map((row) => row.getAttribute("data-inbox-row") ?? "")
+    );
+    await rows.first().locator("time").first().tap();
+    await expect(approve(page, listed[0] ?? "")).not.toHaveAttribute("aria-disabled", "true");
+    return listed;
+  }
+
+  // SLOW(>=2s): seeds a document, opens its request twice, and waits out the hold.
+  // If this test fails because it is brittle, delete it.
+  test("two taps on a row never approve the request that the first one opens", async ({ page }) => {
+    const [asked = ""] = await openFirst(page, ["Ledger"]);
+    const spot = await centreOf(approve(page, asked));
+    await page.goBack();
+    const row = await centreOf(page.locator(`[data-inbox-row="${asked}"]`));
+    await page.addStyleTag({
+      content: `[data-inbox-row="${asked}"] { transform: translateY(${spot.y - row.y}px); }`,
+    });
+
+    const pressAgain = await pressTwice(page, POINTERS.tap, spot, approve(page, asked));
+    await page.waitForTimeout(AFTER_THE_HOLD_MS);
+    expect(await stateOf(asked)).toBe("open");
+
+    await pressAgain();
+    await expect.poll(() => stateOf(asked)).toBe("answered");
+  });
+
+  // SLOW(>=2s): seeds two documents, approves one, and waits out the hold on the other.
+  // If this test fails because it is brittle, delete it.
+  test("a second tap that lands 40 px away never approves the next request", async ({ page }) => {
+    const [first = "", next = ""] = await openFirst(page, ["Ledger", "Mirror"]);
+    const { height, x, y } = await boxOf(approve(page, first));
+    const spot = { x: x + 10, y: y + height / 2 };
+    const beside = { x: spot.x + 40, y: spot.y };
+
+    const pressAgain = await pressTwice(page, POINTERS.tap, spot, approve(page, next), beside);
+    await expectOnlyTheFirst(page, first, next);
+
+    await pressAgain();
+    await expect.poll(() => stateOf(next)).toBe("answered");
+  });
+
+  // SLOW(>=2s): seeds two documents, waits out an old Cancel, and waits out the hold.
+  // If this test fails because it is brittle, delete it.
+  test("after an old Cancel, a refused click beside the one that opened a request does not let the next approve it", async ({
+    page,
+  }) => {
+    const [first = "", next = ""] = await openFirst(page, ["Ledger", "Mirror"]);
+    const { height, x, y } = await boxOf(approve(page, first));
+    const spot = { x: x + 10, y: y + height / 2 };
+    const opening = { x: spot.x + 23, y: spot.y };
+    const back = { x: spot.x + 25, y: spot.y };
+
+    const card = page.getByTestId("inbox-reading-view").locator(`[data-ask-card="${first}"]`);
+    await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const cancel = card.getByRole("button", { exact: true, name: "Cancel" });
+    const drawn = await centreOf(cancel);
+    await cancel.evaluate(
+      (button, by) => {
+        button.style.position = "relative";
+        button.style.transform = `translate(${by.x}px, ${by.y}px)`;
+        button.style.zIndex = "99";
+      },
+      { x: spot.x - drawn.x, y: spot.y - drawn.y }
+    );
+    await POINTERS.click(page, spot);
+    await expect(cancel).toHaveCount(0);
+
+    await page.goBack();
+    const row = await centreOf(page.locator(`[data-inbox-row="${next}"]`));
+    await page.waitForTimeout(AFTER_THE_HOLD_MS);
+    await page.addStyleTag({
+      content: `[data-inbox-row="${next}"] { transform: translateY(${spot.y - row.y}px); }`,
+    });
+    const pressBeside = await pressTwice(page, POINTERS.click, opening, approve(page, next), spot);
+    await POINTERS.click(page, back);
+    await page.waitForTimeout(AFTER_THE_HOLD_MS);
+    expect(await stateOf(first)).toBe("open");
+    expect(await stateOf(next)).toBe("open");
+
+    await pressBeside();
+    await expect.poll(() => stateOf(next)).toBe("answered");
+    expect(await stateOf(first)).toBe("open");
+  });
 });

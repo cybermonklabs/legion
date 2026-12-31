@@ -159,8 +159,9 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-legion \
     && tar xzf ./*.tgz -C /out/pi-legion --strip-components=1
+ARG PI_DISPATCH_VERSION
 WORKDIR /repo/plugins/pi-dispatch
-RUN jq '.omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
+RUN jq --arg v "$PI_DISPATCH_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-dispatch \
@@ -1113,7 +1114,8 @@ RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.packedGitLimit 256m \
     && /usr/bin/git config --system pack.windowMemory 64m \
-    && /usr/bin/git config --system core.deltaBaseCacheLimit 64m
+    && /usr/bin/git config --system core.deltaBaseCacheLimit 64m \
+    && /usr/bin/git config --system core.preloadIndex false
 RUN rm -f /opt/codegraph/node \
     && ln -s /opt/node/bin/node /opt/codegraph/node
 ENV OMP_PROFILE=legion \
@@ -1286,6 +1288,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,
 ARG BAZEL_VERSION
 ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
+ARG ROLE_RULES=2
+LABEL org.cybermonklabs.envoy.role-rules=${ROLE_RULES}
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
 USER root
@@ -1329,7 +1333,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
     git="$(command -v git)"; echo "git: $git"; test "$git" = /opt/legion/bin/git; /usr/bin/git --version; \
-    for setting in core.packedGitWindowSize=32m core.packedGitLimit=256m pack.windowMemory=64m core.deltaBaseCacheLimit=64m; do \
+    for setting in core.packedGitWindowSize=32m core.packedGitLimit=256m pack.windowMemory=64m core.deltaBaseCacheLimit=64m core.preloadIndex=false; do \
       key="${setting%%=*}"; value="$(/usr/bin/git config --system --get "$key" || true)"; \
       echo "gitconfig: $key=$value"; test "$key=$value" = "$setting"; \
     done; \
@@ -1397,6 +1401,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$version" = "$expected"; \
     daemon_version="$(legiond version)"; echo "$daemon_version"; \
     test "$daemon_version" = "legiond${expected#legion}"; \
+    role_rules="$(legion version --role-rules)"; echo "role rules: $role_rules, the image's label $ROLE_RULES"; \
+    test "$role_rules" = "$ROLE_RULES"; \
     contracts="$(legion version --contracts)"; echo "$contracts"; \
     last="$(jq -e max /tmp/source/released-contracts.json)"; \
     expected="$(printf '%s\n' "${LEGION_CONTRACT_ORDER:-}" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')"; \

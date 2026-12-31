@@ -79,6 +79,24 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
+// SearchDocumentNameWords reads a search's words as SearchNameOfDocument stores a document's name,
+// for the ending that nearly every document has: each word, between white space and quotes and
+// without the punctuation at its end, loses an ending `.md` or `.markdown`. Every other ending
+// stays, so `go.mod` and `package.json` keep their meaning.
+func SearchDocumentNameWords(text string) string {
+	words := strings.FieldsFunc(text, func(r rune) bool { return r == '"' || unicode.IsSpace(r) })
+	for i, word := range words {
+		word = strings.TrimRightFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		for _, ending := range []string{".md", ".markdown"} {
+			cut := len(word) - len(ending)
+			if cut > 0 && strings.EqualFold(word[cut:], ending) && SearchNameWords(word[:cut]) != "" {
+				words[i] = word[:cut]
+			}
+		}
+	}
+	return SearchNameWords(strings.Join(words, " "))
+}
+
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
 	// filter is the predicate every row of the source meets, "" where the joins alone decide.

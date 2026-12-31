@@ -265,7 +265,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
-	publication := installSelectedClaimPublication(st, cfg.Project, plan.project, plan.clock.Now)
+	publication := installSelectedClaimPublication(st, cfg.Project, plan.project, plan.clock.Now, nil)
 	if cfg.DispatchURL == "" {
 		if err := store.Transact(boot, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return publication.records.DisableSelectedClaims(ctx, tx)
@@ -342,10 +342,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
-		workflow.taskConfirmedApplied = o.taskConfirmedApplied
+		workflow.taskConfirmedApplied, workflow.beforeAdmissionMove = o.taskConfirmedApplied, o.beforeAdmissionMove
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
+		plan.currentRepository = workflow.currentRepository
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
@@ -387,6 +388,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
+		plan.architectLaunchesFailing = workflow.architectLaunchesFailing
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			abandonStart()
@@ -449,6 +451,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		claimApps.OutsideTask = workflow.outsideTaskLease
 		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
 			abandonStart()
 			return err
@@ -548,6 +551,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		if o.outboxNow != nil {
+			workflow.outbox.now = o.outboxNow
+		}
 		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
 			abandonStart()
 			return err

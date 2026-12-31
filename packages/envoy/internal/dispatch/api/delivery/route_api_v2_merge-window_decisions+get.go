@@ -9,7 +9,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/merge-window/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightUntilPrivateForAPI,
+		Sight:    core.SightOpenOnlyForAPI,
 		Resource: "decisions", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "The merge window's decision journal for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +
 			"each event that can change a pull request's verdict whose event_at falls in that day, oldest first (by event_at, then as recorded). " +
@@ -35,10 +35,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A day with no event returns an empty list. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"This route reads stored events and makes no GitHub request.",
-		Handler:     (&Server{Server: s}).getMergeWindowDecisions,
-		Query:       mergeBotDayQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: mergeWindowDecisionsV2{}},
-		Refusals:    mergeWindowDecisionsRefusals,
-		RefusalForm: core.RefusalProblem,
+		Handler:  (&Server{Server: s}).getMergeWindowDecisions,
+		Query:    mergeBotDayQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeWindowDecisionsV2{}},
+		Refusals: mergeWindowDecisionsRefusals,
 	}
 })

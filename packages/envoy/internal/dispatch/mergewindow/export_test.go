@@ -67,6 +67,16 @@ const (
 	CreateHeld  = createHeld
 )
 
+// AskedBySubject is every question a pass asks for each subject of s, those that a reading of its
+// unread facts would bring among them (window.completionIndex), by pull request number.
+func AskedBySubject(s Snapshot) map[int][]conflicts.Question {
+	asked := map[int][]conflicts.Question{}
+	for _, g := range newWindow(s).subjectSets() {
+		asked[g.number] = g.questions
+	}
+	return asked
+}
+
 type PreparedAsk struct {
 	base string
 	sets []subjectQuestions
@@ -166,4 +176,22 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 		}
 	}
 	return out
+}
+
+// ReplayedFacts is the name of each fact the replay of the unread facts tries for pull request
+// number of s, alone at its head, read with answers a in a pass that holds every answer
+// (relevantFacts), for those tests: a question answered clean leaves the replay, as in
+// evaluateCompletions.
+func ReplayedFacts(s Snapshot, a Answers, number int) []string {
+	w := newWindow(s)
+	x := w.completionIndex()
+	for i, qs := range x.questions {
+		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
+	}
+	inputs, _ := w.relevantFacts(x, []int{w.byNumber(number)}, a, false)
+	var names []string
+	for _, f := range inputs {
+		names = append(names, f.key.name)
+	}
+	return names
 }

@@ -265,15 +265,15 @@ func TestTheOwnerStepOfAMoveBackIntoAcceptingRecordsItsSendBackOnce(t *testing.T
 		c, _, runner := ownerStepCase(t)
 		step := ownerStepOf("default", 1, 0)
 		movedBackTo(t, c, step)
-		service := rolestandin.New(t, "legion", serviceStored)
+		service := rolestandin.New(t, "legion", serviceStored())
 		runner.notices = service.Client()
 		nobody, architect := [2]string{workerevent.Notice, ""}, [2]string{workerevent.Notice, "ses_late"}
 		for _, sent := range []struct {
 			reply rolestandin.Reply
 			lane  [][2]string
 		}{
-			{serviceStored, [][2]string{nobody}},
-			{serviceEnded, [][2]string{nobody}},
+			{serviceStored(), [][2]string{nobody}},
+			{serviceEnded(), [][2]string{nobody}},
 			{rolestandin.Delivers("ses_late", 0), [][2]string{nobody, architect, {workerevent.SendBack, ""}}},
 		} {
 			service.Answers(sent.reply)

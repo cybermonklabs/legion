@@ -936,7 +936,7 @@ func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *test
 			t.Fatalf("the page of %s before the write holds %+v, want its 2 filled events", tc.issue, before)
 		}
 		wrote := httptest.NewRecorder()
-		w.serve(wrote, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+tc.issue+"/comments", strings.NewReader(`{"body":"a note"}`)))
+		w.serve(wrote, httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+tc.issue+"/comments", strings.NewReader(`{"body":"a note"}`)))
 		if wrote.Code != http.StatusOK {
 			t.Fatalf("the comment on %s answered %d %s, want 200", tc.issue, wrote.Code, wrote.Body.String())
 		}
