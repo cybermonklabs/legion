@@ -55,7 +55,8 @@ whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
 `gcp:Dispatch` sets it to its `hostname`, and `aws:Dispatch` to its component name.
 Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one WARNING line, and `/healthz` reports `outbox_one_at_a_time` `true`.
-Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit and is not `listener-ci-repairs`, which Envoy keeps for its reader of CI repairs.
+Dispatch refuses any other id at startup, `ci-repairs` among them, and `envoy-dispatch config check` and `migrate` refuse it too.
 A grant made by hand must admit `_INBOX_envoy.dispatch.<machine id>.>` as one subscribe entry and hold no subscribe deny that overlaps it: nats-server 2.15.4 refuses a subscription only for a deny that covers all of it, so a deny of a part passes both probes and can still drop the stream's answers.
 In that entry, write each `.`, `/` or `\` of the machine id as `%2E`, `%2F` or `%5C`: the id `host.example` needs `_INBOX_envoy.dispatch.host%2Eexample.>`.
 With `ENVOY_MACHINE_ID` unset, give a grant made by hand `_INBOX.>` as one subscribe entry.
@@ -513,6 +514,9 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 Dispatch stores command-bar runs separately from short answers.
 The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
 The stop releases the worker's lease before returning.
+While every project is public, each credential of the creator that holds the person scope can do so.
+Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
 The maintenance sweep removes a conversation seven days after its newest run starts.
@@ -537,7 +541,7 @@ Stopping a run cancels its pending decision and prevents the worker from saving 
 The worker socket accepts a plan proposal only under the run's live lease and the person's grant.
 Dispatch saves the ordered waiting rows and their event in the same transaction.
 Replaying the same proposal for a run step adds neither a plan nor an event.
-Only the run's owner can read the saved plan, either at `GET /api/v2/going-runs/{id}/plan` or with the run itself.
+Whoever may read the run can read the saved plan, either at `GET /api/v2/going-runs/{id}/plan` or with the run itself.
 These reads recheck visibility without refreshing the saved rows or approving changes.
 
 Plan rows look up the items they name using the person's access.
@@ -606,7 +610,10 @@ After the gate opens, or once that read of a server with the step off finds noth
 dedicated health connection within one second and the outbox's reply path is ready, and `503`
 otherwise, with `missing` naming each part that is not: `database`, `outbox_inbox` or both. It
 does not check the release prerequisites again, and the file store does not decide readiness.
-NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
+
+### The outbox's inbox and readiness
+
+NATS decides readiness only through the outbox's reply path: the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -629,13 +636,14 @@ writes one line at `ERROR` the first time the NATS server refuses the inbox afte
 
 Alert on the `message` of that line.
 
-A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
-readiness as it was once the subscription was confirmed or refused, so an outage takes no confirmed
-server out of service.
+By that rule, a NATS that is down, unreachable or reconnecting, or a connection
+that NATS closed, takes no confirmed server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the
-outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
-started during the outage is not ready until its first confirmation after NATS returns.
+outbox's inbox: a server started during the outage has sent no subscription, so it serves until NATS
+returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
+
+### Dependencies and build
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
@@ -667,14 +675,13 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_inbox` is the state of the subscription under the outbox connection's inbox since that
   connection last connected: `not_subscribed` (no connection, or a subscription not yet sent),
   `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
-  off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
-  ready.
+  off. [The outbox's inbox and readiness](#the-outboxs-inbox-and-readiness) says when this state makes
+  a server not ready.
 - `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
   settled outcome, or `null` otherwise and when NATS is turned off. While it is set, the outbox
-  sends nothing, and a server whose subscription was never confirmed answers `503` on `/healthz`,
-  with `ok: false`, and on `/readyz`; one confirmed before keeps answering `200` on both. A
-  connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
-  after the connection has connected again clears it.
+  sends nothing, and [the same rule](#the-outboxs-inbox-and-readiness) says when `/readyz`, and
+  `/healthz` with `ok: false`, answer `503` for it. A connection that is lost, reconnecting or closed neither sets
+  nor clears it: only a confirmation after the connection has connected again clears it.
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
@@ -1766,6 +1773,7 @@ files and configuration that its servers will use:
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
+   When `ENVOY_MESSAGE_ID_KEY_FILE` is configured, mount that file for `migrate wait` too: its configuration check refuses an unreadable or malformed key even with NATS disabled.
 
 On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 
@@ -1866,6 +1874,100 @@ A restore that leaves the grants out loses the grants of every migration the dat
 Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
 A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
 
+**After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
+The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.
+Stop the auto-deployer's service, which starts Dispatch as soon as a newer image is published, then every Dispatch process, and start none of them before step 7.
+An email can hold a `'`: write it twice in the SQL statements below, and as `'\''` in the command of step 5.
+
+A backup from before the migration `20261201141645_project_rank_order` lacks a table that these steps use, and an older one lacks more.
+On such a backup, take step 4 first, run `envoy-dispatch migrate` from the release that you start next, and then begin with step 1.
+
+1. Where you can still read the database that the backup replaces, run this query there and on the restored database, and compare the answers:
+
+   ```sql
+   select p.key, p.visibility, p.owner,
+     array(select a.principal from project_access a
+           where a.project_key = p.key and a.principal_kind = 'person' order by 1) as people
+   from projects p order by p.key;
+   ```
+
+   - A project is private in the replaced database, and public or missing in the restored one: make it private in step 2.
+
+   - A person is on the list in the restored database, and not in the replaced one: take them off in step 3.
+
+   - A project has another owner in the replaced database: give it to that owner in step 5.
+
+   Every other difference lets nobody see more than before the restore, and a project's owner can set it again once Dispatch runs.
+
+   Then copy which agent sessions could reach which private project.
+   Without that, the earlier sessions of a person who got a project after the backup, for a time or until now, are open to people who do not see the project:
+
+   ```sh
+   psql '<replaced database>' -c "\copy (select session_id, project_key from session_reached_projects union select o.session_id, p.key from session_owners o join projects p on p.visibility = 'private' and (p.owner = o.login or exists (select from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = o.login))) to 'reached.csv' csv"
+   psql '<restored database>' -c "\copy session_reached_projects (session_id, project_key) from 'reached.csv' csv"
+   ```
+
+   Where you cannot read the replaced database, run `nats kv ls envoy_private_projects` on the NATS hub, which the restore does not touch.
+   It prints the key of each project that was private or was turning private, and `synced`, which is no project.
+   That list can lack a project, so then also ask the projects' owners which project was private, which project changed its owner, and whom they added to a list or took off since the backup.
+   Take step 3 for each person whom they name, an added one too: the owner can add them again once Dispatch runs.
+
+2. For each project to make private, run this on the restored database as Dispatch's login:
+
+   ```sql
+   update projects set visibility = 'private' where key = '<KEY>';
+   ```
+
+   Where that prints `UPDATE 0`, the restored database does not have the project, because it was made after the backup.
+   Then make it again, private, with its owner's email in lower case, so that nobody else can take its key:
+
+   ```sql
+   begin;
+   insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
+   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
+   commit;
+   ```
+
+3. For each person to take off, run this on the restored database as Dispatch's login, with the email in lower case:
+
+   ```sql
+   begin;
+   delete from project_access
+   where project_key = '<KEY>' and principal_kind = 'person' and principal = '<email>';
+   insert into session_reached_projects (session_id, project_key)
+   select owned.session_id, '<KEY>' from session_owners owned
+   where owned.login = '<email>' and not exists (
+     select from session_reached_projects known
+     where known.session_id = owned.session_id and known.project_key = '<KEY>');
+   commit;
+   ```
+
+   The second statement keeps the person's earlier agent sessions from everybody who does not see the project: without it, they are judged by what the person sees now.
+   These statements record no event, so write down whom you took off.
+
+4. If the release that you start next is older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` on an old backup, now raise the event ids by hand, as a role with `SELECT` and `UPDATE` on the sequence:
+
+   ```sql
+   select setval('public.events_id_seq',
+     greatest(last_value, (extract(epoch from clock_timestamp()) * 1000)::bigint))
+   from public.events_id_seq;
+   ```
+
+   A later release raises them itself at each start.
+   Without this, new events get ids that were in use after the backup, and Envoy drops such an event as a repeat for up to 72 hours, with no error.
+   The event of the next step can be the first.
+
+5. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> '<email>'` with the new owner, from the release that you start next.
+   The command migrates the database as that release does, and a newer release drops the tables of fills that only an older one can finish.
+   It needs no running Dispatch, and it records the change and the former owner's sessions itself.
+   It refuses an owner who has not signed in as far as the restored database knows: then give the project first to a full member on its list in the replaced database, or to an administrator (`DISPATCH_ADMINS`) where you know of none, and to its owner once they have signed in again.
+
+6. Run the query of step 1 on the restored database again, and check that nobody sees more than before the restore.
+   Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.
+
+7. Start Dispatch, then the auto-deployer's service.
+   Where you start `legion-envoy-v51.1.1`, start that service only once [the query on the one-time fills](#migrations) answers `0`.
+
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
 ```sh
@@ -1897,20 +1999,8 @@ select priority_members_recompute(array(select key from issues), null, false);
 
 While each of the last two runs, writes of issues, of their components and of the priorities they advance wait: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
-**Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand.**
-`legion-envoy-v56.0.0` and each later release raise them at each start, and an older one does not.
-New events would then get ids that were in use after the backup, and Envoy drops such an event as a repeat for up to 72 hours, with no error.
-Stop the auto-deployer's service and every Dispatch process, restore the database, and run this as a role with `SELECT` and `UPDATE` on the sequence:
-
-```sql
-select setval('public.events_id_seq',
-  greatest(last_value, (extract(epoch from clock_timestamp()) * 1000)::bigint))
-from public.events_id_seq;
-```
-
-A sequence that stands ahead of the database's clock keeps its value, and the limits of that restore guide do not cover it.
-Then, if the restored database still has the tables, run the query above on it, and where it does not answer `0`, run `legion-envoy-v51.1.1` as above.
-Otherwise start Dispatch yourself before the auto-deployer's service, which starts nothing while `compose/.env` names the newest image.
+**Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand,** as step 4 after a restore says.
+If the restored database still has the tables of the one-time fills, run the query above on it before you choose the release, and where it does not answer `0`, start `legion-envoy-v51.1.1` first, as above.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.

@@ -111,6 +111,7 @@ const (
 	jobCIIntake
 	jobChangePlanner
 	jobHostedCIIntake
+	jobTesterWaitNotices
 )
 
 const (
@@ -210,6 +211,7 @@ var jobs = [...]struct {
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
 	jobHostedCIIntake:                 {"hosted CI intake", workerRole, hostedci.IntakeLeaseCallers(), []string{hostedci.IntakeDuty}},
+	jobTesterWaitNotices:              {"tester wait notices", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
