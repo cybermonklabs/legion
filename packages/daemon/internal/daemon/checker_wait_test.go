@@ -262,7 +262,7 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	if issue.key == issue.tree {
 		r.board.show(issue.key, status)
 	} else {
-		r.board.place(issue.key, status, issue.tree, false)
+		r.board.place(issue.key, status, issue.tree, true)
 	}
 	r.board.mu.Lock()
 	if r.board.unreadChecks == nil {
