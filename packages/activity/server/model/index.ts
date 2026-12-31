@@ -1148,8 +1148,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     [string]
   >(`SELECT i.project, i.title, i.status, e.newest_event AS newest, e.snapshot_event AS snapshot
     FROM issue_events e JOIN issues i USING (issue_key) WHERE e.issue_key = ?`);
-  // The ancestor chain an issue's own snapshot names; `stageIssueTree` reads it only for an issue
-  // whose parent the read model holds no snapshot of.
+  // The ancestor chain an issue's own snapshot names; `stageIssueTree` reads it for the issues
+  // that the read model holds no snapshot of.
   const keepChain = db.query(`INSERT OR IGNORE INTO stage_issue_chains
     SELECT ancestor, issue_key, depth FROM issue_chains WHERE issue_key = ?`);
   const keptParent = db.query<{ parent: string | null; parent_known: number }, [string]>(
@@ -2568,7 +2568,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (!readProofs) await readCoverage();
         // Only a receipt proves an issue count complete, so the read model says so when it holds
         // a snapshot, and with it the parent, of every issue it read. The walk's own receipt says
-        // whether the parents and kept chains place every issue under a top-level issue, which each
+        // whether the walk over the parents places every issue under a top-level issue, which each
         // read of an issue's tree depends on (`issueTreeSource`).
         if (unknownSnapshots > 0) {
           const detail =

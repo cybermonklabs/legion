@@ -254,18 +254,27 @@ const chainTruth = {
   "SAMPLE-3": { issues: 1, sessions: 1, hours: 2 },
 };
 
-test.each<{ name: string; steps: IssueRecord[][]; looped: number[] }>([
+// The steps of each shape, the steps after which the walk places SAMPLE-3 under SAMPLE-2 as
+// `chainTruth` says, and the issue-snapshot receipt there.
+const newestShapes: {
+  name: string;
+  steps: IssueRecord[][];
+  placed: number[];
+  snapshots: string;
+}[] = [
   {
     // SAMPLE-2's parent HIDDEN-1 is not in the read model, and its snapshot names HIDDEN-1 under
     // SAMPLE-3. HIDDEN-1 then moves away, which no read shows, and SAMPLE-3 moves under SAMPLE-2.
-    // The last read holds no new record.
+    // SAMPLE-3's snapshot is the newest that names HIDDEN-1, and it places HIDDEN-1 under
+    // HIDDEN-9. The last read holds no new record.
     name: "a parent outside the read model, over refreshes",
     steps: [
       [issue("SAMPLE-3", [], 1), issue("SAMPLE-2", ["HIDDEN-1", "SAMPLE-3"], 2)],
       [issue("SAMPLE-3", ["SAMPLE-2", "HIDDEN-1", "HIDDEN-9"], 110)],
       [],
     ],
-    looped: [1, 2],
+    placed: [1, 2],
+    snapshots: "complete",
   },
   {
     name: "a parent outside the read model, in one read",
@@ -275,10 +284,12 @@ test.each<{ name: string; steps: IssueRecord[][]; looped: number[] }>([
         issue("SAMPLE-3", ["SAMPLE-2", "HIDDEN-1", "HIDDEN-9"], 110),
       ],
     ],
-    looped: [0],
+    placed: [0],
+    snapshots: "complete",
   },
   {
-    // SAMPLE-9 is in the read model with no snapshot, so SAMPLE-2 keeps its own snapshot's chain.
+    // SAMPLE-9 is in the read model with no snapshot. SAMPLE-3's snapshot is the newest that names
+    // it, last, so SAMPLE-9 is a top-level issue.
     name: "a parent with no snapshot",
     steps: [
       [
@@ -288,11 +299,14 @@ test.each<{ name: string; steps: IssueRecord[][]; looped: number[] }>([
       ],
       [issue("SAMPLE-3", ["SAMPLE-2", "SAMPLE-9"], 110)],
     ],
-    looped: [1],
+    placed: [1],
+    snapshots: "partial",
   },
-])(
-  "a kept chain that names an issue's own descendant counts no issue twice: $name",
-  async ({ steps, looped }) => {
+];
+
+test.each(newestShapes)(
+  "an issue whose parent has no snapshot is placed by the newest snapshot that names that parent: $name",
+  async ({ steps, placed, snapshots }) => {
     const model = openModel(":memory:", migrations);
     let step = 0;
     const input = sources(() => steps[step] ?? [], chainLinks);
@@ -300,35 +314,37 @@ test.each<{ name: string; steps: IssueRecord[][]; looped: number[] }>([
       for (const [i, cut] of cuts.slice(0, steps.length).entries()) {
         step = i;
         await model.refresh(input, cut, new AbortController().signal, refresh());
-        if (!looped.includes(i)) continue;
+        if (!placed.includes(i)) continue;
         const read = await readAll(model, cut, chainRoots);
-        // While the chain loops, no issue on it keeps an ancestor link, and the walk's receipt
-        // says why, also after a refresh that reads no new record.
-        expect([i, read.ancestors]).toEqual([i, []]);
-        expect([i, read.walk]).toEqual([i, { state: "partial", detail: chainDetail }]);
-        expect([i, read["walkGap:project"], read["walkGap:all"]]).toEqual([
+        expect([i, read.walk, read["walkGap:project"], read["walkGap:all"]]).toEqual([
           i,
-          chainDetail,
-          chainDetail,
+          { state: "complete", detail: null },
+          null,
+          null,
         ]);
         for (const [root, truth] of Object.entries(chainTruth)) {
           const figures = read[root] as {
             totals: { issues: number; sessions: number; timeByState: Record<string, number> };
             snapshots: { state: string; detail: string | null };
           };
-          expect([i, root, figures.snapshots.state]).toEqual([i, root, "partial"]);
-          expect(figures.snapshots.detail).toContain(chainDetail);
-          // Each figure is a lower bound: the root alone, never an issue counted twice.
-          expect([i, root, figures.totals.issues, figures.totals.sessions]).toEqual([
+          const treeHours = (read.treeHours as Record<string, number>)[root] ?? 0;
+          expect([
             i,
             root,
-            1,
-            1,
+            figures.snapshots.state,
+            figures.totals.issues,
+            figures.totals.sessions,
+            total(figures.totals.timeByState),
+            treeHours,
+          ]).toEqual([
+            i,
+            root,
+            snapshots,
+            truth.issues,
+            truth.sessions,
+            truth.hours * hour,
+            truth.hours * hour,
           ]);
-          expect(figures.totals.issues).toBeLessThanOrEqual(truth.issues);
-          expect(total(figures.totals.timeByState)).toBeLessThanOrEqual(truth.hours * hour);
-          const treeHours = (read.treeHours as Record<string, number>)[root] ?? 0;
-          expect([i, root, treeHours <= truth.hours * hour]).toEqual([i, root, true]);
         }
       }
     } finally {
@@ -336,6 +352,82 @@ test.each<{ name: string; steps: IssueRecord[][]; looped: number[] }>([
     }
   }
 );
+
+test.each<{ name: string; steps: IssueRecord[][]; looped: number[] }>([
+  {
+    // SAMPLE-2's parent HIDDEN-1 is not in the read model, and its snapshot names HIDDEN-1 under
+    // SAMPLE-3. SAMPLE-3 then moves under HIDDEN-2, and its snapshot names HIDDEN-2 under
+    // SAMPLE-2: a loop that no record resolves, since a move that no read shows broke it. The
+    // last read holds no new record.
+    name: "a parent outside the read model, over refreshes",
+    steps: [
+      [issue("SAMPLE-3", [], 1), issue("SAMPLE-2", ["HIDDEN-1", "SAMPLE-3"], 2)],
+      [issue("SAMPLE-3", ["HIDDEN-2", "SAMPLE-2"], 110)],
+      [],
+    ],
+    looped: [1, 2],
+  },
+  {
+    name: "a parent outside the read model, in one read",
+    steps: [
+      [
+        issue("SAMPLE-2", ["HIDDEN-1", "SAMPLE-3"], 2),
+        issue("SAMPLE-3", ["HIDDEN-2", "SAMPLE-2"], 110),
+      ],
+    ],
+    looped: [0],
+  },
+  {
+    // SAMPLE-9 is in the read model with no snapshot; SAMPLE-2's snapshot names it under SAMPLE-3.
+    name: "a parent with no snapshot",
+    steps: [
+      [
+        issue("SAMPLE-3", [], 1),
+        issue("SAMPLE-9", null, 1),
+        issue("SAMPLE-2", ["SAMPLE-9", "SAMPLE-3"], 2),
+      ],
+      [issue("SAMPLE-3", ["HIDDEN-2", "SAMPLE-2"], 110)],
+    ],
+    looped: [1],
+  },
+])("a loop through kept chains counts no issue twice: $name", async ({ steps, looped }) => {
+  const model = openModel(":memory:", migrations);
+  let step = 0;
+  const input = sources(() => steps[step] ?? [], chainLinks);
+  try {
+    for (const [i, cut] of cuts.slice(0, steps.length).entries()) {
+      step = i;
+      await model.refresh(input, cut, new AbortController().signal, refresh());
+      if (!looped.includes(i)) continue;
+      const read = await readAll(model, cut, chainRoots);
+      // While the chain loops, no issue on it keeps an ancestor link, and the walk's receipt
+      // says why, also after a refresh that reads no new record.
+      expect([i, read.ancestors]).toEqual([i, []]);
+      expect([i, read.walk]).toEqual([i, { state: "partial", detail: chainDetail }]);
+      expect([i, read["walkGap:project"], read["walkGap:all"]]).toEqual([
+        i,
+        chainDetail,
+        chainDetail,
+      ]);
+      for (const [root, truth] of Object.entries(chainTruth)) {
+        const figures = read[root] as {
+          totals: { issues: number; sessions: number; timeByState: Record<string, number> };
+          snapshots: { state: string; detail: string | null };
+        };
+        expect([i, root, figures.snapshots.state]).toEqual([i, root, "partial"]);
+        expect(figures.snapshots.detail).toContain(chainDetail);
+        // Each figure is a lower bound: the root alone, never an issue counted twice.
+        expect([i, root, figures.totals.issues, figures.totals.sessions]).toEqual([i, root, 1, 1]);
+        expect(figures.totals.issues).toBeLessThanOrEqual(truth.issues);
+        expect(total(figures.totals.timeByState)).toBeLessThanOrEqual(truth.hours * hour);
+        const treeHours = (read.treeHours as Record<string, number>)[root] ?? 0;
+        expect([i, root, treeHours <= truth.hours * hour]).toEqual([i, root, true]);
+      }
+    }
+  } finally {
+    model.close();
+  }
+});
 
 // SAMPLE-1 holds a 1 h session, SAMPLE-2 a 2 h session, SAMPLE-3 a 4 h session and SAMPLE-4 an
 // 8 h session.
@@ -359,8 +451,10 @@ const underOne: Trees = { "SAMPLE-1": [3, 3, 7], "SAMPLE-2": [1, 1, 2], "SAMPLE-
 test.each<{ name: string; steps: IssueRecord[][]; trees: (Trees | "looped")[]; roots?: string[] }>([
   {
     // Each chain is true when it is written; the moves of HIDDEN-1, -2 and -3 are not read. The
-    // chains then say SAMPLE-1 < SAMPLE-2 < SAMPLE-3 < SAMPLE-1, and no two name each other. A
-    // newer snapshot of SAMPLE-1 ends the loop: HIDDEN-1 > SAMPLE-1 > SAMPLE-3 > SAMPLE-2.
+    // newest snapshot that names each HIDDEN issue places it under the next issue on its chain:
+    // SAMPLE-1 < HIDDEN-1 < SAMPLE-2 < HIDDEN-2 < SAMPLE-3 < HIDDEN-3 < SAMPLE-1, a loop that no
+    // record resolves. A newer snapshot of SAMPLE-1 that names HIDDEN-1 alone ends it: HIDDEN-1 >
+    // SAMPLE-1 > SAMPLE-3 > SAMPLE-2.
     name: "three kept chains that loop, over refreshes",
     steps: [
       [
@@ -370,7 +464,7 @@ test.each<{ name: string; steps: IssueRecord[][]; trees: (Trees | "looped")[]; r
       ],
       [
         issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
-        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1"], 120),
       ],
       [],
       [issue("SAMPLE-1", ["HIDDEN-1"], 130)],
@@ -383,10 +477,40 @@ test.each<{ name: string; steps: IssueRecord[][]; trees: (Trees | "looped")[]; r
       [
         issue("SAMPLE-1", ["HIDDEN-1", "SAMPLE-2"], 2),
         issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
-        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1"], 120),
       ],
     ],
     trees: ["looped"],
+  },
+  {
+    // As above, but SAMPLE-3's snapshot also names HIDDEN-1, last. It is the newest snapshot that
+    // names HIDDEN-1, so HIDDEN-1 is a top-level issue and no chain loops: HIDDEN-1 > SAMPLE-1 >
+    // HIDDEN-3 > SAMPLE-3 > HIDDEN-2 > SAMPLE-2, from the read that holds it on.
+    name: "three kept chains that the newest snapshot places, over refreshes",
+    steps: [
+      [
+        issue("SAMPLE-1", ["HIDDEN-1", "SAMPLE-2"], 2),
+        issue("SAMPLE-2", [], 1),
+        issue("SAMPLE-3", [], 3),
+      ],
+      [
+        issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+      ],
+      [],
+    ],
+    trees: [chained, underOne, underOne],
+  },
+  {
+    name: "three kept chains that the newest snapshot places, in one read",
+    steps: [
+      [
+        issue("SAMPLE-1", ["HIDDEN-1", "SAMPLE-2"], 2),
+        issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+      ],
+    ],
+    trees: [underOne],
   },
   {
     // No loop, and every record is true: SAMPLE-2 < HIDDEN-2 < SAMPLE-3, and then SAMPLE-3 moves
@@ -405,8 +529,8 @@ test.each<{ name: string; steps: IssueRecord[][]; trees: (Trees | "looped")[]; r
   {
     // No loop, and every record is true: SAMPLE-2 < HIDDEN-2 < SAMPLE-3 < SAMPLE-1, and then
     // SAMPLE-3 moves under SAMPLE-4. SAMPLE-2's chain still names SAMPLE-1 past SAMPLE-3, but
-    // SAMPLE-3's own snapshot is newer, so SAMPLE-2 is under SAMPLE-4 alone, also over a refresh
-    // that reads no new record.
+    // SAMPLE-3 takes its parent from its own snapshot, so SAMPLE-2 is under SAMPLE-4 alone, also
+    // over a refresh that reads no new record.
     name: "a kept chain past an issue that moves",
     steps: [
       [
@@ -441,7 +565,7 @@ test.each<{ name: string; steps: IssueRecord[][]; trees: (Trees | "looped")[]; r
     roots: [...keptRoots, "SAMPLE-4"],
   },
 ])(
-  "a kept chain takes the ancestors of the issue it reaches in the read model: $name",
+  "an issue outside the read model takes its parent from the newest snapshot that names it: $name",
   async ({ steps, trees, roots = keptRoots }) => {
     const model = openModel(":memory:", migrations);
     let step = 0;
@@ -550,11 +674,13 @@ test.each<{
     detail: "never reach a top-level issue",
   },
   {
+    // The newest snapshot that names HIDDEN-1 places it under SAMPLE-3, and the one that names
+    // HIDDEN-2 places it under SAMPLE-2: a loop that no record resolves.
     name: "a looping kept chain",
     steps: [
       [
         issue("SAMPLE-2", ["HIDDEN-1", "SAMPLE-3"], 2),
-        issue("SAMPLE-3", ["SAMPLE-2", "HIDDEN-1", "HIDDEN-9"], 110),
+        issue("SAMPLE-3", ["HIDDEN-2", "SAMPLE-2"], 110),
       ],
     ],
     named: "SAMPLE-3",
@@ -567,7 +693,7 @@ test.each<{
       [
         issue("SAMPLE-1", ["HIDDEN-1", "SAMPLE-2"], 2),
         issue("SAMPLE-2", ["HIDDEN-2", "SAMPLE-3"], 110),
-        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1", "HIDDEN-1"], 120),
+        issue("SAMPLE-3", ["HIDDEN-3", "SAMPLE-1"], 120),
       ],
     ],
     named: "SAMPLE-2",

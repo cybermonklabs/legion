@@ -89,10 +89,10 @@ export const tables = {
     parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
   /**
    * The ancestor chain each issue's own newest snapshot names, nearest first: `depth` is 1 for
-   * the parent. The walk over `issue_tree_nodes` reads it only for an issue whose parent the read
-   * model holds no snapshot of, and only as far as the first issue on it that the read model holds
-   * a snapshot of. A refresh that keeps an issue keeps its chain from here, so a chain that the
-   * walk proves wrong is still there for the next refresh to find.
+   * the parent. The walk over `issue_tree_nodes` reads it for the issues that the read model holds
+   * no snapshot of: each takes its parent from the newest snapshot whose chain names it, as the
+   * next issue on that chain. A refresh that keeps an issue keeps its chain from here, so a chain
+   * that the walk proves wrong is still there for the next refresh to find.
    */
   issue_chains: `ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, depth INTEGER NOT NULL,
     PRIMARY KEY (issue_key, ancestor)`,
@@ -599,8 +599,20 @@ const issueTree: Migration = {
 // every issue again.
 const issueChains: Migration = {
   id: "core.issue-chains.001",
-  sql: `CREATE TABLE issue_chains (${tables.issue_chains}) WITHOUT ROWID, STRICT;
+  sql: `CREATE TABLE issue_chains (
+    ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (issue_key, ancestor)
+  ) WITHOUT ROWID, STRICT;
   ALTER TABLE generation ADD COLUMN issue_chains_generation_id TEXT;`,
+};
+
+// Each chain keeps the place of each ancestor on it. A chain written without its places cannot be
+// read in order, so the table starts empty and the stamp is cleared: the next refresh reads every
+// issue again.
+const issueChainDepths: Migration = {
+  id: "core.issue-chains.002",
+  sql: `DROP TABLE issue_chains;
+  CREATE TABLE issue_chains (${tables.issue_chains}) WITHOUT ROWID, STRICT;
+  UPDATE generation SET issue_chains_generation_id = NULL;`,
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
@@ -649,6 +661,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     surfaceHistoryReplicaProof,
     issueTree,
     issueChains,
+    issueChainDepths,
     ...migrations,
   ];
   const ids = new Set<string>();

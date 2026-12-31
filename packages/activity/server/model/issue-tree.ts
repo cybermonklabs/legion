@@ -6,72 +6,74 @@ const walkable = `SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
 
 /** The issues that the walk in `stageIssueTree` cannot place under a top-level issue. */
 export type Unplaced = {
-  /** Issues in, or below, a loop of parents alone. */
+  /** Issues in, or below, a loop of the parents of issues with snapshots alone. */
   loop: number;
-  /** Issues in, or below, a loop that runs through a kept chain. */
+  /** Issues in, or below, a loop that runs through an issue the read model holds no snapshot of. */
   chain: number;
 };
 
 /**
- * Stages `issue_ancestors` as the walk over each issue's parent in `stage_issue_tree_nodes`, and
- * returns how many issues that walk cannot place.
+ * Stages `issue_ancestors` as the walk over each issue's parent, and returns how many issues that
+ * walk cannot place.
  *
- * Each issue's own snapshot names its parent when the issue last changed, but the ancestor chain
- * in that snapshot is as old as the snapshot: Dispatch does not write a new event for an issue
- * when an issue above it moves. So an issue's ancestors are its parent and its parent's
- * ancestors. An issue whose parent the read model holds no snapshot of keeps the chain its own
- * snapshot names (`stage_issue_chains`) as far as the first issue on it that the read model holds
- * a snapshot of, as no record says more about the issues before it. Past that issue, the chain is
- * as old as the snapshot, so the issue takes that issue's ancestors instead.
+ * An issue's snapshot names its parent and its ancestor chain, nearest first, as they were when
+ * the issue last changed: Dispatch writes no event for an issue when an issue above it moves. An
+ * issue that the read model holds a snapshot of takes its parent from its own newest snapshot
+ * (`stage_issue_tree_nodes`). An issue that the read model holds no snapshot of, as an issue
+ * outside it, takes its parent from the newest snapshot, by `stage_issue_events.snapshot_event`,
+ * whose chain names it (`stage_issue_chains`): the next issue on that chain, or no parent when it
+ * is the last. An issue's ancestors are its parent and its parent's ancestors. A move of an issue
+ * that the read model holds no snapshot of shows only in a newer snapshot of an issue below it,
+ * so until one is read, the walk follows the older chain.
  *
- * A walk ends at an issue with no parent, or at the end of a kept chain that names no issue the
- * read model holds a snapshot of. A walk that never ends goes round a loop. Parents can loop: an
- * issue names itself as its parent, or one of its own descendants, as when one move of an issue
- * is not yet read. A kept chain can loop too: it can name, among the issue's ancestors, an issue
- * that is now below it, alone or through other kept chains. Either way, each issue in the loop is
- * among its own ancestors. No record places the issues in a loop, or the issues below it, under a
- * top-level issue, so the counts are of those issues: `loop` for each issue in or below a loop of
- * parents alone, and `chain` for the others. Going round a loop names ancestors that an issue may
- * no longer have, so those issues keep no ancestor links: a tree that holds one of them counts
- * only what it surely holds. The chains stay as they are, so each refresh that keeps them finds
- * the loop again until a newer snapshot reads differently.
+ * A walk ends at an issue with no parent. A walk that never ends goes round a loop. The parents
+ * of issues with snapshots can loop: an issue names itself as its parent, or one of its own
+ * descendants, as when one move of an issue is not yet read. A loop can also run through issues
+ * that the read model holds no snapshot of, when the newest snapshot that names each of them
+ * places it below an issue that is below it. Either way, each issue in the loop is among its own
+ * ancestors. No record places the issues in a loop, or the issues below it, under a top-level
+ * issue, so the counts are of those issues: `loop` for each issue in or below a loop of the
+ * parents of issues with snapshots alone, and `chain` for the others. Going round a loop names
+ * ancestors that an issue may no longer have, so those issues keep no ancestor links: a tree that
+ * holds one of them counts only what it surely holds. The chains stay as they are, so each
+ * refresh that keeps them finds the loop again until a newer snapshot reads differently.
  */
 export function stageIssueTree(db: Database): Unplaced {
   db.run(`WITH RECURSIVE
-    walkable(issue_key, parent) AS (${walkable}),
-    kept(issue_key) AS (
-      SELECT issue_key FROM stage_issue_tree_nodes
-      WHERE parent_known = 1 AND parent IS NOT NULL
-        AND issue_key NOT IN (SELECT issue_key FROM walkable)
+    held(issue_key, parent) AS (
+      SELECT issue_key, parent FROM stage_issue_tree_nodes WHERE parent_known = 1
     ),
-    stop(issue_key, depth) AS (
-      SELECT c.issue_key, min(c.depth) FROM stage_issue_chains c
-      JOIN stage_issue_tree_nodes n ON n.issue_key = c.ancestor AND n.parent_known = 1
-      WHERE c.issue_key IN (SELECT issue_key FROM kept)
-      GROUP BY c.issue_key
+    named(owner, ancestor, depth, at) AS (
+      SELECT c.issue_key, c.ancestor, c.depth, e.snapshot_event FROM stage_issue_chains c
+      JOIN held h ON h.issue_key = c.issue_key
+      LEFT JOIN stage_issue_events e ON e.issue_key = c.issue_key
+      WHERE c.ancestor NOT IN (SELECT issue_key FROM held)
     ),
-    next(issue_key, ancestor) AS (
-      SELECT issue_key, parent FROM walkable
+    newest(ancestor, owner, depth) AS (
+      SELECT ancestor, owner, depth FROM (
+        SELECT ancestor, owner, depth,
+          row_number() OVER (PARTITION BY ancestor ORDER BY at DESC, owner DESC) AS place
+        FROM named
+      ) WHERE place = 1
+    ),
+    edge(issue_key, parent) AS (
+      SELECT issue_key, parent FROM held WHERE parent IS NOT NULL
       UNION ALL
-      SELECT c.issue_key, c.ancestor FROM stage_issue_chains c
-      JOIN stop s ON s.issue_key = c.issue_key AND s.depth = c.depth
+      SELECT n.ancestor, c.ancestor FROM newest n
+      JOIN stage_issue_chains c ON c.issue_key = n.owner AND c.depth = n.depth + 1
     ),
     lineage(ancestor, issue_key) AS (
-      SELECT parent, issue_key FROM walkable
+      SELECT parent, issue_key FROM edge
       UNION
-      SELECT c.ancestor, c.issue_key FROM stage_issue_chains c
-      JOIN kept k ON k.issue_key = c.issue_key
-      LEFT JOIN stop s ON s.issue_key = c.issue_key
-      WHERE s.depth IS NULL OR c.depth <= s.depth
-      UNION
-      SELECT l.ancestor, n.issue_key FROM next n JOIN lineage l ON l.issue_key = n.ancestor
+      SELECT l.ancestor, e.issue_key FROM edge e JOIN lineage l ON l.issue_key = e.parent
     )
     INSERT OR IGNORE INTO stage_issue_ancestors (ancestor, issue_key)
-    SELECT ancestor, issue_key FROM lineage`);
-  // A walk over the parents alone that ends names the issue it ends at, which is not walkable,
-  // among the ancestors. The walkable issues with no such ancestor are in or below a loop of
-  // parents, and so is every issue with one of them among its ancestors. Every other issue that is
-  // among its own ancestors is in a loop through a kept chain, and so is every issue below it.
+    SELECT ancestor, issue_key FROM lineage WHERE issue_key IN (SELECT issue_key FROM held)`);
+  // A walk over the parents of issues with snapshots alone that ends names the issue it ends at,
+  // which is not walkable, among the ancestors. The walkable issues with no such ancestor are in
+  // or below a loop of those parents, and so is every issue with one of them among its ancestors.
+  // Every other issue that is among its own ancestors is in a loop through an issue with no
+  // snapshot, and so is every issue below it.
   const found = db
     .query<{ issue_key: string; parents: number }, []>(`WITH
       walkable(issue_key, parent) AS (${walkable}),
@@ -107,7 +109,7 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 /**
  * The receipt source the refresh writes for the walk over the parents: partial, with
- * `unplacedIssuesDetail`, when parents or a kept chain loop. An issue-tree selection depends on
+ * `unplacedIssuesDetail`, when the walk goes round a loop. An issue-tree selection depends on
  * the walk for every figure, so it takes this receipt into its `issue snapshots` receipt. A
  * project or all projects picks its issues by project and leaves it out of its receipt, but the
  * agent hours of each issue's tree, and Ask's issues under a named issue, read the walk's
@@ -138,9 +140,11 @@ export const noWalkDetail =
 /**
  * Why the read model's `issue_ancestors` may not hold the issues of an issue-tree selection, or
  * undefined when the parents in `issue_tree_nodes` agree with it. The selection is the roots and
- * every issue placed under them. Every issue whose parent is in the selection must be in it, and
- * every issue placed under a root must have its parent in the selection, unless that parent is
- * not in the read model, when only its own snapshot's chain places it.
+ * every issue placed under them. Every issue with a snapshot whose parent is in the selection
+ * must be in it. Every issue placed under a root must have a snapshot and a parent, and that
+ * parent must be in the selection unless the read model holds no snapshot of it: such a parent
+ * takes its own parent from the newest snapshot that names it (`stageIssueTree`), which this
+ * check does not repeat.
  */
 export function issueTreeGap(db: Database, roots: readonly string[]): string | undefined {
   const unproved = "Activity cannot verify which issues belong to this selection.";
