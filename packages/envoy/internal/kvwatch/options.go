@@ -1,7 +1,6 @@
 package kvwatch
 
 import (
-	"cmp"
 	"log/slog"
 	"time"
 )
@@ -57,6 +56,10 @@ func WithScanIdleAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.idleAfter = after }
 }
 
+func WithStreamProbeAfterFunc(after AfterFunc) Option {
+	return func(w *Watcher) { w.probeAfter = after }
+}
+
 func WithNow(now func() time.Time) Option {
 	return func(w *Watcher) { w.now = now }
 }
@@ -69,11 +72,8 @@ func WithRereadDelay(delay time.Duration) Option {
 	return func(w *Watcher) { w.rereadWait = delay }
 }
 
-func WithStreamProbeInterval(interval time.Duration) Option {
-	return func(w *Watcher) {
-		w.probeInterval = cmp.Or(interval, streamProbeInterval)
-		w.hooks.setProbeInterval(interval)
-	}
+func WithStreamProbeEvery(interval time.Duration) Option {
+	return func(w *Watcher) { w.probeInterval = interval }
 }
 
 func WithScheduledRead(interval time.Duration) Option {
