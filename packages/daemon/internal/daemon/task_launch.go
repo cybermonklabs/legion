@@ -460,17 +460,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if exists {
 			c := m.Claim()
 			if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-				var reserved bool
-				err := m.ReserveTaskClaim(func(c supervise.Claim) error {
-					canReserve, err := outsideSlotAvailable(c)
-					if err != nil || !canReserve {
-						return err
-					}
-					err = bind()
-					reserved = err == nil
-					return err
-				})
-				return reserved, err
+				canReserve, err := outsideSlotAvailable(c)
+				if err != nil || !canReserve {
+					return false, err
+				}
+				err = bind()
+				return err == nil, err
 			}
 		}
 		err := bind()
