@@ -890,6 +890,36 @@ test("a read of a second document's reviews that failed draws the document, says
   }
 });
 
+async function openHeadReviews(user: UserEvent): Promise<HTMLElement> {
+  const more = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>("[data-ask-card-head] [data-ask-more]");
+  if (more === null) throw new Error("the card head has no More");
+  await user.click(more);
+  await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+  return screen.findByRole("dialog", { name: "Reviews" });
+}
+
+test("Reviews in the head's More opens the reviews of the document shown, not those of the request's first", async () => {
+  const user = userEvent.setup();
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    const specReviews = await openHeadReviews(user);
+    await waitFor(() => expect(specReviews).toHaveTextContent("No reviews yet."));
+    await user.click(within(specReviews).getByRole("button", { name: "Close" }));
+
+    await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    const verificationReviews = await openHeadReviews(user);
+    await waitFor(() => expect(verificationReviews).toHaveTextContent("approved v1"));
+    expect(verificationReviews).not.toHaveTextContent("No reviews yet.");
+  } finally {
+    view.unmount();
+  }
+});
+
 function unmarkedSpecApproval(): InboxRow {
   return issueAsk({
     approval: {
