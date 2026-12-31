@@ -22,6 +22,7 @@ import {
 import {
   borderDefault,
   dangerText,
+  pressClearance,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -222,7 +223,7 @@ export function ProjectPage(): ReactNode {
             </span>
           ) : sources.isError && sources.data === undefined ? (
             <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
+              className={`flex flex-wrap items-center gap-2 text-xs ${pressClearance} ${dangerText}`}
               role="alert"
             >
               Could not check for an architecture.

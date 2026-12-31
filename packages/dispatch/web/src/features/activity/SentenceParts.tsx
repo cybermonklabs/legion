@@ -68,13 +68,13 @@ function isProse(part: SentencePart): part is ProsePart {
 }
 
 export function SentenceParts({
+  children,
   oneLine = false,
   parts,
-  text,
 }: {
+  children?: (part: string, index: number) => ReactNode;
   oneLine?: boolean;
   parts: readonly SentencePart[];
-  text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   const clamped = oneLine && parts.some(isProse);
   const drawn = parts.map((part, index) => {
@@ -110,10 +110,10 @@ export function SentenceParts({
     const words =
       typeof part !== "string" ? (
         <AgentName {...part} inline />
-      ) : text === undefined ? (
+      ) : children === undefined ? (
         part
       ) : (
-        text(part, index)
+        children(part, index)
       );
     return (
       // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.

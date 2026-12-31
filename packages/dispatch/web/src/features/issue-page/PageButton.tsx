@@ -3,7 +3,10 @@ import type { ReactNode } from "react";
 
 import { pageChrome } from "./page-structure";
 
-export type PageButtonProps = Omit<ButtonProps, "icon" | "variant"> &
+export type PageButtonProps = Omit<
+  Extract<ButtonProps, { readonly children: string }>,
+  "icon" | "variant"
+> &
   (
     | { readonly variant?: "secondary-small"; readonly wrap?: never }
     | { readonly variant: "primary" | "secondary"; readonly wrap?: boolean }

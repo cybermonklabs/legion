@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
+import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
 export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-multiselectable"> & {
@@ -61,6 +62,27 @@ const OPTION =
 const ROW =
   "relative isolate min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
 
+export type ListboxRowProps = Omit<
+  ComponentPropsWithRef<"div">,
+  "aria-selected" | "role" | "tabIndex"
+> & {
+  readonly active: boolean;
+};
+
+export function ListboxRow({ active, className, ...props }: ListboxRowProps) {
+  return (
+    <div
+      {...props}
+      aria-selected={active}
+      className={`${ROW} ${className ?? OPTION}`}
+      data-active={active ? "" : undefined}
+      data-design-focus=""
+      role="option"
+      tabIndex={-1}
+    />
+  );
+}
+
 export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
   readonly children: ReactNode;
 };
@@ -79,7 +101,7 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
 
 function markClass(mark: ListboxMark, selected: boolean): string {
   if (mark !== "box") return "w-4 shrink-0 text-center text-accent";
-  return `grid size-4 shrink-0 place-items-center rounded-xs border text-xs ${
+  return `grid size-4 shrink-0 place-items-center rounded-xs border [&>svg]:-m-px ${
     selected ? "border-primary bg-primary text-on-primary" : "border-border-choice"
   }`;
 }
@@ -106,7 +128,7 @@ export function ListboxOption({
       type="button"
     >
       <span {...palette} aria-hidden="true" className={markClass(mark, selected)}>
-        {mark === "plus" ? "+" : selected ? "✓" : ""}
+        {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
       </span>
       {children}
       {detail === undefined ? null : (

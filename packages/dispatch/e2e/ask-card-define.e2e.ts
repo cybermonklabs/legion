@@ -50,6 +50,7 @@ import {
 import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { drawer } from "./inbox-drawer";
 import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -174,6 +175,37 @@ for (const surface of SURFACES) {
     }
   });
 }
+
+// SLOW(>=2s): a seed, a page, the drawer and a definition.
+test("Define of words in the Inbox drawer stands over the drawer, takes a press, and closes alone on Escape @webkit @firefox", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("inbox row");
+  const { link } = await definingBlockLink(seeded);
+  await setModelRules([defineRule(WORDS, MEANING, [link])]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "inbox row", seeded);
+    await define(page, "inbox row", hand);
+    const cited = popover(page).getByRole("link");
+    await expect(cited).toBeVisible();
+
+    await popover(page).getByText(MEANING).click();
+    await cited.click({ trial: true });
+    await expect(popover(page)).toHaveCount(1);
+    await expect(drawer(page)).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await expect(drawer(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(drawer(page)).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): the picture needs a real popover with only part of its meaning.
 test("Define draws the model's draft before its citations", async ({ browser }, testInfo) => {
