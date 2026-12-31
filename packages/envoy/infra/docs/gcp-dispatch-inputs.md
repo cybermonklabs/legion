@@ -966,6 +966,13 @@ Set it after every daemon that takes outside tasks sends `architect_session` wit
 While the input is false, a proven daemon may omit the field only under the named run's active native plan grant and a proven current architect.
 `clusterOnly` refuses the input because that mode runs no Dispatch.
 
+### Owner proxy receipts
+
+`ownerProxyLedgers` sets `DISPATCH_OWNER_PROXY_LEDGERS` on the Dispatch app container serving the API.
+Set it to the space-separated `login=dispatch://…` entries described in [Running Dispatch](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#owner-proxy-receipts-in-the-inbox).
+An empty value leaves the variable unset.
+`clusterOnly` refuses a configured value because it runs no Dispatch app.
+
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and

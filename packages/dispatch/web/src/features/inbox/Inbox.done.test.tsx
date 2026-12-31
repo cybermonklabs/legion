@@ -1392,14 +1392,8 @@ function proxyLedgerMarkdown(receipts: readonly number[]): string {
 
 test("Done distinguishes a proved session from a shared personal token", async () => {
   const restoreViewport = besideTheColumn();
-  restores.push(
-    spyOn(api, "whoAmI").mockResolvedValue({
-      event_head: "0",
-      kind: "user",
-      login: "alice",
-      owner_proxy_ledger: "dispatch://CORE",
-    }),
-    spyOn(api, "listProjectArtifacts").mockImplementation(async (project, { offset = 0 }) => {
+  const readLedgers = spyOn(api, "listProjectArtifacts").mockImplementation(
+    async (project, { offset = 0 }) => {
       expect(project).toBe("CORE");
       const doc =
         offset === 0
@@ -1409,7 +1403,16 @@ test("Done distinguishes a proved session from a shared personal token", async (
         "/api/v2/projects/{key}/artifacts",
         "get"
       >;
+    }
+  );
+  restores.push(
+    spyOn(api, "whoAmI").mockResolvedValue({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+      owner_proxy_ledger: "dispatch://CORE",
     }),
+    readLedgers,
     spyOn(api, "getArtifactText").mockImplementation(async (id) => {
       if (id === "unread-doc") throw new Error("Dispatch could not read the later ledger document");
       expect(id).toBe("receipt-doc");
@@ -1543,6 +1546,8 @@ test("Done distinguishes a proved session from a shared personal token", async (
           expect(await screen.findAllByText(/owner-proxy-record-2026-10-09\.md/)).not.toHaveLength(
             0
           );
+        } else {
+          expect(readLedgers).not.toHaveBeenCalled();
         }
       } finally {
         unmount();

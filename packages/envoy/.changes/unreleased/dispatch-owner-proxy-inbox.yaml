@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Dispatch Inbox can filter an owner's Done rows to confirmed proxy receipts. Version 2 answer history accepts session and token ID filters. The Google Cloud Dispatch component can supply the owner's ledger address.
+custom:
+  Issue: INFRA-2897

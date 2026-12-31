@@ -107,13 +107,13 @@ async function readDispatchReceipts(ref: string): Promise<ReceiptRead> {
 export function useProxyReceipts(
   owner: string | undefined,
   ref: string | undefined,
-  done: boolean
+  needed: boolean
 ) {
   const [file, setFile] = useState<{ owner: string; read: ReceiptRead }>();
   const request = useRef(0);
   const local = owner !== undefined && file?.owner === owner ? file.read : undefined;
   const source = useQuery({
-    enabled: done && owner !== undefined && ref !== undefined,
+    enabled: needed && owner !== undefined && ref !== undefined,
     queryKey: [...myProxyReceiptsKey, owner, ref],
     queryFn: () => readDispatchReceipts(ref ?? ""),
   });
@@ -137,7 +137,7 @@ export function useProxyReceipts(
   const missing = source.error?.message ?? read?.missing.join(", ");
   return {
     available: ref !== undefined || local !== undefined,
-    loading: done && ref !== undefined && source.isPending,
+    loading: needed && ref !== undefined && source.isPending,
     loadFile: ref === undefined && owner !== undefined ? loadFile : undefined,
     missing,
     retry: ref === undefined ? undefined : () => void source.refetch(),

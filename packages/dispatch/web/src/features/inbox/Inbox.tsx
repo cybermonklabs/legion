@@ -1680,8 +1680,9 @@ function InboxBody({
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
-  const proxy = useProxyReceipts(viewer, whoAmI.data?.owner_proxy_ledger, done);
   const proxySelected = answeredByChosen.includes("proxy");
+  const proxyNeeded = done && (proxySelected || filterOpen);
+  const proxy = useProxyReceipts(viewer, whoAmI.data?.owner_proxy_ledger, proxyNeeded);
   const proxyReadIncomplete = proxySelected && (!proxy.available || !!proxy.missing);
   const answerSourceNames = useMemo(() => {
     const names = new Map<InboxAnsweredBy, string | undefined>();
@@ -4642,7 +4643,7 @@ function InboxBody({
           />
         </div>
       )}
-      {done && proxy.missing ? (
+      {proxyNeeded && proxy.missing ? (
         <QueryError
           message={`Some proxy receipts could not be read: ${proxy.missing}`}
           onRetry={proxy.retry}

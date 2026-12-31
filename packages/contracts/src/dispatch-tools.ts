@@ -1190,7 +1190,7 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1, is /api/v2/session-moves with method POST, or names the GET route /auth/whoami, /api/v2/events/<id> or /api/v2/asks/<uuid>/my-answers. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1, is /api/v2/session-moves with method POST, or names one of the GET routes /auth/whoami, /api/v2/events/<id>, /api/v2/asks/<uuid>/my-answers and /api/v2/me/answers. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1208,6 +1208,7 @@ function apiPathProblem(value: unknown): string | undefined {
   const route = path.split("?", 1)[0] ?? "";
   const readOnly =
     path === "/auth/whoami" ||
+    route === "/api/v2/me/answers" ||
     /^\/api\/v2\/events\/[1-9]\d*$/.test(route) ||
     /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/my-answers$/.test(route);
   if (readOnly && method !== undefined) return `path ${named} requires a GET.`;
@@ -3488,7 +3489,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     description:
       "Call a Dispatch HTTP API route under /api/v1 with this session's credential. " +
       "List the routes with `dispatch api --path /api/v1`. " +
-      "Also reads /auth/whoami, /api/v2/events/<id>, and /api/v2/asks/<uuid>/my-answers. " +
+      "Also reads /auth/whoami, /api/v2/events/<id>, /api/v2/asks/<uuid>/my-answers, and /api/v2/me/answers. " +
       "POST /api/v2/session-moves reserves a session move and takes no query. " +
       "For writes with a named command, use that command. " +
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +

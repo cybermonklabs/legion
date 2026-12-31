@@ -607,6 +607,43 @@ func TestConstructRendersTheAPIV1End(t *testing.T) {
 	}
 }
 
+func TestConstructRendersTheOwnerProxyLedgerSetting(t *testing.T) {
+	t.Parallel()
+	const setting = "DISPATCH_OWNER_PROXY_LEDGERS"
+	const ledgers = "alice=dispatch://ACME bob=dispatch://ACME-1/artifact/proxy-record"
+	for _, row := range []struct {
+		name       string
+		splitRoles bool
+	}{
+		{"single app", false},
+		{"separate API, worker, and migration workloads", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			if row.splitRoles {
+				inputs["migrateStep"] = property.New(true)
+				inputs["roles"] = property.New(property.NewArray([]property.Value{
+					prodRenderObject(map[string]property.Value{
+						"name": property.New("example-dispatch"), "roles": prodRenderStrings("api", "rooms"), "replicas": prodRenderInt(2),
+					}),
+					prodRenderObject(map[string]property.Value{
+						"name": property.New("example-dispatch-worker"), "roles": prodRenderStrings("worker"), "replicas": prodRenderInt(1),
+					}),
+				}))
+			}
+			unset, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			require.NotContains(t, appEnv(t, unset), setting)
+
+			inputs["ownerProxyLedgers"] = property.New(ledgers)
+			configured, _, err := constructDispatch(t, inputs, false)
+			require.NoError(t, err)
+			require.Equal(t, ledgers, appEnv(t, configured)[setting])
+			requireOnlyTheAppEnvDiffers(t, unset, configured, setting)
+		})
+	}
+}
+
 func TestConstructOutputsTheServiceAccountIssuerAndSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

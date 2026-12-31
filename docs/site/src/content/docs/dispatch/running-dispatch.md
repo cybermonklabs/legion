@@ -269,7 +269,8 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 
 Set `DISPATCH_OWNER_PROXY_LEDGERS` to a space-separated list of `login=dispatch://PROJECT` or `login=dispatch://PROJECT/artifact/slug` entries.
 Use the Dispatch address from each proxy's `ledger` setting, such as `alice@example.test=dispatch://EXAMPLE`.
-When the owner opens Done, Dispatch reads the ledger documents with that person's usual project access.
+On `gcp:Dispatch`, set `ownerProxyLedgers` to the same value.
+Opening the Done filters or applying **Your proxy** reads the ledger documents with the owner's usual project access.
 Choose **Your proxy** under **Answered by** to see the rows that match a confirmed receipt.
 For a machine-local ledger, open the Done filters and choose **Load a proxy ledger file** to read the Markdown file in the browser.
 
