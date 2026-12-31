@@ -13,6 +13,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -245,7 +246,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 					}
 					body["precondition"] = map[string]any{"document": token}
 				}
-				res := a.callRetryKeyed(gctx, "POST", "/api/v1/issues/"+t.issue+"/artifacts", who{}, body, refTargetKey(t.n, v+1))
+				res := a.callRetryKeyed(gctx, "POST", "/api/v2/issues/"+t.issue+"/artifacts", who{}, body, refTargetKey(t.n, v+1))
 				landed := res.landed()
 				if !landed && (res.err != nil || res.status != http.StatusCreated) {
 					return fmt.Errorf("write %s version %d on %s: %d %s %v, want 201", name, v+1, t.issue, res.status, trunc(res.body), res.err)
@@ -279,7 +280,7 @@ func writeRefTargets(ctx context.Context, a *api, p refPlan) (int, error) {
 }
 
 func refDocumentToken(ctx context.Context, a *api, artifactID string) (string, error) {
-	res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+artifactID+"/text", who{}, nil)
+	res := a.callRetry(ctx, "GET", "/api/v2/artifacts/"+artifactID+"?include=text", who{}, nil)
 	if res.err != nil || res.status != http.StatusOK {
 		return "", fmt.Errorf("read %s before its next version: %d %s %v, want 200", artifactID, res.status, trunc(res.body), res.err)
 	}
@@ -293,15 +294,15 @@ func refDocumentToken(ctx context.Context, a *api, artifactID string) (string, e
 }
 
 func refReadBack(ctx context.Context, a *api, issue, name string) (string, error) {
-	res := a.callRetry(ctx, "GET", "/api/v1/issues/"+issue+"/artifacts", who{}, nil)
+	res := a.callRetry(ctx, "GET", "/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(name), who{}, nil)
 	if !res.ok() {
 		return "", fmt.Errorf("read back %s on %s: %d %s %v, want 200", name, issue, res.status, trunc(res.body), res.err)
 	}
-	var rows []struct {
+	rows, _, err := pageItems[struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(res.body, &rows); err != nil {
+	}](res.body)
+	if err != nil {
 		return "", fmt.Errorf("read back %s on %s: %w", name, issue, err)
 	}
 	for _, row := range rows {
@@ -330,7 +331,7 @@ func writeRefSources(ctx context.Context, a *api, p refPlan) (issues, cites int,
 				fmt.Fprintf(&b, "- dispatch://%s/artifact/%s%d-md\n", p.targets[n].issue, refTargetPrefix, n)
 			}
 			body := map[string]any{"name": refSourceName, "content": b.String(), "actor": refWriter(0)}
-			res := a.callRetryKeyed(gctx, "POST", "/api/v1/issues/"+key+"/artifacts", who{}, body, refSourceKey(key))
+			res := a.callRetryKeyed(gctx, "POST", "/api/v2/issues/"+key+"/artifacts", who{}, body, refSourceKey(key))
 			if !res.landed() && (res.err != nil || res.status != http.StatusCreated) {
 				return fmt.Errorf("write %s on %s: %d %s %v, want 201", refSourceName, key, res.status, trunc(res.body), res.err)
 			}

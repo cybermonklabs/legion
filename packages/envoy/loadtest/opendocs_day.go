@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -261,11 +260,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	return nil
 }
 
-type openDocsArtifactResponse struct {
-	ID       string                    `json:"id"`
-	Versions []openDocsArtifactVersion `json:"versions"`
-}
-
 type openDocsArtifactVersion struct {
 	Number    int    `json:"number"`
 	CreatedAt string `json:"created_at"`
@@ -278,36 +272,44 @@ func openDocsFetchArtifactSizeAt(
 	baseURL, bearerToken, id string,
 	peakAt time.Time,
 ) (int64, error) {
-	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/artifacts/" + url.PathEscape(id)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return 0, fmt.Errorf("artifact %s request: %w", id, err)
-	}
-	if bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("fetch artifact %s: %w", id, err)
-	}
-	body, readErr := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if readErr != nil {
-		return 0, fmt.Errorf("read artifact %s response: %w", id, readErr)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("fetch artifact %s: status %d: %s", id, resp.StatusCode, trunc(body))
-	}
-	var art openDocsArtifactResponse
-	if err := json.Unmarshal(body, &art); err != nil {
-		return 0, fmt.Errorf("decode artifact %s: %w", id, err)
+	var versions []openDocsArtifactVersion
+	for {
+		endpoint := fmt.Sprintf("%s/api/v2/artifacts/%s/versions?limit=200&offset=%d",
+			strings.TrimRight(baseURL, "/"), url.PathEscape(id), len(versions))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return 0, fmt.Errorf("artifact %s request: %w", id, err)
+		}
+		if bearerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+bearerToken)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return 0, fmt.Errorf("fetch artifact %s: %w", id, err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return 0, fmt.Errorf("read artifact %s response: %w", id, readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return 0, fmt.Errorf("fetch artifact %s: status %d: %s", id, resp.StatusCode, trunc(body))
+		}
+		items, total, err := pageItems[openDocsArtifactVersion](body)
+		if err != nil {
+			return 0, fmt.Errorf("decode artifact %s: %w", id, err)
+		}
+		versions = append(versions, items...)
+		if len(items) == 0 || len(versions) >= total {
+			break
+		}
 	}
 
 	found := false
 	var bestTime time.Time
 	var bestNumber int
 	var bestSize int64
-	for _, v := range art.Versions {
+	for _, v := range versions {
 		ct, err := time.Parse(time.RFC3339Nano, v.CreatedAt)
 		if err != nil {
 			return 0, fmt.Errorf("artifact %s version %d created_at %q: %w", id, v.Number, v.CreatedAt, err)

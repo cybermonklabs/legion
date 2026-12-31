@@ -249,7 +249,7 @@ def read_items(reader, wanted, slugs):
         if kind == "issue":
             read, error = reader.get("/api/v1/issues/" + quoted)
         elif kind == "document":
-            read, error = reader.get("/api/v1/artifacts/" + quoted)
+            read, error = reader.get("/api/v2/artifacts/" + quoted)
         elif kind in ("comment", "ask", "message"):
             read, error = reader.get("/api/v1/%ss/%s" % (kind, quoted))
         else:
@@ -267,7 +267,9 @@ def read_items(reader, wanted, slugs):
                     if artifact.get("slug") == slug:
                         queue.append(("document", artifact["id"]))
         elif kind == "document":
-            text, error = reader.get("/api/v1/artifacts/%s/text?blocks=true" % quoted)
+            text, error = reader.get("/api/v2/artifacts/%s?include=text,blocks" % quoted)
+            if text is not None and "markdown" not in text:
+                text, error = None, "it is a %s, not a document" % text.get("kind")
             if text is None:
                 missing.append({"kind": kind, "id": ident, "why": "its text: %s" % error})
                 continue
@@ -512,7 +514,7 @@ def verify(args):
                 if of(local) != of(read):
                     problems.append("issue %s: %s is %r locally and %r in production" % (ident, field, of(local), of(read)))
         elif kind == "document":
-            local = read_back("/api/v1/artifacts/%s/versions/%d" % (quoted, int(item["text"].get("version") or 1)))
+            local = read_back("/api/v2/artifacts/%s/versions/%d" % (quoted, int(item["text"].get("version") or 1)))
             if local is None:
                 continue
             if local.get("markdown") != item["text"].get("markdown"):

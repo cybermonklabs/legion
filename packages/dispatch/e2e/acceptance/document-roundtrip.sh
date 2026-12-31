@@ -44,26 +44,17 @@ work="$(mktemp -d)"
 readonly work
 trap 'rm -rf "$work"' EXIT
 
+encoded_name="$(jq --null-input --raw-output --arg name "$name" '$name | @uri')"
 curl --fail-with-body --silent --show-error --output "$work/documents" "${headers[@]}" \
-  "$DISPATCH_URL/api/v1/projects/$project/artifacts"
-held_slug="$(jq --raw-output --arg name "$name" \
-  'map(select(.issue_key == null and (.name == $name or .slug == $name))) | .[0].slug // empty' \
-  <"$work/documents")"
-readonly held_slug
-if [[ -n "$held_slug" ]]; then
-  curl --fail-with-body --silent --show-error --output "$work/text" "${headers[@]}" \
-    "$DISPATCH_URL/api/v1/projects/$project/artifacts/$held_slug/text"
-  base="$(jq --exit-status --raw-output '.token' <"$work/text")"
-else
-  base=""
-fi
+  "$DISPATCH_URL/api/v2/projects/$project/artifacts?issue=none&slug=$encoded_name&include=text"
+base="$(jq --raw-output '.items[0].token // empty' <"$work/documents")"
 readonly base
 artifact="$(
   curl --fail-with-body --silent --show-error \
     --request POST "${headers[@]}" \
     --data "$(jq --null-input --arg name "$name" --arg content $'# Runbook\n\nStep one.\n' --arg base "$base" \
       'if $base == "" then {name: $name, content: $content} else {name: $name, content: $content, precondition: {document: $base}} end')" \
-    "$DISPATCH_URL/api/v1/projects/$project/artifacts"
+    "$DISPATCH_URL/api/v2/projects/$project/artifacts"
 )"
 readonly artifact
 readonly artifact_id="$(jq --exit-status --raw-output '.artifact.id' <<<"$artifact")"
@@ -73,18 +64,18 @@ comment="$(
   curl --fail-with-body --silent --show-error \
     --request POST "${headers[@]}" \
     --data "$(jq --null-input --arg body "Review dispatch://$project/artifact/$slug" '{body: $body}')" \
-    "$DISPATCH_URL/api/v1/artifacts/$artifact_id/comments"
+    "$DISPATCH_URL/api/v2/artifacts/$artifact_id/comments"
 )"
 readonly comment
 readonly comment_id="$(jq --exit-status --raw-output '.id' <<<"$comment")"
 
 references="$(
   curl --fail-with-body --silent --show-error "${headers[@]}" \
-    "$DISPATCH_URL/api/v1/artifacts/$artifact_id/references"
+    "$DISPATCH_URL/api/v2/artifacts/$artifact_id/references?limit=200"
 )"
 readonly references
 jq --exit-status --arg comment_id "$comment_id" \
-  '.referenced_by[] | select(.kind == "comment" and .id == $comment_id)' \
+  '.items[] | select(.kind == "comment" and .id == $comment_id)' \
   <<<"$references" >/dev/null
 
 printf 'document roundtrip passed: %s/%s created; comment %s appears in references\n' \

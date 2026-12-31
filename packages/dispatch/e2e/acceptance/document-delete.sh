@@ -236,8 +236,8 @@ set_status() {
 
 owner_path() {
   case "$1" in
-    issue:*) printf '/api/v1/issues/%s' "${1#issue:}" ;;
-    project:*) printf '/api/v1/projects/%s' "${1#project:}" ;;
+    issue:*) printf '/api/%s/issues/%s' "$2" "${1#issue:}" ;;
+    project:*) printf '/api/%s/projects/%s' "$2" "${1#project:}" ;;
   esac
 }
 
@@ -248,7 +248,7 @@ upload() {
   else
     text="$(jq -cn --arg n "$2" --argjson w "$(writer)" '{name: $n, actor: $w}')"
   fi
-  send POST "$(owner_path "$1")/artifacts" "$text"
+  send POST "$(owner_path "$1" v2)/artifacts" "$text"
   want_status 201 "$row" "upload $2 to ${1#*:}"
   doc_id="$(jq -er '.artifact.id' "$work/body")" || fail "$row" "upload $2" "no id: $(body)"
   doc_slug="$(jq -er '.artifact.slug' "$work/body")" || fail "$row" "upload $2" "no slug: $(body)"
@@ -275,7 +275,7 @@ written() {
 asks_path() {
   case "$1" in
     issue:*) printf '/api/v1/issues/%s/asks' "${1#issue:}" ;;
-    project:*) printf '/api/v1/artifacts/%s/asks' "$2" ;;
+    project:*) printf '/api/v2/artifacts/%s/asks' "$2" ;;
   esac
 }
 
@@ -283,7 +283,7 @@ indexed() {
   get "$(asks_path "$1" "$2")"
   [[ "$status" == 200 ]] || return 1
   ask="$(jq -r --arg d "$2" --arg b "$3" \
-    'first(.[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
+    'first((.items? // .)[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
   [[ -n "$ask" ]]
 }
 
@@ -311,7 +311,7 @@ comment_on() {
         '{body: "The second version reads well.", anchor: {artifact: $s, quote: "second version"}, actor: $w}')"
       ;;
     project:*)
-      send POST "/api/v1/artifacts/$2/comments" "$(jq -cn --argjson w "$(writer)" \
+      send POST "/api/v2/artifacts/$2/comments" "$(jq -cn --argjson w "$(writer)" \
         '{body: "The second version reads well.", actor: $w}')"
       ;;
   esac
@@ -328,7 +328,7 @@ document() {
   ask_of "$owner" "$id" "$block"
   doc_ask="$ask"
   comment_on "$owner" "$id" "$slug"
-  request person POST "/api/v1/artifacts/$id/reviews" '{"state": "approved", "reason": "It reads well."}'
+  request person POST "/api/v2/artifacts/$id/reviews" '{"state": "approved", "reason": "It reads well."}'
   want_status 201 "$row" "$person reviews $name"
   review="$(jq -er '.id' "$work/body")" || fail "$row" "$person reviews $name" "no id: $(body)"
   pass "$row" "$person approved $name ($review)"
@@ -410,9 +410,9 @@ marks() {
 }
 
 stays() {
-  get "/api/v1/artifacts/$1"
-  want_status 200 "$row" "GET /api/v1/artifacts/{id} reads $2"
-  expect "$row" "GET /api/v1/artifacts/{id} reads $2, live" "$(jq -cn --arg i "$1" '[$i, null]')" \
+  get "/api/v2/artifacts/$1"
+  want_status 200 "$row" "GET /api/v2/artifacts/{id} reads $2"
+  expect "$row" "GET /api/v2/artifacts/{id} reads $2, live" "$(jq -cn --arg i "$1" '[$i, null]')" \
     '[.id, .deleted_at]'
   stored "$1"
   [[ "$answer" == "$want_stored" ]] ||
@@ -444,11 +444,11 @@ removed_whole() {
   want_status 404 "$row" "GET /api/v1/artifacts/{id}/text of the removed $4 answers 404"
   expect "$row" "GET /api/v1/artifacts/{id}/text of the removed $4 answers 404 ARTIFACT_TEXT_NOT_FOUND with its sentence" \
     "$(jq -cn --arg t "$removed_text" '["ARTIFACT_TEXT_NOT_FOUND", $t]')" '[.code, .error]'
-  get "$(owner_path "$1")/artifacts/$3/text"
+  get "$(owner_path "$1" v1)/artifacts/$3/text"
   answers 404 ARTIFACT_NOT_FOUND "GET the owner's /artifacts/{slug}/text of the removed $4"
-  get "$(owner_path "$1")/artifacts"
+  get "$(owner_path "$1" v2)/artifacts"
   want_status 200 "$row" "read the documents of ${1#*:}"
-  expect "$row" "the documents of ${1#*:} leave the removed $4 out" false --arg d "$2" 'any(.[]; .id == $d)'
+  expect "$row" "the documents of ${1#*:} leave the removed $4 out" false --arg d "$2" 'any(.items[]; .id == $d)'
   stored "$2"
   [[ "$answer" == 0 ]] || fail "$row" "the database holds no row of the removed $4" "it holds $answer"
   pass "$row" "the database holds no row and no version of the removed $4"
@@ -499,7 +499,7 @@ row_delete_again() {
   tree
   upload "issue:$key" "Spare notes"
   checks
-  remove v1 "$doc_id" "Spare notes"
+  remove v2 "$doc_id" "Spare notes"
   request person DELETE "/api/v1/artifacts/$doc_id"
   answers 404 ARTIFACT_NOT_FOUND "a second DELETE /api/v1/artifacts/{id} of the removed document"
   request person DELETE "/api/v2/artifacts/$doc_id"
@@ -515,13 +515,13 @@ row_name_free() {
   upload "issue:$key" "Spare notes"
   local removed="$doc_id" slug="$doc_slug"
   checks
-  remove v1 "$removed" "Spare notes"
+  remove v2 "$removed" "Spare notes"
   upload "issue:$key" "Spare notes" "$(printf '# Spare notes\n\nWritten after the removal.\n')"
   [[ "$doc_id" != "$removed" && "$doc_slug" == "$slug" ]] ||
     fail "$row" "the new document under the name is a new one at the same slug" "id $doc_id, slug $doc_slug"
   pass "$row" "the new document under the name is a new one at the same slug, $slug"
-  get "/api/v1/artifacts/$doc_id"
-  answers 200 "" "GET /api/v1/artifacts/{id} reads the new document"
+  get "/api/v2/artifacts/$doc_id"
+  answers 200 "" "GET /api/v2/artifacts/{id} reads the new document"
 }
 
 row_session_refused() {
@@ -551,8 +551,8 @@ row_delete_broker_session() {
   upload "issue:$key" "Spare notes"
   mint_session proved ses-proved
   checks
-  request broker:proved DELETE "/api/v1/artifacts/$doc_id"
-  answers 204 "" "DELETE /api/v1/artifacts/{id} as a session the broker proves for $person removes Spare notes"
+  request broker:proved DELETE "/api/v2/artifacts/$doc_id"
+  answers 204 "" "DELETE /api/v2/artifacts/{id} as a session the broker proves for $person removes Spare notes"
   removed_whole "issue:$key" "$doc_id" "$doc_slug" "Spare notes"
 }
 
@@ -579,7 +579,7 @@ row_written() {
   before "$later"
   local later_stored="$want_stored"
   checks
-  refused person v1 "$made" 409 ARTIFACT_NOT_UNTOUCHED "of a document made with text"
+  refused person v2 "$made" 409 ARTIFACT_NOT_UNTOUCHED "of a document made with text"
   refused person v2 "$later" 409 ARTIFACT_NOT_UNTOUCHED "of a document written in after it was made"
   want_stored="$made_stored"
   stays "$made" "the document made with text"
@@ -598,7 +598,7 @@ row_project() {
   before "$written"
   local written_stored="$want_stored"
   checks
-  refused person v1 "$untouched" 400 ARTIFACT_PROJECT_DOCUMENT "of $project's untouched document"
+  refused person v2 "$untouched" 400 ARTIFACT_PROJECT_DOCUMENT "of $project's untouched document"
   refused person v2 "$written" 400 ARTIFACT_PROJECT_DOCUMENT "of $project's written document"
   want_stored="$untouched_stored"
   stays "$untouched" "$project's untouched document"
@@ -608,13 +608,13 @@ row_project() {
 
 row_primary() {
   tree
-  get "/api/v1/issues/$key/artifacts"
+  get "/api/v2/issues/$key/artifacts"
   want_status 200 "$row" "read $key's documents"
-  doc_id="$(jq -er 'first(.[] | select(.primary) | .id)' "$work/body")" ||
+  doc_id="$(jq -er 'first(.items[] | select(.primary) | .id)' "$work/body")" ||
     fail "$row" "read $key's primary document" "none: $(body)"
   before "$doc_id"
   checks
-  refused person v1 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of $key's primary document"
+  refused person v2 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of $key's primary document"
   stays "$doc_id" "$key's primary document"
 }
 
@@ -623,7 +623,7 @@ row_plan_md() {
   upload "issue:$key" plan.md "$(printf '# The plan of %s\n\nBuild it.\n' "$row")"
   before "$doc_id"
   checks
-  refused person v1 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of $key's plan.md"
+  refused person v2 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of $key's plan.md"
   stays "$doc_id" "$key's plan.md"
 }
 
@@ -637,7 +637,7 @@ row_linked() {
   wait_until "the reference index holds the link from the reading list to Spare notes" 60 linked
   before "$spare"
   checks
-  refused person v1 "$spare" 409 ARTIFACT_NOT_UNTOUCHED "of an untouched document another links to"
+  refused person v2 "$spare" 409 ARTIFACT_NOT_UNTOUCHED "of an untouched document another links to"
   expect "$row" "the refusal says something links to it" true \
     '.error | contains("something in Dispatch links to it")'
   stays "$spare" "the untouched document another links to"
@@ -651,7 +651,7 @@ row_read_mark() {
   pass "$row" "$person read Spare notes"
   before "$doc_id"
   checks
-  refused person v1 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of an untouched document a person has read"
+  refused person v2 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of an untouched document a person has read"
   expect "$row" "the refusal says a person has read it" true '.error | contains("a person has read it")'
   stays "$doc_id" "the untouched document a person has read"
 }
@@ -730,7 +730,7 @@ row_restore_removed() {
   tree
   upload "issue:$key" "Spare notes"
   checks
-  remove v1 "$doc_id" "Spare notes"
+  remove v2 "$doc_id" "Spare notes"
   local version
   for version in v1 v2; do
     request person POST "/api/$version/artifacts/$doc_id/restores"
@@ -836,9 +836,9 @@ embedder() {
 }
 
 blocks_embedded() {
-  get "/api/v1/artifacts/$1/blocks"
+  get "/api/v2/artifacts/$1?include=blocks"
   [[ "$status" == 200 ]] || return 1
-  jq -e 'any(.[]; .type == "paragraph") and all(.[]; .type != "paragraph" or .embedding == "embedded")' \
+  jq -e '.blocks | any(.[]; .type == "paragraph") and all(.[]; .type != "paragraph" or .embedding == "embedded")' \
     "$work/body" >/dev/null
 }
 
@@ -875,9 +875,9 @@ live_answer() {
 }
 
 latest_of() {
-  get "/api/v1/artifacts/$1"
+  get "/api/v2/artifacts/$1"
   want_status 200 "$row" "read the latest version of $1"
-  jq -er '[.versions[].number] | max' "$work/body" >"$rowdir/latest-$1" ||
+  jq -er '.latest_version' "$work/body" >"$rowdir/latest-$1" ||
     fail "$row" "read the latest version of $1" "no version: $(body)"
 }
 
@@ -892,7 +892,7 @@ walk() {
     '{question: "Which day does the walk end?", options: [{label: "Monday"}, {label: "Friday"}], actor: $w}')"
   edit_body="$(jq -cn --argjson w "$w" '{ops: [{op: "insert", after: "end", markdown: "A line the walk adds."}], actor: $w}')"
   version_body="$(jq -cn --argjson w "$w" '{summary: "Named by the walk.", actor: $w}')"
-  by_slug="$(owner_path "$owner")/artifacts"
+  by_slug="$(owner_path "$owner" v1)/artifacts"
   route "GET $by_slug/{slug}" agent GET "$by_slug/$slug"
   route "GET $by_slug/{file name}" agent GET "$by_slug/$(q "$name")"
   route "GET $by_slug/{slug}/blocks" agent GET "$by_slug/$slug/blocks"
@@ -1332,7 +1332,7 @@ row_ask_block() {
   local open="$ask"
   before "$doc_id"
   checks
-  refused person v1 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of a document holding an open block ask"
+  refused person v2 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of a document holding an open block ask"
   ask_reads "$open" '["open",null]' "the document's ask stays open"
   stays "$doc_id" "the document holding an open block ask"
 }
@@ -1340,7 +1340,7 @@ row_ask_block() {
 row_approval() {
   tree
   upload "issue:$key" "Spare notes"
-  send POST "/api/v1/artifacts/$doc_id/approval-requests" "$(jq -cn --argjson w "$(writer)" \
+  send POST "/api/v2/artifacts/$doc_id/approval-requests" "$(jq -cn --argjson w "$(writer)" \
     '{actor: $w, summary: "Approve the notes."}')"
   want_status 201 "$row" "open an approval request of Spare notes"
   local request_ask
@@ -1348,7 +1348,7 @@ row_approval() {
   pass "$row" "opened approval request $request_ask of Spare notes"
   before "$doc_id"
   checks
-  refused person v1 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of an untouched document an approval request asks about"
+  refused person v2 "$doc_id" 409 ARTIFACT_NOT_UNTOUCHED "of an untouched document an approval request asks about"
   ask_reads "$request_ask" '["open",null]' "the approval request stays open"
   stays "$doc_id" "the untouched document an approval request asks about"
 }

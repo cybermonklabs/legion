@@ -741,7 +741,7 @@ note(`the project holds ${repo} by repository ID ${recordedRepository}`);
   if (created.key !== issue) setupFailed(`issue ${issue}`, `the issue was made as ${created.key}`);
   const check = (id: string): string =>
     `:::check{#${id} serves="dispatch://${issue}/spec#b-r1" surface="cli" run="bash scripts/e2e/check-states-publish.sh" when="before_merge"}\nThe state of ${id} at each head is published.\n:::\n`;
-  await asSession("POST", issuePath("/artifacts"), {
+  await asSession("POST", `/api/v2/issues/${issue}/artifacts`, {
     content: `How ${issue} is proved.\n\n${check("k1")}\n${check("k2")}`,
     name: "verification.md",
   }).catch((error: unknown) => setupFailed(`${issue}'s Verification document`, error));

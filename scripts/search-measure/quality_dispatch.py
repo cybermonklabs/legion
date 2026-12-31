@@ -11,7 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
+from dispatch_read import (DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT,
+                           every_item)
 from quality_run import block_reference
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
                          with_diagnostics)
@@ -43,31 +44,35 @@ class SetArtifacts:
     def __init__(self, issue, client=None):
         self.issue = issue
         self.client = client if client is not None else ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-        self.path = f"/api/v1/issues/{quote(issue, safe='')}/artifacts"
         try:
-            artifacts = self.client.get(self.path)
+            artifacts = every_item(self.client, f"/api/v2/issues/{quote(issue, safe='')}/artifacts")
         except DispatchRefused as error:
             detail = Diagnostic("set artifacts", "could not list artifacts", http_status=error.status)
             raise with_diagnostics(DispatchRefused(error.status, f"{issue}: {error.body}"), detail) from error
         self.documents = {row["name"]: row["id"] for row in artifacts if row["kind"] == "doc"}
         self.files = {row.get("name"): row["slug"] for row in artifacts if row["kind"] == "file"}
-        self._histories = {
-            row["slug"]: sorted(row["versions"], key=lambda version: version["number"])
-            for row in artifacts if row["kind"] == "file" and row.get("versions")
-        }
-        self.versions = {slug: versions[-1] for slug, versions in self._histories.items()}
+        held = [row for row in artifacts if row["kind"] == "file" and row["version_count"]]
+        self.versions = {row["slug"]: row["latest_version"] for row in held}
+        self._paths = {row["slug"]: f"/api/v2/artifacts/{quote(row['id'], safe='')}/versions" for row in held}
+        self._histories = {}
         self._downloads = {}
 
     def file_versions(self, name):
-        """Return the listed versions of a file in oldest-first order."""
-        return self._histories.get(self.files.get(name), ())
+        """Return a file's versions up to the pinned one, in oldest-first order."""
+        slug = self.files.get(name)
+        if slug not in self.versions:
+            return ()
+        if slug not in self._histories:
+            self._histories[slug] = [version for version in every_item(self.client, self._paths[slug])
+                                     if version["number"] <= self.versions[slug]]
+        return self._histories[slug]
 
     def _download(self, slug, version=None):
         if version is None:
-            version = self.versions[slug]["number"]
+            version = self.versions[slug]
         key = slug, version
         if key not in self._downloads:
-            self._downloads[key] = self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{version}")
+            self._downloads[key] = self.client.get_bytes(f"{self._paths[slug]}/{version}")
         return self._downloads[key]
 
     def read_file(self, slug, version=None):
@@ -85,7 +90,8 @@ class SetArtifacts:
         if name not in self.documents:
             raise SetRefused(f"{self.issue}: no {name} document")
         try:
-            return self.client.get(f"/api/v1/artifacts/{quote(self.documents[name], safe='')}/text")["markdown"]
+            return self.client.get(
+                f"/api/v2/artifacts/{quote(self.documents[name], safe='')}?include=text")["markdown"]
         except DispatchRefused as error:
             raise DispatchRefused(error.status, f"{self.issue}: {name}: {error.body}") from error
 
@@ -196,8 +202,8 @@ class ItemMetadata:
 class ItemReads:
     """Cache item metadata and judge excerpts for this server."""
 
-    _routes = {"issue": "issues", "doc": "artifacts", "comment": "comments",
-               "message": "messages", "ask": "asks"}
+    _routes = {"issue": "v1/issues", "doc": "v2/artifacts", "comment": "v1/comments",
+               "message": "v1/messages", "ask": "v1/asks"}
 
     def __init__(self, client, cache):
         self.client = client
@@ -239,7 +245,7 @@ class ItemReads:
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
-        return f"/api/v1/{self._routes[kind]}/{quote(identifier, safe='')}"
+        return f"/api/{self._routes[kind]}/{quote(identifier, safe='')}"
 
     def _cache_path(self, *parts):
         digest = hashlib.sha256("\n".join((self.client.base, *parts)).encode()).hexdigest()
@@ -344,7 +350,7 @@ class ItemReads:
             title = f"Issue {self._issue_title(identifier)}"
             artifact = row.get("primary_artifact_id")
             if artifact:
-                primary = self._row(self._item_path(f"doc:{artifact}") + "/text")["markdown"]
+                primary = self._row(self._item_path(f"doc:{artifact}") + "?include=text")["markdown"]
                 title += f"\nIts primary document (start):\n{primary[:2000]}"
             return title
         if kind == "doc":
@@ -352,9 +358,11 @@ class ItemReads:
                 title = f"Document {row['name']} of issue {self._issue_title(row['issue_key'])}"
             else:
                 title = f"Project document {row['name']} of project {row['project']}"
-            text = self._row(path + "/text")["markdown"]
-            excerpt = (_block_excerpt(text, self._row(path + "/blocks"), block_sha256)
-                       if block_sha256 else text[:1500])
+            if block_sha256:
+                read = self._row(path + "?include=text,blocks")
+                excerpt = _block_excerpt(read["markdown"], read["blocks"], block_sha256)
+            else:
+                excerpt = self._row(path + "?include=text")["markdown"][:1500]
             if excerpt is None:
                 return None
             return title, excerpt

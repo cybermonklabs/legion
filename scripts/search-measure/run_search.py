@@ -185,7 +185,7 @@ def resolve_deployment(cases, dispatch):
         return (answer["markdown"] if kind == "document" else answer["ask"]["question"]), None
 
     def document(artifact_id, version):
-        return read(f"/api/v1/artifacts/{path_uuid(artifact_id)}/versions/{version:d}", "document")
+        return read(f"/api/v2/artifacts/{path_uuid(artifact_id)}/versions/{version:d}", "document")
 
     def ask(ask_id):
         return read(f"/api/v1/asks/{path_uuid(ask_id)}", "ask")

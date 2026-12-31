@@ -484,7 +484,7 @@ async function capture(
   );
   if (doc && idPattern.test(doc.artifact_id) && Number.isSafeInteger(doc.version)) {
     await get("plan-version.json", () =>
-      api(`/api/v1/artifacts/${doc.artifact_id}/versions/${doc.version}?blocks=true`)
+      api(`/api/v2/artifacts/${doc.artifact_id}/versions/${doc.version}?include=blocks`)
     );
   } else errors["plan-version.json"] = "no selected immutable plan was recorded";
   await get("plan-blocks.txt", () => cli(target, dir, [...draftArgs, "--blocks"]));

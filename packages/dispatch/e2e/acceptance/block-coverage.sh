@@ -35,11 +35,18 @@ get() {
 }
 
 documents_of() {
-  jq -r '.[] | select(.kind == "doc") |
-    "\(.id) " + (if .issue_key != null and .primary then "dispatch://\(.issue_key)/spec"
-      elif .issue_key != null then "dispatch://\(.issue_key)/artifact/\(.slug)"
-      elif .project != null then "dispatch://\(.project)/artifact/\(.slug)"
-      else "dispatch://agent/\(.session_id)/artifact/\(.slug)" end)' "$1" >>"$work/documents"
+  local offset=0 total
+  while :; do
+    get "$1?limit=200&offset=$offset" "$work/body"
+    jq -r '.items[] | select(.kind == "doc") |
+      "\(.id) " + (if .issue_key != null and .primary then "dispatch://\(.issue_key)/spec"
+        elif .issue_key != null then "dispatch://\(.issue_key)/artifact/\(.slug)"
+        elif .project != null then "dispatch://\(.project)/artifact/\(.slug)"
+        else "dispatch://agent/\(.session_id)/artifact/\(.slug)" end)' "$work/body" >>"$work/documents"
+    total="$(jq '.total' "$work/body")"
+    offset=$((offset + 200))
+    ((offset < total)) || break
+  done
 }
 
 : >"$work/documents"
@@ -50,13 +57,11 @@ else
   jq -r '.[].key' "$work/body" >"$work/projects"
 fi
 while read -r project; do
-  get "/api/v1/projects/$(q "$project")/artifacts" "$work/body"
-  documents_of "$work/body"
+  documents_of "/api/v2/projects/$(q "$project")/artifacts"
   get "/api/v1/issues?project=$(q "$project")" "$work/body"
   jq -r '.[].key' "$work/body" >"$work/issues"
   while read -r issue; do
-    get "/api/v1/issues/$(q "$issue")/artifacts" "$work/body"
-    documents_of "$work/body"
+    documents_of "/api/v2/issues/$(q "$issue")/artifacts"
   done <"$work/issues"
 done <"$work/projects"
 
@@ -65,8 +70,8 @@ documents=0
 not_indexed=()
 while read -r id ref; do
   documents=$((documents + 1))
-  get "/api/v1/artifacts/$id/blocks" "$work/body"
-  blocks="$(jq 'length' "$work/body")"
+  get "/api/v2/artifacts/$id?include=blocks" "$work/body"
+  blocks="$(jq '.blocks | length' "$work/body")"
   get "/api/v1/references?to=$(q "$ref")&kind=part_of" "$work/body"
   parts="$(jq '[.edges[] | select(.kind == "part_of")] | length' "$work/body")"
   if ((blocks > 0 && parts == 0)); then

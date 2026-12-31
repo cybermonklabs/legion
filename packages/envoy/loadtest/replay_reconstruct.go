@@ -397,14 +397,11 @@ func (f *replayFetcher) createdSpecs(ctx context.Context, window []replayEvent) 
 		}
 		g.Go(func() error {
 			k := specs[i].Key
-			body, ok, err := f.cachedOrUnavailable(gctx, filepath.Join("artifacts", k+".json"), "/api/v1/issues/{key}/artifacts",
-				"/api/v1/issues/"+url.PathEscape(k)+"/artifacts")
-			if err != nil || !ok {
+			listing, _, err := orUnavailable(f, filepath.Join("issue-artifacts", k), func() ([]listedArtifact, error) {
+				return f.issueArtifacts(gctx, k)
+			})
+			if err != nil {
 				return err
-			}
-			var listing []listedArtifact
-			if err := json.Unmarshal(body, &listing); err != nil {
-				return fmt.Errorf("%s artifacts: %w", k, err)
 			}
 			for _, la := range listing {
 				if la.Primary {
@@ -706,20 +703,21 @@ func buildBlockMap(version int, markdown string, served []servedBlock) (*replayB
 	return bm, bad
 }
 
-func (f *replayFetcher) cachedOrUnavailable(ctx context.Context, rel, route, path string) ([]byte, bool, error) {
+func orUnavailable[T any](f *replayFetcher, rel string, read func() (T, error)) (T, bool, error) {
+	var none T
 	bad := filepath.Join(f.raw, rel+".unavailable")
 	if _, err := os.Stat(bad); err == nil {
-		return nil, false, nil
+		return none, false, nil
 	}
-	body, err := f.cached(ctx, rel, route, path)
+	got, err := read()
 	var se *httpStatusError
 	if errors.As(err, &se) && se.status != http.StatusUnauthorized && se.status != http.StatusForbidden {
-		return nil, false, writeFileAtomic(bad, []byte(strconv.Itoa(se.status)+"\n"))
+		return none, false, writeFileAtomic(bad, []byte(strconv.Itoa(se.status)+"\n"))
 	}
-	return body, err == nil, err
+	return got, err == nil, err
 }
 
-func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, window []replayEvent, byID map[string]listedArtifact, texts map[string]string) (int, error) {
+func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, window []replayEvent, texts map[string]string) (int, error) {
 	stateDocs := map[string]*replayArtifact{}
 	for i := range st.Issues {
 		for j := range st.Issues[i].Artifacts {
@@ -741,26 +739,21 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 	g.SetLimit(f.conc)
 	for _, id := range ids {
 		g.Go(func() error {
-			body, ok, err := f.cachedOrUnavailable(gctx, filepath.Join("blocks", id+".json"), "/api/v1/artifacts/{id}/blocks",
-				"/api/v1/artifacts/"+url.PathEscape(id)+"/blocks")
+			body, ok, err := orUnavailable(f, filepath.Join("artifact-blocks", id+".json"), func() ([]byte, error) {
+				return f.cached(gctx, filepath.Join("artifact-blocks", id+".json"), "/api/v2/artifacts/{id}",
+					"/api/v2/artifacts/"+url.PathEscape(id)+"?include=blocks")
+			})
 			if err != nil || !ok {
 				return refused(err)
 			}
-			la, listed := byID[id]
-			if !listed {
-				meta, ok, err := f.cachedOrUnavailable(gctx, filepath.Join("artifact", id+".json"), "/api/v1/artifacts/{id}",
-					"/api/v1/artifacts/"+url.PathEscape(id))
-				if err != nil || !ok {
-					return refused(err)
-				}
-				if err := json.Unmarshal(meta, &la); err != nil {
-					return fmt.Errorf("artifact %s: %w", id, err)
-				}
+			var doc struct {
+				LatestVersion int           `json:"latest_version"`
+				Blocks        []servedBlock `json:"blocks"`
 			}
-			cur := 0
-			for _, v := range la.Versions {
-				cur = max(cur, v.Number)
+			if err := json.Unmarshal(body, &doc); err != nil {
+				return fmt.Errorf("artifact %s blocks: %w", id, err)
 			}
+			cur := doc.LatestVersion
 			var markdown string
 			if a := stateDocs[id]; a != nil && a.TextPath != "" && cur == a.Version && a.TextVersion == a.Version {
 				markdown = texts[id]
@@ -771,11 +764,7 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 				}
 				markdown = string(b)
 			}
-			var served []servedBlock
-			if err := json.Unmarshal(body, &served); err != nil {
-				return fmt.Errorf("artifact %s blocks: %w", id, err)
-			}
-			bm, bad := buildBlockMap(cur, markdown, served)
+			bm, bad := buildBlockMap(cur, markdown, doc.Blocks)
 			outOfRange.Add(int64(bad))
 			mu.Lock()
 			st.BlockMaps[id] = bm

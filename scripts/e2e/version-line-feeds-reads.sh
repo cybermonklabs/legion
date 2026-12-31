@@ -364,7 +364,7 @@ def read_all(doc, key, cut, project=None):
     q = urllib.parse.quote(cut)
     got = {}
     for index in (1, 2):
-        got[f"version{index}"] = call("GET", f"/api/v1/artifacts/{doc['id']}/versions/1?blocks=true")
+        got[f"version{index}"] = call("GET", f"/api/v2/artifacts/{doc['id']}/versions/1?include=blocks")
     owner = f"/api/v1/projects/{project}" if project else f"/api/v1/issues/{key}"
     got["blocks"] = call("GET", f"{owner}/artifacts/{doc['slug']}/blocks?as_of={q}")
     for form, headers in (("asks", {"Dispatch-Asks": "1"}), ("kept", {})):
@@ -450,7 +450,7 @@ def main():
     if status not in (200, 201):
         raise SystemExit(f"create issue: {status} {raw[:300]!r}")
     key = issue["key"]
-    up = f"/api/v1/issues/{key}/artifacts"
+    up = f"/api/v2/issues/{key}/artifacts"
     pairs = {
         # name: (variant stored, line-feed text, upload text)
         "crlf": (crlf(T1), T1, T1),
@@ -466,8 +466,8 @@ def main():
     for name, (variant, lf, upload) in pairs.items():
         docs[name] = seed(up, f"{name}.md", upload, variant)
         docs[name + "-lf"] = seed(up, f"{name}-lf.md", upload, lf)
-    docs["project-crlf"] = seed("/api/v1/projects/TCR/artifacts", "project-crlf.md", T1, crlf(T1))
-    docs["project-crlf-lf"] = seed("/api/v1/projects/TCR/artifacts", "project-crlf-lf.md", T1, T1)
+    docs["project-crlf"] = seed("/api/v2/projects/TCR/artifacts", "project-crlf.md", T1, crlf(T1))
+    docs["project-crlf-lf"] = seed("/api/v2/projects/TCR/artifacts", "project-crlf-lf.md", T1, T1)
     before = {name: stored(doc["id"]) for name, doc in docs.items()}
     time.sleep(1.0)
     cut = sql("select to_char(now() at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
@@ -531,7 +531,7 @@ def main():
 
     # The second and the concurrent read: eight reads at once answer one body.
     with ThreadPoolExecutor(8) as pool:
-        bodies = list(pool.map(lambda _: call("GET", f"/api/v1/artifacts/{docs['crlf']['id']}/versions/1?blocks=true"), range(8)))
+        bodies = list(pool.map(lambda _: call("GET", f"/api/v2/artifacts/{docs['crlf']['id']}/versions/1?include=blocks"), range(8)))
     for index, answer in enumerate(bodies, 1):
         answers["crlf"][f"concurrent{index}"] = answer
     probe("crlf: eight concurrent version reads answer 200 and one body",
@@ -539,13 +539,13 @@ def main():
           f"{[b[0] for b in bodies]} {len({b[1] for b in bodies})} bodies")
 
     # The display tree beside the version read.
-    answers["crlf"]["trees"] = call("GET", f"/api/v1/artifacts/{docs['crlf']['id']}/versions/1?blocks=true",
+    answers["crlf"]["trees"] = call("GET", f"/api/v2/artifacts/{docs['crlf']['id']}/versions/1?include=blocks",
                                     headers={"Dispatch-Trees": "1"})
     status, raw, decoded, _ = answers["crlf"]["trees"]
     probe("crlf: version read with Dispatch-Trees answers 200 with a tree", status == 200 and bool((decoded or {}).get("markdown_tree")),
           f"{status} {raw[:160]!r}")
 
-    # /api/v2's version read: the same bytes on each read, so the conditional-read layer answers 304.
+    # The version read answers the same bytes each time, so the conditional-read layer answers 304.
     for name in ("crlf", "crlf-lf"):
         path = f"/api/v2/artifacts/{docs[name]['id']}/versions/1?include=blocks"
         first = answers[name]["v2"] = call("GET", path)

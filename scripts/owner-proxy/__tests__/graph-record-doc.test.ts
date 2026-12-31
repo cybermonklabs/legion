@@ -15,6 +15,7 @@ import { DispatchDocuments } from "./fixtures/dispatch-documents.ts";
 const DAY = "2026-12-10";
 const NAME = recordName(DAY);
 const SLUG = recordSlug(DAY);
+const READ = `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&include=text,blocks`;
 
 function entry(over: Partial<GraphEntry>): GraphEntry {
   return parseGraphEntry({
@@ -168,15 +169,14 @@ test("a read Dispatch answers with no route is unreadable, never a document to m
   const docs = new DispatchDocuments();
   const deps = depsOf(docs);
   const route =
-    "NOT_FOUND: no route for GET /api/v1/projects/REC/artifacts/x; GET /api/v1 lists every route";
+    "NOT_FOUND: no route for GET /api/v2/projects/REC/artifacts; GET /api/v2 lists every route";
   deps.dispatchGet = async () => ({ status: 404, body: { error: route } });
   const read = await readDayRecord(deps.dispatchGet, "REC", DAY).catch((e: unknown) => e);
   expect(read).toBeInstanceOf(Unreadable);
   const why = (read as Unreadable).message;
-  const path = `/api/v1/projects/REC/artifacts/${SLUG}`;
   expect(why).toContain(NAME);
-  expect(why.replace(path, "").replace(route, "")).toContain("REC");
-  expect(why).toContain(path);
+  expect(why.replace(READ, "").replace(route, "")).toContain("REC");
+  expect(why).toContain(READ);
   expect(why).toContain("404");
   expect(why).toContain(route);
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({
@@ -247,13 +247,9 @@ test.each([
     const sent: string[] = [];
     const deps: RecordDeps = {
       dispatchGet: async (path) => {
-        if (path === `/api/v1/projects/REC/artifacts/${SLUG}`) {
-          return { status: 200, body: { id: "doc-1", kind: "doc" } };
-        }
-        if (path === "/api/v1/artifacts/doc-1/text?blocks=true") {
-          return { status: 200, body: { markdown, token: "sha256:t", blocks } };
-        }
-        return { status: 404, body: { error: "NOT_FOUND: not found" } };
+        if (path !== READ) return { status: 404, body: { error: "NOT_FOUND: not found" } };
+        const row = { slug: SLUG, kind: "doc", markdown, token: "sha256:t", blocks };
+        return { status: 200, body: { items: [row], total: 1, limit: 20, offset: 0 } };
       },
       dispatchArtifact: async () => ({ ok: false, text: "no document is made here" }),
       dispatchDocEdit: async (edit) => {
@@ -329,6 +325,12 @@ test("Dispatch's refusal of a document too large to store ends the sends, named 
     return { ok: answer.ok, text: `dispatch: warning: an older client\n${answer.text}` };
   };
   expect(await appendRecordEntry(warned, "REC", CLOSED)).toMatchObject({ sends: 1, full: true });
+  const renamed = depsOf(docs);
+  renamed.dispatchDocEdit = async (edit) => {
+    const answer = await docs.docEdit(edit);
+    return { ...answer, text: answer.text.replace("CAP_EXCEEDED", "REQUEST_TOO_LARGE") };
+  };
+  expect(await appendRecordEntry(renamed, "REC", CLOSED)).toMatchObject({ sends: 1, full: true });
   const capped = depsOf(docs);
   capped.dispatchDocEdit = async () => ({
     ok: false,
@@ -350,14 +352,13 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
     NAME,
     `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`
   );
-  const metaPath = `/api/v1/projects/REC/artifacts/${SLUG}`;
   const kinded = (kind: string): RecordDeps => {
     const deps = depsOf(docs);
     const get = deps.dispatchGet;
     deps.dispatchGet = async (path) => {
       const answer = await get(path);
-      if (path !== metaPath) return answer;
-      return { ...answer, body: { ...(answer.body as Record<string, unknown>), kind } };
+      const { items } = answer.body as { items: Record<string, unknown>[] };
+      return { ...answer, body: { items: items.map((item) => ({ ...item, kind })) } };
     };
     return deps;
   };
@@ -365,8 +366,8 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
   expect(read).toBeInstanceOf(Unreadable);
   const why = (read as Unreadable).message;
   expect(why).toContain(NAME);
-  expect(why).toContain(metaPath);
-  expect(why.replace(metaPath, "")).toContain("REC");
+  expect(why).toContain(READ);
+  expect(why.replace(READ, "")).toContain("REC");
   expect(await appendRecordEntry(kinded("file"), "REC", CLOSED)).toEqual({
     ok: false,
     sends: 0,

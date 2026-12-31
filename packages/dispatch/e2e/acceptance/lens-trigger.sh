@@ -49,7 +49,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 lenses_on() {
-  max_time=30 person_send GET "/api/v1/lenses?on=$(q "$3")"
+  max_time=30 person_send GET "/api/v2/lenses?on=$(q "$3")"
   want_status 200 "$1" "$2"
 }
 

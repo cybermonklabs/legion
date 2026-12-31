@@ -110,7 +110,7 @@ func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
 		"summary": "probe: back to the seed's revision token",
 		"actor":   sessionActor(sessionID(0)),
 	}
-	res = p.a.call(ctx, "POST", "/api/v1/artifacts/"+p.sf.Issues[0].ArtifactID+"/edits", who{}, body)
+	res = p.a.call(ctx, "POST", "/api/v2/artifacts/"+p.sf.Issues[0].ArtifactID+"/edits", who{}, body)
 	if !res.ok() {
 		return fmt.Sprintf("the spec of %s could not be put back to %s: %d %s %v", p.sf.Issues[0].Key, revisionToken(0), res.status, trunc(res.body), res.err)
 	}

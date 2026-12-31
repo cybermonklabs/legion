@@ -19,7 +19,7 @@ from dispatch_read import DispatchRefused, ReadOnlyDispatch
 SCRIPTS = Path(__file__).resolve().parent
 ARTIFACT = "00000000-0000-0000-0000-000000000001"
 ASK = "00000000-0000-0000-0000-000000000002"
-DOCUMENT_PATH = f"/api/v1/artifacts/{ARTIFACT}/versions/1"
+DOCUMENT_PATH = f"/api/v2/artifacts/{ARTIFACT}/versions/1"
 SEARCH_PATH = "/api/v1/search/results"
 MARKDOWN = "# Shipping\n\n- Check the `parcel` label.\n"
 DOCUMENT_QUERY = "Check the parcel label."

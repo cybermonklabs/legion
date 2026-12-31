@@ -125,11 +125,14 @@ func verifySeedAsks(ctx context.Context, a *api, checks []askSeedCheck) error {
 
 func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObservation, error) {
 	obs := seedObservation{Check: c, Counts: make([]int, len(c.Counts))}
-	path := c.Path
-	if !strings.HasPrefix(path, "/api/v1/") {
+	path, paged, listed := c.Path, strings.HasPrefix(c.Path, "/api/v2/"), 0
+	if !paged && !strings.HasPrefix(path, "/api/v1/") {
 		return obs, fmt.Errorf("not a verification route: %q", path)
 	}
 	for {
+		if paged {
+			path = fmt.Sprintf("%s?limit=200&offset=%d", c.Path, listed)
+		}
 		res := a.call(ctx, "GET", path, who{person: c.Login}, nil)
 		if !res.ok() {
 			return obs, fmt.Errorf("GET %s: %d %s %v", path, res.status, trunc(res.body), res.err)
@@ -144,6 +147,17 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 		if len(bytes.TrimSpace(res.body[dec.InputOffset():])) != 0 {
 			return obs, fmt.Errorf("unexpected data after JSON answer")
 		}
+		last := !paged
+		if paged {
+			items, total, err := pageItems[json.RawMessage](res.body)
+			if err != nil {
+				return obs, err
+			}
+			listed += len(items)
+			last = len(items) == 0 || listed >= total
+			page, _ := answer.(map[string]any)
+			answer = page["items"]
+		}
 		if c.TextBytes > 0 {
 			obs.TextBytes += seedAnswerTextBytes(answer)
 		}
@@ -153,6 +167,9 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 				return obs, fmt.Errorf("%s: %w", want.Population, err)
 			}
 			obs.Counts[i] += got
+		}
+		if !last {
+			continue
 		}
 		if !strings.Contains(c.Path, "state=dismissed") {
 			return obs, nil

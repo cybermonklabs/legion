@@ -16,6 +16,7 @@ approve_allow_list() {
     return
   fi
   printf '%s' '[{"method": "POST", "pathPrefix": "/api/v1/artifacts/"},
+    {"method": "POST", "pathPrefix": "/api/v2/artifacts/"},
     {"method": "POST", "pathPrefix": "/api/v1/credential-requests/"},
     {"method": "POST", "pathPrefix": "/api/v1/credential-grants/"},
     {"method": "POST", "pathPrefix": "/api/v1/machine-logins/"},

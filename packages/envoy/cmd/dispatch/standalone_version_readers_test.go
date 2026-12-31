@@ -458,5 +458,5 @@ func standaloneAbsent(path string) bool {
 }
 
 func standaloneVersionPath(id string, number int) string {
-	return "/api/v1/artifacts/" + id + "/versions/" + strconv.Itoa(number)
+	return "/api/v2/artifacts/" + id + "/versions/" + strconv.Itoa(number)
 }

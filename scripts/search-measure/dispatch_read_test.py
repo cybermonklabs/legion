@@ -363,7 +363,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                     returncode=1, stdout=b"DOC_SCHEMA: outside its schema",
                     stderr=b"dispatch: status: 409\n")
                 with self.assertRaises(DispatchRefused) as refused:
-                    client.get("/api/v1/artifacts/a/text", tries=3)
+                    client.get("/api/v2/artifacts/a?include=text", tries=3)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(refused.exception.status, 409)
 
@@ -493,7 +493,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                 run.return_value = unittest.mock.Mock(returncode=1, stdout=words,
                                                       stderr=b"dispatch: status: 409\n")
                 with self.assertRaises(DispatchRefused) as refused:
-                    client.get("/api/v1/artifacts/a/text", tries=3)
+                    client.get("/api/v2/artifacts/a?include=text", tries=3)
             self.assertEqual((run.call_count, refused.exception.status), (1, 409))
             self.assertIn("outside its schema", refused.exception.body)
 
@@ -503,7 +503,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                                        stderr=b"dispatch: status: 500\n"),
                     unittest.mock.Mock(returncode=0, stdout=b'{"key": "INFRA-1"}', stderr=b""),
                 ]
-                self.assertEqual(client.get("/api/v1/artifacts/a/text", tries=3)["key"],
+                self.assertEqual(client.get("/api/v2/artifacts/a?include=text", tries=3)["key"],
                                  "INFRA-1")
                 self.assertEqual(run.call_count, 2)
 
@@ -530,7 +530,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                     returncode=1, stdout=b"FILE_STORE_UNAVAILABLE: the file store failed",
                     stderr=b"")
                 with self.assertRaises(DispatchUnanswered) as unanswered:
-                    client.get("/api/v1/artifacts/a/text", tries=3)
+                    client.get("/api/v2/artifacts/a?include=text", tries=3)
             self.assertEqual(run.call_count, 3)
             self.assertIsNone(unanswered.exception.status)
             self.assertIn("the file store failed", str(unanswered.exception))
@@ -545,7 +545,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                     returncode=1, stdout=b"DOC_SCHEMA: the document does not fit its schema",
                     stderr=b"")
                 with self.assertRaises(DispatchRefused) as refused:
-                    client.get("/api/v1/artifacts/a/text", tries=3)
+                    client.get("/api/v2/artifacts/a?include=text", tries=3)
             self.assertEqual(run.call_count, 1)
             self.assertIsNone(refused.exception.status)
             self.assertIn("does not fit its schema", refused.exception.body)
@@ -600,7 +600,7 @@ class TheLocalCommandRoute(unittest.TestCase):
             with patch("dispatch_read.subprocess.run") as run:
                 run.return_value = unittest.mock.Mock(returncode=0, stdout=artifact,
                                                       stderr=b"dispatch: warning: a stale pin\n")
-                self.assertEqual(client.get_bytes("/api/v1/issues/ACME-1/artifacts/a/versions/1"),
+                self.assertEqual(client.get_bytes("/api/v2/artifacts/a/versions/1"),
                                  artifact)
 
     def test_a_refusal_keeps_the_words_of_a_diagnostic_that_names_no_code(self):
@@ -694,10 +694,20 @@ class TheLocalCommandRoute(unittest.TestCase):
             client = ReadOnlyDispatch()
             with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep") as slept:
                 with self.assertRaises(DispatchRefused) as refused:
-                    client.get("/api/v1/search?q=a+person%27s+words", tries=3)
+                    client.get("/api/v1/search?q=a+person%27s+words&limit=10", tries=3)
             run.assert_not_called()
             slept.assert_not_called()
             self.assertNotIn("person", str(refused.exception))
+
+    def test_a_query_of_paging_and_include_keys_goes_through_the_command(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            for path in ("/api/v2/artifacts/a?include=text,blocks",
+                         "/api/v2/issues/ACME-1/artifacts?limit=200&offset=0"):
+                with self.subTest(path=path), patch("dispatch_read.subprocess.run") as run:
+                    run.return_value = unittest.mock.Mock(returncode=0, stdout=b'{"items": []}', stderr=b"")
+                    self.assertEqual(client.get(path, tries=1), {"items": []})
+                    self.assertEqual(run.call_args.args[0], ["dispatch", "api", "--path", path])
 
     def test_a_5xx_from_the_command_carries_its_status_and_is_tried_again(self):
         with self.environment():

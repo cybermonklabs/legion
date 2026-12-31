@@ -92,11 +92,13 @@ for (const node of cfg.nodes) {
 }
 
 for (const art of cfg.artifacts) {
-  requests.push({
-    route: "GET /api/v1/artifacts/{id}/references",
-    form: `${art.label} (${art.id})`,
-    path: `/api/v1/artifacts/${art.id}/references`,
-  });
+  for (const direction of ["in", "out"]) {
+    requests.push({
+      route: "GET /api/v2/artifacts/{id}/references",
+      form: `direction=${direction} ${art.label} (${art.id})`,
+      path: `/api/v2/artifacts/${art.id}/references?direction=${direction}`,
+    });
+  }
 }
 
 function prettyLines(raw: string) {
@@ -257,12 +259,12 @@ function judge(i: number, baseRes: Answer, headRes: Answer) {
       nonVacuous.alicePub2In = (JSON.parse(headRes.body).edges ?? []).length;
     }
     if (
-      req.route === "GET /api/v1/artifacts/{id}/references" &&
-      req.form.startsWith("PUB-1/notes-md")
+      req.route === "GET /api/v2/artifacts/{id}/references" &&
+      req.form.includes(" PUB-1/notes-md ")
     ) {
-      const parsed = JSON.parse(headRes.body);
-      nonVacuous.notesOutgoing = (parsed.outgoing ?? []).length;
-      nonVacuous.notesReferencedBy = (parsed.referenced_by ?? []).length;
+      const { items } = JSON.parse(headRes.body);
+      if (req.form.startsWith("direction=out")) nonVacuous.notesOutgoing = items.length;
+      else nonVacuous.notesReferencedBy = items.length;
     }
   }
   if (!sample && reader.name.startsWith("bob@example.com")) {

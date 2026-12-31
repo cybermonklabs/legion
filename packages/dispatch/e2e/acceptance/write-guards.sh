@@ -214,10 +214,10 @@ ask_settled() {
 }
 
 block_answered() {
-  get_text "/api/v1/issues/$1/artifacts/design-md/text"
+  get_text "/api/v2/issues/$1/artifacts?slug=design-md&include=text"
   [[ "$status" == 200 ]] || return 1
   jq -e --arg who "$dev_login" \
-    '[.asks[]? | select(.block_id == "transport" and .state == "answered" and .answered_by == $who)] | length == 1' \
+    '[.items[].asks[]? | select(.block_id == "transport" and .state == "answered" and .answered_by == $who)] | length == 1' \
     "$work/body" >/dev/null
 }
 
@@ -287,8 +287,8 @@ expect identity "the row still asks the question the agent composed again" \
 expect identity "the row still carries the person's answer" \
   "[\"answered\",\"$dev_login\",[\"REST\"]]" '[.[0].state, .[0].answer.user, .[0].answer.selected]'
 
-get_text "/api/v1/issues/$carry/artifacts/design-md/text"
-want_status 200 identity "the document after the upload answers"
+get_text "/api/v2/issues/$carry/artifacts?slug=design-md&include=text"
+only_document identity "the document after the upload answers" design-md
 expect identity "the uploaded block took the id the live block had, and its ask is still the person's answered one" \
   "[\"answered\",\"$dev_login\"]" \
   '[.asks[]? | select(.block_id == "transport") | .state, .answered_by]'
@@ -313,8 +313,8 @@ stale_base="$doc_token"
 readonly stale_base
 upload base "$guard" guard.md "$work/base-two.md" "$stale_base"
 
-get "/api/v1/issues/$guard/artifacts/guard-md/text"
-want_status 200 base "the guarded document answers"
+get "/api/v2/issues/$guard/artifacts?slug=guard-md&include=text"
+only_document base "the guarded document answers" guard-md
 live_token="$(jq -er '.token' "$work/body")" || fail base "read the live token" "$(body)"
 live_version="$(jq -er '.version' "$work/body")" || fail base "read the live version" "$(body)"
 readonly live_token live_version
@@ -335,12 +335,12 @@ grep -qF 'dispatch doc-read' "$work/out" ||
   fail base "the refusal says where a base that is not behind comes from" "$(<"$work/out")"
 pass base "the refusal tells the reader to read the document with dispatch doc-read"
 
-get "/api/v1/issues/$guard/artifacts/guard-md/text"
-want_status 200 base "the guarded document answers after the refusal"
+get "/api/v2/issues/$guard/artifacts?slug=guard-md&include=text"
+only_document base "the guarded document answers after the refusal" guard-md
 expect base "the refused upload wrote no version" "$live_version" '.version'
 expect base "the refused upload left the document's text as it was" "\"$live_token\"" '.token'
 
-send POST "/api/v1/issues/$guard/artifacts" \
+send POST "/api/v2/issues/$guard/artifacts" \
   "$(document_body "$guard" guard.md "$work/base-three.md" "$stale_base")"
 want_status 409 base "the same upload over the artifacts route"
 expect base "it is refused PRECONDITION_FAILED" '"PRECONDITION_FAILED"' '.code'
@@ -378,7 +378,7 @@ read_token base "$guard" guard.md
   fail base "the replacement naming no token wrote its version" "the document token stayed $doc_token"
 pass base "the replacement naming no token wrote its version"
 
-send POST "/api/v1/issues/$guard/artifacts" \
+send POST "/api/v2/issues/$guard/artifacts" \
   "$(document_body "$guard" guard.md "$work/base-five.md")"
 want_status 201 base "the same replacement over the artifacts route"
 pass base "the same replacement over the artifacts route is taken, 201"
@@ -397,11 +397,11 @@ pass base "the refusal is the blank write's own, which names its remedies"
   fail base "the blank write's refusal names no token" "$(<"$work/out")"
 pass base "the blank write's refusal names no token"
 
-send POST "/api/v1/issues/$guard/artifacts" \
+send POST "/api/v2/issues/$guard/artifacts" \
   "$(jq -cn --arg a "$session" '{actor: {kind: "session", id: $a}, name: "guard.md"}')"
 want_status 400 base "the same blank write over the artifacts route"
 expect base "it is refused ARTIFACT_INPUT, not PRECONDITION_REQUIRED" '"ARTIFACT_INPUT"' '.code'
-send POST "/api/v1/issues/$guard/artifacts" \
+send POST "/api/v2/issues/$guard/artifacts" \
   "$(jq -cn --arg a "$session" --arg t "$before_refusal" \
     '{actor: {kind: "session", id: $a}, name: "guard.md", content: "", precondition: {document: $t}}')"
 want_status 400 base "a blank write naming the live token over the artifacts route"

@@ -165,15 +165,12 @@ grant_private_access() {
 }
 
 find_block_id() {
-  local artifact_id=$1 substring=$2 text_json blocks_json
-  text_json=$(call_alice GET "/api/v1/artifacts/$artifact_id/text") ||
-    fail "could not read text of artifact $artifact_id"
-  blocks_json=$(call_alice GET "/api/v1/artifacts/$artifact_id/blocks") ||
-    fail "could not read blocks of artifact $artifact_id"
+  local artifact_id=$1 substring=$2 document_json
+  document_json=$(call_alice GET "/api/v2/artifacts/$artifact_id?include=text,blocks") ||
+    fail "could not read the text and blocks of artifact $artifact_id"
   # shellcheck disable=SC2016 # JavaScript for bun, not shell expansion
-  TEXT_JSON="$text_json" BLOCKS_JSON="$blocks_json" SUBSTR="$substring" bun -e '
-    const md = JSON.parse(process.env.TEXT_JSON).markdown;
-    const blocks = JSON.parse(process.env.BLOCKS_JSON);
+  DOCUMENT_JSON="$document_json" SUBSTR="$substring" bun -e '
+    const { markdown: md, blocks } = JSON.parse(process.env.DOCUMENT_JSON);
     const sub = process.env.SUBSTR;
     for (const b of blocks) {
       if (md.slice(b.from, b.to).includes(sub)) {
@@ -417,7 +414,7 @@ call_alice POST /api/v1/projects '{"key":"PRIV","name":"Private","default_assign
 
 pub1_key=$(call_alice POST /api/v1/issues '{"project":"PUB","title":"The cited issue","force":true}' | json_field key) ||
   fail "the base build refused PUB-1"
-handbook_json=$(call_alice POST /api/v1/projects/PUB/artifacts \
+handbook_json=$(call_alice POST /api/v2/projects/PUB/artifacts \
   "$(jq -n --arg c "# Handbook"$'\n\n'"The handbook cites dispatch://$pub1_key."$'\n' '{name:"handbook.md",content:$c}')") ||
   fail "the base build refused handbook.md"
 handbook_id=$(printf '%s' "$handbook_json" | jq -r '.artifact.id // .id')
@@ -438,25 +435,26 @@ pub3_key=$(call_alice POST /api/v1/issues \
   fail "the base build refused PUB-3"
 [ "$pub3_key" = PUB-3 ] || fail "expected PUB-3, got $pub3_key"
 
-call_alice POST "/api/v1/artifacts/$handbook_id/edits" \
+call_alice POST "/api/v2/artifacts/$handbook_id/edits" \
   "$(jq -n --arg m "It cites dispatch://$pub2_key too."$'\n' '{ops:[{op:"insert",after:"end",markdown:$m}]}')" >/dev/null ||
   fail "the base build refused handbook edit"
 
 plan_content=":::plan_task{#t1 serves=\"dispatch://$pub2_key/spec#b-r1\"}"$'\n'"Serves the first requirement."$'\n'":::"$'\n\n'":::plan_task{#t2 serves=\"dispatch://$pub2_key/spec#b-r2\"}"$'\n'"Serves the second requirement."$'\n'":::"$'\n\n'"The plan cites dispatch://$pub1_key."$'\n'
-plan_id=$(call_alice POST "/api/v1/issues/$pub2_key/artifacts" \
+plan_id=$(call_alice POST "/api/v2/issues/$pub2_key/artifacts" \
   "$(jq -n --arg c "$plan_content" '{name:"plan.md",content:$c}')" | jq -r '.artifact.id') ||
   fail "the base build refused plan.md"
 
-call_alice POST "/api/v1/issues/$pub2_key/artifacts/spec/edits" \
+pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
+call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
   '{"ops":[{"op":"retype","block":"r2","type":"callout"}],"summary":"retype r2"}' >/dev/null ||
   fail "the base build refused retyping r2"
 
 notes_content="Notes on dispatch://$pub2_key/spec#b-r1 and dispatch://$pub2_key/spec#b-r4."$'\n\n'"The notes cite dispatch://$pub2_key and dispatch://$pub2_key/artifact/plan-md."$'\n'
-notes_id=$(call_alice POST "/api/v1/issues/$pub1_key/artifacts" \
+notes_id=$(call_alice POST "/api/v2/issues/$pub1_key/artifacts" \
   "$(jq -n --arg c "$notes_content" '{name:"notes.md",content:$c}')" | jq -r '.artifact.id') ||
   fail "the base build refused notes.md"
 
-aside_id=$(call_alice POST "/api/v1/issues/$pub1_key/artifacts" \
+aside_id=$(call_alice POST "/api/v2/issues/$pub1_key/artifacts" \
   "$(jq -n --arg c "An aside citing dispatch://$pub2_key."$'\n' '{name:"aside.md",content:$c}')" | jq -r '.artifact.id') ||
   fail "the base build refused aside.md"
 
@@ -514,7 +512,7 @@ call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg b "Back to dispatch://$pub1_key/comment/$citing_id, dispatch://$pub1_key/message/$cited_msg_id, dispatch://$pub1_key/ask/$asked_id and dispatch://PUB/component/web." '{body:$b}')" >/dev/null ||
   fail "the base build refused back-citing comment"
 
-call_alice POST "/api/v1/issues/$pub2_key/lenses" \
+call_alice POST "/api/v2/issues/$pub2_key/lenses" \
   "$(jq -n --arg on "dispatch://$pub2_key" '{kind:"pre-mortem",on:$on,visibility:"author"}')" >/dev/null ||
   fail "the base build refused the lens alice reserves on $pub2_key"
 
@@ -526,7 +524,7 @@ call_alice POST "/api/v1/issues/$priv1_key/comments" \
   "$(jq -n --arg b "A private comment citing dispatch://$pub2_key and dispatch://$pub1_key/artifact/notes-md." '{body:$b}')" >/dev/null ||
   fail "the base build refused private comment"
 
-call_alice POST "/api/v1/issues/$pub2_key/artifacts/spec/edits" \
+call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
   '{"ops":[{"op":"delete","block":"r4"}],"summary":"remove r4"}' >/dev/null ||
   fail "the base build refused deleting r4"
 call_alice PATCH "/api/v1/comments/$thread_id" \
@@ -535,7 +533,6 @@ call_alice PATCH "/api/v1/comments/$thread_id" \
 
 grant_private_access PRIV
 
-pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
 priv1_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PRIV-1/spec'")
 note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, messages, asks, typed pointers and a lens on PUB-2 alice reserves"
 pass
@@ -549,10 +546,10 @@ pass
 target_url=$base_url
 
 begin t2-link-added
-call_alice POST /api/v1/issues/PUB-2/artifacts/plan-md/edits \
+call_alice POST "/api/v2/artifacts/$plan_id/edits" \
   "$(jq -n --arg m "An added paragraph cites $handbook_ref."$'\n' '{ops:[{op:"insert",after:"end",markdown:$m}],summary:"link-added plan"}')" >/dev/null ||
   fail "link-added: plan edit failed"
-call_alice POST /api/v1/issues/PUB-1/artifacts/notes-md/edits \
+call_alice POST "/api/v2/artifacts/$notes_id/edits" \
   '{"ops":[{"op":"insert","after":"end","markdown":"An added paragraph cites dispatch://PUB-2/artifact/plan-md.\n"}],"summary":"link-added notes"}' >/dev/null ||
   fail "link-added: notes edit failed"
 compare_all "t2/link-added"
@@ -561,24 +558,24 @@ pass
 begin t2-link-removed
 plan_added_block=$(find_block_id "$plan_id" "An added paragraph cites")
 notes_added_block=$(find_block_id "$notes_id" "An added paragraph cites")
-call_alice POST /api/v1/issues/PUB-2/artifacts/plan-md/edits \
+call_alice POST "/api/v2/artifacts/$plan_id/edits" \
   "$(jq -n --arg b "$plan_added_block" '{ops:[{op:"delete",block:$b}],summary:"link-removed plan"}')" >/dev/null ||
   fail "link-removed: plan edit failed"
-call_alice POST /api/v1/issues/PUB-1/artifacts/notes-md/edits \
+call_alice POST "/api/v2/artifacts/$notes_id/edits" \
   "$(jq -n --arg b "$notes_added_block" '{ops:[{op:"delete",block:$b}],summary:"link-removed notes"}')" >/dev/null ||
   fail "link-removed: notes edit failed"
 compare_all "t2/link-removed"
 pass
 
 begin t2-block-removed
-call_alice POST /api/v1/issues/PUB-2/artifacts/spec/edits \
+call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
   '{"ops":[{"op":"delete","block":"r3"}],"summary":"block-removed"}' >/dev/null ||
   fail "block-removed: spec edit failed"
 compare_all "t2/block-removed"
 pass
 
 begin t2-block-restored
-call_alice POST /api/v1/issues/PUB-2/artifacts/spec/edits \
+call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
   "$(jq -n --arg m "$r3_block" '{ops:[{op:"insert",after:"end",markdown:$m}],summary:"block-restored"}')" >/dev/null ||
   fail "block-restored: spec edit failed"
 compare_all "t2/block-restored"
@@ -596,14 +593,14 @@ compare_all "t2/item-block (link removed)"
 pass
 
 begin t2-held
-held_id=$(call_alice POST /api/v1/issues/PUB-1/artifacts \
+held_id=$(call_alice POST /api/v2/issues/PUB-1/artifacts \
   '{"name":"held.md","content":"The held document cites dispatch://PUB-2.\n"}' | jq -r '.artifact.id') ||
   fail "held: upload held.md failed"
 compare_all "t2/held"
 pass
 
 begin t2-listed
-call_alice POST /api/v1/issues/PUB-2/artifacts/spec/edits \
+call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
   '{"ops":[{"op":"retype","block":"r1","type":"callout"}],"summary":"listed"}' >/dev/null ||
   fail "listed: retype r1 failed"
 compare_all "t2/listed"

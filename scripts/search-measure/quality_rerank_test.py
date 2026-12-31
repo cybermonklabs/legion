@@ -41,7 +41,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         from quality_judge_test import OTHER_MODEL, PROMPT
         from quality_rerank import measurement_hook
         from quality_run import run_set
-        from quality_score_test import FixtureReads, answer
+        from quality_score_test import FixtureReads, answer, file_path, file_row
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         tuning = next(qid for n in range(30) if not held_out(qid := f"A{n:03d}"))
@@ -70,12 +70,12 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in run.lines[0]["results"]], ["ACME-2", "ACME-1"])
         write_saved_run(mixed, run.header, [*run.lines, answer(held, held_item)])
         client = FixtureReads({
-            f"/api/v1/issues/{ISSUE}/artifacts": [
+            f"/api/v2/issues/{ISSUE}/artifacts": [
                 {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
-                {"kind": "file", "name": "set-v1.jsonl.gz", "slug": "set-v1-jsonl-gz", "versions": [{"number": 1}]},
+                file_row(ISSUE, "set-v1-jsonl-gz", "set-v1.jsonl.gz"),
             ],
-            f"/api/v1/issues/{ISSUE}/artifacts/set-v1-jsonl-gz/versions/1": payload,
-            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+            file_path(ISSUE, "set-v1-jsonl-gz"): payload,
+            "/api/v2/artifacts/rubric?include=text": {"markdown": PROMPT},
             "/api/v1/issues/INFRA-4896": {"children": []},
             "/api/v1/issues/ACME-1": {"status": "todo", "title": "Parcel"},
             "/api/v1/issues/ACME-2": {"status": "todo", "title": "Another parcel"},

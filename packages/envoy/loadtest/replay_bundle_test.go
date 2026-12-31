@@ -3,10 +3,17 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -122,6 +129,68 @@ func TestReadBundleRoundTripAndRefusal(t *testing.T) {
 	}
 	if _, err := readBundle(dir); err == nil || !strings.Contains(err.Error(), "docs/d1.md") {
 		t.Fatalf("a changed file was not refused by name: %v", err)
+	}
+}
+
+func TestReplayFetchReadsEveryPageOfAListOnce(t *testing.T) {
+	const versions = replayPageLimit + 1
+	var mu sync.Mutex
+	var reads []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads = append(reads, r.URL.String())
+		mu.Unlock()
+		offset, err := strconv.Atoi(r.URL.Query().Get("offset"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		rows := make([]listedVersion, min(replayPageLimit, versions-offset))
+		for i := range rows {
+			rows[i].Number = offset + i + 1
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"items": rows, "total": versions}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	f := &replayFetcher{api: newAPI(srv.URL, "fixture", 1), raw: t.TempDir(), conc: 1, lg: log.New(io.Discard, "", 0)}
+	for range 2 {
+		got, err := cachedItems[listedVersion](t.Context(), f, "artifact-versions/d1", "/api/v2/artifacts/{id}/versions", "/api/v2/artifacts/d1/versions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != versions || got[0].Number != 1 || got[versions-1].Number != versions {
+			t.Fatalf("read %d versions, want %d in order", len(got), versions)
+		}
+	}
+	if want := []string{"/api/v2/artifacts/d1/versions?limit=200&offset=0", "/api/v2/artifacts/d1/versions?limit=200&offset=200"}; !slices.Equal(reads, want) {
+		t.Fatalf("the fetcher sent %v, want each page once and none on the second read: %v", reads, want)
+	}
+}
+
+func TestReplayFetchTakesABlockMapFromOneRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.String() {
+		case "/api/v2/artifacts/d1?include=blocks":
+			_, _ = io.WriteString(w, `{"id":"d1","latest_version":3,"blocks":[{"id":"b1","type":"paragraph","from":0,"to":9}]}`)
+		case "/api/v2/artifacts/d1/versions/3":
+			_, _ = io.WriteString(w, `{"number":3,"markdown":"One line.\n"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	f := &replayFetcher{api: newAPI(srv.URL, "fixture", 1), raw: t.TempDir(), conc: 1, lg: log.New(io.Discard, "", 0)}
+	st := replayState{Issues: []replayIssue{{Key: "PRJ-1", Comments: []replayComment{
+		{ID: "c1", Anchor: &replayAnchor{ArtifactID: "d1"}}, {ID: "c2", Anchor: &replayAnchor{ArtifactID: "gone"}},
+	}}}}
+	unavailable, err := f.fetchBlockMaps(t.Context(), &st, nil, nil)
+	if err != nil || unavailable != 1 {
+		t.Fatalf("%d documents unavailable (%v), want the one that answers 404", unavailable, err)
+	}
+	if bm := st.BlockMaps["d1"]; bm == nil || bm.Version != 3 || len(st.BlockMaps) != 1 {
+		t.Fatalf("block maps %+v, want d1's at version 3", st.BlockMaps)
 	}
 }
 

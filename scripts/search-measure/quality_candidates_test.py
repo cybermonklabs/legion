@@ -1,6 +1,5 @@
 """Exercise quality_candidates.py against a stand-in Dispatch and dispatch CLI."""
 
-import hashlib
 import json
 import os
 import subprocess
@@ -13,9 +12,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
+from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts
 from quality_judge_test import STAND_IN
+from quality_score_test import answered, uploaded_files
 from quality_set import ClassRule, SetRefused, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, agent, data, header, held_out, person
 
@@ -143,17 +143,7 @@ class CandidatesTest(unittest.TestCase):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
                 parts = urlsplit(self.path)
-                prefix = f"/api/v1/issues/{ISSUE}/artifacts"
-                if parts.path == prefix:
-                    self.respond(200, fixture.index())
-                elif parts.path.startswith(prefix + "/"):
-                    slug, _, number = parts.path.removeprefix(prefix + "/").split("/")
-                    match = next((entry for entry in fixture.index() if entry.get("slug") == slug), None)
-                    if match is None:
-                        self.respond(404, {})
-                        return
-                    self.respond(200, (fixture.directory / f"{ISSUE}.{number}.{match['name']}").read_bytes())
-                elif parts.path == "/api/v2/search-records":
+                if parts.path == "/api/v2/search-records":
                     params = parse_qs(parts.query, keep_blank_values=True)
                     fixture.search_queries.append(params)
                     window_from = datetime.fromisoformat(params["from"][0]) if "from" in params else None
@@ -173,7 +163,10 @@ class CandidatesTest(unittest.TestCase):
                     page = ordered[:limit]
                     fixture.search_pages.append(page)
                     self.respond(200, {"items": page, "total": len(records), "limit": limit, "offset": 0})
-                else:
+                    return
+                try:
+                    self.respond(200, answered(uploaded_files(fixture.directory, ISSUE), self.path))
+                except DispatchRefused:
                     self.respond(404, {})
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -189,15 +182,6 @@ class CandidatesTest(unittest.TestCase):
 
     def put(self, name, contents):
         (self.directory / f"{ISSUE}.1.{name}").write_bytes(contents)
-
-    def index(self):
-        files = {}
-        for path in sorted(self.directory.glob(f"{ISSUE}.*")):
-            _, number, name = path.name.split(".", 2)
-            slug = name.replace(".", "-")
-            file = files.setdefault(name, {"name": name, "slug": slug, "kind": "file", "versions": []})
-            file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
-        return list(files.values())
 
     def command(self, *args, expected=0):
         completed = subprocess.run([sys.executable, "quality_candidates.py", *args], env=self.env,

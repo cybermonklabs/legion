@@ -20,7 +20,7 @@ import argparse
 import os
 
 from corpus import JsonlWriter, say, write_json, write_jsonl
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, require_under_tmpdir
+from dispatch_read import DispatchRefused, ReadOnlyDispatch, every_item, pmap, require_under_tmpdir
 
 
 
@@ -74,7 +74,7 @@ def main():
 
     artifacts, seen = [], set()
     project_lists = pmap(
-        lambda key: dispatch.get(f"/api/v1/projects/{key}/artifacts"),
+        lambda key: every_item(dispatch, f"/api/v2/projects/{key}/artifacts"),
         [project["key"] for project in projects],
         workers,
     )
@@ -83,7 +83,7 @@ def main():
             say(f"  project {project['key']} artifacts unread: {answer!r}")
             continue
         for artifact in answer:
-            if artifact["kind"] != "doc" or not artifact.get("versions"):
+            if artifact["kind"] != "doc" or not artifact["version_count"] or artifact["id"] in seen:
                 continue
             if artifact.get("issue_key") and artifact["issue_key"] not in loaded:
                 continue
@@ -96,7 +96,8 @@ def main():
 
     with_primary = [issue["key"] for issue in issues if issue.get("primary_artifact_id")]
     issue_lists = pmap(
-        lambda key: dispatch.get(f"/api/v1/issues/{key}/artifacts"), with_primary, workers, "primary documents", every=1000
+        lambda key: every_item(dispatch, f"/api/v2/issues/{key}/artifacts"),
+        with_primary, workers, "primary documents", every=1000,
     )
     unread_primaries = 0
     for key, answer in zip(with_primary, issue_lists):
@@ -105,17 +106,13 @@ def main():
             continue
         for artifact in answer:
             if (artifact.get("primary") and artifact["kind"] == "doc"
-                    and artifact.get("versions") and artifact["id"] not in seen):
+                    and artifact["version_count"] and artifact["id"] not in seen):
                 artifacts.append(artifact)
                 seen.add(artifact["id"])
     say(f"{len(artifacts)} documents, {unread_primaries} issues' primary unread")
 
     def text_of(artifact):
-        if artifact.get("issue_key"):
-            path = f"/api/v1/issues/{artifact['issue_key']}/artifacts/{artifact['slug']}/text"
-        else:
-            path = f"/api/v1/projects/{artifact['project']}/artifacts/{artifact['slug']}/text"
-        return dispatch.get(path)
+        return dispatch.get(f"/api/v2/artifacts/{artifact['id']}/versions/{artifact['latest_version']}")
 
     standalone_ids, unread = [], 0
     with JsonlWriter(out, "documents.jsonl") as documents:
@@ -139,8 +136,8 @@ def main():
     def document_items(artifact_id):
         try:
             return (
-                dispatch.get(f"/api/v1/artifacts/{artifact_id}/comments"),
-                dispatch.get(f"/api/v1/artifacts/{artifact_id}/asks"),
+                every_item(dispatch, f"/api/v2/artifacts/{artifact_id}/comments"),
+                every_item(dispatch, f"/api/v2/artifacts/{artifact_id}/asks"),
             )
         except DispatchRefused as refused:
             return refused
@@ -204,11 +201,8 @@ def issue_row(issue):
     }
 
 
-def document_row(artifact, text):
-    """One document row: its latest version's number as the text route answers it, with that
-    version's own metadata from the artifact's version list when it carries it."""
-    number = text.get("version") or max(version["number"] for version in artifact["versions"])
-    version = next((v for v in artifact["versions"] if v["number"] == number), None) or {}
+def document_row(artifact, version):
+    """One document row: the artifact's own fields and its latest version's text and metadata."""
     return {
         "artifact_id": artifact["id"],
         "issue_key": artifact.get("issue_key"),
@@ -217,11 +211,11 @@ def document_row(artifact, text):
         "name": artifact["name"],
         "primary": bool(artifact.get("primary")),
         "created_at": artifact["created_at"],
-        "version": number,
-        "version_created_at": version.get("created_at") or artifact["created_at"],
-        "version_named": bool(version.get("named")),
-        "version_summary": version.get("summary"),
-        "markdown": text.get("markdown") or "",
+        "version": version["number"],
+        "version_created_at": version["created_at"],
+        "version_named": version["named"],
+        "version_summary": version["summary"],
+        "markdown": version["markdown"],
     }
 
 

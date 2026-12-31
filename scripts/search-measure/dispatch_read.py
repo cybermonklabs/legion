@@ -169,12 +169,13 @@ class ReadOnlyDispatch:
         the one that code names, and None where the map does not name it. No token is read, named
         or printed here: the command holds the session's credential.
         """
-        if "?" in path:
+        query = urllib.parse.urlsplit(path).query
+        if not {key for key, _ in urllib.parse.parse_qsl(query, keep_blank_values=True)} <= _CLI_QUERY_KEYS:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
-            # query, which can hold a person's or an agent's search words, does not go this way.
+            # query that can hold a person's or an agent's search words does not go this way.
             # This refusal names no path, so the query reaches no message of this client either.
-            raise DispatchRefused(None, "a path with a query does not go through the dispatch "
-                                        "command; name a token for this read")
+            raise DispatchRefused(None, "a path whose query can hold search words does not go through "
+                                        "the dispatch command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
@@ -228,6 +229,8 @@ class ReadOnlyDispatch:
         raise urllib.error.HTTPError(self.base + path, answer.status, answer.reason, answer.headers,
                                      io.BytesIO(body))
 
+
+_CLI_QUERY_KEYS = frozenset({"include", "limit", "offset", "sort"})
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
 # and the command exposes no status of its own, so the code word is the only machine-readable
@@ -443,6 +446,16 @@ def _token():
     if not token:
         raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")
     return token
+
+
+def every_item(client, path):
+    """Every item of a paged list, in the list's order."""
+    items = []
+    while True:
+        page = client.get(f"{path}?limit=200&offset={len(items)}")
+        items.extend(page["items"])
+        if not page["items"] or len(items) >= page["total"]:
+            return items
 
 
 def pmap(function, items, workers=12, label=None, every=200):

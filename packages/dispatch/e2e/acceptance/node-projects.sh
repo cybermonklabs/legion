@@ -180,11 +180,11 @@ query "$section" "the spec's blocks name $project" \
 [[ "$answer" =~ ^0/[1-9] ]] || fail "$section" "the spec's blocks name $project" "blocks naming another / all: $answer"
 pass "$section" "the spec's blocks name $project"
 
-send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --argjson a "$(actor)" '{name: "notes.md", content: "# Notes\n", actor: $a}')"
+send POST "/api/v2/issues/$key/artifacts" "$(jq -cn --argjson a "$(actor)" '{name: "notes.md", content: "# Notes\n", actor: $a}')"
 want_status 201 "$section" "upload an issue document"
 node_names_project "$section" artifact "$(jq -r .artifact.ref_key "$work/body")"
 
-send POST "/api/v1/projects/$project/artifacts" "$(jq -cn --argjson a "$(actor)" --arg n "Playbook $stamp.md" '{name: $n, content: "# Playbook\n", actor: $a}')"
+send POST "/api/v2/projects/$project/artifacts" "$(jq -cn --argjson a "$(actor)" --arg n "Playbook $stamp.md" '{name: $n, content: "# Playbook\n", actor: $a}')"
 want_status 201 "$section" "upload a project document"
 node_names_project "$section" artifact "$(jq -r .artifact.ref_key "$work/body")"
 
@@ -217,7 +217,7 @@ pass "$section" "the listener lists $agent"
 printf '\x89PNG\r\n\x1a\nnode-projects %s' "$stamp" >"$work/photo.png"
 status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H "@$work/auth" \
   -F "name=photo-$stamp.png" -F "actor=$(actor)" -F "file=@$work/photo.png;type=image/png" \
-  "$base/api/v1/agents/$(q "$agent")/artifacts" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  "$base/api/v2/agents/$(q "$agent")/artifacts" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 want_status 201 "$section" "send a file in $agent's conversation"
 node_names_parties "$section" artifact "$(jq -r .artifact.ref_key "$work/body")" "session:$agent"
 
@@ -243,14 +243,14 @@ sender_party "$copy"
 node_names_parties "$section" message "$copy" "$answer" "session:$agent"
 
 section=removal
-send_as_person POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg n "Scratch $stamp.md" '{name: $n}')"
+send_as_person POST "/api/v2/issues/$key/artifacts" "$(jq -cn --arg n "Scratch $stamp.md" '{name: $n}')"
 want_status 201 "$section" "$person makes an empty document"
 scratch="$(jq -r .artifact.id "$work/body")"
 scratch_ref="$(jq -r .artifact.ref_key "$work/body")"
 [[ "$scratch" =~ $uuid_shape ]] || fail "$section" "$person makes an empty document" "the answer's id is '$scratch', not a uuid"
 [[ "$scratch_ref" =~ ^"$key"/[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
   fail "$section" "$person makes an empty document" "the answer's ref_key is '$scratch_ref', not a document address of $key"
-send_as_person DELETE "/api/v1/artifacts/$scratch"
+send_as_person DELETE "/api/v2/artifacts/$scratch"
 want_status 204 "$section" "$person removes the empty document"
 query "$section" "the removed document's node is gone" \
   "select coalesce((select state from graph_nodes where kind = 'artifact' and id = '$scratch_ref'), '(no node)')"

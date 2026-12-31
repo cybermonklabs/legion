@@ -482,7 +482,7 @@ async function seedIssue(
     title,
   })) as Json;
   const key = String(issue.key);
-  await asSession("POST", issuePath(key, "/artifacts"), {
+  await asSession("POST", `/api/v2/issues/${key}/artifacts`, {
     content: `How ${key} is proved.\n\n${checks.replaceAll("%KEY%", key)}`,
     name: "verification.md",
   });

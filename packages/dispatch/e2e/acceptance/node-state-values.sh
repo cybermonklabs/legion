@@ -166,11 +166,11 @@ key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(
 readonly spec="dispatch://$key/spec"
 readonly requirement="$spec#b-r1" requirement_node="$key/spec#r1"
 pass setup "created $key in $project, whose spec holds the requirement $requirement"
-send GET "/api/v1/issues/$key/artifacts/spec/blocks"
-want_status 200 setup "read the spec's blocks"
+send GET "/api/v2/issues/$key/artifacts?slug=spec&include=blocks"
+only_document setup "read the spec's blocks" spec .blocks
 expect setup "the spec's block r1 is a requirement" '["requirement"]' '[.[] | select(.id == "r1") | .type]'
 
-person_send POST "/api/v1/issues/$key/lenses" \
+person_send POST "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$spec" --arg f "$finding_words" '{on: $on, kind: "pre-mortem", findings: [$f]}')"
 want_status 201 setup "invoke a pre-mortem on the spec, holding a finding"
 lens_id="$(jq -er '.id' "$work/body")" || fail setup "invoke a pre-mortem on the spec" "no id: $(body)"

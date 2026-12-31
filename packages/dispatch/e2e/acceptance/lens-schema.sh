@@ -143,15 +143,15 @@ want_status 200 S1 "read the store's types after the delete"
 expect S1 "the store's types, which listed lens, list it no more" false \
   '[.store_types[].name] | index("lens") != null'
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
-send GET "/api/v1/lenses?on=$(q "$spec")"
+send GET "/api/v2/lenses?on=$(q "$spec")"
 want_status 200 S1 "read the spec's lenses after the write"
 stored="$(jq -c '[.lenses[].address]' "$work/body")"
 [[ "$stored" == "[]" ]] ||
   fail S1 "the write of a lens, whose type the store no longer holds, is refused" \
-    "the write POST /api/v1/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
+    "the write POST /api/v2/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
 pass S1 "the spec holds no lens after the write"
 query S1 "count what the store holds of lenses after the write" "$lens_census"
 [[ "$answer" == "$census_before" ]] ||
@@ -181,13 +181,13 @@ send GET /api/v1/schema/blocks
 want_status 200 S2 "read the store's types after the rows came back"
 expect S2 "the store's types list lens again" true '[.store_types[].name] | index("lens") != null'
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 [[ "$status" == 201 ]] ||
   fail S2 "the same lens write is taken by the same server" "the write $lens_write answered HTTP $status: $(body)"
 lens="$(jq -er '.address' "$work/body")" || fail S2 "the same lens write is taken" "no address: $(body)"
 readonly lens
 pass S2 "the same lens write is taken by the same server ($lens)"
-send GET "/api/v1/lenses?on=$(q "$spec")"
+send GET "/api/v2/lenses?on=$(q "$spec")"
 want_status 200 S2 "read the spec's lenses"
 expect S2 "the spec's lenses hold the lens, of its kind, with its finding" \
   "$(jq -cnS --arg l "$lens" '[{address: $l, findings: ["A finding written with the lens."], kind: "trade-off", verdict: "One store."}]')" \

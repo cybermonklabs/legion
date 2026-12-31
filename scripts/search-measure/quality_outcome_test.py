@@ -15,7 +15,7 @@ from dispatch_read import SEARCH_USER_AGENT
 from quality_judge_test import PROMPT, SET_MODEL
 from quality_run import MODES, RunRefused, read_saved_run, write_saved_run
 from quality_run_test import SearchHandler, write_rows
-from quality_score_test import FixtureReads, answer, request
+from quality_score_test import FixtureReads, answer, file_path, file_row, request
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, person, sourced
 from score_set import main
@@ -33,7 +33,7 @@ class OutcomeTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.set_file = self.directory / "set.gz"
         self.set_file.write_bytes(data(agent()))
-        self.artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
+        self.artifacts = f"/api/v2/issues/{ISSUE}/artifacts"
         self.client = FixtureReads({})
 
     def invoke(self, args, expected=0):
@@ -47,11 +47,11 @@ class OutcomeTest(unittest.TestCase):
         slug = "set-v1-jsonl-gz"
         self.client.routes.update({
             self.artifacts: [
-                {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+                file_row(ISSUE, slug),
                 {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
             ],
-            f"{self.artifacts}/{slug}/versions/1": self.set_file.read_bytes(),
-            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+            file_path(ISSUE, slug): self.set_file.read_bytes(),
+            "/api/v2/artifacts/rubric?include=text": {"markdown": PROMPT},
         })
         bearer = self.directory / "bearer"
         bearer.write_text("stand-in-token\n", encoding="utf-8")
@@ -79,13 +79,12 @@ class OutcomeTest(unittest.TestCase):
         row = person(qid)
         self.assertTrue(row["held_out"])
         self.client.routes[self.artifacts] = [
-            {"kind": "file", "slug": f"set-v{version}-jsonl-gz", "versions": [{"number": 1}]}
-            for version in (1, 3)
+            file_row(ISSUE, f"set-v{version}-jsonl-gz") for version in (1, 3)
         ] + [{"kind": "doc", "name": "judge-prompt.md", "id": "rubric"}]
         self.client.routes.update({
-            f"{self.artifacts}/set-v1-jsonl-gz/versions/1": data(row),
-            f"{self.artifacts}/set-v3-jsonl-gz/versions/1": data(sourced(row), meta=header(3)),
-            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+            file_path(ISSUE, "set-v1-jsonl-gz"): data(row),
+            file_path(ISSUE, "set-v3-jsonl-gz"): data(sourced(row), meta=header(3)),
+            "/api/v2/artifacts/rubric?include=text": {"markdown": PROMPT},
             f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
             "/api/v1/issues/ACME-1": {
                 "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"},
@@ -119,12 +118,12 @@ class OutcomeTest(unittest.TestCase):
         row = dict(agent(qid, pool={good: 2}), context=context())
         self.client.routes.update({
             self.artifacts: [
-                {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+                file_row(ISSUE, slug),
                 {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
             ],
-            f"{self.artifacts}/{slug}/versions/1": data(
+            file_path(ISSUE, slug): data(
                 row, meta={**header(2, frozen=True), "judge_model": SET_MODEL}),
-            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+            "/api/v2/artifacts/rubric?include=text": {"markdown": PROMPT},
             f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
             "/api/v1/issues/ACME-1": {
                 "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"},

@@ -18,14 +18,14 @@ from pathlib import Path
 from unittest import mock
 from uuid import uuid4
 
-from dispatch_read import SEARCH_USER_AGENT
+from dispatch_read import DispatchRefused, SEARCH_USER_AGENT
 from quality_gate import compare, print_comparison
 import quality_judge
 import quality_score
 import score_set
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
-from quality_score_test import STAMP, answer, request
+from quality_score_test import STAMP, answer, answered, file_path, request, uploaded_files
 from quality_set import REFERENCE_SET_ISSUE, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
 
@@ -96,7 +96,7 @@ class JudgeTest(unittest.TestCase):
         executable = self.directory / "dispatch"
         executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
         executable.chmod(0o700)
-        prompt_path = "/api/v1/artifacts/parcel-rubric/text"
+        prompt_path = "/api/v2/artifacts/parcel-rubric?include=text"
         self.routes = {prompt_path: {"markdown": PROMPT},
                        f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
         self.documents = [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}]
@@ -126,20 +126,10 @@ class JudgeTest(unittest.TestCase):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
                 fixture.reads.append(self.path)
-                route = self.path
-                prefix = f"/api/v1/issues/{fixture.issue}/artifacts"
-                if route == prefix:
-                    self.respond(200, fixture.index())
-                elif route.startswith(prefix + "/"):
-                    slug, _, number = route.removeprefix(prefix + "/").split("/")
-                    match = next((entry for entry in fixture.index() if entry.get("slug") == slug), None)
-                    if match is None:
-                        self.respond(404, {})
-                        return
-                    self.respond(200, (fixture.directory / f"{fixture.issue}.{number}.{match['name']}").read_bytes())
-                elif route in fixture.routes:
-                    self.respond(200, fixture.routes[route])
-                else:
+                try:
+                    self.respond(200, answered(fixture.routes | uploaded_files(fixture.directory, fixture.issue, fixture.documents),
+                                               self.path))
+                except DispatchRefused:
                     self.respond(404, {})
 
             def do_POST(self):
@@ -181,15 +171,6 @@ class JudgeTest(unittest.TestCase):
 
     def put(self, name, contents, *, version=1):
         (self.directory / f"{self.issue}.{version}.{name}").write_bytes(contents)
-
-    def index(self):
-        files = {}
-        for path in sorted(self.directory.glob(f"{self.issue}.*")):
-            _, number, name = path.name.split(".", 2)
-            slug = name.replace(".", "-")
-            file = files.setdefault(name, {"name": name, "slug": slug, "kind": "file", "versions": []})
-            file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
-        return [*self.documents, *files.values()]
 
     def command(self, *args, expected=0, program=False):
         argv = ["score_set.py", *args]
@@ -281,12 +262,12 @@ class JudgeTest(unittest.TestCase):
     def add_prompt(self, markdown):
         name, doc_id = "parcel-alternate.md", "parcel-alternate"
         self.documents.append({"kind": "doc", "name": name, "id": doc_id})
-        path = f"/api/v1/artifacts/{doc_id}/text"
+        path = f"/api/v2/artifacts/{doc_id}?include=text"
         self.routes[path] = {"markdown": markdown}
         return name, path
 
     def test_other_model_with_named_prompt_does_not_read_malformed_header_prompt(self):
-        header_path = "/api/v1/artifacts/parcel-rubric/text"
+        header_path = "/api/v2/artifacts/parcel-rubric?include=text"
         self.routes[header_path] = {"markdown": "# Missing prompt blocks"}
         name, path = self.add_prompt(PROMPT)
         run_model = "cohere/parcel-judge"
@@ -318,8 +299,8 @@ class JudgeTest(unittest.TestCase):
         ))))
         out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM), save=True)
         self.assertIn(path, self.reads)
-        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
-        self.assertIn(f"/api/v1/issues/{ISSUE}/artifacts/judge2-sample-v1-jsonl/versions/1", self.reads)
+        self.assertIn("/api/v2/artifacts/parcel-rubric?include=text", self.reads)
+        self.assertIn(file_path(ISSUE, "judge2-sample-v1-jsonl"), self.reads)
         self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
         pool = {(query.id, key) for query in query_set.queries for key in query.pool}
         for model, pairs in ((SET_MODEL, pool | {("A001", key) for key in full[:10]}), (OTHER_MODEL, pool)):
@@ -340,7 +321,7 @@ class JudgeTest(unittest.TestCase):
         out, _ = self.local_score("--judge-prompt", name, line=answer("A001", ITEM))
         self.assertIn(f"{SET_MODEL}@{prompt.hash}: 0 judge calls", out)
         self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
-        self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts/judge2-sample-v1-jsonl/versions/1", self.reads)
+        self.assertNotIn(file_path(ISSUE, "judge2-sample-v1-jsonl"), self.reads)
 
     def test_preview_fills_found_context_and_joins_version_one_by_id(self):
         later = self.directory / "later.gz"
@@ -449,7 +430,7 @@ class JudgeTest(unittest.TestCase):
         name, _ = self.add_prompt(PROMPT)
         out, _ = self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--judge-prompt", name,
                             "--baseline", str(baseline), line=answer("A001", later), save=True)
-        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
+        self.assertIn("/api/v2/artifacts/parcel-rubric?include=text", self.reads)
         self.assertIn(f"second judge {SET_MODEL}: linear weighted kappa 0.000 over 3 pairs", out)
         first = {(row["query"], row["item"]): row["grade"]
                  for row in map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines())}
@@ -825,15 +806,15 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("Issue ACME-10 ", self.calls[0]["messages"][1]["content"])
 
     def test_judging_uses_first_matched_document_block_across_score_groups(self):
-        doc = f"/api/v1/artifacts/{DOC.split(':')[1]}"
+        doc = f"/api/v2/artifacts/{DOC.split(':')[1]}"
         first = "First parcel block."
         filler = "x" * 2000
         last = "Later parcel block."
         self.routes.update({
             doc: {"name": "parcel.md", "project": "ACME"},
-            doc + "/text": {"markdown": first + filler + last},
-            doc + "/blocks": [{"id": "first", "from": 0, "to": len(first)},
-                              {"id": "later", "from": len(first + filler), "to": len(first + filler + last)}],
+            doc + "?include=text,blocks": {"markdown": first + filler + last, "blocks": [
+                {"id": "first", "from": 0, "to": len(first)},
+                {"id": "later", "from": len(first + filler), "to": len(first + filler + last)}]},
         })
         line, other = answer("A001", DOC), answer("A001", DOC)
         line["results"][0]["block_id"] = "first"

@@ -91,7 +91,7 @@ seed() {
   issues+=("$key")
   spec="dispatch://$key/spec"
   document="$(printf ':::check{#c1}\nThe check of %s that prevents the risk.\n:::\n' "$project")"
-  request agent POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg c "$document" --argjson a "$(actor)" \
+  request agent POST "/api/v2/issues/$key/artifacts" "$(jq -cn --arg c "$document" --argjson a "$(actor)" \
     '{name: "verification.md", content: $c, actor: $a}')"
   want_status 201 "$section" "write the verification document of $key"
   check="dispatch://$key/artifact/verification-md#b-c1"
@@ -102,7 +102,7 @@ seed() {
   tradeoff="$lens"
 
   if [[ "$1" == hidden ]]; then
-    request "cookie:$second" GET "/api/v1/lenses?on=$(q "$tradeoff")"
+    request "cookie:$second" GET "/api/v2/lenses?on=$(q "$tradeoff")"
     want_status 200 "$section" "$second reads the trade-off analysis before the pre-mortem is written"
     keep before.lenses
     request "cookie:$second" GET "/api/v1/references?to=$(q "$tradeoff")&kind=triggered_by"
@@ -209,7 +209,7 @@ as_first() {
 
 address_read() {
   case "$2" in
-    on) printf '/api/v1/lenses?on=%s' "$(q "$1")" ;;
+    on) printf '/api/v2/lenses?on=%s' "$(q "$1")" ;;
     *) printf '/api/v1/references?%s=%s' "$2" "$(q "$1")" ;;
   esac
 }
@@ -250,7 +250,7 @@ jq -cn --args '$ARGS.positional' "$premortem_id" "$finding_id" "$risk_id" "$run_
   "$hidden_word" "$risk_word" "$run_word" >"$work/hidden.json"
 
 
-twin C1 "the lenses on the spec" "$lens_counts" "/api/v1/lenses?on=$(q "$spec")" "/api/v1/lenses?on=$(q "$twin_spec")"
+twin C1 "the lenses on the spec" "$lens_counts" "/api/v2/lenses?on=$(q "$spec")" "/api/v2/lenses?on=$(q "$twin_spec")"
 cp "$work/bob.json" "$work/body"
 chains="$(jq -c '[.chains[] | {lenses: [.lenses[].address], stopped_at}]' "$work/body")" ||
   fail C1 "read the chains of the spec" "unreadable: $(body)"
@@ -265,7 +265,7 @@ expect C1 "$second's read of the spec lists the two public lenses, each joined t
     '{chains: [], lenses: [{address: $a, triggered: [], triggered_by: []}, {address: $b, triggered: [], triggered_by: []}]}')" \
   '{chains, lenses: [.lenses[] | {address, triggered, triggered_by}]}'
 
-as_first C1 "$first reads the lenses on the spec $spec" "/api/v1/lenses?on=$(q "$spec")"
+as_first C1 "$first reads the lenses on the spec $spec" "/api/v2/lenses?on=$(q "$spec")"
 expect C1 "$first's read of the spec walks the chain of three through her pre-mortem" \
   "$(jq -cnS --arg a "$tradeoff" --arg b "$premortem" --arg c "$inversion" '[{lenses: [$a, $b, $c], stopped_at: null}]')" \
   '[.chains[] | {lenses: [.lenses[].address], stopped_at}]'
@@ -295,7 +295,7 @@ want="$(jq -cS --arg k "$twin_key" --argjson runs '[]' "$page_rows | [.[].kind] 
 pass C2 "$second's read of $first's page counts of each kind on $key what it counts on $twin_key, which holds no hidden node: $got"
 expect C2 "$second's read of $first's page lists no run of the command bar, her run $run_id among them: a run is listed to the credential that asked it alone" \
   '[]' '[.rows[] | select(.kind == "interaction") | .id]'
-as_first C2 "$first reads the lenses on the spec $spec" "/api/v1/lenses?on=$(q "$spec")"
+as_first C2 "$first reads the lenses on the spec $spec" "/api/v2/lenses?on=$(q "$spec")"
 expect C2 "$first's lens read of the spec lists her risk under the pre-mortem at author, its lens's visibility, though it was written with none, prevented by the public check" \
   "$(jq -cnS --arg r "$risk" --arg c "$check" '[{address: $r, prevented_by: [$c], visibility: "author"}]')" \
   --arg p "$premortem" '[.lenses[] | select(.address == $p) | .risks[] | {address, prevented_by, visibility}]'
@@ -382,7 +382,7 @@ twin C4 "the part_of tuples to $spec" "$edge_counts" \
   '.edges |= sort_by([.kind, .node.kind, (.excerpt.text // "")])'
 twin C4 "the issue, with its backlink count" "$issue_counts" "/api/v1/issues/$key" "/api/v1/issues/$twin_key" 'del(.number)'
 twin C4 "the lens read of the public inversion $inversion" "$lens_counts" \
-  "/api/v1/lenses?on=$(q "$inversion")" "/api/v1/lenses?on=$(q "$twin_inversion")"
+  "/api/v2/lenses?on=$(q "$inversion")" "/api/v2/lenses?on=$(q "$twin_inversion")"
 for read in to from; do
   request "cookie:$second" GET "/api/v1/references?$read=$(q "$lens_kind")"
   want_status 200 C4 "$second reads the tuples $read $lens_kind"
@@ -426,7 +426,7 @@ as_first C4 "$first reads the tuples from the comment" "/api/v1/references?from=
 expect C4 "the tuples from the comment hold one changed_by_run tuple, to her interaction, its excerpt carrying the run's words" \
   "$(jq -cn --arg i "$interaction" --arg w "$run_word" '[["changed_by_run", $i, "interaction", true]]')" \
   --arg w "$run_word" '[.edges[] | [.kind, .node.ref, .node.kind, (.excerpt.text | contains($w))]]'
-as_first C4 "$first reads the lens read of the trade-off analysis" "/api/v1/lenses?on=$(q "$tradeoff")"
+as_first C4 "$first reads the lens read of the trade-off analysis" "/api/v2/lenses?on=$(q "$tradeoff")"
 expect C4 "the trade-off analysis answers $first the pre-mortem among the lenses it triggered, in a chain of three" \
   "$(jq -cnS --arg a "$tradeoff" --arg b "$premortem" --arg c "$inversion" '{chains: [[$a, $b, $c]], triggered: [$b]}')" \
   '{triggered: .lens.triggered, chains: [.chains[] | [.lenses[].address]]}'
@@ -458,7 +458,7 @@ want="$(jq -r '.edges | length' "$work/before.triggered.json")" ||
     "he counts $got, and counted $want before"
 pass C5 "$second counts $got triggered_by tuples into the trade-off analysis, the $want he counted before the pre-mortem was written"
 twin C5 "the lens read of the trade-off analysis" "$lens_counts" \
-  "/api/v1/lenses?on=$(q "$tradeoff")" "/api/v1/lenses?on=$(q "$twin_tradeoff")"
+  "/api/v2/lenses?on=$(q "$tradeoff")" "/api/v2/lenses?on=$(q "$twin_tradeoff")"
 cp "$work/bob.json" "$work/body"
 got="$(jq -r '.lens.triggered | length' "$work/body")" || fail C5 "count the lenses the trade-off analysis triggered" "unreadable: $(body)"
 want="$(jq -r '.lens.triggered | length' "$work/before.lenses.json")" ||
@@ -565,15 +565,15 @@ wider() {
 wider "$first's second risk, written with visibility project under her pre-mortem $premortem" "/api/v1/issues/$key/risks" \
   "$(jq -cn --arg l "$premortem" '{lens: $l, heading: "A project risk under a hidden lens", early_warning: "A sign of it",
     prevention: "A guard against it", visibility: "project"}')" "dispatch://risk/" "$premortem"
-wider "$first's lens written with visibility project on her pre-mortem $premortem" "/api/v1/issues/$key/lenses" \
+wider "$first's lens written with visibility project on her pre-mortem $premortem" "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$premortem" '{on: $on, kind: "botec", visibility: "project"}')" "dispatch://lens/" "$premortem"
-wider "$first's lens written with visibility project on $finding, the finding of her pre-mortem" "/api/v1/issues/$key/lenses" \
+wider "$first's lens written with visibility project on $finding, the finding of her pre-mortem" "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$finding" '{on: $on, kind: "botec", visibility: "project"}')" "dispatch://lens/" "$finding"
-as_first C9 "$first reads the lenses on the spec $spec" "/api/v1/lenses?on=$(q "$spec")"
+as_first C9 "$first reads the lenses on the spec $spec" "/api/v2/lenses?on=$(q "$spec")"
 expect C9 "the pre-mortem holds her one risk $risk still, so the refused risk was not stored" "[\"$risk\"]" \
   --arg p "$premortem" '[.lenses[] | select(.address == $p) | .risks[].address]'
 for on in "$premortem" "$finding"; do
-  as_first C9 "$first reads the lenses on $on" "/api/v1/lenses?on=$(q "$on")"
+  as_first C9 "$first reads the lenses on $on" "/api/v2/lenses?on=$(q "$on")"
   expect C9 "no lens stands on $on, so the refused lens was not stored" '[]' '[.lenses[].address]'
 done
 

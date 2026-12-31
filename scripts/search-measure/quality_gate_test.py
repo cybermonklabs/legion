@@ -10,13 +10,12 @@ from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dispatch_read import DispatchRefused
 from measure_test import FakeClock
 from quality_judge_test import PROMPT
 from quality_outcome_test import baseline_row
 from quality_run import MODES, write_saved_run
 from quality_run_test import SearchHandler, write_rows
-from quality_score_test import answer
+from quality_score_test import answer, answered, file_path, file_row
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, sourced
 from score_set import main
@@ -37,20 +36,17 @@ class DispatchFixture:
                        f"/api/v1/issues/{CHANGE}": {"key": CHANGE},
                        f"/api/v1/issues/{DRY_ISSUE}": {"key": DRY_ISSUE},
                        f"/api/v1/issues/{ISSUE}": {"key": ISSUE},
-                       f"/api/v1/issues/{ISSUE}/artifacts": [
-                           {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
-                           for n in (1, 2, 3)]}
+                       f"/api/v2/issues/{ISSUE}/artifacts": [
+                           file_row(ISSUE, f"set-v{n}-jsonl-gz") for n in (1, 2, 3)]}
         later = {2: lambda row: dict(row, context=context()), 3: sourced}
         for version in (1, 2, 3):
-            self.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v{version}-jsonl-gz/versions/1"] = data(
+            self.routes[file_path(ISSUE, f"set-v{version}-jsonl-gz")] = data(
                 *(later[version](row) if version > 1 else row for row in rows),
                 meta=header(version, frozen=version != 3))
 
     def get(self, path):
         self.reads.append(path)
-        if path in self.routes:
-            return self.routes[path]
-        raise DispatchRefused(404, "NOT_FOUND")
+        return answered(self.routes, path)
 
     def get_bytes(self, path):
         return self.get(path)
@@ -93,9 +89,9 @@ class EarlyRefusalTest(unittest.TestCase):
             return path
 
         full, keywords = saved("full"), saved("keywords", mode="keywords_only")
-        set_index = f"/api/v1/issues/{ISSUE}/artifacts"
-        prompt_path = "/api/v1/artifacts/parcel-rubric/text"
-        item_path = "/api/v1/artifacts/parcel-extra"
+        set_index = f"/api/v2/issues/{ISSUE}/artifacts"
+        prompt_path = "/api/v2/artifacts/parcel-rubric?include=text"
+        item_path = "/api/v2/artifacts/parcel-extra"
         env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer), "ANTHROPIC_BASE_URL": url,
                "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
         scoring = {"--model-under-test": "none", "--set-issue": ISSUE, "--cache": cache,
@@ -133,7 +129,7 @@ class EarlyRefusalTest(unittest.TestCase):
                 client = DispatchFixture(rows)
                 client.routes[item_path] = {"project": "ACME", "name": "Parcel label",
                                             "created_at": "2026-11-01T00:00:00Z"}
-                client.routes[item_path + "/text"] = {"markdown": "A parcel label"}
+                client.routes[item_path + "?include=text"] = {"markdown": "A parcel label"}
                 item_issue = f"/api/v1/issues/{ITEM.split(':', 1)[1]}"
                 client.routes[item_issue] = {"status": "todo", "title": "Parcel label",
                                              "created_at": "2026-11-01T00:00:00Z"}

@@ -655,7 +655,7 @@ func (s *replaySeeder) ensureDoc(ctx context.Context, key string, d *issueDoc) e
 	if local == "" {
 		text := firstVersionText(d.is, d.a, d.text, d.plan)
 		res, err := s.write(ctx, seedWrite{kind: "doc-create", issue: key, docBytes: len(text), step: "doc-create", logged: d.a.ID,
-			method: "POST", path: "/api/v1/issues/" + key + "/artifacts", body: jsonBody(docCreateBody(d.a.Name, text))})
+			method: "POST", path: "/api/v2/issues/" + key + "/artifacts", body: jsonBody(docCreateBody(d.a.Name, text))})
 		if err != nil {
 			return err
 		}
@@ -715,7 +715,7 @@ func (s *replaySeeder) ensureFile(ctx context.Context, key string, a *replayArti
 			return err
 		}
 		res, err := s.write(ctx, seedWrite{kind: "file-create", issue: key, step: "file-create", logged: a.ID,
-			method: "POST", path: "/api/v1/issues/" + key + "/artifacts", body: rawBody{ct, body}})
+			method: "POST", path: "/api/v2/issues/" + key + "/artifacts", body: rawBody{ct, body}})
 		if err != nil {
 			return err
 		}
@@ -737,7 +737,7 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 	}
 	edit := func(n, size int, ops []any) error {
 		if _, err := s.write(ctx, seedWrite{kind: "history-edit", issue: key, docBytes: size, docID: d.local, step: "history-edit", logged: fmt.Sprintf("%s@%d", d.a.ID, n),
-			method: "POST", path: "/api/v1/artifacts/" + d.local + "/edits", body: jsonBody(historyEditBody(ops))}); err != nil {
+			method: "POST", path: "/api/v2/artifacts/" + d.local + "/edits", body: jsonBody(historyEditBody(ops))}); err != nil {
 			return err
 		}
 		if got, err := s.maxVersion(ctx, d.local); err != nil {
@@ -864,19 +864,21 @@ func restoreEditOps(padBlock, run, beforeBlock string) []any {
 
 func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pad string) ([]any, error) {
 	p := d.plan
-	res := s.api.call(ctx, "GET", "/api/v1/artifacts/"+d.local+"/blocks", who{}, nil)
+	res := s.api.call(ctx, "GET", "/api/v2/artifacts/"+d.local+"?include=blocks", who{}, nil)
 	if !res.ok() {
 		return nil, &seedError{step: "blocks-read", logged: d.a.ID, status: res.status, code: errorCode(res.body)}
 	}
-	var blocks []struct {
-		ID   string `json:"id"`
-		From int    `json:"from"`
+	var doc struct {
+		Blocks []struct {
+			ID   string `json:"id"`
+			From int    `json:"from"`
+		} `json:"blocks"`
 	}
-	if err := json.Unmarshal(res.body, &blocks); err != nil {
+	if err := json.Unmarshal(res.body, &doc); err != nil {
 		return nil, fmt.Errorf("blocks-read %s: undecodable response", d.a.ID)
 	}
 	blockAt := func(what string, from int) (string, error) {
-		for _, b := range blocks {
+		for _, b := range doc.Blocks {
 			if b.From == from {
 				return b.ID, nil
 			}
