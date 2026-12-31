@@ -145,7 +145,18 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/messages/{id}", Status: http.StatusOK,
-			Setup: on("id", targeted, nil, nil, alice), Missing: messageMissing,
+			Setup: on("id", func(t *testing.T, tour *RouteTour) string {
+				id := targeted(t, tour)
+				// The relay can change the pending attempt between the delete's read and write.
+				database := tour.Database
+				for _, server := range QuietServersOn(database.Pool.Config().ConnConfig.Database) {
+					if server.Relaying.Load() {
+						AwaitAttemptSettled(t, database, id, "", 1)
+						break
+					}
+				}
+				return id
+			}, nil, nil, alice), Missing: messageMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/messages/{id}/corrections", Status: http.StatusOK,
