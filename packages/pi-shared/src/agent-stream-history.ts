@@ -46,7 +46,7 @@ export interface OrderedHistoryEntry {
 
 export interface TranscriptEntry<M> extends OrderedHistoryEntry {
   readonly raw: M;
-  readonly indexKey?: string;
+  readonly indexKey?: string | undefined;
 }
 
 interface HistoryPosition {
