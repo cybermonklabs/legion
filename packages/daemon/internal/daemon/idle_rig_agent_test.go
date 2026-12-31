@@ -62,17 +62,20 @@ type idleRigRole struct {
 
 type idleRigRegistration struct {
 	Generation uint64
+	Session    string
 	Contract   int
 	Agent      []string
 }
 
 type idleRigMessage struct {
-	ID         string
-	Delivery   string
-	Text       string
-	At         time.Time
-	Session    string
-	DuringTurn string
+	ID             string
+	Delivery       string
+	Text           string
+	At             time.Time
+	Session        string
+	ProcessSession string
+	Generation     uint64
+	DuringTurn     string
 }
 
 type idleRigPlan struct {
@@ -266,10 +269,10 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 
 func (a *idleRigAgents) registering(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Pod, Role  string
-		Generation uint64
-		Contract   int
-		Agent      []string
+		Pod, Role, Session string
+		Generation         uint64
+		Contract           int
+		Agent              []string
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -282,7 +285,7 @@ func (a *idleRigAgents) registering(w http.ResponseWriter, r *http.Request) {
 		seen = &idleRigRole{}
 		a.roles[key] = seen
 	}
-	seen.Registrations = append(seen.Registrations, idleRigRegistration{Generation: request.Generation, Contract: request.Contract, Agent: request.Agent})
+	seen.Registrations = append(seen.Registrations, idleRigRegistration{Generation: request.Generation, Session: request.Session, Contract: request.Contract, Agent: request.Agent})
 	a.mu.Unlock()
 	writeIdleRigJSON(w, map[string]string{})
 }
@@ -316,7 +319,10 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn string }
+	var request struct {
+		Pod, Role, Kind, ID, Delivery, Text, DuringTurn, Session string
+		Generation                                               uint64
+	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -329,7 +335,7 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 		a.roles[key] = seen
 	}
 	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC(),
-		Session: seen.Session, DuringTurn: request.DuringTurn}
+		Session: seen.Session, ProcessSession: request.Session, Generation: request.Generation, DuringTurn: request.DuringTurn}
 	switch request.Kind {
 	case "wire_prompt":
 		seen.WirePrompts = append(seen.WirePrompts, message)
@@ -1016,7 +1022,7 @@ func (p *idleRigRoleProcess) register(bootToken string) error {
 		return err
 	}
 	if err := p.post(p.rig+"/agent/registering", map[string]any{
-		"pod": p.pod, "role": p.role, "generation": p.generation, "contract": contract, "agent": p.agent,
+		"pod": p.pod, "role": p.role, "generation": p.generation, "session": p.session, "contract": contract, "agent": p.agent,
 	}, nil); err != nil {
 		return err
 	}
@@ -1301,6 +1307,7 @@ func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
 func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	if err := p.post(p.rig+"/agent/record", map[string]any{
 		"pod": p.pod, "role": p.role, "kind": "prompt", "id": prompt.ID, "delivery": prompt.DeliveryID, "text": prompt.Message,
+		"session": p.session, "generation": p.generation,
 	}, nil); err != nil {
 		return err
 	}
