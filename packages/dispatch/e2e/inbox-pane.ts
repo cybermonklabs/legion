@@ -69,8 +69,8 @@ export function inboxRow(page: Page, askId: string): Locator {
 }
 
 async function markSquare(page: Page, askId: string) {
-  return page
-    .locator(`[data-inbox-row="${askId}"] [role="checkbox"]`)
+  return inboxRow(page, askId)
+    .locator('[role="checkbox"]')
     .evaluate((box: HTMLElement) => {
       box.scrollIntoView({ block: "center" });
       const label = box.closest("label");

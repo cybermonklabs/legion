@@ -1030,11 +1030,10 @@ export class Writes {
       const { endsAfterMs } = entry;
       const left = entry.write.pressedAt + (endsAfterMs ?? KEPT_SEND_RESUME_MS) - Date.now();
       entry.expiry = setTimeout(
-        () =>
-          this.#drop(
-            [entry],
-            endsAfterMs === undefined ? undefined : new WriteBoundError(endsAfterMs)
-          ),
+        () => {
+          const ended = endsAfterMs === undefined ? undefined : new WriteBoundError(endsAfterMs);
+          for (const target of this.#take([entry], ended)) this.#advance(target);
+        },
         Math.max(0, left)
       );
     }
@@ -1360,10 +1359,6 @@ export class Writes {
     const targets = this.#take(entries);
     this.#kept.forgetWritesOf(gone);
     return targets;
-  }
-
-  #drop(entries: readonly Entry[], ended?: Error): void {
-    for (const target of this.#take(entries, ended)) this.#advance(target);
   }
 
   #take(entries: readonly Entry[], ended?: Error): Set<string | undefined> {

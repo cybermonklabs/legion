@@ -818,12 +818,7 @@ const EVERY_ROW_READ: RowsRead = { failed: false, more: false, reading: false };
  *  non-empty `q`, so an address carrying only spaces narrows nothing and says nothing about it.
  *  A field filter, or an assignee filter on anyone but the reader, comes next, in the words the
  *  app's other lists use for a filtered list, with **Clear filters** under it.
- *  Otherwise the credential requests above the bands wait on
- *  the viewer as much as an ask whose turn is theirs, so it says nothing until their list has
- *  come back with none waiting: while the list loads, or after it fails, the Inbox cannot say that
- *  nothing needs them. An expired request waits on nobody (`awaitsDecision`), so a list holding
- *  only expired ones still lets it say so, above which the section lists them for dismissal. The
- *  two assignee lines left differ because only the reader's own list is about them: a cleared
+ *  The two assignee lines left differ because only the reader's own list is about them: a cleared
  *  filter is about everyone. Nothing is drawn under the line: the Inbox view lists every thread
  *  the reader has not dismissed, read or not, so no thread waits anywhere else for a line to
  *  point at. */
