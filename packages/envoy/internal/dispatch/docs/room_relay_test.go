@@ -109,6 +109,18 @@ func awaitRelayRoom(t *testing.T, service *Service, room string) {
 		return !loading && !pending && !deferred
 	})
 	awaitCatchUpLane(t, service)
+	awaitRoomKeeper(t, service.roomReread.keeper)
+}
+
+func awaitRoomKeeper(t *testing.T, keeper *roomKeeper) {
+	t.Helper()
+	testwait.Eventually(t, "the room keeper to take the loaded rooms up", func() bool {
+		keeper.mu.Lock()
+		defer keeper.mu.Unlock()
+		return len(keeper.arriving) == 0 && !keeper.full
+	})
+	keeper.signal()
+	testwait.Eventually(t, "the room keeper to finish the loaded rooms' claims", func() bool { return len(keeper.wake) == 0 })
 }
 
 func afterRelaySends(t *testing.T, pair processPair) {

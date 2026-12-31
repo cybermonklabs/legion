@@ -2356,7 +2356,7 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 		spec.Repository, spec.DefaultBranch = repo, "main"
 		spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv] = base, head
 		spec.Env[workspace.ReviewGitExecEnv] = git
-		spec.Env[workspace.GitBaseURLVariable] = "https://127.0.0.1:1"
+		spec.Env[workspace.GitBaseURLVariable] = "https://127.0.0.1:65536"
 		if tc.proof != "" {
 			spec.Env[workspace.ReviewComparisonEnv] = tc.proof
 		}

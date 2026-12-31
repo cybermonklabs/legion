@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -24,6 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		List: core.ListBoundsForAPI{Default: core.SearchDefaultLimit, Max: searchMaxLimit},
 		Refusals: core.ListRefusals(core.QueryProjectMalformedRefusal, numberProjectMalformedRefusal, core.IssueStatusInvalidRefusal,
-			searchAuthorInvalidRefusal, core.ValuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal),
+			searchAuthorInvalidRefusal, core.ValuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal,
+			apicode.Refusal{Condition: apicode.SearchResultsQueryInvalid, Code: apicode.InvalidQuery}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

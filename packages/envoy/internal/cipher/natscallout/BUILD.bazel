@@ -145,6 +145,40 @@ LOGIN = [
     "TestLoginSizeStartsWithAShortListAndNoHub",
 ]
 
+# keep
+ROLES_AND_LONGEST = [
+    "TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant",
+    "TestAListenerTakesNoSecondCopyOfAHandOver",
+    "TestARoleSendCrossesTheRoleServiceAndOneListenerAndComesBack",
+    "TestASessionOfAPersonWhoseNameJSONEscapesGetsItsRoleSend",
+    "TestASessionPublishesItsOwnRoleSendAndNoOthers",
+    "TestASessionReachesItsOwnRepliesAndNoHandOver",
+    "TestASessionWhoseIDNoRoleSubjectTakesKeepsItsGrant",
+    "TestASessionsRoleSubjectsNameItsVerifiedAuthority",
+    "TestATokenWithNoReadableAuthorityKeepsItsGrantAndSendsToNoRole",
+    "TestAWebhookListenerTakesAHandOverAndStoresItsRoleMessage",
+    "TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession",
+    "TestDispatchPublishesItsOwnRoleSendAndNoOthers",
+    "TestDispatchReceivesItsOwnRoleRepliesAlone",
+    "TestEveryAdmittedUserExpiresWithin900Seconds",
+    "TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins",
+    "TestOnlyAnAllProjectListenerEntryHoldsTheHandOver",
+    "TestOnlyAnAllProjectListenerTakesAHandOver",
+    "TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther",
+    "TestOnlyTheRoleServicesUserAndAccountGetItsGrant",
+    "TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable",
+    "TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore",
+    "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
+    "TestTheHandOverGrantsNoLaterOperation",
+    "TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain",
+    "TestTheRoleServiceAnswersOnNoOtherInboxOfACaller",
+    "TestTheRoleServiceReachesNoStoreAndNoNotification",
+    "TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount",
+    "TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress",
+    "TestTwoAccountsOfOneDispatchEachSendAndHearTheirAnswer",
+    "TestTwoAccountsOfOneDispatchLoadAndEachGetsItsRights",
+]
+
 go_library(
     name = "natscallout",
     srcs = [
@@ -185,6 +219,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
@@ -205,6 +240,7 @@ go_test(
         "admitted_grants_test.go",
         "answerkeys_test.go",
         "callout_test.go",
+        "catchup_test.go",
         "clickhouse_test.go",
         "consumer_drill_test.go",
         "deadline_test.go",
@@ -241,12 +277,14 @@ go_test(
         "private_projects_test.go",
         "proof_frontier_test.go",
         "protected_test.go",
+        "publishers_test.go",
         "queue_test.go",
         "reads_test.go",
         "redial_test.go",
         "refusal_log_test.go",
         "report_test.go",
         "request_size_test.go",
+        "role_test.go",
         "room_grant_test.go",
         "scrape_test.go",
         "session_list_test.go",
@@ -264,10 +302,12 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
+    ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep
@@ -316,6 +356,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -327,6 +368,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:android": [
@@ -360,6 +402,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -371,6 +414,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:darwin": [
@@ -404,6 +448,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -415,6 +460,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -448,6 +494,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -459,6 +506,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:freebsd": [
@@ -492,6 +540,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -503,6 +552,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:illumos": [
@@ -536,6 +586,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -547,6 +598,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:ios": [
@@ -580,6 +632,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -591,6 +644,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:linux": [
@@ -624,6 +678,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -635,6 +690,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -668,6 +724,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -679,6 +736,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:openbsd": [
@@ -712,6 +770,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -723,6 +782,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:solaris": [
@@ -756,6 +816,7 @@ go_test(
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/natscred",
             "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
@@ -767,6 +828,7 @@ go_test(
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nats_go//micro",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "//conditions:default": [],
@@ -798,6 +860,19 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/Dockerfile",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_roles_and_longest_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(ROLES_AND_LONGEST),
+        "-test.parallel=4",
     ],
     race = "on",
 )
@@ -910,6 +985,7 @@ go_tagged_test(
     of = "natscallout_test",
     data = [
         ":hub_image_nats_server",
+        "//bazel/go:nats_server_stamp.bzl",
         "//packages/envoy:go.mod",
     ],
     deadline = 60,

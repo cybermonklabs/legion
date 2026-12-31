@@ -487,6 +487,35 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
   }
 });
 
+test("an editor the reader opens right after a line closes keeps the focus, however late the next frame comes", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement?.closest("[data-tree-line]")).not.toBeNull());
+    const held: FrameRequestCallback[] = [];
+    const frames = spyOn(globalThis, "requestAnimationFrame").mockImplementation((run) =>
+      held.push(run)
+    );
+    try {
+      await user.keyboard("{Escape}");
+      expect(document.querySelector("[data-tree-line]")).toBeNull();
+      act(() => row(R3).focus());
+      await user.keyboard("e");
+      const editor = within(row(R3)).getByRole("textbox");
+      expect(document.activeElement).toBe(editor);
+      expect(held.length, "the closed line asked for a frame").toBeGreaterThan(0);
+      act(() => {
+        for (const run of held.splice(0)) run(performance.now());
+      });
+      expect(within(row(R3)).queryByRole("textbox"), "the editor stays open").toBe(editor);
+      expect(document.activeElement).toBe(editor);
+    } finally {
+      frames.mockRestore();
+    }
+  });
+});
+
 test("a read again keeps the selection, the folds, the open field with its words, and the focus", async () => {
   const given = server();
   await withTree(given, async ({ client, row, user }) => {
@@ -810,6 +839,28 @@ const menuActs = () =>
     each.getAttribute("data-tree-menu-act")
   );
 
+test("Escape in the dialog that declines an open question closes that dialog at once, and the question keeps its answer field", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  await withTree(given, async ({ row, user }) => {
+    const question = () => row(`ask/${IDS.q2}`);
+    const dialog = () => screen.queryByRole("dialog", { name: "Decline to answer" });
+    await waitFor(() => expect(question().querySelector("[data-ask-menu-button]")).not.toBeNull());
+    await user.click(
+      question().querySelector<HTMLElement>("[data-ask-menu-button]") as HTMLElement
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+    await waitFor(() =>
+      expect(dialog()?.querySelector("textarea")).toBe(
+        document.activeElement as HTMLTextAreaElement
+      )
+    );
+    await user.keyboard("Not ours.{Escape}");
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(question().querySelector("[data-ask-answer]")).not.toBeNull();
+  });
+});
+
 test("the row's menu stands in the page itself, where the pane that holds the outline cannot cut it off", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
@@ -888,6 +939,47 @@ test("words selected in a row are quoted into a new row under it, which q opens"
     });
     await waitFor(() => expect(field.value.startsWith("> ")).toBe(true));
     expect(field.value.trimEnd()).toBe(`> ${post.text}`);
+  });
+});
+
+const FIRST_RULE = samplePage().nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+
+test.each([
+  [
+    "the words its writer gave it",
+    `[the *first* rule](${R1_ADDRESS})`,
+    `[the *first* rule](${R1_ADDRESS})`,
+  ],
+  ["the words of the row it names", R1_ADDRESS, `[${FIRST_RULE}](${R1_ADDRESS})`],
+])("a quoted link to a requirement keeps %s", async (_, written, quoted) => {
+  const given = server();
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? { ...node, text: `It follows ${written} above.`, text_tree: undefined }
+        : node
+    ),
+  };
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const link = await linkIn(row(R3), CITED);
+    const words = link.closest("p");
+    if (words === null) throw new Error("the link stands in no paragraph");
+    window.getSelection()?.selectAllChildren(words);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await screen.findByRole("toolbar", { name: "Selected words" });
+    await user.keyboard("q");
+    const field = await waitFor(() => {
+      const line = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (line === null) throw new Error("the quote opened no row");
+      return within(line).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+    });
+    await waitFor(() => expect(field.value.trimEnd()).toBe(`> It follows ${quoted} above.`));
   });
 });
 

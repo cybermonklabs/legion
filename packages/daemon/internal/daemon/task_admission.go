@@ -94,6 +94,26 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			continue
 		}
 		recorded := records[fact.Key]
+		if w.taskIssues != nil && recorded != nil && recorded.Parent == nil && fact.Parent == "" && recorded.StoppedBy != "" &&
+			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+			// A stopped root's own todo waits for its own event, as a stopped child's does: a listing that
+			// took its revision while the stop holds would leave that event outdated, so the root would stay
+			// done at its old generation once the issue worker's custody write clears the stop. A snapshot
+			// reload does not hand over that todo while the stop is recorded, so a read that fails here is
+			// owed to the issue reconcile, which decides the root again, and a replay that fails keeps its
+			// events.
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
+			if err != nil {
+				w.log.Warn("could not read whether the stopped root's todo waits for its own event; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
+			if len(events) > 0 {
+				w.offerListedEvents(ctx, events, hint, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, hint) })
+				continue
+			}
+		}
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
 			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
@@ -237,12 +257,31 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
+		mirrored := summaries
+		if boot {
+			refilled, err := w.takeDispatchRefill(ctx, tx, listed)
+			if err != nil {
+				return err
+			}
+			if refilled {
+				mirrored = listed
+			}
+		}
+		// UsesTypedAdmission reads an issue this pass did not ask Dispatch about as native, which is
+		// right for admission. A refill also writes such issues, a closed one for example: each keeps
+		// the blockers its listing shows.
+		asked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
+			_, read := keys[key]
+			return read && w.admission.UsesTypedAdmission(ctx, key)
+		})
+		if err := blockers.Reconcile(asked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
 		if err := w.recordListedPriorities(ctx, tx, standing); err != nil {
 			return err
 		}
+		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
+		// record.CatchesUp reads (workflow.derivedStanding).
 		reconcile := w.admission.Recover
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
@@ -392,7 +431,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)

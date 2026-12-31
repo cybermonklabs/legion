@@ -91,6 +91,10 @@ func underRole(prefix, project, role string) (string, error) {
 	return bounded(prefix + project + "." + role)
 }
 
+// RoleMailboxStream is the stream that holds the unread messages of every role, and MailboxStream
+// those of every session.
+const RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
+
 func RoleMailboxSubject(project, role string) (string, error) {
 	return underRole(RoleMailboxPrefix, project, role)
 }
@@ -158,7 +162,8 @@ func RoleCallSubject(verb, sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
 }
 
-// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads the held roles that
+// the service serves.
 func RoleHoldersSubject(identity string) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: identity %q is not one subject token", identity)
@@ -200,6 +205,23 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 		return "", "", false
 	}
 	return caller, identity, true
+}
+
+// DispatchEndpoints is every endpoint that the listener serves for Dispatch.
+func DispatchEndpoints() []string { return slices.Clone(dispatchEndpoints) }
+
+// DispatchEndpointPrefix is the request subject of one of DispatchEndpoints up to the identity.
+func DispatchEndpointPrefix(endpoint string) string { return dispatchEndpointPrefixes[endpoint] }
+
+func DispatchEndpointSubject(endpoint, identity string) (string, error) {
+	prefix, known := dispatchEndpointPrefixes[endpoint]
+	if !known {
+		return "", fmt.Errorf("native: %q is not an endpoint for Dispatch", endpoint)
+	}
+	if len(identity) > DispatchIdentityMaxBytes || !ValidSubjectToken(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token of at most %d bytes", identity, DispatchIdentityMaxBytes)
+	}
+	return prefix + identity, nil
 }
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {

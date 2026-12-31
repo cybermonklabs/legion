@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -394,7 +395,8 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 		for _, path := range []string{"/v1/interests/", "/v1/sessions"} {
 			refuse(path, refilling)
 			response, refillingLines := read(route)
-			apitest.RequireEnvoyRefilling(t, response, "7")
+			pattern := strings.ReplaceAll(strings.ReplaceAll(route, key, "{key}"), document.ID, "{id}")
+			testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), pattern, response, "7")
 
 			refuse(path, plain)
 			response, plainLines := read(route)
@@ -614,25 +616,9 @@ func (rig unsubscribeRig) requireRequests(t *testing.T, place unsubscribePlace, 
 	return stored
 }
 
-func requestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
-	t.Helper()
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
-	}
-	body := response.Body.String()
-	answer := apitest.DecodeBody[map[string]struct {
-		EventIDs []int64 `json:"event_ids"`
-	}](t, response)
-	named := answer["write_recipients"].EventIDs
-	if len(answer) != 1 || len(named) != 1 {
-		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, body)
-	}
-	return named[0]
-}
-
 func (rig unsubscribeRig) requireUnsubscribeTaken(t *testing.T, what string, place unsubscribePlace, session string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	named := requestNamedBy(t, what, response)
+	named := apitest.RequestNamedBy(t, what, response)
 	stored := rig.Stored(t, place, session)
 	if len(stored) == 0 || stored[len(stored)-1].ID != named {
 		t.Fatalf("%s: the answer names event %d, want the newest request of %s on the %s: %+v", what, named, session, place.name, stored)
@@ -1143,7 +1129,7 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 			session := fmt.Sprintf("ses_reported_at_once_%d", index)
 			rig.Follow(session, place.topic)
 			rig.Follow(other, place.topic)
-			requestNamedBy(t, "a press on another agent, whose request stays open", rig.press(t, place, other))
+			apitest.RequestNamedBy(t, "a press on another agent, whose request stays open", rig.press(t, place, other))
 			attempts := rig.attempts()
 			var reported int64
 			reportOnceCommitted := func() {
@@ -1162,7 +1148,7 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 			press := apitest.NewDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, press.WithContext(context.WithValue(press.Context(), beforeRequestsAreRead{}, reportOnceCommitted)))
-			if named := requestNamedBy(t, "a press whose request is reported once it is stored", response); named != reported {
+			if named := apitest.RequestNamedBy(t, "a press whose request is reported once it is stored", response); named != reported {
 				t.Fatalf("the press stored request %d, and the report before its second read names %d", named, reported)
 			}
 			if got := rig.attempts(); got != attempts {
@@ -1631,7 +1617,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 			}
 			var named []int64
 			for range 2 {
-				named = append(named, requestNamedBy(t, "one of two presses at once", apitest.AwaitResponse(t, answered)))
+				named = append(named, apitest.RequestNamedBy(t, "one of two presses at once", apitest.AwaitResponse(t, answered)))
 			}
 			slices.Sort(named)
 			stored := rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
@@ -1924,7 +1910,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	t.Run("a person's removal reaches the session", func(t *testing.T) {
 		place := rig.places[0]
 		rig.Follow(session, place.topic)
-		request := fmt.Sprint(requestNamedBy(t, "the removal", rig.press(t, place, session)))
+		request := fmt.Sprint(apitest.RequestNamedBy(t, "the removal", rig.press(t, place, session)))
 		if !slices.ContainsFunc(sent(t), func(item contracts.Envelope) bool {
 			return item.Topic == contracts.LegacyAgentSubject(session) && item.SourceEventID == request
 		}) {
@@ -2329,7 +2315,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 			}
 
 			own := rig.Serve(caller.Presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
-			requestID := requestNamedBy(t, "the live document's own subscriber", own)
+			requestID := apitest.RequestNamedBy(t, "the live document's own subscriber", own)
 			listener.Mu.Lock()
 			remaining := slices.Clone(listener.Interests[sessionA])
 			listener.Mu.Unlock()
