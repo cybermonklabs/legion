@@ -7,14 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -75,45 +71,20 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	if access.SeesEveryRow(viewer) {
 		return body, nil
 	}
-	hides, unasked := s.hiddenAgents(ctx, viewer, placed)
+	hides, unasked := s.HiddenAgents(ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the origins of agents, since it could not be read which of them its caller sees",
-			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+		s.WarnOriginsUnread(ctx, err)
 		header.Del("ETag")
 	}
 	header.Del("Content-Length")
 	return agents.HideOrigins(hides), nil
 }
 
-// hiddenAgents tells which of agents viewer does not see: each that names a project hidden from
-// viewer, and by one question for all the others each that the list of agents hides, since an agent
-// can work in more projects than the one it names. Where the question fails, it hides all that it
-// asked for and answers the failure too.
-func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
-	own := func(agent contracts.DispatchWorkflowActor) bool { return agent.ID != "" && agent.ID == viewer.Session }
-	namesHidden := func(agent contracts.DispatchWorkflowActor) bool {
-		return slices.ContainsFunc(agent.Projects(), func(project string) bool { return !viewer.Reads(project) })
-	}
-	var asked []string
-	for _, agent := range agents {
-		if agent.ID != "" && !own(agent) && !namesHidden(agent) {
-			asked = append(asked, agent.ID)
-		}
-	}
-	slices.Sort(asked)
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), slices.Compact(asked), viewer)
-	return func(agent contracts.DispatchWorkflowActor) bool {
-		return !own(agent) && (namesHidden(agent) || !seen[agent.ID])
-	}, err
-}
-
-// originWriter holds an answer that can name an agent the caller does not see. It passes the bytes
-// of a file, which every route that serves one sends as an attachment, and the answer of a route
-// that declares nothing but stored bytes.
 type originWriter struct {
 	http.ResponseWriter
 	ctx    context.Context
 	stored bool
+	passes bool
 	status int
 	held   *bytes.Buffer
 }
@@ -127,7 +98,7 @@ func (w *originWriter) decide(status int) {
 	switch {
 	case read && access.SeesEveryRow(viewer), !compressibleAnswer(w.Header()):
 		return
-	case w.stored && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
+	case (w.stored || w.passes) && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
 		return
 	}
 	w.held = holdAnswer()
@@ -172,5 +143,7 @@ func (w *originWriter) FlushError() error {
 func (w *originWriter) Flush() {
 	_ = w.FlushError()
 }
+
+func (w *originWriter) PassBlocks() { w.passes = true }
 
 func (w *originWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

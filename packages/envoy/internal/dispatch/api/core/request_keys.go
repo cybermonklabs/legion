@@ -402,6 +402,9 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response, held.keptForm())
+		if err == nil {
+			body, err = s.projectKeptRefusal(r.Context(), *held.Status, body)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
