@@ -77,9 +77,6 @@ func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issu
 	if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
 		return nil
 	}
-	if declaredAnswer(ctx, root.Key, ask, mark) {
-		return e.leaveToDeclaredWait(ctx, tx, root, ask, mark)
-	}
 	answer, by := "workflow: a person acted on an ask of a root waiting on them", record.AnsweredByReply
 	switch {
 	case decline != nil:
