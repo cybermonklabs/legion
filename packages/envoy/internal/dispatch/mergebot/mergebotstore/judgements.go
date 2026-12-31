@@ -4,7 +4,7 @@ import "context"
 
 func (s *Store) LatestJudgement(ctx context.Context, repo string) (int64, error) {
 	var latest int64
-	err := s.pool.QueryRow(ctx, `select coalesce((select judgement from merge_bot_judgements where repo = $1), 0)`, repo).Scan(&latest)
+	err := s.pool.QueryRow(ctx, `select coalesce((select judgement from merge_bot_marks where repo = $1 and kind = 'judgement'), 0)`, repo).Scan(&latest)
 	return latest, err
 }
 
