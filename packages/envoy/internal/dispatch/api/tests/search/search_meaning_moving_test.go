@@ -526,3 +526,38 @@ func TestTheLookOfASearchThatLostItsReaderDoesNotWaitBehindAMove(t *testing.T) {
 	}
 	requireLostReaderAnswer(t, before, after, core.SearchCauseReachFailed)
 }
+
+// TestAWaitingTextOfAHiddenProjectChangesNoAnswer puts another text in the queue for each vector of
+// VAULT. bob may not read VAULT, and his search, of the present and at a past time, must be answered
+// byte for byte as before. Its control is alice, who owns VAULT: the same search finds VAULT's items
+// for her before, and none of them after.
+func TestAWaitingTextOfAHiddenProjectChangesNoAnswer(t *testing.T) {
+	t.Parallel()
+	f := newLostReaderFixture(t)
+	f.vaultInItsPartition(t)
+	f.ensure(t)
+	targets := []string{lostReaderTarget, testserver.WithAsOf(t, lostReaderTarget, f.Cut)}
+	read := func(target, login string) lostReaderAnswer {
+		t.Helper()
+		return f.answer(t, target, login, apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login), 0)
+	}
+	before := map[string]lostReaderAnswer{}
+	for _, target := range targets {
+		before[target] = read(target, "bob")
+		if owner := read(target, "alice"); len(before[target].vault) != 0 || len(owner.vault) == 0 {
+			t.Fatalf("control: %s finds %q of VAULT for bob and %q for alice, want none and some", target, before[target].vault, owner.vault)
+		}
+	}
+	apitest.SeedExec(t, f.Database, "another text waiting for each vector of VAULT", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+		select e.kind, e.id, 'A waiting text', md5('another text'), e.covers, e.project_key
+		  from embeddings e where (e.kind, e.id) in (select v.kind, v.id from meaning_vectors v where v.project_key = 'VAULT')
+		on conflict (kind, id) do update set content_hash = excluded.content_hash`)
+	for _, target := range targets {
+		if after := read(target, "bob"); after.body != before[target].body {
+			t.Errorf("%s as bob, who may not read VAULT, is answered\n%s\nwhere before VAULT's texts waited it was\n%s", target, after.body, before[target].body)
+		}
+		if owner := read(target, "alice"); len(owner.vault) != 0 {
+			t.Errorf("%s as alice still finds %q of VAULT, whose texts all wait changed", target, owner.vault)
+		}
+	}
+}
