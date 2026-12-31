@@ -214,7 +214,7 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 			panic("advisorystore: " + row.Name + " has no wait in a mode of the keys")
 		}
 		if mode == Exclusive && row.oneExclusiveKey {
-			if exclusive != "" && keys[i].member != exclusive {
+			if exclusive != "" {
 				panic("advisorystore: a transaction takes at most one " + row.Name + " key exclusive, so a wait takes no more")
 			}
 			exclusive = keys[i].member
@@ -494,9 +494,6 @@ var errKeysApart = errors.New("advisorystore: a statement over keys went out aft
 // It refuses the statement where a callback of its part ran before pgx sent it (Batch.Send).
 func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
 	a := r.answer
-	if a.part != nil && a.part.began {
-		return "", nil, errKeysApart
-	}
 	a.ctx, a.conn = ctx, conn
 	if a.part == nil || !a.part.timed {
 		if clock := writeClockOf(conn.PgConn().Conn()); clock != nil {
@@ -509,6 +506,9 @@ func (r *keyRewriter) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql stri
 func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 	a.part.began = true
 	_, err := results.Exec()
+	if a.conn == nil {
+		return nil
+	}
 	a.probed = true
 	if err == nil {
 		a.runs = true
