@@ -524,7 +524,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 {{- end}}
    Read the change of each file:
      git diff {{.calibrated}} {{.main}} -- <file>
-   If a block can take more time after the change, a new calibration does not show it. For that, measure the ratio ciOverReference again, as packages/envoy/internal/dispatch/store/README.md says.
+   If a block can take more time after the change, a new calibration does not show it. For that, measure the ratio ciOverReference again before the next cut, as packages/envoy/internal/dispatch/store/README.md says.
 {{- else}}
    The calibration stays valid after the merge.
 {{- end}}
@@ -577,6 +577,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git diff --stat <commit> HEAD -- {{.migrations}}/{{.name}} {{.pins}}
    If these two lines print nothing, only merges of main came after that commit, and they left the baseline and the pins as they were. Then this step is done. Go to step 6.
    If the answer says that they failed, and it names the commit that git rev-parse HEAD prints, do not run all tests again. Go on with its targets at the lines below: after "failed at", run the failed targets again. After "failed again", run them at the commit of main.
+   If the answer says that they were compared with main, and it names that commit, do not repeat a run whose result it gives. Go on where the steps below compare the tests.
    If the answer says that the new baseline is wrong, and it names that commit, run no test. Undo the cut, correct the cause that the answer gives, and make a new cut.
    In each other case, push the branch and run the tests:
      git push origin HEAD
@@ -603,7 +604,29 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git worktree remove --force "$atmain"
    In a Legion pod, use this line in place of the last two commands:
      "$LEGION_REMOTE_TEST" --ref "$held" $(printf -- '--bazel %s ' "$@")
-   Compare the names and the messages of the failed tests, not of the targets, because one target of store_test holds many tests. Read them in the full log of the run, because its last lines do not always hold them:
+   Read the messages of the failed tests in the full log of each run, because its last lines do not always hold them.
+   A run that did not start or did not end says nothing about the baseline. A failed download or a lost machine is a cause. Start such a run again.
+   A test that only ran out of time also says nothing about the baseline. Its messages name a deadline, a timeout or a wait that gave up, and no wrong value. Run each such test alone, here and at the commit of main. Put its name in place of <test>, and its target in place of <target>:
+     held=$(git merge-base HEAD refs/remotes/origin/main)
+     atmain=$(mktemp -d) &&
+       git worktree add --detach "$atmain" "$held" &&
+       for tree in "$PWD" "$atmain"; do (cd "$tree" && bazel test --test_sharding_strategy=disabled --test_output=all --test_arg='-test.run=^<test>$' <target>); done
+     git worktree remove --force "$atmain"
+   In a Legion pod, use these lines in place of the last two commands. A target can run the test more than one time:
+     for commit in "$(git rev-parse HEAD)" "$held"; do
+       log=$(mktemp)
+       "$LEGION_REMOTE_TEST" --ref "$commit" --bazel <target> --test-arg '-test.run=^<test>$' --out "$log"
+       gcloud storage cat "$(grep -ao 'gs://[^ ,]*/artifacts.tar.gz' "$log" | tail -1)" |
+         tar -xzO --wildcards '*/test.log' | grep -aoE -- '--- [A-Z]+: Test[^ ]* \([0-9.]+s\)'
+     done
+   Each run must print "--- PASS" or "--- FAIL" with the name of the test and its time. If it prints neither, and no log says that the test timed out, the test did not run, also if the target passed. Correct the name, and run it again.
+   If a target ran out of time and names no test, run it again by itself with the lines for the failed targets.
+   Write the results on the pull request too. Put the failed tests, the kind of their messages and the results of the tests that ran alone in place of <result>. Give no address of a log:
+     gh pr comment --body "The tests of the new baseline were compared with main at $(git rev-parse HEAD) in <run>: <result>"
+   Compare the names and the messages of the failed tests, not of the targets, because one target of store_test holds many tests. The first of these lines that fits a test decides:
+     - A test that ran out of time and passes here alone needs no correction. If its target failed for time in both runs here, name the target in the body of the pull request too: it has little time left, and it can fail again in the tests before the merge.
+     - A test that runs out of time here alone too, and not on main: run both again. If the answer is the same, the baseline makes the test slower, and it is wrong.
+     - A test that runs out of time alone on both counts as a test that fails on main too. A test that fails alone with another message counts as one that fails with that message. The lines below decide.
      - A test of store_test that passes here the second time needs no correction.
      - A test of store_test that fails on main too, with the same message, needs no correction.
      - A test of store_test that fails here again and not on main: read what its failed check compares. In these cases, correct the test, and the baseline stays:

@@ -511,7 +511,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	server, production := []string{"--database-url", c.server}, []string{"--recorded", "production=" + c.recorded}
 
 	c.refusesEach(t,
-		refusal{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "dev-postgres.sh", "2. --recorded", recordedQuery}, ""},
+		refusal{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "dev-postgres.sh", "-c autovacuum=off", "2. --recorded", recordedQuery}, ""},
 		refusal{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}, "postgresql://"},
 		refusal{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}, ""},
 		refusal{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "connection refused"}, ""},
@@ -598,8 +598,18 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 		nextTake:   "revoke all on next_b from public;\n",
 		nextBlock:  "do $$ begin alter table next_b rename to away; alter table away rename to next_b; end $$;\n",
 	}
-	namesKinds := []string{tables + ": alter default privileges revoke all on tables from public", sequences + ": alter default privileges revoke all on sequences from public"}
-	namesRevokes := []string{firstTake + " takes a right on public.next_a, and a block of " + firstBlock + " can", nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can"}
+	namesKinds := []string{
+		tables + ": alter default privileges revoke all on tables from public",
+		sequences + ": alter default privileges revoke all on sequences from public",
+		"Ask one question for each statement: does pg_dump of a clean server show what the statement does?",
+	}
+	namesRevokes := []string{
+		firstTake + " takes a right on public.next_a, and a block of " + firstBlock + " can",
+		nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can",
+		"If the object still has the same name after the block, add the REVOKE to the list guards.",
+		"If the block drops the object, add the REVOKE to the list dumpedBlocks.",
+		"If the block gives the object another name or another schema, no list can carry the REVOKE.",
+	}
 	for _, row := range []struct {
 		name  string
 		files crafted

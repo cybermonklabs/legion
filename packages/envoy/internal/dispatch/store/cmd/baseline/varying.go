@@ -329,7 +329,7 @@ If the line above says that a block can drop, rename or move an object, an earli
   - If the object still has the same name after the block, add the REVOKE to the list guards.
   - If the block drops the object, add the REVOKE to the list dumpedBlocks.
   - If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
-` + alsoInTheTest + `
+` + alsoInTheTest + ` Add the file of the block to that list too. Without it, the cut in the test does not need the REVOKE.
 
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
 A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.

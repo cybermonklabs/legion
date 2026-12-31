@@ -637,20 +637,30 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 		t.Fatal("the run prints no line that takes the failed targets")
 	}
 	const prove, cold = "//example:baseline_prove_test", "//example:coldmigration_test"
+	const slow, address, result = "TestExample", "gs://example/results/artifacts.tar.gz", "--- PASS: TestExample (1.25s)"
+	const alone = " --test_sharding_strategy=disabled --test_output=all --test_arg=-test.run=^" + slow + "$ " + cold
+	const aloneInPod = " --bazel " + cold + " --test-arg -test.run=^" + slow + "$"
 	head, main := c.git("rev-parse", "HEAD"), c.others.git("rev-parse", "main")
 	for _, row := range []struct {
 		name  string
 		inPod bool
 		want  []string
 	}{
-		{"with bazel", false, []string{head + " " + prove + " " + storeTest + "_shard_3 " + cold, main + " " + prove + " " + storeTest + "_shard_3 " + cold}},
-		{"on the build service of a pod", true, []string{head + " --bazel " + prove + " --bazel " + storeTest + "_shard_3 --bazel " + cold, main + " --bazel " + prove + " --bazel " + storeTest + "_shard_3 --bazel " + cold}},
+		{"with bazel", false, []string{head + " " + prove + " " + storeTest + "_shard_3 " + cold, main + " " + prove + " " + storeTest + "_shard_3 " + cold, head + alone, main + alone}},
+		{"on the build service of a pod", true, []string{head + " --bazel " + prove + " --bazel " + storeTest + "_shard_3 --bazel " + cold, main + " --bazel " + prove + " --bazel " + storeTest + "_shard_3 --bazel " + cold, head + aloneInPod, main + aloneInPod}},
 	} {
 		tools := t.TempDir()
 		log := filepath.Join(tools, "log")
+		for shard, text := range map[string]string{"shard_1_of_2": "a line with no end" + result + "\n", "shard_2_of_2": "testing: warning: no tests to run\nPASS\n"} {
+			dir := filepath.Join(tools, "stored", "testlogs", shard)
+			if err := errors.Join(os.MkdirAll(dir, 0o755), os.WriteFile(filepath.Join(dir, "test.log"), []byte(text), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for name, script := range map[string]string{
 			"bazel":  "shift; echo \"$(git rev-parse HEAD) $*\" >> '" + log + "'",
-			"remote": "shift; echo \"$*\" | sed 's/  */ /g; s/ $//' >> '" + log + "'",
+			"remote": "shift; echo \"$*\" | sed 's/  */ /g; s/ $//; s/ --out .*//' >> '" + log + "'; for last; do :; done; case $* in *--out*) echo 'stored " + address + ", 1 bytes' > \"$last\" ;; esac",
+			"gcloud": "[ \"$*\" = 'storage cat " + address + "' ] && tar -C '" + filepath.Join(tools, "stored") + "' -czf - .",
 			"gh":     "echo \"$4\" >> '" + log + ".comments'",
 		} {
 			if err := testexec.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
@@ -658,10 +668,12 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 			}
 		}
 		targets := prove + " " + storeTest + "_shard_3 " + cold
-		lines := "set -- " + targets + "\n"
-		for line := range strings.Lines(strings.ReplaceAll(failed, "<targets>", targets)) {
+		lines, remote := "set -- "+targets+"\n", false
+		for line := range strings.Lines(strings.NewReplacer("<targets>", targets, "<target>", cold, "<test>", slow).Replace(failed)) {
 			command, isCommand := strings.CutPrefix(line, "     ")
-			remote := strings.Contains(line, "$LEGION_REMOTE_TEST")
+			if !isCommand {
+				remote = strings.HasPrefix(line, "   In a Legion pod, use ")
+			}
 			local := strings.Contains(line, "bazel test") || strings.Contains(line, "atmain")
 			switch {
 			case !isCommand || strings.HasPrefix(strings.TrimSpace(command), "- "):
@@ -676,8 +688,12 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 		shell := exec.Command("sh", "-euc", lines)
 		shell.Dir = c.dir
 		shell.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"), "LEGION_REMOTE_TEST="+filepath.Join(tools, "remote"), "TMPDIR="+tools)
-		if out, err := shell.CombinedOutput(); err != nil {
+		out, err := shell.CombinedOutput()
+		if err != nil {
 			t.Fatalf("%s: the printed lines ended with %v\n%s\n%s", row.name, err, lines, out)
+		}
+		if row.inPod && !strings.HasSuffix("\n"+string(out), "\n"+result+"\n"+result+"\n") {
+			t.Errorf("%s: the printed lines end with\n%s\nwant the result of the test once for each commit", row.name, out)
 		}
 		ran, err := os.ReadFile(log)
 		if err != nil {
@@ -693,9 +709,9 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 		_, prefix, _ := strings.Cut(stdout, `startswith("`)
 		prefix, _, _ = strings.Cut(prefix, `"`)
 		written := strings.Split(strings.TrimSpace(string(comments)), "\n")
-		for i, says := range []string{" failed at ", " failed again at ", " found it wrong at ", " passed at "} {
-			if len(written) != 4 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.HasSuffix(written[i], " in <run>: "+targets) {
-				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, one of a wrong baseline and one of the pass, and the read finds each by %q", row.name, written, prefix)
+		for i, says := range []string{" failed at ", " failed again at ", " were compared with main at ", " found it wrong at ", " passed at "} {
+			if len(written) != 5 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.HasSuffix(written[i], " in <run>: "+targets) {
+				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, one of the comparison, one of a wrong baseline and one of the pass, and the read finds each by %q", row.name, written, prefix)
 				break
 			}
 		}

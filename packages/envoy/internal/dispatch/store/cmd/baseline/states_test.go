@@ -720,7 +720,7 @@ func TestOnlyTheSessionsOwnCommentGivesTheResultOfTheTests(t *testing.T) {
 		body, _, _ := strings.Cut(line, "\"\n")
 		printed = append(printed, reading{"the comment " + body, []comment{{"The tests of an older baseline.", true}, {body, true}}, body})
 	}
-	if len(printed) != 4 {
+	if len(printed) != 5 {
 		t.Errorf("the run prints %d comments; want one for each result of the tests", len(printed))
 	}
 	for _, row := range append(printed, []reading{
