@@ -124,7 +124,20 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       const reconnect = Promise.withResolvers<void>();
       const reconnectPaused = Promise.withResolvers<void>();
       let pauseReconnect = false;
+      const readPath = `/api/v1/issues/${issue.key}`;
+      const upstreamResponses = new WeakMap<Request, APIResponse>();
+      let captureIssueResponse = false;
       if (outcome === "revoke") {
+        await dashboard.route(
+          (url) => url.pathname === readPath,
+          async (route) => {
+            const request = route.request();
+            if (!captureIssueResponse || request.method() !== "GET") return route.fallback();
+            const response = await route.fetch({ maxRedirects: 0 });
+            upstreamResponses.set(request, response);
+            await route.fulfill({ response });
+          }
+        );
         await dashboard.routeWebSocket(isLiveSocketUrl, async (route) => {
           if (pauseReconnect) {
             reconnectPaused.resolve();
@@ -277,8 +290,6 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       if (outcome === "observe") return;
 
       if (outcome === "revoke") {
-        const readPath = `/api/v1/issues/${issue.key}`;
-        const upstreamResponses = new WeakMap<Request, APIResponse>();
         const refused = dashboard.waitForResponse(
           (response) =>
             new URL(response.url()).pathname === readPath &&
@@ -296,16 +307,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
           );
           expect(removed.status).toBe(200);
           expect((await alice.request.get(new URL(readPath, baseUrl).href)).status()).toBe(404);
-          await dashboard.route(
-            (url) => url.pathname === readPath,
-            async (route) => {
-              const request = route.request();
-              if (request.method() !== "GET") return route.fallback();
-              const response = await route.fetch({ maxRedirects: 0 });
-              upstreamResponses.set(request, response);
-              await route.fulfill({ response });
-            }
-          );
+          captureIssueResponse = true;
         } finally {
           reconnect.resolve();
         }
