@@ -478,15 +478,15 @@ func TestTheVerificationDecisionCountsNoAcceptanceOfWorkItDidNotTake(t *testing.
 	})
 	r.join(t)
 	r.review(t, "review")
-	accepted, receipt := r.acceptAsTheDaemonLaunchesIt(t)
+	_, receipt := r.acceptAsTheDaemonLaunchesIt(t)
 	if before := r.decided(t); before.Pass || len(countedKinds(before, "acceptance")) != 0 {
 		t.Fatalf("while accept needs nothing: the decision %+v; want no acceptance counted", before)
 	}
 	selectPlan(t, r.TaskSettlementFixture, 2, acceptTask())
 	if evidence := r.evidence(t); !slices.ContainsFunc(evidence.Basis.Reports, func(deciding workflowstore.DecidingReport) bool {
-		return deciding.Attempt == accepted
+		return deciding.Receipt == receipt.ID
 	}) {
-		t.Fatalf("with accept made to need review: the merge gate decides from %+v; want accept's attempt %s among them", evidence.Basis.Reports, accepted)
+		t.Fatalf("with accept made to need review: the merge gate decides from %+v; want accept's report %s among them", evidence.Basis.Reports, receipt.ID)
 	}
 	gated, decided := r.gated(t), r.decided(t)
 	want := []verificationMissing{refusedAcceptance("accept", receipt.ID, tookNoWork), noTaskAcceptance}
@@ -511,7 +511,6 @@ func (atTheHeadAlone) JoinedTree(context.Context, string, string, []workflowstor
 	return "", nil
 }
 
-// evidence is the merge gate's task evidence of #70 at the head, read as the decision reads it.
 func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow {
 	t.Helper()
 	w, err := api.NewVerificationReader(*api.ServerDepsForTest(r.Served)).TaskWorkflow(t.Context(), r.Issue.Key)
@@ -521,6 +520,7 @@ func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow 
 	return w
 }
 
+// evidence is the merge gate's task evidence of #70 at the head, read as the decision reads it.
 func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence {
 	t.Helper()
 	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, taskVerificationHead, apitest.SettlementRepo, "", apitest.SettlementPull)
