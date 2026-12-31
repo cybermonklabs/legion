@@ -252,12 +252,16 @@ func treeContent(t *testing.T, tree json.RawMessage) json.RawMessage {
 
 func heldByItsOneBlock(t *testing.T, whole string) json.RawMessage {
 	t.Helper()
-	var blocks []json.RawMessage
+	var document struct {
+		Content []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"content"`
+	}
 	tree := pmdoc.DisplayJSON(whole, pmdoc.DisplayLatest)
-	if err := json.Unmarshal(treeContent(t, tree), &blocks); err != nil || len(blocks) != 1 {
+	if err := json.Unmarshal(tree, &document); err != nil || len(document.Content) != 1 {
 		t.Fatalf("%q reads as %s, want one block (%v)", whole, tree, err)
 	}
-	return treeContent(t, blocks[0])
+	return document.Content[0].Content
 }
 
 func decodedTree(t *testing.T, tree json.RawMessage) any {
@@ -314,6 +318,9 @@ func sameNodes(content, item any) (same, byRuns bool) {
 }
 
 func sameRuns(content, item string) bool {
+	if content == item {
+		return true
+	}
 	if !slices.Equal(whitespaceRuns.Split(content, -1), whitespaceRuns.Split(item, -1)) {
 		return false
 	}

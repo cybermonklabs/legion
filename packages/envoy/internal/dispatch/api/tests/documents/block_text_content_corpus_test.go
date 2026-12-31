@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -44,6 +45,10 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					continue
 				}
 				got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+				if len(got) > 0 && bytes.Equal(got, held) && !bytes.Contains(held, []byte(`\t`)) {
+					counts.exact++
+					continue
+				}
 				read, item := decodedTree(t, got), decodedTree(t, held)
 				if same, byRuns := sameNodes(read, item); same && byRuns {
 					counts.byRuns++
@@ -58,8 +63,8 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 						continue
 					}
 				}
-				if read := decodedTree(t, got); withoutBlankCodeEnd(item) {
-					if same, _ := sameNodes(read, item); same {
+				if withoutBlankCodeEnd(item) {
+					if same, _ := sameNodes(decodedTree(t, got), item); same {
 						counts.setAside++
 						continue
 					}
