@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,6 +64,23 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
+	gitHub := planGitHubReads{
+		archives: sync.OnceValues(func() (map[string]workflowstore.TaskArchive, error) {
+			return s.verifyTaskArchives(r.Context(), input.Archives)
+		}),
+		pulls: originalTaskPulls{},
+	}
+	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.putIssuePlanUnderSchema(w, r, input, unchanged, gitHub)
+	})
+}
+
+type planGitHubReads struct {
+	archives func() (map[string]workflowstore.TaskArchive, error)
+	pulls    originalTaskPulls
+}
+
+func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
@@ -145,7 +163,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.answerPlanDispositionReplay(w, r, s.Deps.Store.Pool, dispositionWrite, nil) {
 			return
 		}
-		archives, err = s.verifyTaskArchives(ctx, input.Archives)
+		archives, err = gitHub.archives()
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -159,7 +177,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, func(preview []workflowstore.PlanTask) {
+		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.CallerProject, tasks, gitHub.pulls, func(preview []workflowstore.PlanTask) {
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
@@ -580,7 +598,7 @@ func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treel
 	}
 	graph := workflowstore.NewDependencyGraph(tx, holder)
 	for _, task := range plan.Tasks {
-		if task.ChildIssue == "" {
+		if task.ChildIssue == "" && task.ProducesWork() {
 			repositories[task.ID] = strings.ToLower(cmp.Or(task.Repository, inheritedRepo))
 		}
 	}
@@ -599,7 +617,7 @@ func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treel
 			if len(inputs) < 2 {
 				continue
 			}
-			candidates := slices.Clone(inputs)
+			var candidates []string
 			add := func(id string) {
 				if candidateRepo, local := repositories[id]; local && candidateRepo == repo && !slices.Contains(candidates, id) {
 					candidates = append(candidates, id)
@@ -616,12 +634,12 @@ func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treel
 				}
 			}
 			slices.Sort(candidates)
-			joined, err := graph.JoinedAttestationTask(ctx, plan, candidates, inputs)
+			joined, err := graph.JoinedAttestationTask(ctx, plan, inputs, candidates)
 			if err != nil {
 				return err
 			}
 			if joined == "" {
-				return core.Errorf(apicode.PlanInput, "task %s attests %s without a joined revision. Add a join that needs these tasks and include it as an input",
+				return core.Errorf(apicode.PlanInput, "task %s attests %s without a joined revision. Add a join that needs these tasks and include it in attests",
 					check.ID, strings.Join(inputs, ", "))
 			}
 		}
