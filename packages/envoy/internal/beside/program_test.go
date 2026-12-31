@@ -45,18 +45,13 @@ const (
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
 	if os.Getenv(socketVar) != "" {
-		err := Run(context.Background(), Settings{
+		os.Exit(Main(context.Background(), Settings{
 			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
 			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
 			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		})
-		if err == nil {
-			os.Exit(0)
-		}
-		fmt.Fprintln(os.Stderr, "the program ended:", err)
-		os.Exit(1)
+		}))
 	}
 	os.Exit(listenerservertest.Main(m))
 }

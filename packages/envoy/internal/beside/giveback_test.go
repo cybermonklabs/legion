@@ -115,6 +115,18 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 	}
 }
 
+// A launcher that asked for a give-back in that moment must not take this end for one.
+func TestTheEndOfTheSessionIsNoGiveBack(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.pluginClaims(t, plugin)
+	p.sayEnded()
+	p.program.WaitExit(t, "the end of the session")
+	require.Equal(t, 1, p.program.Cmd.ProcessState.ExitCode(), "%s", p.program.Output.String())
+	require.Equal(t, hubSession, p.registered(t).SessionID)
+	require.Equal(t, hubSession, p.holder(t, legionsRole).Holder)
+}
+
 // The plugin starts again too then, and would wait minutes for a role that the program claimed before it.
 func TestAStartOfTheWholeAgentLeavesLegionsRoleToThePlugin(t *testing.T) {
 	t.Parallel()

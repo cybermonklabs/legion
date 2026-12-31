@@ -57,6 +57,21 @@ type Settings struct {
 	Log     *slog.Logger
 }
 
+// Main is Run, and answers the program's status. Status 0 tells the launcher that everything is given
+// back (legionacp.ResumedVariable), so the end of the agent's session has another one.
+func Main(ctx context.Context, s Settings) int {
+	err := Run(ctx, s)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrSessionEnded):
+		s.Log.Info("envoy-agent ends", "reason", err)
+	default:
+		s.Log.Error("envoy-agent ends", "error", err)
+	}
+	return 1
+}
+
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
 func Run(ctx context.Context, s Settings) error {
 	ctx, stop := context.WithCancel(ctx)
