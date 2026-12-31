@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -203,7 +204,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	history.keep("after A's commit")
 	requireReversedPair(t, database, pair.ID, aEvent.ID)
 
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 	history.keep("the end, after the fill")
@@ -309,7 +310,7 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 			t.Fatalf("empty the keyword table, its marks and its cursor (%s): %v", statement, err)
 		}
 	}
-	if err := textversions.FillToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table again on the quiet database: %v", err)
 	}
 	if _, err := textversions.SweepToEnd(t.Context(), filled.database); err != nil {
