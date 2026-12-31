@@ -24,6 +24,7 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 		wantIdentity bool
 	}{
 		{name: "discovery redirect"},
+		{name: "device authorization before discovery redirect"},
 		{name: "refresh redirect", wantRefresh: 1},
 		{name: "HTTP token endpoint"},
 		{name: "issuer mismatch"},
@@ -47,6 +48,7 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 			t.Cleanup(away.Close)
 
 			var discoveries, refreshes atomic.Int32
+			var started atomic.Bool
 			issuer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				origin := "https://" + r.Host
@@ -58,12 +60,21 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 					case "discovery redirect":
 						http.Redirect(w, r, away.URL+r.URL.Path, http.StatusTemporaryRedirect)
 						return
+					case "device authorization before discovery redirect":
+						if started.Load() {
+							http.Redirect(w, r, away.URL+r.URL.Path, http.StatusTemporaryRedirect)
+							return
+						}
+						metadata["device_authorization_endpoint"] = origin + "/device"
 					case "HTTP token endpoint":
 						metadata["token_endpoint"] = away.URL + "/token"
 					case "issuer mismatch":
 						metadata["issuer"] = away.URL
 					}
 					_ = json.NewEncoder(w).Encode(metadata)
+				case "/device":
+					started.Store(true)
+					_, _ = w.Write([]byte(`{"device_code":"fixture-device-code","user_code":"fixture-user-code"}`))
 				case "/token":
 					refreshes.Add(1)
 					if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != "refresh_token" ||
@@ -87,7 +98,15 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 				Flow:         &DeviceFlow{Issuer: issuer.URL, ClientID: clientID, ClientSecret: clientSecret, HTTP: issuer.Client()},
 				RefreshToken: refreshToken,
 			}
-			token, kind, err := identity.Token(testwait.Context(t))
+			ctx := testwait.Context(t)
+			wantDiscoveries := int32(1)
+			if tc.name == "device authorization before discovery redirect" {
+				if _, err := identity.Flow.Start(ctx); err != nil {
+					t.Fatalf("device authorization failed: %v", err)
+				}
+				wantDiscoveries = 2
+			}
+			token, kind, err := identity.Token(ctx)
 			if tc.wantIdentity {
 				if err != nil || token != idToken {
 					t.Error("the client did not return the identity from the matching HTTPS issuer")
@@ -95,8 +114,8 @@ func TestPersonIdentityIssuerTransportPolicy(t *testing.T) {
 			} else if err == nil || token != "" || kind != "" {
 				t.Error("the client did not refuse the issuer response")
 			}
-			if discoveries.Load() != 1 || refreshes.Load() != tc.wantRefresh {
-				t.Errorf("issuer got %d discovery requests and %d refresh grants; want 1 and %d", discoveries.Load(), refreshes.Load(), tc.wantRefresh)
+			if discoveries.Load() != wantDiscoveries || refreshes.Load() != tc.wantRefresh {
+				t.Errorf("issuer got %d discovery requests and %d refresh grants; want %d and %d", discoveries.Load(), refreshes.Load(), wantDiscoveries, tc.wantRefresh)
 			}
 			if awayRequests.Load() != 0 || awayCredentials.Load() != 0 {
 				t.Errorf("other peer got %d requests, %d carrying credentials; want zero", awayRequests.Load(), awayCredentials.Load())
