@@ -606,6 +606,7 @@ const infraGCP = "packages/envoy/infra/gcp/dispatch_kube.go:"
 const (
 	whyProductions = "production's"
 	whyRunsOwn     = "the run's own, random, from the run's Secret"
+	whyRUM         = "Datadog browser RUM: unset, the page loads no RUM, and the server answers the replay's POST /api/v2/rum/forward 503 RUM_DISABLED after its sign-in, so no measurement of a load test leaves the copy (internal/dispatch/routes/rum.go)"
 	whyPodView     = "the pod view reads production's session pods: their Kubernetes series in production's Google Cloud project and their spend and model calls in production's BigQuery tables, which no copy may reach; unset, the pod routes answer an empty page (cmd/dispatch/settings_pod_view.go)"
 )
 
@@ -709,13 +710,13 @@ var copyOtherRenderedSettings = map[string]otherRendered{
 		agentInfra + "dispatch/Pulumi.prod.yaml:6,8,22, dispatch/main.go:362-373,430-437,2119-2123,2671-2700, shared/dispatch/dispatch.go:7,84-89",
 		"", "the origins of production's tailnet and of its in-cluster callers, Legion's daemons, which call no copy; the load generator calls the copy at DISPATCH_SERVER_URL's origin, which needs no entry"},
 	"DISPATCH_RUM_APPLICATION_ID": {"an optional reference to the production RUM application-id Secret key (reference at source)", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:220-223,2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_RUM_CLIENT_TOKEN": {"an optional reference to the production RUM client-token Secret key (reference at source)", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:220-223,2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_RUM_SITE": {"us3.datadoghq.com", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_RUM_ENV": {"prod", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_POD_VIEW_PROJECT":          {"production's agent-infra Google Cloud project (value at source)", podViewSource, "", whyPodView},
 	"DISPATCH_POD_VIEW_LOCATIONS":        {"the three cluster/namespace pairs production's session pods run in (value at source)", podViewSource, "", whyPodView},
 	"DISPATCH_POD_VIEW_EVICTIONS":        {"logging_googleapis_com:user_session_pod_evictions,logging_googleapis_com:user_session_pod_api_evictions,logging_googleapis_com:user_agent_pod_evictions", podViewSource, "", whyPodView},
@@ -736,8 +737,9 @@ var copyOtherRenderedSettings = map[string]otherRendered{
 	"DISPATCH_DECISION_MODEL":                      {"jev-latest", decisionModelSource + "339", "", whyDecisionModel},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"the model's own HTTP endpoint (URL at source)", decisionModelSource + "345", "", whyDecisionModel},
 	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"the model's mounted key file (path at source)", decisionModelSource + "339, dispatch/decisionmodel.go:20", "", whyDecisionModel},
-	"DISPATCH_ACCESS_ACCOUNTS":                     {"one service account (identity at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:38, dispatch/accessaccounts.go:57", "", whyAdmitsNoCaller},
-	"DISPATCH_EXCLUSION_ROSTER_READERS":            {"service accounts (identities at source)", agentInfraNow + "dispatch/privateprojects.go:50", "", whyAdmitsNoCaller},
+	"DISPATCH_ACCESS_ACCOUNTS": {"one service account (identity at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:38, dispatch/accessaccounts.go:57", "",
+		"a stated difference: production names the one service account that its membership and access/person routes admit, and a run whose mix sends those requests names the replay's own there, as cluster.sh up's --mix says; it sets it beside the run's --dispatch-env, so no manifest renders it"},
+	"DISPATCH_EXCLUSION_ROSTER_READERS": {"service accounts (identities at source)", agentInfraNow + "dispatch/privateprojects.go:50", "", whyAdmitsNoCaller},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND": {"anthropic", agentInfra + "dispatch/Pulumi.prod.yaml:543, dispatch/main.go:2066-2068,2440-2500",
 		"anthropic", "production's: Anthropic Messages, which the model gateway and the stand-in serve"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT": {"the in-cluster model gateway's HTTP endpoint (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:544, dispatch/main.go:2066-2068,2440-2500",

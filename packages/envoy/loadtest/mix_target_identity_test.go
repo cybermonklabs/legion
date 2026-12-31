@@ -471,6 +471,44 @@ func TestReplayBrokerAuthorMismatchKeepsItsWireCredential(t *testing.T) {
 	}
 }
 
+func TestReplayPersonalTokenNamesNoSessionOfAnotherPerson(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	const personal = "dsp_replay-personal-token"
+	if err := storeMixPersonalToken(ctx, c.database.Pool, "alice", personal); err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range []struct {
+		name, tie, credential string
+		sent                  bool
+	}{
+		{"a session that no broker tied, under alice's token", "", accesslog.KindToken, true},
+		{"a session tied to bob, under alice's token", "bob", accesslog.KindToken, false},
+		{"a session tied to bob, under the shared token", "", accesslog.KindSharedToken, true},
+		{"a session whose newest tie is alice's, under alice's token", "alice", accesslog.KindToken, true},
+	} {
+		if row.tie != "" {
+			if _, err := c.database.Pool.Exec(ctx, `insert into session_owners (session_id, login, first_at)
+				select distinct author->>'id', $1, now() + $2 * interval '1 second' from comments where author->>'kind' = 'session'`, row.tie, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		route := targetRoute("PATCH /api/v1/comments/{id}", accesslog.KindSession, landing)
+		route.Peers.Credentials = map[string]mixCount{row.credential: {Requests: 1000}}
+		_, d := c.drawerFor(t, route)
+		d.s.credentials = mixCredentials{accesslog.KindSharedToken: nil, accesslog.KindToken: &callerCredential{token: personal}}
+		pools, err := loadMixPools(ctx, c.url, d.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.s.pools = pools
+		if req, ok := d.draw(rand.New(rand.NewPCG(3, 9))); ok != row.sent || req.credential != row.credential {
+			t.Errorf("%s: the comment edit was drawn %t under %q, want %t under %q", row.name, ok, req.credential, row.sent, row.credential)
+		}
+	}
+}
+
 func TestReplayFedRetroFamiliesSurviveReload(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)

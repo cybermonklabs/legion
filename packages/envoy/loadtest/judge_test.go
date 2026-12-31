@@ -1062,6 +1062,45 @@ func TestJudgeVoidsARunWhoseLargeMeaningGraphsWereNotWalkable(t *testing.T) {
 	}
 }
 
+// The answers 503 RUM_DISABLED of the RUM route fail no line, since the load test's server has no
+// RUM settings, and a line of the report names their number. Another 5xx of that route and a 5xx of
+// another route count as they do without them.
+func TestTheAnswersOfAServerWithoutRUMSettingsFailNoLine(t *testing.T) {
+	t.Parallel()
+	const rum, read = "/api/v2/rum/forward", "/api/v1/issues/{key}"
+	class := classifyRoute("POST", rum)
+	for _, c := range []struct {
+		name               string
+		rumFives           int
+		readFives          int
+		answered, disabled int64
+		family, route, all measureState
+	}{
+		{"every answer of the route", 1000, 0, 1000, 1000, measurePass, measurePass, measurePass},
+		{"2 other 5xx of the route", 1000, 0, 1000, 998, measureFail, measureFail, measureFail},
+		{"2 answers of another route", 1000, 2, 1000, 1000, measurePass, measurePass, measureFail},
+	} {
+		delta := map[string]float64{}
+		httpObs(delta, "POST", rum, "5xx", slices.Repeat([]float64{0.01}, c.rumFives)...)
+		httpObs(delta, "GET", read, "2xx", slices.Repeat([]float64{0.1}, 1000-c.readFives)...)
+		httpObs(delta, "GET", read, "5xx", slices.Repeat([]float64{0.1}, c.readFives)...)
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{class}, RouteDaily: map[string]int64{"POST " + rum: 5000},
+			Entries: []replayEntryCounts{{Entry: "POST " + rum, Method: "POST", Route: rum, Offered: 1000, Sent: 1000, Answered: c.answered, RUMDisabled: c.disabled}}})
+		for id, want := range map[string]measureState{
+			fmt.Sprintf(measureFamilyIDFormat, class.Family, class.Kind, "5xx_rate"): c.family,
+			fmt.Sprintf(measureRouteIDFormat, "POST", rum, "5xx_rate"):               c.route,
+			measureErrorsAll5xx: c.all,
+		} {
+			if m := measureByID(t, ms, id); m.State != want || !m.Gated || !strings.Contains(m.Reason, "RUM_DISABLED") {
+				t.Errorf("%s: %s is %+v, want a gated %s that names RUM_DISABLED", c.name, id, m, want)
+			}
+		}
+		if m := measureByID(t, ms, "replay.POST "+rum+".rum_disabled"); m.Gated || m.Value == nil || *m.Value != float64(c.disabled) || !strings.Contains(m.Reason, "no RUM settings") {
+			t.Errorf("%s: the report's line of these answers is %+v, want %d, with the reason and not gated", c.name, m, c.disabled)
+		}
+	}
+}
+
 func TestJudgeJudgesEachPerKindGraphByItsOwnBoundAndUnknownAsUnmeasured(t *testing.T) {
 	bounds := map[string]meaningBound{
 		"issue":         {Bound: 5100, LargeWhen: ">="},
@@ -1603,7 +1642,7 @@ func TestARouteTheReplayedHourHoldsNoneOfVoidsNoRun(t *testing.T) {
 		{Name: "GET /api/v2/issues/{key}", Method: "GET", Route: "/api/v2/issues/{key}", Family: familyIssueRead, Kind: kindRead, RequestsPerDay: 1522},
 		{Name: "GET /api/v1/issues/{key}", Method: "GET", Route: "/api/v1/issues/{key}", Family: familyIssueRead, Kind: kindRead, PerSecond: 2, RequestsPerDay: 5000},
 	}}
-	families, daily := plannedFamiliesAndRouteDaily(rec)
+	families, daily := plannedFamiliesAndRouteDaily(rec, mixDocument{})
 	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Families: families, RouteDaily: daily, PlannedRoutes: plannedRoutes(rec)})
 	for _, stat := range []string{"p95", "p99", "5xx_rate"} {
 		if m := measureByID(t, ms, "route.GET /api/v2/issues/{key}."+stat); m.Gated || m.State != measureUnmeasured || m.Reason != noPlannedRequest {
@@ -2042,17 +2081,16 @@ func tenfoldLoad() judgeInput {
 	ready := winStart.Add(-24 * time.Hour)
 	built := ready.Add(-6 * time.Hour)
 	snapshot := built.Add(-24 * time.Hour)
-	return judgeInput{
+	return withPlan(judgeInput{
 		Window: windowSeries{Delta: map[string]float64{}},
 		Copy:   &copyFacts{Multiple: 10, SourceKind: "dump", SnapshotTime: &snapshot, BuildStartedAt: &built, ReadyAt: &ready},
-		Load: &loadFacts{RunStart: winStart, Offered: 3340 * 3600, Sent: 3340 * 3600 * 96 / 100, WindowSeconds: 3600,
-			MixDailyTotal: 13_550_000, RateMultiple: 11.6, TenfoldRateMultiple: 11.6, BusiestHour: 22, BusiestHourRPS: 288,
-			SessionsHeld: new(int64(22_890)), SessionsScheduled: 23_000},
+		Load: &loadFacts{RunStart: winStart, Offered: 12_000_000, Sent: 11_520_000, WindowSeconds: 3600,
+			BusiestHour: 22, SessionsHeld: new(int64(22_890)), SessionsScheduled: 23_000},
 		Floors: floorsTenfold,
-	}
+	})
 }
 
-var loadLines = []string{measureCopySnapshotToBuild, measureRunReadyToStart, measureLoadRateMultiple, measureLoadPeakOffered, measureLoadSentOverOffered, measureLoadDayRPS, measureLoadLiveSessions, measureLoadSessionsScheduled}
+var loadLines = []string{measureCopySnapshotToBuild, measureRunReadyToStart, measureLoadPlan, measureLoadRateMultiple, measureLoadShare, measureLoadPeakHour, busyLine, liveLine, docLine, measureLoadSentOverOffered, measureLoadLiveSessions, measureLoadSessionsScheduled}
 
 // -floors tenfold holds the load lines to the root's ten-times load: a run at it passes each; the
 // same run at about a twelfth of the rates and sessions fails the floors; 94% sent fails the sent
@@ -2070,8 +2108,9 @@ func TestTheTenfoldFloorsGateTheLoadLines(t *testing.T) {
 	load.Offered, load.Sent, load.RateMultiple, load.SessionsHeld, load.SessionsScheduled =
 		load.Offered/12, load.Sent/12, 1, new(*load.SessionsHeld/12), load.SessionsScheduled/12
 	twelfth.Load = &load
+	twelfth = withSent(twelfth, busyRoute, 360_000/12)
 	code, named := reportExit(runJudgeMeasures(twelfth))
-	for _, id := range []string{measureLoadRateMultiple, measureLoadPeakOffered, measureLoadDayRPS, measureLoadLiveSessions} {
+	for _, id := range []string{measureLoadRateMultiple, busyLine, measureLoadLiveSessions} {
 		if code != exitFailed || !slices.Contains(named, id) {
 			t.Errorf("a run at a twelfth of the load exits %d naming %v, want 1 naming %s", code, named, id)
 		}

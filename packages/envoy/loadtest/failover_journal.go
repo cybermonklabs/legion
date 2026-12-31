@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,8 @@ type journalWrite struct {
 	Error    string            `json:"error,omitempty"`
 	Named    map[string]string `json:"named,omitempty"`
 	Events   []int64           `json:"events,omitempty"`
+
+	people map[string]journalPerson
 }
 
 func (w journalWrite) name() string { return w.Method + " " + w.Route }
@@ -65,10 +68,11 @@ func (w journalWrite) file() string {
 }
 
 type writeJournal struct {
-	files map[string]*os.File
-	lines chan journalWrite
-	done  chan struct{}
-	close sync.Once
+	files  map[string]*os.File
+	people *journalPeople
+	lines  chan journalWrite
+	done   chan struct{}
+	close  sync.Once
 
 	seq, acknowledged, unacknowledged atomic.Int64
 	firstAcknowledged                 chan struct{}
@@ -78,7 +82,7 @@ type writeJournal struct {
 func openWriteJournal(dir string) (*writeJournal, error) {
 	j := &writeJournal{files: map[string]*os.File{}, lines: make(chan journalWrite, journalQueue),
 		done: make(chan struct{}), firstAcknowledged: make(chan struct{})}
-	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile} {
+	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile, journalPeopleFile} {
 		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			for _, open := range j.files {
@@ -88,6 +92,7 @@ func openWriteJournal(dir string) (*writeJournal, error) {
 		}
 		j.files[name] = f
 	}
+	j.people = &journalPeople{file: j.files[journalPeopleFile], names: map[string]string{}}
 	go j.keep()
 	return j, nil
 }
@@ -95,11 +100,12 @@ func openWriteJournal(dir string) (*writeJournal, error) {
 func (j *writeJournal) record(method, path, person, key string, payload []byte, res callResult) {
 	path, _, _ = strings.Cut(path, "?")
 	w := journalWrite{Seq: j.seq.Add(1), Sent: time.Unix(0, res.start).UTC(), Answered: time.Unix(0, res.end).UTC(),
-		Method: method, Path: path, Body: fmt.Sprintf("%x", sha256.Sum256(payload)), Key: key, Person: person, Status: res.status}
+		Method: method, Path: path, Body: fmt.Sprintf("%x", sha256.Sum256(payload)), Key: key, Status: res.status}
 	if res.err != nil {
 		w.Error = res.err.Error()
 	}
 	w.describe(payload, res.body)
+	w.hidePeople(person, j.people.name)
 	j.lines <- w
 }
 
@@ -152,7 +158,7 @@ func (j *writeJournal) append(batch []journalWrite) error {
 func (j *writeJournal) finish() error {
 	j.close.Do(func() { close(j.lines) })
 	<-j.done
-	err := j.err
+	err := errors.Join(j.err, j.people.failed())
 	for _, f := range j.files {
 		err = errors.Join(err, f.Close())
 	}
@@ -164,16 +170,30 @@ func (j *writeJournal) finish() error {
 
 func readWriteJournal(dir string) (writes []journalWrite, cut int, err error) {
 	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile} {
-		read, ends, err := readJournalFile(filepath.Join(dir, name))
+		read, ends, err := readJournalFile[journalWrite](filepath.Join(dir, name))
 		if err != nil {
 			return nil, 0, fmt.Errorf("read the journal: %w", err)
 		}
 		writes, cut = append(writes, read...), cut+ends
 	}
+	digests, _, err := readJournalFile[journalPerson](filepath.Join(dir, journalPeopleFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, 0, fmt.Errorf("read the journal's people: %w", err)
+	}
+	people := map[string]journalPerson{}
+	for _, person := range digests {
+		people[person.Person] = person
+	}
+	for i := range writes {
+		if name := writes[i].Person; name != "" && people[name].Person == "" {
+			return nil, 0, fmt.Errorf("the journal names %s, and %s in %s, which holds the digest that a match finds the login by, does not", name, journalPeopleFile, dir)
+		}
+		writes[i].people = people
+	}
 	return writes, cut, nil
 }
 
-func readJournalFile(path string) (writes []journalWrite, cut int, err error) {
+func readJournalFile[T any](path string) (read []T, cut int, err error) {
 	f, err := os.Open(path)
 	packed := errors.Is(err, os.ErrNotExist)
 	if packed {
@@ -196,16 +216,16 @@ func readJournalFile(path string) (writes []journalWrite, cut int, err error) {
 			if len(line) > 0 {
 				cut++
 			}
-			return writes, cut, nil
+			return read, cut, nil
 		}
-		var w journalWrite
+		var w T
 		if err == nil {
 			err = json.Unmarshal(line, &w)
 		}
 		if err != nil {
 			return nil, 0, fmt.Errorf("%s, line %d: %w", path, n, err)
 		}
-		writes = append(writes, w)
+		read = append(read, w)
 	}
 }
 
@@ -225,6 +245,12 @@ func (w *journalWrite) describe(payload, answer []byte) {
 		if text, ok := fieldText(request, field); ok && w.Marker == "" {
 			w.Marker = markerPattern.FindString(text)
 		}
+	}
+	if w.Marker == "" && rule.Unmarked != "" {
+		w.Route, rule = rule.Unmarked, failoverRules[w.Method+" "+rule.Unmarked]
+	}
+	if rule.Asks != "" {
+		w.Named[rule.Asks] = askedFields(request)
 	}
 	nameFields(w.Named, rule.Request, request)
 	nameFields(w.Named, rule.Optional, request)
@@ -273,6 +299,13 @@ func formFields(form *multipart.Reader) map[string]any {
 		}
 		fields[part.FormName()] = string(text)
 	}
+}
+
+func askedFields(request any) string {
+	body, _ := request.(map[string]any)
+	asked := slices.DeleteFunc(sortedKeys(body), func(field string) bool { return field == "actor" })
+	text, _ := json.Marshal(append([]string{}, asked...))
+	return string(text)
 }
 
 func nameFields(named, fields map[string]string, document any) {

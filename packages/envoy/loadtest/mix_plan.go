@@ -20,43 +20,52 @@ func mixMessageSessions(ids []string) []string {
 }
 
 type mixPlanCounts struct {
-	MixMode            string                     `json:"mix_mode"`
-	CreateProject      string                     `json:"create_project"`
-	CreatesByProject   map[string]int             `json:"creates_by_project"`
-	MixSHA256          string                     `json:"mix_sha256"`
-	CopySHA256         string                     `json:"copy_sha256"`
-	MixHour            string                     `json:"mix_hour"`
-	RateMultiple       float64                    `json:"rate_multiple"`
-	Tenfold            mixTenfold                 `json:"tenfold"`
-	SessionMultiple    float64                    `json:"session_multiple"`
-	CorpusMultiple     int                        `json:"corpus_multiple"`
-	Changes            []mixChange                `json:"changes,omitempty"`
-	Only               string                     `json:"only,omitempty"`
-	DurationS          float64                    `json:"duration_s"`
-	Sessions           int                        `json:"sessions"`
-	Registered         int                        `json:"registered_sessions"`
-	PollsPerSecond     float64                    `json:"polls_per_second"`
-	LiveSockets        int                        `json:"live_sockets"`
-	DocSockets         int                        `json:"doc_sockets"`
-	Messages           int                        `json:"messages"`
-	Entries            []mixPlanEntry             `json:"entries"`
-	Offered            int                        `json:"offered"`
-	Polls              int                        `json:"polls"`
-	PollsPerSessionMin int                        `json:"polls_per_session_min"`
-	PollsPerSessionMax int                        `json:"polls_per_session_max"`
-	Remapped           int                        `json:"remapped"`
-	Presented          map[string]int             `json:"presented"`
-	Holes              []mixPlanHole              `json:"holes"`
-	Targets            map[string]map[string]int  `json:"targets,omitempty"`
-	WriteContent       map[string]mixWriteContent `json:"write_content,omitempty"`
-	LeftOut            []mixLeftOut               `json:"left_out,omitempty"`
-	Schedule           *mixPlanSchedule           `json:"schedule,omitempty"`
-	TopUp              *mixTopUpRecord            `json:"top_up,omitempty"`
-	Search             *searchRecord              `json:"search_text"`
+	MixMode            string                    `json:"mix_mode"`
+	CreateProject      string                    `json:"create_project"`
+	CreatesByProject   map[string]int            `json:"creates_by_project"`
+	MixSHA256          string                    `json:"mix_sha256"`
+	CopySHA256         string                    `json:"copy_sha256"`
+	MixHour            string                    `json:"mix_hour"`
+	RateMultiple       float64                   `json:"rate_multiple"`
+	Share              float64                   `json:"share,omitempty"`
+	Tenfold            mixTenfold                `json:"tenfold"`
+	SessionMultiple    float64                   `json:"session_multiple"`
+	CorpusMultiple     int                       `json:"corpus_multiple"`
+	Changes            []mixChange               `json:"changes,omitempty"`
+	OneProject         *mixOneProject            `json:"one_project,omitempty"`
+	Only               string                    `json:"only,omitempty"`
+	DurationS          float64                   `json:"duration_s"`
+	Sessions           int                       `json:"sessions"`
+	Registered         int                       `json:"registered_sessions"`
+	PollsPerSecond     float64                   `json:"polls_per_second"`
+	LiveSockets        int                       `json:"live_sockets"`
+	DocSockets         int                       `json:"doc_sockets"`
+	Messages           int                       `json:"messages"`
+	Entries            []mixPlanEntry            `json:"entries"`
+	Offered            int                       `json:"offered"`
+	Polls              int                       `json:"polls"`
+	PollsPerSessionMin int                       `json:"polls_per_session_min"`
+	PollsPerSessionMax int                       `json:"polls_per_session_max"`
+	Remapped           int                       `json:"remapped"`
+	Presented          map[string]int            `json:"presented"`
+	Holes              []mixPlanHole             `json:"holes"`
+	Targets            map[string]map[string]int `json:"targets,omitempty"`
+	LeftOut            []mixLeftOut              `json:"left_out,omitempty"`
+	Schedule           *mixPlanSchedule          `json:"schedule,omitempty"`
+	TopUp              *mixTopUpRecord           `json:"top_up,omitempty"`
+	Search             *searchRecord             `json:"search_text"`
+	MadeUp             []mixPlanMadeUp           `json:"made_up,omitempty"`
+}
+
+type mixPlanMadeUp struct {
+	Value   string   `json:"value"`
+	Live    string   `json:"live"`
+	Entries []string `json:"entries"`
 }
 
 type mixPlanEntry struct {
 	Name      string  `json:"name"`
+	Project   string  `json:"project,omitempty"`
 	PerSecond float64 `json:"per_second"`
 	Offered   int     `json:"offered"`
 }
@@ -92,11 +101,10 @@ func (s *mixSetup) totalPerSecond() float64 {
 }
 
 func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
-	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
-		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
+	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
+		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
 		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
-		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{},
-		WriteContent: s.writeContent()}
+		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
 	out.TopUp = s.topUpRecord(s.plannedLoadSeconds(duration))
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()
@@ -182,6 +190,12 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		}
 		return true
 	})
+	one := newOneProjectDrawer(s, ids, 0)
+	openLoopPlan(s.opt.rngSeed, mixOneProjectStream, s.mixRatePlan(one.total, start, start), start, start.Add(duration), func(r *rand.Rand, at time.Time, _ bool) bool {
+		plannedMinute(at)
+		count(one.draw(r))
+		return true
+	})
 	if e := s.liveOpens; e != nil {
 		openLoopPlan(s.opt.rngSeed, mixLiveOpenStream, s.mixRatePlan(e.total, start, start), start, start.Add(duration), func(_ *rand.Rand, at time.Time, _ bool) bool {
 			plannedMinute(at)
@@ -199,7 +213,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 				rate = e.total * float64(s.opt.phaseCopies)
 			}
 		}
-		planEntry := mixPlanEntry{Name: e.Name, PerSecond: rate, Offered: offered[e.Name]}
+		planEntry := mixPlanEntry{Name: e.Name, Project: s.entryProject(e), PerSecond: rate, Offered: offered[e.Name]}
 		if e.toppedUp {
 			planEntry.Name = strings.TrimSuffix(e.Name, " (top-up)")
 			if i := slices.IndexFunc(out.Entries, func(p mixPlanEntry) bool { return p.Name == planEntry.Name }); i >= 0 {
@@ -231,6 +245,67 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		}
 	}
 	out.Search = search.record(s.pools.search)
+	if s.pools.dry {
+		out.MadeUp = s.madeUp()
+	}
+	return out
+}
+
+func (s *mixSetup) madeUp() []mixPlanMadeUp {
+	mounted := func(mounts map[string]bool) func(*mixEntry) bool {
+		return func(e *mixEntry) bool { return mounts[e.Method+" "+e.Route] }
+	}
+	correlated := func(correlations ...mixCorrelation) func(*mixEntry) bool {
+		return func(e *mixEntry) bool { return slices.Contains(correlations, e.correlation) }
+	}
+	queried := func(draws ...mixQueryDraw) func(*mixEntry) bool {
+		return func(e *mixEntry) bool { return slices.ContainsFunc(draws, mixReadQueries[e.Method+" "+e.Route].uses) }
+	}
+	rested := func(e *mixEntry) bool {
+		return slices.ContainsFunc(s.holes[e.Name], func(h *mixHoleDraw) bool {
+			return h.resolver == resolveUUID && len(h.rest) > 0 && !e.correlation.fills(h.hole)
+		})
+	}
+	window := func(of string, from, to time.Time) string {
+		return fmt.Sprintf("%s, made from %s to %s", mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339))
+	}
+	uploads, deploys := window(s.uploadWindow()), window(s.heldDay())
+	var out []mixPlanMadeUp
+	for _, made := range []struct {
+		value, live string
+		carries     func(*mixEntry) bool
+	}{
+		{"the size of the uploaded file", "the sizes of the copy's uploads of " + uploads, mounted(mixUploads)},
+		{"the spec, and whether the create is forced", "the specs of the copy's closed issues, and the share forced of the creates of " + uploads,
+			mounted(map[string]bool{mixSpecRoute: true})},
+		{"the repository and program deployed", "the copy's repositories and programs with a live production or graph check, by their deploys of " + deploys,
+			mounted(map[string]bool{"POST /api/v1/deploys": true})},
+		{"the item the write names and its state", "the copy's items that take the write", correlated(correlateTarget)},
+		{"that the issue is open", "the copy's open issues", mounted(mixOpenIssueWrites)},
+		{"the issue a board move moves and the one it goes before", "the open issues of the one project", correlated(correlateBoardMove)},
+		{"the issue a close closes and who closes it", "the copy's open issues, each like one that closed in the last full week before the snapshot, whose close the server takes in a dry run", correlated(correlateClose)},
+		{"the document and its versions", "the copy's documents and versions", correlated(correlateDoc, correlateVersion, correlateChange)},
+		{"the document and its block", "the copy's blocks", correlated(correlateBlock)},
+		{"the phase or the handoffs of the issue", "the copy's handoffs", correlated(correlatePhase, correlateHandoffs)},
+		{"the issue that holds the id", "the copy's rows, each with its issue", correlated(correlateOwned)},
+		{"the ids beyond the mix's top ones", "the ids of the copy's rows", rested},
+		{"the repository", "the repositories of the copy's spec sources and deploys", func(e *mixEntry) bool {
+			return e.correlation == correlateRepo || queried(drawRepo)(e)
+		}},
+		{"the item the question is about", "the copy's documents, asks, comments and messages", queried(drawQuestion)},
+		{"the words searched for", "the titles of the copy's issues", queried(drawSearch, drawWords)},
+		{"the person that calls", "the copy's logins with an inbox", func(e *mixEntry) bool { return slices.Contains(e.kinds, mixPersonKind) }},
+	} {
+		var entries []string
+		for _, e := range s.recorded() {
+			if s.drawn(e) && made.carries(e) {
+				entries = append(entries, e.Name)
+			}
+		}
+		if len(entries) > 0 {
+			out = append(out, mixPlanMadeUp{Value: made.value, Live: made.live, Entries: entries})
+		}
+	}
 	return out
 }
 
@@ -238,6 +313,14 @@ func runMixReplayPlan(args []string) error {
 	p, err := mixReplayPlanOf(args)
 	if err != nil {
 		return err
+	}
+	if len(p.MadeUp) > 0 {
+		values := make([]string, len(p.MadeUp))
+		for i, made := range p.MadeUp {
+			values[i] = made.Value
+		}
+		newLogger("replay-plan").Printf("this plan reads no row of the copy. It made up: %s. The run reads each from the copy (made_up names the requests), and refuses or leaves out a route for which the copy holds none, which a plan cannot show",
+			strings.Join(values, "; "))
 	}
 	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
@@ -250,8 +333,11 @@ func runMixReplayPlan(args []string) error {
 func mixReplayPlanOf(args []string) (mixPlanCounts, error) {
 	fs := newCommandFlagSet("replay-plan", "-source mix -mix <file> -copy <file> [flags]", "Prints JSON counts of the requests, sessions, polls and live sockets a saved-mix run would send over -duration.\n"+
 		"Reads the mix and copy records without connecting to a stack.\n"+
+		"The JSON's made_up names each value the plan makes up that the run reads from the copy's rows, where the run reads it and the requests that carry it;\n"+
+		"one line on stderr says the same. A plan therefore does not show that the copy holds what the run needs.\n"+
 		"With -schedule FILE, every arrival of the window takes the factor of its source minute, from -schedule-start-minute on,\n"+
-		"and the JSON adds schedule: the file's name and sha256, its hour, the start and busiest minutes, and each minute's planned offered count.")
+		"and the JSON adds schedule: the file's name and sha256, its hour, the start and busiest minutes, and each minute's planned offered count.\n"+
+		"With -mean-rate, every minute of the window takes the mean rate of -mix-hour, and the JSON's schedule says so in words.")
 	mf := registerMixFlags(fs)
 	fs.String("source", sourceMix, "the request source: "+sourceMix)
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the schedule and of every draw")

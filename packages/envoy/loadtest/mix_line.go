@@ -150,6 +150,12 @@ type requestLine struct {
 	Status               int
 	ElapsedMS            int64
 	Bytes                int64
+	HasBytes             bool
+	DBMs                 int64
+	HasDBMs              bool
+	DBCalls              int64
+	HasDBCalls           bool
+	Aborted              bool
 	Credential           string
 	SearchKey            string
 	SearchShape          string
@@ -293,6 +299,15 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.ElapsedMS, err = strconv.ParseInt(field.Value, 10, 64)
 		case "bytes":
 			line.Bytes, err = strconv.ParseInt(field.Value, 10, 64)
+			line.HasBytes = err == nil
+		case "db_ms":
+			line.DBMs, err = strconv.ParseInt(field.Value, 10, 64)
+			line.HasDBMs = err == nil
+		case "db_calls":
+			line.DBCalls, err = strconv.ParseInt(field.Value, 10, 64)
+			line.HasDBCalls = err == nil
+		case "aborted":
+			line.Aborted = field.Value == "true"
 		case "credential":
 			line.Credential = field.Value
 		case "search_key":
@@ -329,7 +344,10 @@ type userAgent struct {
 	Browser bool
 }
 
-const userAgentNone = "(none)"
+const (
+	userAgentNone    = "(none)"
+	userAgentBrowser = "browser"
+)
 
 var browserProducts = []struct{ token, product string }{
 	{"Edg/", "Edge"},
@@ -350,7 +368,7 @@ func parseUserAgent(ua string) userAgent {
 				return userAgent{Product: browser.product, Version: major, Browser: true}
 			}
 		}
-		return userAgent{Product: "browser", Browser: true}
+		return userAgent{Product: userAgentBrowser, Browser: true}
 	}
 	first, rest, _ := strings.Cut(ua, " ")
 	product, version, _ := strings.Cut(first, "/")
@@ -360,6 +378,18 @@ func parseUserAgent(ua string) userAgent {
 		}
 	}
 	return userAgent{Product: product, Version: version}
+}
+
+func browserProduct(product string) bool {
+	if product == userAgentBrowser {
+		return true
+	}
+	for _, browser := range browserProducts {
+		if browser.product == product {
+			return true
+		}
+	}
+	return false
 }
 
 func pathHoles(route, path string) []lineField {

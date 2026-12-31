@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -81,6 +82,19 @@ type mixRouteTally struct {
 	socketEnded     float64
 	lifetimeSeconds float64
 	lifetimesMS     []int64
+	dbMs            mixDBMs
+}
+
+func newMixRouteTally(basis mixBasis) *mixRouteTally {
+	return &mixRouteTally{
+		basis:        basis,
+		statuses:     map[string]float64{},
+		callerKinds:  map[string]*mixTally{},
+		agents:       map[userAgent]*mixTally{},
+		credentials:  map[string]*mixTally{},
+		forms:        map[string]*mixForm{},
+		searchShapes: map[string]float64{},
+	}
 }
 
 type mixTallies struct {
@@ -104,15 +118,7 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 	key := mixKey{line.Method, line.Route}
 	t := m.routes[key]
 	if t == nil {
-		t = &mixRouteTally{
-			basis:        m.basis,
-			statuses:     map[string]float64{},
-			callerKinds:  map[string]*mixTally{},
-			agents:       map[userAgent]*mixTally{},
-			credentials:  map[string]*mixTally{},
-			forms:        map[string]*mixForm{},
-			searchShapes: map[string]float64{},
-		}
+		t = newMixRouteTally(m.basis)
 		m.routes[key] = t
 	}
 	hour := line.At.UTC().Hour()
@@ -150,6 +156,10 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 	if line.SearchShape != "" {
 		t.searchShapes[line.SearchShape] += weight
 	}
+	if line.HasDBMs {
+		t.dbMs.Lines++
+		t.dbMs.TotalMs += float64(line.DBMs)
+	}
 	if slices.Contains(mixSocketRoutes(), key) && line.Status == http.StatusSwitchingProtocols {
 		t.socketEnded += weight
 		t.lifetimeSeconds += weight * float64(line.ElapsedMS) / 1000
@@ -186,6 +196,20 @@ func mixLine(red *redactor, entry loggingEntry) (requestLine, error) {
 		return requestLine{}, err
 	}
 	return requestLineOf(entry.Timestamp, red.fields(fields))
+}
+
+func (lr *loggingReader) readMixLines(ctx context.Context, red *redactor, filter string, unparsed *int64, each func(requestLine)) error {
+	return lr.read(ctx, filter, loggingPageSize, func(entries []loggingEntry) bool {
+		for _, entry := range entries {
+			line, err := mixLine(red, entry)
+			if err != nil {
+				*unparsed++
+				continue
+			}
+			each(line)
+		}
+		return true
+	})
 }
 
 func (m *mixTallies) mixRoutes() []mixRoute {
@@ -261,6 +285,10 @@ func (t *mixRouteTally) mixRoute(key mixKey) mixRoute {
 	}
 	if len(t.searchShapes) > 0 {
 		route.SearchShapes = t.searchShapes
+	}
+	if t.dbMs.Lines > 0 {
+		counted := t.dbMs
+		route.DBMs = &counted
 	}
 	return route
 }
@@ -360,24 +388,164 @@ func mixCanonicalSHA256(doc mixDocument) (string, error) {
 	return sha256Hex(b), nil
 }
 
+const (
+	mixMinuteApart = 0.6
+	mixTotalApart  = 0.05
+	mixLinesApart  = 10
+)
+
+type mixCounter struct {
+	query   string
+	minutes map[int64]float64
+	changes map[int64]float64
+}
+
+type mixReadMinute struct {
+	start time.Time
+	lines int64
+}
+
+type mixCounterCheck struct {
+	Query          string  `json:"query"`
+	Minutes        int     `json:"minutes"`
+	WithoutCounter int     `json:"without_counter"`
+	ServerChanged  int     `json:"server_changed,omitempty"`
+	Lines          int64   `json:"lines"`
+	Requests       float64 `json:"requests"`
+}
+
+func readMixCounter(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, selector string, from, to time.Time) (*mixCounter, error) {
+	c := &mixCounter{query: "sum(increase(" + selector + "[1m]))", minutes: map[int64]float64{}, changes: map[int64]float64{}}
+	for _, read := range []struct {
+		query string
+		into  map[int64]float64
+	}{{c.query, c.minutes}, {serverChangesQuery(selector), c.changes}} {
+		points, err := readPromRange(ctx, client, base, tokens, read.query, from.Add(time.Minute), to.Add(2*time.Minute), time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range points {
+			read.into[p.At.Unix()/60-1] = p.Value
+		}
+	}
+	return c, nil
+}
+
+// serverChangesQuery counts the servers that were scraped in a minute or in the one before it, and
+// not in both.
+func serverChangesQuery(selector string) string {
+	now := "group by (instance) (last_over_time(" + selector + "[1m]))"
+	before := "group by (instance) (last_over_time(" + selector + "[1m] offset 1m))"
+	return "count((" + now + " unless " + before + ") or (" + before + " unless " + now + ")) or vector(0)"
+}
+
+// serverChanged says whether a server started or stopped in the minute from start. A stopping
+// server logs the end of each open socket after its last scrape, and the first scrape of a new one
+// is no increase, so the counter then lacks requests that the log has.
+func (c *mixCounter) serverChanged(start time.Time) bool {
+	first, last := start.Unix()/60, start.Add(time.Minute-time.Second).Unix()/60
+	for minute := first; minute <= last+1; minute++ {
+		if c.changes[minute] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *mixCounter) requests(start time.Time) (float64, bool) {
+	minute, into := start.Unix()/60, float64(start.Unix()%60)/60
+	first, ok := c.minutes[minute]
+	if into == 0 {
+		return first, ok
+	}
+	second, both := c.minutes[minute+1]
+	return first*(1-into) + second*into, ok && both
+}
+
+func (c *mixCounter) compare(minutes []mixReadMinute, each bool) (*mixCounterCheck, error) {
+	check := &mixCounterCheck{Query: c.query}
+	far, first := 0, ""
+	for _, m := range minutes {
+		requests, ok := c.requests(m.start)
+		if !ok {
+			check.WithoutCounter++
+			continue
+		}
+		check.Minutes++
+		check.Lines += m.lines
+		check.Requests += requests
+		if !each || math.Abs(float64(m.lines)-requests) <= mixMinuteApart*requests+mixLinesApart {
+			continue
+		}
+		if float64(m.lines) > requests && c.serverChanged(m.start) {
+			check.ServerChanged++
+			continue
+		}
+		if far++; far == 1 {
+			first = fmt.Sprintf("the minute from %s has %d lines, and the counter %.0f requests", m.start.UTC().Format(time.RFC3339), m.lines, requests)
+		}
+	}
+	switch {
+	case check.Minutes == 0:
+		return check, fmt.Errorf("the request counter %s has no value for any of the %d minutes read", c.query, len(minutes))
+	case far > 0:
+		return check, fmt.Errorf("%d of the %d minutes read have lines far from those of the request counter: %s", far, check.Minutes, first)
+	case math.Abs(float64(check.Lines)-check.Requests) > mixTotalApart*check.Requests+mixLinesApart:
+		return check, fmt.Errorf("the %d minutes read have %d lines, more than %g%% from the %.0f of the request counter", check.Minutes, check.Lines, 100*mixTotalApart, check.Requests)
+	}
+	return check, nil
+}
+
+func (c *mixCounter) short(_ context.Context, from time.Time, lines []int64) ([]mixWeekMinute, error) {
+	var out []mixWeekMinute
+	for i, n := range lines {
+		if requests, ok := c.requests(from.Add(time.Duration(i) * time.Minute)); ok && float64(n) < requests-mixMinuteApart*requests-mixLinesApart {
+			out = append(out, mixWeekMinute{Minute: i, Why: fmt.Sprintf("the log has %d lines and the counter %.0f", n, requests)})
+		}
+	}
+	return out, nil
+}
+
+func writeMixSchedule(ctx context.Context, lr *loggingReader, view string, hour time.Time, week *mixWeek, counter *mixCounter, path string) (mixScheduleDocument, string, error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return mixScheduleDocument{}, "", err
+	}
+	sched, err := captureMixSchedule(ctx, lr, view, hour, week, counter.short)
+	if err != nil || sched.Total == 0 {
+		return sched, "", err
+	}
+	b, err := json.MarshalIndent(sched, "", "  ")
+	if err != nil {
+		return sched, "", err
+	}
+	b = append(b, '\n')
+	return sched, sha256Hex(b), os.WriteFile(path, b, 0o644)
+}
+
 func runMixFetch(args []string) error {
 	return mixFetchCommand(context.Background(), args, googleTokenSource, loggingQuota)
 }
 
 func mixFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	fs := newCommandFlagSet("mix-fetch", "", "")
-	fromFlag := fs.String("from", "", "the day's start, RFC3339 at a whole UTC hour (required)")
-	toFlag := fs.String("to", "", fmt.Sprintf("the day's end, RFC3339, %s after -from (required)", mixDay))
-	out := fs.String("out", "", "the directory mix-<day>.json and MIX-<day>.md are written to (required)")
+	fromFlag := fs.String("from", "", "the day's start, RFC3339 at a whole UTC hour (required without -whole-hour)")
+	toFlag := fs.String("to", "", fmt.Sprintf("the day's end, RFC3339, %s after -from (required without -whole-hour)", mixDay))
+	out := fs.String("out", "", "the directory mix-<day>.json and MIX-<day>.md, or mix-hour-<day>T<HH>.json, are written to (required)")
 	view := fs.String("view", "", "the request-log view's resource name, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
-	project := fs.String("project", "", "the Google project whose Cloud Monitoring holds the container's log_entry_count and the listener's live sessions (required)")
-	sessionsQuery := fs.String("sessions-query", "", "the PromQL query answering one series, the listener's live sessions ("+mixSessionsMetric+"), for example sum(envoy_active_sessions{job=\"<listener's job>\"}) (required)")
+	project := fs.String("project", "", "the Google project whose Cloud Monitoring holds the container's log_entry_count and the listener's live sessions (required without -whole-hour)")
+	sessionsQuery := fs.String("sessions-query", "", "the PromQL query answering one series, the listener's live sessions ("+mixSessionsMetric+"), for example sum(envoy_active_sessions{job=\"<listener's job>\"}) (required without -whole-hour)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
-	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live-sessions read (required)")
+	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live sessions and the request counter (required)")
+	selector := fs.String("requests-selector", "", "the series selector of Dispatch's request counter, "+productionRequestCounter+
+		"{...}: each minute read from the log is compared with its increase, and lines far from it make the file incomplete, "+
+		"except too many in a minute in which a server started or stopped (required)")
 	scheduleHours := fs.String("schedule-hours", "", "complete request-minute counts for comma-separated UTC hours 0 to 23, or all; writes schedule-<day>T<HH>.json beside the mix (default: no schedule pass)")
+	wholeHour := fs.String("whole-hour", "", "read this one hour whole, RFC3339, in place of a day: writes mix-hour-<day>T<HH>.json, each route's requests by client and the median and p95 of its db_calls and answer bytes; takes no -from, -to or -schedule-hours")
+	weekPath := fs.String("week", "", "with -whole-hour: the week's file of loadgen mix-week, whose peak_hour, most_writes_hour or most_searches_hour it is, and no other; also writes schedule-<day>T<HH>.json, which sends the minutes that the file leaves out of that hour at factor 1 (loadgen mix-agents takes the peak hour's alone: the two others are sent at their mean rate)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+span> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+span> -out <dir> -view <view> -project <project> -sessions-query <PromQL> -requests-selector <selector> -prometheus-api <url>")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen mix-fetch -whole-hour <t> [-week <file>] -out <dir> -view <view> -requests-selector <selector> -prometheus-api <url>")
 		_, _ = fmt.Fprintf(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: %d windows\n", mixSampleWindows)
 		_, _ = fmt.Fprintf(fs.Output(), "of %s, one in each %s slot, every page of each, and an exact count of each mounted workload\n", mixSampleWindow, mixSampleSlot)
 		_, _ = fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
@@ -391,18 +559,54 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
-	case *fromFlag == "" || *toFlag == "":
+	case *wholeHour != "" && (*fromFlag != "" || *toFlag != "" || *scheduleHours != ""):
+		return errors.New("-whole-hour reads one hour alone: leave out -from, -to and -schedule-hours")
+	case *wholeHour == "" && *weekPath != "":
+		return errors.New("-week is for -whole-hour: the week is made from the days' captures, which a second read of a day would change")
+	case *wholeHour == "" && (*fromFlag == "" || *toFlag == ""):
 		return errors.New("-from and -to are required: the day's bounds, RFC3339")
 	case *out == "":
 		return errors.New("-out is required: the directory the mix is written to")
 	case *view == "":
 		return errors.New("-view is required: the request-log view's resource name")
-	case *project == "":
+	case *wholeHour == "" && *project == "":
 		return errors.New("-project is required: the Google project whose Cloud Monitoring holds the day's series")
-	case *sessionsQuery == "":
+	case *wholeHour == "" && *sessionsQuery == "":
 		return errors.New("-sessions-query is required: the PromQL query of the listener's live sessions")
 	case *prometheusAPI == "":
-		return errors.New("-prometheus-api is required: the Managed Prometheus query base for the live-sessions read")
+		return errors.New("-prometheus-api is required: the Managed Prometheus query base of the live sessions and the request counter")
+	case *selector == "":
+		return errors.New("-requests-selector is required: the series selector of " + productionRequestCounter + ", with which the log's lines are compared")
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	lr := &loggingReader{client: client, base: *loggingAPI, views: []string{*view}, pacing: pacing}
+	if *wholeHour != "" {
+		hour, err := time.Parse(time.RFC3339, *wholeHour)
+		if err != nil {
+			return fmt.Errorf("-whole-hour: %w", err)
+		}
+		if hour = hour.UTC(); !hour.Equal(hour.Truncate(time.Hour)) {
+			return fmt.Errorf("-whole-hour must be a whole UTC hour: %s", hour.Format(time.RFC3339))
+		}
+		var week *mixWeek
+		if *weekPath != "" {
+			read, _, err := readMixWeek(*weekPath)
+			if err != nil {
+				return err
+			}
+			if _, err := read.choiceOf(hour); err != nil {
+				return fmt.Errorf("-whole-hour %s is no hour that -week chooses: %w", hour.Format(time.RFC3339), err)
+			}
+			week = &read
+		}
+		if lr.tokens, err = tokenSource(ctx); err != nil {
+			return err
+		}
+		counter, err := readMixCounter(ctx, client, *prometheusAPI, lr.tokens, *selector, hour, hour.Add(time.Hour))
+		if err != nil {
+			return err
+		}
+		return writeMixHour(ctx, lr, *view, hour, week, counter, *out)
 	}
 	from, err := time.Parse(time.RFC3339, *fromFlag)
 	if err != nil {
@@ -430,7 +634,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	lr.tokens = tokens
 	logger := newLogger("mix-fetch")
 
 	logEntries, err := readLogEntryCount(ctx, client, *monitoringAPI, tokens, *project, from, to)
@@ -442,7 +646,11 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		return err
 	}
 
-	lr := &loggingReader{client: client, base: *loggingAPI, tokens: tokens, views: []string{*view}, pacing: pacing}
+	counter, err := readMixCounter(ctx, client, *prometheusAPI, tokens, *selector, from, to)
+	if err != nil {
+		return err
+	}
+
 	red := newRedactor(false)
 	weight := mixDay.Seconds() / (mixSampleWindows * mixSampleWindow).Seconds()
 	starts := mixSampleStarts(from)
@@ -450,29 +658,34 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	var incomplete []string
 	var sampleLines, unparsed int64
 	var hours mixHours
+	var minutes []mixReadMinute
 	for i, start := range starts {
+		minute := mixReadMinute{start: start}
 		filter := requestFilter + " " + timeFilter(start, start.Add(mixSampleWindow))
-		err := lr.read(ctx, filter, loggingPageSize, func(entries []loggingEntry) bool {
-			for _, entry := range entries {
-				line, err := mixLine(red, entry)
-				if err != nil {
-					unparsed++
-					continue
-				}
-				tallies.add(line, weight)
-				sampleLines++
-				hours[line.At.UTC().Hour()] += weight
-			}
-			return true
+		err := lr.readMixLines(ctx, red, filter, &unparsed, func(line requestLine) {
+			tallies.add(line, weight)
+			sampleLines++
+			minute.lines++
+			hours[line.At.UTC().Hour()] += weight
 		})
 		if err != nil {
 			incomplete = append(incomplete, fmt.Sprintf("the window at %s: %v", start.Format(time.RFC3339), err))
 			logger.Printf("the window at %s is not read whole: %v", start.Format(time.RFC3339), err)
+		} else {
+			minutes = append(minutes, minute)
 		}
 		if (i+1)%12 == 0 {
 			logger.Printf("read %d of %d windows: %d lines in %d pages", i+1, len(starts), sampleLines, lr.pages)
 		}
 	}
+
+	compared, err := counter.compare(minutes, true)
+	if err != nil {
+		incomplete = append(incomplete, err.Error())
+		logger.Printf("the sample is far from the request counter: %v", err)
+	}
+	logger.Printf("compared the lines of %d windows with the request counter: %d lines, %.0f requests; %d windows without a value of the counter, "+
+		"%d with far more lines because a server started or stopped", compared.Minutes, compared.Lines, compared.Requests, compared.WithoutCounter, compared.ServerChanged)
 
 	exact := newMixTallies(mixBasisExact)
 	counted := map[mixKey]bool{}
@@ -482,18 +695,10 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		}
 		counted[mixKey{mount.Method, mount.Pattern}] = true
 		filter := requestFilter + " " + routeFilter(mount.Method, mount.Pattern) + " " + timeFilter(from, to)
-		err := lr.read(ctx, filter, loggingPageSize, func(entries []loggingEntry) bool {
-			for _, entry := range entries {
-				line, err := mixLine(red, entry)
-				if err != nil {
-					unparsed++
-					continue
-				}
-				if mountMatches(mount.Method, mount.Pattern, line.Method, line.Route) {
-					exact.add(line, 1)
-				}
+		err := lr.readMixLines(ctx, red, filter, &unparsed, func(line requestLine) {
+			if mountMatches(mount.Method, mount.Pattern, line.Method, line.Route) {
+				exact.add(line, 1)
 			}
-			return true
 		})
 		if err != nil {
 			name := mountPattern(mount)
@@ -534,6 +739,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 			PagesRead: lr.pages,
 			LinesRead: lr.lines,
 			Complete:  len(incomplete) == 0,
+			Counter:   compared,
 		},
 		Totals: mixTotals{
 			RequestLines:     float64(sampleLines) * weight,
@@ -562,28 +768,17 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	var unscheduled []string
 	for _, hour := range hoursToCount {
 		name := "schedule-" + hour.Format("2006-01-02T15") + ".json"
-		if err := os.Remove(filepath.Join(*out, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		sched, err := captureMixSchedule(ctx, lr, *view, hour)
+		sched, sum, err := writeMixSchedule(ctx, lr, *view, hour, nil, counter, filepath.Join(*out, name))
 		if err != nil {
 			unscheduled = append(unscheduled, fmt.Sprintf("hour %s: %v", hour.Format(time.RFC3339), err))
-			logger.Printf("the schedule of hour %s is not read whole, so no file is written: %v", hour.Format(time.RFC3339), err)
+			logger.Printf("no schedule is written for hour %s: %v", hour.Format(time.RFC3339), err)
 			continue
 		}
 		if sched.Total == 0 {
 			logger.Printf("the schedule of hour %s has no request lines, so no file is written", hour.Format(time.RFC3339))
 			continue
 		}
-		sb, err := json.MarshalIndent(sched, "", "  ")
-		if err != nil {
-			return err
-		}
-		sb = append(sb, '\n')
-		if err := os.WriteFile(filepath.Join(*out, name), sb, 0o644); err != nil {
-			return err
-		}
-		md += fmt.Sprintf("\n- Schedule `%s`: total %d; busiest minute %d, %d requests; SHA-256 `%s`.\n", name, sched.Total, sched.BusiestMinute, sched.Counts[sched.BusiestMinute], sha256Hex(sb))
+		md += fmt.Sprintf("\n- Schedule `%s`: total %d; busiest minute %d, %d requests; SHA-256 `%s`.\n", name, sched.Total, sched.BusiestMinute, sched.Counts[sched.BusiestMinute], sum)
 		logger.Printf("wrote %s: %d request lines, busiest minute %d", filepath.Join(*out, name), sched.Total, sched.BusiestMinute)
 	}
 	if len(md) > mixMarkdownMax {
@@ -596,7 +791,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		filepath.Join(*out, jsonName), day, len(doc.Routes), doc.Totals.RequestLines, doc.Source.Complete)
 	var failures []string
 	if len(incomplete) > 0 {
-		failures = append(failures, fmt.Sprintf("the mix is not complete: %d reads could not be read whole: %s", len(incomplete), strings.Join(incomplete, "; ")))
+		failures = append(failures, fmt.Sprintf("the mix is not complete, for %d reasons: %s", len(incomplete), strings.Join(incomplete, "; ")))
 	}
 	if len(unscheduled) > 0 {
 		failures = append(failures, fmt.Sprintf("no schedule was written for %d hours: %s", len(unscheduled), strings.Join(unscheduled, "; ")))

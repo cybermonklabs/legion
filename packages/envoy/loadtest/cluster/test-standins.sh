@@ -174,6 +174,15 @@ run_cluster replay-mix --namespace "$ns" sd --mix "$replay_mix_file" --rate-mult
 { ((RC != 0)) && grep -qF -- "replay-mix: up's --chat-sample of run $(jq -r .run "$run_dir/state.json") is of 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z, not of the mix's named day, 2026-11-30T04:00:00Z to 2026-12-01T04:00:00Z" "$tmp/out"; } ||
   fail "replay-mix took a run whose answerer's sample is of another day than the mix's: exit $RC: $(tail -n 3 "$tmp/out")"
 [ ! -d "$run_dir/steps/sd" ] || fail "replay-mix made its step directory before refusing a sample of another day"
+jq -n '{from: "2026-11-30T00:00:00Z", to: "2026-12-01T00:00:00Z", source: "a test", lines: 1, deliveries: [{event: "push", count: 1}]}' >"$tmp/judged-rates.json"
+jq 'del(.routes[] | select(.route | endswith("/forward-merge")))' "$after_mix_file" >"$tmp/after-mix-no-github.json"
+for bad in "|up's --broker-sample of run $(jq -r .run "$run_dir/state.json") is of 2026-11-30T04:00:00Z to 2026-12-01T04:00:00Z, not of the day of the judged hour that the mix names, 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z" \
+  "--webhook-rates $tmp/judged-rates.json|--webhook-rates '$tmp/judged-rates.json' is of 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z, not of the mix's named day, 2026-12-02T00:00:00Z to 2026-12-03T00:00:00Z"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster replay-mix --namespace "$ns" sd --mix "$tmp/after-mix-no-github.json" --rate-multiple 11 --session-multiple 11 --mix-hour peak --duration 1m "${embed_args[@]}" ${flags[@]+"${flags[@]}"}
+  { ((RC != 0)) && grep -qF -- "replay-mix: ${bad#*|}" "$tmp/out" && [ ! -d "$run_dir/steps/sd" ]; } ||
+    fail "a step after the judged hour does not hold the copy's samples to the judged hour's day and its webhooks to its own mix's: exit $RC: $(tail -n 3 "$tmp/out")"
+done
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the named day's refusal exited $RC: $(cat "$tmp/out")"
 
