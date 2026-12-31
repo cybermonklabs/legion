@@ -1,6 +1,7 @@
 /** @stack real nothing moves in the Conversation outline while a person writes: the first saved
- *  row brings no Contents pane that pushes the row aside, and rows that arrive above the row
- *  being written leave it where it is in the window, also in a tree shorter than the window */
+ *  row brings no Contents pane that pushes the row aside, rows that arrive above the row being
+ *  written leave it where it is in the window, also in a tree shorter than the window, and a later
+ *  read of the tree that fails leaves the person's field, its words and the focus as they were */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
@@ -238,4 +239,62 @@ test("rows a session writes far above the reader move no row in the window, by a
     { project: "FARSLOW", slowReads: true },
     { lateGrowth: true, project: "FARLATE", select: false },
   ]);
+});
+
+const READ_FAILED = "Couldn't refresh the tree.";
+
+const WRITING = "The first words, written while the tree is read again.";
+
+// SLOW(>=2s): six page loads, one for each width and colour scheme, each with a failed read.
+test("a later read of the tree that fails while a person writes keeps the field, its words and the focus, and its line leaves when a read succeeds", async ({
+  page,
+}) => {
+  await createProject({ key: "REREAD", name: "Read the tree again" });
+  for (const width of [390, 800, 1440]) {
+    for (const scheme of ["light", "dark"] as const) {
+      await test.step(`${width} px, ${scheme}`, async () => {
+        await page.setViewportSize({ height: 900, width });
+        await page.emulateMedia({ colorScheme: scheme });
+        const key = (
+          await createIssue({ force: true, project: "REREAD", title: "Write while it reads" })
+        ).key;
+        const tree = `**/api/v2/issues/${key}/tree*`;
+        await page.goto(`/issues/${key}/conversation?conversation=tree`);
+        const field = liveField(page);
+        await expect(field).toBeFocused();
+        await page.keyboard.type(WRITING);
+        const typed = await field.elementHandle();
+        const kept = async (when: string) => {
+          await expect(field, `${when}: the field lost the focus`).toBeFocused();
+          await expect(field, `${when}: the field lost its words`).toHaveValue(WRITING);
+          expect(
+            await field.evaluate((element, before) => element === before, typed),
+            `${when}: another field took the place of the one the person typed in`
+          ).toBe(true);
+        };
+        await page.route(tree, (route) => route.fulfill({ body: "{}", status: 500 }));
+        await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+        const line = page.getByRole("alert").filter({ hasText: READ_FAILED });
+        const unread = page.getByText("The tree could not be read.");
+        await expect(line.or(unread), "no read of the tree failed").toBeVisible();
+        await kept("the read failed");
+        await expect(unread).toHaveCount(0);
+        await expect(line).toBeVisible();
+        const drawn = await line.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return { height: box.height, right: box.right };
+        });
+        expect(drawn.height, `${width} px: the line takes more than one line`).toBeLessThanOrEqual(
+          20
+        );
+        expect(drawn.right, `${width} px: the line runs out of the window`).toBeLessThanOrEqual(
+          width
+        );
+        await page.unroute(tree);
+        await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+        await expect(line).toHaveCount(0);
+        await kept("a read succeeded");
+      });
+    }
+  }
 });
