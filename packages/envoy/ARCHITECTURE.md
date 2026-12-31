@@ -1919,6 +1919,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where several people were tied to the session at one time, each of them has to see the project.
   A session of no known person, such as one of a service, gets its copy, and the listener judges it by its projects.
   Where the question fails, each copy that it was asked for fails like a send, because a copy sent without an answer would start the session: the event is tried again, and only that session's later events of the same item wait for it.
+  A role's route is not judged here, because its copy can be kept for the role's next holder, to whom the listener hands it.
   A mention and a direct message have a delivery state and a judgement of their own.
 
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.

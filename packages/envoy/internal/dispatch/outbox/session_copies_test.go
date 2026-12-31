@@ -256,6 +256,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		t.Errorf("the public project's comment reached %q, want its route", reached)
 	}
 
+	execAll(t, database, `update events set next_attempt_at = now() + interval '1 hour' where published_at is null`)
 	questions.fail = false
 	later := reply(second)
 	scan()
