@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -296,7 +297,11 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 
 func profilePastIssueClient(t *testing.T, database *store.Store, cut asof.Cut, target, login, want string) {
 	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), "create extension if not exists pg_stat_statements"); err != nil {
+		t.Fatalf("create the planning statistics extension: %v", err)
+	}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, apitest.RequestTracer{}, issueClientTracer{})
 	})
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
@@ -307,6 +312,9 @@ func profilePastIssueClient(t *testing.T, database *store.Store, cut asof.Cut, t
 		t.Fatal("client profile output directory is missing")
 	}
 	controlIssueClientTiming(t, traced, cut, where)
+	controlIssuePlanningStats(t, database, traced)
+	snapshots := []map[int64]issuePlanningCounters{issuePlanningSnapshot(t, database)}
+	var allQueries [][]issueClientSpan
 
 	for _, name := range []string{"first", "second", "third"} {
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
@@ -322,8 +330,11 @@ func profilePastIssueClient(t *testing.T, database *store.Store, cut asof.Cut, t
 			t.Fatalf("client profile %s: status %d or body differs from the ordinary read:\n%s\nwant\n%s", name, answer.Code, answer.Body.String(), want)
 		}
 		queries := checkedIssueClientTimeline(t, spans, statements)
+		allQueries = append(allQueries, queries)
+		snapshots = append(snapshots, issuePlanningSnapshot(t, database))
 		t.Logf("client profile %s: %d SQL positions, %d total spans, %d matching body bytes, %s wall", name, len(queries), len(spans), len(want), elapsed)
 	}
+	reportIssuePlanningStats(t, database, allQueries, snapshots)
 }
 
 func controlIssueClientTiming(t *testing.T, database *store.Store, cut asof.Cut, where string) {
@@ -536,4 +547,116 @@ func (issueClientTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool,
 
 func (issueClientTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	endIssueClientSpan(ctx, "acquire", data.Conn, data.Err)
+}
+
+type issuePlanningCounters struct {
+	Calls, Plans   int64
+	PlanMS, ExecMS float64
+}
+
+func issuePlanningSnapshot(t *testing.T, database *store.Store) map[int64]issuePlanningCounters {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select queryid, sum(calls)::bigint, sum(plans)::bigint,
+		       sum(total_plan_time)::float8, sum(total_exec_time)::float8
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database()) and toplevel
+		group by queryid`)
+	if err != nil {
+		t.Fatalf("read pg_stat_statements on the parity fixture: %v", err)
+	}
+	defer rows.Close()
+	counts := map[int64]issuePlanningCounters{}
+	for rows.Next() {
+		var id int64
+		var counted issuePlanningCounters
+		if err := rows.Scan(&id, &counted.Calls, &counted.Plans, &counted.PlanMS, &counted.ExecMS); err != nil {
+			t.Fatalf("read a row from pg_stat_statements: %v", err)
+		}
+		counts[id] = counted
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("finish reading pg_stat_statements: %v", err)
+	}
+	if len(counts) == 0 {
+		t.Fatal("pg_stat_statements returned no entries for this database")
+	}
+	return counts
+}
+
+func issuePlanningQueryID(t *testing.T, database *store.Store, sql string) int64 {
+	t.Helper()
+	var raw []byte
+	// With the simple protocol, EXPLAIN's placeholders still belong to the statement it plans.
+	if err := database.Pool.QueryRow(t.Context(), "explain (generic_plan, verbose, format json) "+sql, pgx.QueryExecModeSimpleProtocol).Scan(&raw); err != nil {
+		t.Fatalf("read the statement's statistics ID: %v", err)
+	}
+	var explain []struct {
+		ID int64 `json:"Query Identifier"`
+	}
+	if err := json.Unmarshal(raw, &explain); err != nil || len(explain) != 1 || explain[0].ID == 0 {
+		t.Fatalf("expected one nonzero query ID from EXPLAIN, got %v (%v)", explain, err)
+	}
+	return explain[0].ID
+}
+
+func issuePlanningChange(before, after issuePlanningCounters) issuePlanningCounters {
+	return issuePlanningCounters{after.Calls - before.Calls, after.Plans - before.Plans,
+		after.PlanMS - before.PlanMS, after.ExecMS - before.ExecMS}
+}
+
+func controlIssuePlanningStats(t *testing.T, database, traced *store.Store) {
+	t.Helper()
+	const control = `select 7 from (values (314159, 'issue_planner_control')) as control(n, tag) where n > 250001 and length(tag) > 3`
+	id := issuePlanningQueryID(t, database, control)
+	before := issuePlanningSnapshot(t, database)
+	var result int
+	if err := traced.Pool.QueryRow(t.Context(), control, pgx.QueryExecModeExec).Scan(&result); err != nil || result != 7 {
+		t.Fatalf("planner control returned %d, error %v", result, err)
+	}
+	after := issuePlanningSnapshot(t, database)
+	change := issuePlanningChange(before[id], after[id])
+	if change.Calls != 1 || change.Plans != 1 || change.PlanMS <= 0 || change.ExecMS <= 0 {
+		t.Fatalf("planner control ID %d, expected one executed and planned call with positive clocks: %+v", id, change)
+	}
+	t.Logf("planner control: query ID %d, %+v", id, change)
+}
+
+func reportIssuePlanningStats(t *testing.T, database *store.Store, queries [][]issueClientSpan, snapshots []map[int64]issuePlanningCounters) {
+	t.Helper()
+	used := map[int64]bool{}
+	for _, key := range []struct {
+		position int
+		name     string
+		marker   string
+	}{
+		{6, "issue row", "left join projects repo_default"},
+		{10, "visible asks", "where a.issue_key = $1 and a.state = $2"},
+		{11, "child issues", "where c.key = r.root and c.parent_key = $1"},
+	} {
+		if len(queries) != 3 || len(snapshots) != 4 || len(queries[0]) != 27 {
+			t.Fatalf("planner attribution: %d requests, %d snapshots, expected 3 historical reads and 4 snapshots", len(queries), len(snapshots))
+		}
+		sql := queries[0][key.position-1].SQL
+		if !strings.Contains(strings.Join(strings.Fields(sql), " "), key.marker) {
+			t.Fatalf("planner attribution position %d must name %s, missing %q", key.position, key.name, key.marker)
+		}
+		id := issuePlanningQueryID(t, database, sql)
+		if used[id] {
+			t.Fatalf("duplicate query ID %d for %s", id, key.name)
+		}
+		used[id] = true
+		for index, request := range queries {
+			if len(request) != 27 || request[key.position-1].SQL != sql {
+				t.Fatalf("planner attribution %s position %d differs in repeat %d", key.name, key.position, index+1)
+			}
+			change := issuePlanningChange(snapshots[index][id], snapshots[index+1][id])
+			if change.Calls != 1 || change.Plans < 0 || change.PlanMS < 0 || change.ExecMS <= 0 {
+				t.Fatalf("planner attribution %s in repeat %d, query ID %d did not record one call with valid clocks: %+v", key.name, index+1, id, change)
+			}
+			span := request[key.position-1]
+			t.Logf("planner repeat %d position %d %s queryid=%d calls=%d plans=%d plan_ms=%.3f exec_ms=%.3f client_ms=%.3f",
+				index+1, key.position, key.name, id, change.Calls, change.Plans, change.PlanMS, change.ExecMS, float64(span.EndNS-span.StartNS)/1e6)
+		}
+	}
 }
