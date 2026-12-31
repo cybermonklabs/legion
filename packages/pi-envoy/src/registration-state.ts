@@ -484,15 +484,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       const topic = ROLE_TOPIC_PREFIX + role;
       if (leftBy === clientInstanceID) return !holds.owes(topic, sessionID);
       guard();
-      if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
       try {
         if (leftBy === undefined) {
           if (sessionID !== id) return true;
           const read = await listenerReads.readRoleHolder(role);
           if (!read.known) return false;
           if (read.holder !== id) return true;
-          const claimed = await sendClaim({ sessionID: id, role, soft: true });
-          if (!claimed.claimed) return claimed.holder !== id;
         }
         await holds.handBack(topic, sessionID, leftBy);
         return true;

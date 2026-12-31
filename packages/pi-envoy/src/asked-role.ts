@@ -77,7 +77,7 @@ export function rolesLeftBefore(
   }
   const taken = new Set([listenerRoleKey(role)]);
   if (leaves !== undefined) taken.add(listenerRoleKey(leaves.role));
-  return [...superseded].filter((earlier) => {
+  return [...note.left, ...superseded].filter((earlier) => {
     const key = listenerRoleKey(earlier.role);
     if (taken.has(key)) return false;
     taken.add(key);
