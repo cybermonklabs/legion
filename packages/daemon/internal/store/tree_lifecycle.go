@@ -125,7 +125,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			return err
 		}
 		if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) && !checkMovedTree {
-			err = Transact(ctx, s.pool, bind)
+			err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, bind)
 		} else {
 			err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), bind)
 		}
