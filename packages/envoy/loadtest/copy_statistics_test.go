@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestACopyLeavesNoReplacedValueInTheStatistics plants a value in a table that the scrub empties, in
-// one that it rewrites and in one whose value the shift alone replaces, and analyzes the source as a
-// restore does. PostgreSQL's statistics then hold each of them, those of an index on an expression and
-// of a statistics object too. After a copy in one run they hold none, nor after each part of a copy in
-// two, whose runs stopped at the statistics and went on. Each table with rows has statistics.
+// TestACopyLeavesNoReplacedValueInTheStatistics plants a value in a table and in a partitioned table
+// that the scrub empties, in one that it rewrites and in one whose value the shift alone replaces, and
+// analyzes the source as a restore does. PostgreSQL's statistics then hold each of them, those of an
+// index on an expression, of a statistics object and of the partitioned table's parent too. After a copy
+// in one run they hold none, nor after each part of a copy in two, whose runs stopped at the statistics
+// and went on. Each table with rows has statistics.
 func TestACopyLeavesNoReplacedValueInTheStatistics(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -34,11 +35,20 @@ func TestACopyLeavesNoReplacedValueInTheStatistics(t *testing.T) {
 		select '{"kind":"user","id":"alice"}', 'PRVA', $1, now() + interval '1 hour' from generate_series(1, 3)`, emptied)
 	exec(`create index loadtest_words on going_requests (lower(words))`)
 	exec(`create statistics loadtest_words_by_project on project, words from going_requests`)
+	if err := store.EnsureTextTreePartition(ctx, parts.Pool, 1); err != nil {
+		t.Fatal(err)
+	}
+	exec(`insert into text_trees (sum, mode, version, tree) select sha256(n::text::bytea), 0, 1, convert_to($1, 'UTF8') from generate_series(1, 3) n`, emptied)
+	var partition string
+	if err := parts.Pool.QueryRow(ctx, `select distinct tableoid::regclass::text from text_trees where version = 1`).Scan(&partition); err != nil {
+		t.Fatal(err)
+	}
 	exec(`update issues set title = $1 where project_key = 'PRVA'`, rewritten)
 	exec(`update session_titles set title = $1`, shifted)
 	exec(`analyze`)
 	if held := statisticsHolding(t, parts, emptied, rewritten, shifted); !containsAll(held, emptied+" in going_requests.words", emptied+" in loadtest_words.lower",
-		emptied+" in loadtest_words_by_project", rewritten+" in issues.title", shifted+" in session_titles.title") {
+		emptied+" in loadtest_words_by_project", emptied+" in text_trees.tree", emptied+" in "+partition+".tree",
+		rewritten+" in issues.title", shifted+" in session_titles.title") {
 		t.Fatalf("premise: the source's statistics hold the markers in %q, want each of them", held)
 	}
 
@@ -89,14 +99,16 @@ func containsAll(held []string, wanted ...string) bool {
 	return !slices.ContainsFunc(wanted, func(one string) bool { return !slices.Contains(held, one) })
 }
 
-// statisticsHolding names each place of PostgreSQL's statistics that holds one of values.
+// statisticsHolding names each place of PostgreSQL's statistics that holds one of values, as text or, for
+// a bytea column, as its bytes in hex.
 func statisticsHolding(t *testing.T, database *store.Store, values ...string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select distinct v.value || ' in ' || held.place
 		from unnest($1::text[]) v (value) join (
 			select tablename || '.' || attname, s::text from pg_stats s
 			union all select statistics_name, s::text from pg_stats_ext s
-			union all select statistics_name, s::text from pg_stats_ext_exprs s) held (place, text) on strpos(held.text, v.value) > 0 order by 1`, values)
+			union all select statistics_name, s::text from pg_stats_ext_exprs s) held (place, text)
+			on strpos(held.text, v.value) > 0 or strpos(held.text, encode(convert_to(v.value, 'UTF8'), 'hex')) > 0 order by 1`, values)
 	if err != nil {
 		t.Fatal(err)
 	}
