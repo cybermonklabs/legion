@@ -1206,7 +1206,7 @@ func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
 }
 
 func roleStateHome(slot claim.Agent) string {
-	return scratchRoot + "/state/" + string(slot)
+	return launcher.RoleStateHome(string(slot))
 }
 
 func claudeConfigDir(slot claim.Agent) string {
