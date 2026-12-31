@@ -395,13 +395,18 @@ for (const sender of ["the reader", "another person"] as const) {
       list({ expandedThreadKey: "held", showResolved: true, ...overrides }, queryClient);
     const view = render(page({ resolvedThreads: [thread("held", true)], threads: [] }));
     const box = (section: string) =>
-      within(screen.getByRole("region", { name: section })).getByRole("textbox", { name: "Reply" });
+      within(screen.getByRole("region", { name: section })).getByRole<HTMLTextAreaElement>(
+        "textbox",
+        { name: "Reply" }
+      );
     try {
       const left = box("Resolved");
       await user.click(left);
-      await user.keyboard("It is not ");
-      if (sender === "the reader") {
-        await user.keyboard("settled yet{Control>}{Enter}{/Control}");
+      if (sender === "another person") {
+        await user.keyboard("It is settled");
+        left.setSelectionRange("It is ".length, "It is ".length);
+      } else {
+        await user.keyboard("It is not settled yet{Control>}{Enter}{/Control}");
         await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(left).toHaveValue(""));
       }
@@ -410,9 +415,9 @@ for (const sender of ["the reader", "another person"] as const) {
       view.rerender(page({ resolvedThreads: [], threads: [reopened] }));
       expect(left).not.toBeInTheDocument();
       expect(box("Anchored comments")).toHaveFocus();
-      await user.keyboard("over");
+      await user.keyboard("not ");
       expect(box("Anchored comments")).toHaveValue(
-        sender === "the reader" ? "over" : "It is not over"
+        sender === "the reader" ? "not " : "It is not settled"
       );
     } finally {
       view.unmount();

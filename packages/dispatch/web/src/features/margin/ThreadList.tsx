@@ -1,7 +1,14 @@
 import { DisclosureButton } from "@legion/design/ui";
-import { type ReactNode, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+  useCallback,
+  useMemo,
+  useRef,
+} from "react";
 
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useHandOn } from "../../hooks/useFocusHandOff";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
@@ -84,6 +91,36 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
 
 const threadKey = (thread: Thread): string => thread.key;
 
+interface LeftReplyBox {
+  readonly direction: HTMLTextAreaElement["selectionDirection"];
+  readonly end: number;
+  readonly post: string;
+  readonly start: number;
+}
+
+function useReplyBoxHandOff(list: RefObject<HTMLElement | null>): RefCallback<HTMLElement> {
+  const handOn = useHandOn(({ direction, end, post, start }: LeftReplyBox) => {
+    const box = list.current?.querySelector<HTMLTextAreaElement>(
+      `[data-thread-reply-editor="${CSS.escape(post)}"] textarea`
+    );
+    box?.setSelectionRange(start, end, direction);
+    return box;
+  });
+  return useCallback(
+    (element: HTMLElement | null) => {
+      if (element === null) return undefined;
+      return () => {
+        const box = element.querySelector("textarea");
+        const post = element.firstElementChild?.getAttribute("data-thread-reply-editor");
+        if (box === null || post == null || !element.contains(document.activeElement)) return;
+        const { selectionDirection: direction, selectionEnd: end, selectionStart: start } = box;
+        handOn({ direction, end, post, start });
+      };
+    },
+    [handOn]
+  );
+}
+
 export function ThreadList({
   actionFailures,
   artifactSlug,
@@ -120,12 +157,7 @@ export function ThreadList({
   );
   const replyIn = useListedReplies(expandedThread, useMarginHeldReplyIds());
   const list = useRef<HTMLDivElement>(null);
-  const replyBoxMoved = useFocusHandOff((left) => {
-    const post = left.firstElementChild?.getAttribute("data-thread-reply-editor") ?? "";
-    return list.current?.querySelector<HTMLElement>(
-      `[data-thread-reply-editor="${CSS.escape(post)}"] textarea`
-    );
-  });
+  const replyBoxMoved = useReplyBoxHandOff(list);
   const { anchored, discussion } = useMemo(
     () => ({
       anchored: threads.filter((thread) => isAnchoredThread(thread)),
