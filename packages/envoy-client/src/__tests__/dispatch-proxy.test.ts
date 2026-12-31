@@ -2360,7 +2360,6 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
-  convertPremortem: "premortem-convert",
   createProject: "project",
   related: "related",
   deliveryRankAcross: "delivery-rank",

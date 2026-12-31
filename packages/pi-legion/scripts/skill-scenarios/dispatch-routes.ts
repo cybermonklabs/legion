@@ -112,12 +112,6 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/asks/{id}/decline", "none", ["note"]],
   ["POST", "/api/v1/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["POST", "/api/v1/asks/{id}/resolve", "none", ["reason"]],
-  [
-    "POST",
-    "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    "none",
-    ["prevented_by.[].reason"],
-  ],
   ["POST", "/api/v1/issues/{key}/artifacts/{slug}/versions", "none", ["summary"]],
   [
     "POST",

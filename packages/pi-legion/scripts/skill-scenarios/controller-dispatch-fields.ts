@@ -397,10 +397,6 @@ const SCOPED_BODY = [
     fields: exclusions(["verdict", "state or routing tags"]),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
-    fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
-  },
-  {
     match: routes([
       ["POST", "/api/v1/issues/{key}/lenses"],
       ["POST", "/api/v2/issues/{key}/lenses"],

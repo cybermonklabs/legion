@@ -78,9 +78,10 @@ func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) 
 	return handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRemoved}), nil
 }
 
-func announceDocumentRetired(ctx context.Context, tx pgx.Tx, artifactID string) (RoomSignals, error) {
+func announceDocumentRetired(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	if err := writeExec(ctx, tx, "announce the document's retirement", announceDocumentRetiredStatement, artifactID); err != nil {
-		return RoomSignals{}, err
+		return err
 	}
-	return handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRetired}), nil
+	handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRetired})
+	return nil
 }

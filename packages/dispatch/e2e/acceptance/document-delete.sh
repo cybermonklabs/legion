@@ -1018,9 +1018,6 @@ walk_reaching() {
   route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its lens" agent POST \
     "/api/v1/issues/$key/nodes/$(q "$lens")/pointers" \
     "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "retarget", from: "pre-mortem", to: "trade-off", actor: $w}')"
-  route "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, a dry run" agent POST \
-    "/api/v1/issues/$key/artifacts/$slug/premortem-convert" \
-    "$(jq -cn --argjson w "$w" '{prevented_by: [], dry_run: true, actor: $w}')"
 }
 
 suggest() {

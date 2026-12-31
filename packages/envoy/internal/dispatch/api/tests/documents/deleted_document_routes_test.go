@@ -63,7 +63,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                answer410,
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":   answer410,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":              answer410,
-	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":  answer410,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":           answer410,
 	"GET /api/v1/projects/{key}/artifacts/{slug}":                   answer410,
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            answer410,

@@ -414,7 +414,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "plan-approve": SESSION_COMMAND,
   plans: SESSION_COMMAND,
   pointer: SESSION_COMMAND,
-  "premortem-convert": SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
   projects: SESSION_COMMAND,

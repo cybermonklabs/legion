@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import * as path from "node:path";
 import {
   type Artifact,
   DISPATCH_AS_OF_HEADER,
@@ -81,9 +83,18 @@ describe.skipIf(!dispatchStackEnabled)(
         `/api/v1/artifacts/${uploaded.artifact.id}/reviews`,
         { state: "approved" }
       );
-      await asPerson("POST", `/api/v1/issues/${issue.key}/artifacts/${SLUG}/premortem-convert`, {
-        prevented_by: [{ risk: 0, checks: [], reason: "No check of this issue covers it." }],
-      });
+      if (stack === undefined) throw new Error("the Dispatch stack did not start");
+      const preventedBy = path.join(directories.state, `${issue.key}-prevented-by.tsv`);
+      writeFileSync(preventedBy, "0\tnone\tNo check of this issue covers it.\n");
+      await stack.runServer([
+        "premortem-convert",
+        "--issue",
+        issue.key,
+        "--artifact",
+        SLUG,
+        "--prevented-by",
+        preventedBy,
+      ]);
       return {
         issue,
         id: uploaded.artifact.id,

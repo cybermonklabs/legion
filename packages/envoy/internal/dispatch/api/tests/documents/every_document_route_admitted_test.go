@@ -141,7 +141,7 @@ var designDocumentRoutes = func() []string {
 	add(http.MethodGet, "/api/v2/artifacts/{id}", "/versions")
 	add(http.MethodPost, "/api/v2/artifacts/{id}", "/versions", "/rebuilds", "/restores")
 	add(http.MethodGet, "/api/v1/issues/{key}/artifacts", "/{slug}", "/{slug}/text", "/{slug}/blocks", "/{slug}/versions/{number}")
-	add(http.MethodPost, "/api/v1/issues/{key}/artifacts", "/{slug}/edits", "/{slug}/versions", "/{slug}/premortem-convert")
+	add(http.MethodPost, "/api/v1/issues/{key}/artifacts", "/{slug}/edits", "/{slug}/versions")
 	add(http.MethodGet, "/api/v1/projects/{key}/artifacts", "/{slug}", "/{slug}/text", "/{slug}/blocks", "/{slug}/summary", "/{slug}/versions/{number}")
 	add(http.MethodPost, "/api/v1/projects/{key}/artifacts", "/{slug}/edits", "/{slug}/versions")
 	add(http.MethodGet, "/api/v2/me/marks/{kind}/{id}", "")

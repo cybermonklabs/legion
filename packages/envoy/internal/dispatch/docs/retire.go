@@ -21,7 +21,6 @@ import (
 type Retirement struct {
 	Event              model.Event
 	SupersededApproval *model.SupersededApproval
-	Signals            RoomSignals
 }
 
 type documentRetirement struct {
@@ -126,11 +125,10 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	signals, err := announceDocumentRetired(ctx, tx, artifactID)
-	if err != nil {
+	if err := announceDocumentRetired(ctx, tx, artifactID); err != nil {
 		return Retirement{}, err
 	}
-	return Retirement{Event: event, SupersededApproval: superseded, Signals: signals}, nil
+	return Retirement{Event: event, SupersededApproval: superseded}, nil
 }
 
 func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey string, at time.Time, actor model.Actor) ([]graphstore.Tuple, error) {

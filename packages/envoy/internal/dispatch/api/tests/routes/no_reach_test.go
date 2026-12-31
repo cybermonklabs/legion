@@ -984,10 +984,6 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 			body: map[string]any{"state": graphstore.StateOvertaken}},
 		"POST /api/v1/issues/{key}/nodes/{id}/settle": {target: node(owned.tradeoff, "settle"), refused: "NOT_FOUND",
 			body: map[string]any{}},
-		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
-			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
-			body: map[string]any{"prevented_by": []any{}, "dry_run": true},
-		},
 		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints",
 			body: map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}},
 		"GET /api/v1/issues/{key}/constraints": {target: under + "/constraints"},
