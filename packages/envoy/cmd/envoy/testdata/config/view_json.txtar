@@ -19,6 +19,19 @@ stdout '"trade_name":"cipherclient","reason":"[^"]+"\},"reason":\{"path":"ENVOY_
 ! exists $WORK/ran
 ! stdout 'secret-'
 
+# Nested pointers select declared members; a pointer the schema lacks exits 2 and lists the fields.
+exec $CLI_BINARY config view --json --fields /reason/bearer/kind,/reason/path,/session/trade_name
+stdout '^\{"/reason/bearer/kind":"command","/reason/path":"ENVOY_CONFIG_FILE","/session/trade_name":"\w+"\}$'
+[testhooks] exec $CLI_BINARY config view --json --fields /session/agent,/session/harness
+[testhooks] stdout '^\{"/session/agent":false,"/session/harness":null\}$'
+exec $CLI_BINARY config view --fields /reason/bearer/source
+stdout '^envoy\.token$'
+exits 2 $CLI_BINARY config view --fields /session/nope
+! stdout .
+stderr 'Available fields: path, enabled, url, bearer, seed, session, reason, /session/agent, '
+exits 2 $CLI_BINARY config view --fields /reason/bearer/kind/0
+stderr 'Available fields: '
+
 exec $CLI_BINARY config view
 stdout '^path +\S*/handed\.json \(ENVOY_CONFIG_FILE; the file exists\)$'
 stdout '^enabled +yes \(envoy\.enabled\)$'

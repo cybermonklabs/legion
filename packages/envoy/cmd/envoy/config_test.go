@@ -113,6 +113,33 @@ func openEvents(t *testing.T, watch int) int {
 	}
 }
 
+func TestSessionListSelectsNestedPointers(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{
+		Header: http.Header{listenerwire.SessionsTotalHeader: {"1"}},
+		Body:   `[{"session_id":"` + sessionB + `","topics":["notifications.team.example"],"roles":["example-lead"],"capabilities":["reply"],"tmux_place":{"session_name":"work","pane_index":2}}]`,
+	})
+
+	c := rigEnvoy(t, r, "omp", "", "session", "list", "--json", "--fields", "/topics/0,/roles/0,/capabilities/0,/tmux_place/pane_index,/topics/1")
+
+	if c.exit != 0 {
+		t.Fatalf("exit %d, %q", c.exit, c.stderr)
+	}
+	for _, want := range []string{`"/topics/0":"notifications.team.example"`, `"/roles/0":"example-lead"`, `"/capabilities/0":"reply"`, `"/tmux_place/pane_index":2`, `"/topics/1":null`} {
+		if !strings.Contains(c.stdout, want) {
+			t.Errorf("stdout %q lacks %s", c.stdout, want)
+		}
+	}
+
+	refused := rigEnvoy(t, r, "omp", "", "session", "list", "--json", "--fields", "/topics/0/name")
+	if refused.exit != 2 || refused.stdout != "" || !strings.Contains(refused.stderr, "Available fields: session_id, ") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want exit 2 listing the fields", refused.exit, refused.stdout, refused.stderr)
+	}
+	if gets := r.Requests("/v1/sessions"); len(gets) != 1 {
+		t.Errorf("%d GET /v1/sessions; want 1, and none for the refused selection", len(gets))
+	}
+}
+
 var leafCalls = map[string][]string{
 	"session list": {"session", "list", "--json"},
 	"session send": {"session", "send", sessionB, "--message-file", "-", "--idempotency-key", "key-1", "--json"},

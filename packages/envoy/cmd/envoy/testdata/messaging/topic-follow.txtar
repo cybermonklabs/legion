@@ -16,12 +16,22 @@ stdout '^Added: notifications.team.example$'
 envoy-exit 0 topic follow notifications.team.example --json
 cmp stdout added.json
 ! stderr .
+envoy-exit 0 topic follow notifications.team.example --fields registration_error --json
+stdout '^\{"registration_error":null\}$'
+envoy-exit 0 topic follow notifications.team.example --fields /added/0,registration_error
+stdout '^/added/0: notifications.team.example$'
+stdout '^registration_error: $'
+envoy-exit 2 topic follow notifications.team.example --fields /added/x
+! stdout .
+stderr 'Available fields: added, already, refused, warnings, registration_error'
 
 fake-route socket POST /subscribe refused.route
 envoy-exit 0 topic follow notifications.team.closed
 stdout '^Refused: notifications.team.closed \(not allowed\)$'
 ! stdout 'egistration'
 stderr '^registration_error: the listener refused the registration$'
+envoy-exit 0 topic follow notifications.team.closed --json --fields /refused/0/topic,/refused/0/reason
+stdout '^\{"/refused/0/reason":"not allowed","/refused/0/topic":"notifications.team.closed"\}$'
 
 fake-route socket GET /session offline-session.route
 fake-route socket POST /subscribe saved.route
@@ -79,6 +89,9 @@ fake-idle listener
 [
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.closed"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.closed"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}}
