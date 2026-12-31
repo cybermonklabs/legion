@@ -890,10 +890,10 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 }
 
 func unchangedSinceOlderRendering(ctx context.Context, tx pgx.Tx, artifactID string, latest versions.Stored, cursor int64, loaded DocumentStamp) (bool, error) {
-	switch {
-	case latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion,
-		pmdoc.AdmitDeclared(latest.SchemaVersion, latest.Text) != nil,
-		loaded.Version == 0 || loaded.Version < cursor:
+	if latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
+		return false, nil
+	}
+	if _, err := latest.Tree(); err != nil {
 		return false, nil
 	}
 	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)

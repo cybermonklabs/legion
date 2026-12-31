@@ -646,7 +646,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	if !published && !remote && held {
 		var entries []parkedBytes
-		credit := s.unchangedCredit(room, logged.Origin, &instance.hold)
+		var credit *UpdateCredit
+		if wroteWhileWaiting(logged.Parked, logged.Guarded) {
+			credit = s.unchangedCredit(room, logged.Origin, &instance.hold)
+		}
 		if len(logged.Parked) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
 			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission,

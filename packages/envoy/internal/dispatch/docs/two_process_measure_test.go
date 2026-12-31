@@ -31,6 +31,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		takenBack      = "Second, agent. back to Second."
 		derived        = "the plan's id and the labels of the list"
 		awaitedID      = "the id of the agent's heading"
+		replacedID     = "another id for the agent's heading"
 		retypedWithID  = "Second. and the plan's id"
 		commented      = "a comment's mark on First."
 		awaitedBold    = "bold on the agent's words"
@@ -66,6 +67,8 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "the page sets a heading's id and list labels by itself", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "the id that the page sets by itself waits for the agent's heading", order: behind, pageRetypes: awaitedID, changed: true},
 		{name: "the id that the page sets by itself waits for the agent's heading", order: measuredBefore, pageRetypes: awaitedID, changed: true},
+		{name: "the id that the page replaces by itself waits for the one that it replaces", order: behind, pageRetypes: replacedID, changed: true},
+		{name: "the id that the page replaces by itself waits for the one that it replaces", order: measuredBefore, pageRetypes: replacedID, changed: true},
 		{name: "a comment marks a text", order: behind, agentReplaces: "Second.", pageRetypes: commented, changed: true},
 		{name: "bold on the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedBold, changed: true, version: true, named: true},
 		{name: "the removal of the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedRemoval, changed: true, version: true, named: true},
@@ -97,10 +100,16 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if c.agentDeletes {
 				agentsText = ""
 			}
-			waits := slices.Contains([]string{awaited, awaitedID, awaitedBold, awaitedRemoval}, c.pageRetypes)
+			waits := slices.Contains([]string{awaited, awaitedID, replacedID, awaitedBold, awaitedRemoval}, c.pageRetypes)
 			agentsEdit := model.EditOp{Op: "replace", Find: c.agentReplaces, With: agentsText}
-			if c.pageRetypes == awaitedID {
+			if c.pageRetypes == awaitedID || c.pageRetypes == replacedID {
 				agentsEdit = model.EditOp{Op: "insert", After: "end", Markdown: "## Agent's plan"}
+			}
+			readStored := func() {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, document).Scan(&stored); err != nil {
+					t.Fatalf("read the document's head after the agent's edit: %v", err)
+				}
 			}
 			agentWrites := func() {
 				t.Helper()
@@ -108,16 +117,16 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 					t.Fatalf("the agent's edit: %v", err)
 				}
 				settleCurrentGeneration(t, agent, document)
-				if err := database.Pool.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, document).Scan(&stored); err != nil {
-					t.Fatalf("read the document's head after the agent's edit: %v", err)
-				}
+				readStored()
 			}
+			pageOrigin := &struct{ page bool }{true}
+			page.pageApplies.Store(pageOrigin, struct{}{})
 			pageTypes := func() {
 				t.Helper()
 				if c.pageRetypes == takenBack {
 					_, update = peerEdit(t, room, replaceRun(agentsText, "Second."))
 				}
-				if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
+				if err := crdt.ApplyUpdateV1(room, update, pageOrigin); err != nil {
 					t.Fatalf("the page's edit: %v", err)
 				}
 				if waits {
@@ -156,7 +165,16 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			case commented:
 				_, update = peerEdit(t, room, commentOn("First."))
 			case awaitedID:
-				_, update = peerEdit(t, agent.srv.GetDoc(document), setHeadingID("agents-plan"))
+				_, update = peerEdit(t, agent.srv.GetDoc(document), setLastHeadingID("agents-plan"))
+			case replacedID:
+				agentsRoom := agent.srv.GetDoc(document)
+				_, first := peerEdit(t, agentsRoom, setLastHeadingID("agents-plan"))
+				if err := crdt.ApplyUpdateV1(agentsRoom, first, "peer"); err != nil {
+					t.Fatalf("the first id of the agent's heading: %v", err)
+				}
+				waitForLandedAppends(t, agent, document)
+				readStored()
+				_, update = peerEdit(t, agentsRoom, setLastHeadingID("agents-plan-2"))
 			case derived:
 				_, update = peerEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node { return labelOrderedListItems(setHeadingID("plan")(tree)) })
 			case retyped:
@@ -212,9 +230,17 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if c.order == settled {
 				pageStores()
 			}
+			parts := int64(1)
+			if c.pageRetypes == replacedID {
+				parts = 2
+			}
 			var changed bool
-			if err := database.Pool.QueryRow(ctx, `select content_changed from doc_updates where artifact_id = $1 and version = $2`, document, stored+1).Scan(&changed); err != nil {
-				t.Fatalf("read the page's stored edit: %v", err)
+			var rows int64
+			if err := database.Pool.QueryRow(ctx, `
+				select count(*), coalesce(bool_and(content_changed), false) from doc_updates
+				where artifact_id = $1 and version between $2 and $3
+			`, document, stored+1, stored+parts).Scan(&rows, &changed); err != nil || rows != parts {
+				t.Fatalf("read the page's stored edit: %d row(s) (%v), want %d", rows, err, parts)
 			}
 			if changed != c.changed {
 				t.Errorf("the page's edit is stored with content_changed = %v, want %v", changed, c.changed)
@@ -269,6 +295,13 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 	}
 }
 
+func setLastHeadingID(id string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		setHeadingID(id)(&pmdoc.Node{Children: tree.Children[len(tree.Children)-1:]})
+		return tree
+	}
+}
+
 func commentOn(text string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		for _, block := range tree.Children {
@@ -282,7 +315,7 @@ func commentOn(text string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-func TestAnUpdateWroteContentWhereAPersonMadeItAndNotThePage(t *testing.T) {
+func TestAnUpdateIsAPersonsWhereItHoldsWhatNoPageWritesByItself(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		edit             func(*pmdoc.Node) *pmdoc.Node
@@ -298,10 +331,11 @@ func TestAnUpdateWroteContentWhereAPersonMadeItAndNotThePage(t *testing.T) {
 	} {
 		room, _ := peerEdit(t, documentOf(t, "## Plan\n\nFirst.\n\n1. One\n2. Two\n"), setHeadingID("old"))
 		_, edited := peerEdit(t, room, c.edit)
-		for waited, want := range map[bool]bool{false: c.measured, true: c.waited} {
-			if got := (&BrowserUpdate{Update: edited, waited: waited}).wroteContent(); got != want {
-				t.Errorf("%s, waiting for a missing edit = %v: wrote content = %v, want %v", name, waited, got, want)
-			}
+		if got := wroteTextOrBlock(edited); got != c.measured {
+			t.Errorf("%s: puts in text or a block = %v, want %v", name, got, c.measured)
+		}
+		if got := wroteWhileWaiting(edited); got != c.waited {
+			t.Errorf("%s, waiting for a missing edit: a person's = %v, want %v", name, got, c.waited)
 		}
 	}
 }

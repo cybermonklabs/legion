@@ -2,7 +2,6 @@ package docs
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -228,19 +227,30 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	updates := make([]BrowserUpdate, len(taking))
 	for index, class := range taking {
 		updates[index] = BrowserUpdate{
-			Update:           class.update,
-			ContentChanged:   stored[index].changed,
-			Credit:           stored[index].credit,
-			Observed:         class.observed,
-			landed:           class.landed,
-			admission:        class.admission,
-			instance:         class.instance,
-			othersMeasured:   stored[index].othersMeasured,
-			unmeasuredCredit: cmp.Or(class.credit, class.roomCredit),
-			roomChanged:      class.contentChanged,
+			Update:         class.update,
+			ContentChanged: stored[index].changed,
+			Credit:         stored[index].credit,
+			Observed:       class.observed,
+			landed:         class.landed,
+			admission:      class.admission,
+			instance:       class.instance,
+			othersMeasured: stored[index].othersMeasured,
+		}
+		if !stored[index].changed {
+			updates[index].unmeasuredCredit = class.unmeasuredCredit()
 		}
 	}
 	return updates, taking
+}
+
+func (class *queuedClass) unmeasuredCredit() *UpdateCredit {
+	if class.contentChanged {
+		return class.credit
+	}
+	if class.roomCredit == nil || !wroteTextOrBlock(class.update) {
+		return nil
+	}
+	return class.roomCredit
 }
 
 func (s *Service) unstoredClasses(room string, cursor *roomCursor, after, through uint64) (*roomState, shadowWindow, []*queuedClass) {

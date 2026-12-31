@@ -211,28 +211,35 @@ func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, head int64)
 		update := &counted[index]
 		if !update.ContentChanged && (behind || cursor.tookOthersAfter(update.othersMeasured)) {
 			update.ContentChanged = true
-			if update.unmeasuredCredit != nil && update.wroteContent() {
-				update.Credit = update.unmeasuredCredit
-			}
+			update.Credit = update.unmeasuredCredit
 		}
 	}
 	return counted
 }
 
-func (update *BrowserUpdate) wroteContent() bool {
-	if update.roomChanged {
-		return true
-	}
-	content := []crdt.ContentKind{crdt.ContentKindString, crdt.ContentKindType}
-	if update.waited {
-		ids, err := crdt.ContentIDsFromUpdateV1(update.Update)
-		if err == nil && unitsOf(ids.Deletes) > unitsOf(ids.Inserts) {
+func putsIn(update []byte, content ...crdt.ContentKind) bool {
+	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind { return content }))
+	return errors.Is(crdt.ApplyUpdateV1(probe, update, nil), crdt.ErrContentNotAllowed)
+}
+
+func wroteTextOrBlock(update []byte) bool {
+	return putsIn(update, crdt.ContentKindString, crdt.ContentKindType)
+}
+
+func wroteWhileWaiting(parts ...[]byte) bool {
+	var inserted, deleted uint64
+	for _, part := range parts {
+		if len(part) == 0 {
+			continue
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(part)
+		if err != nil || putsIn(part, crdt.ContentKindString, crdt.ContentKindType, crdt.ContentKindFormat) {
 			return true
 		}
-		content = append(content, crdt.ContentKindFormat)
+		inserted += unitsOf(ids.Inserts)
+		deleted += unitsOf(ids.Deletes)
 	}
-	probe := crdt.New(crdt.WithRefusedContent(func(any) []crdt.ContentKind { return content }))
-	return errors.Is(crdt.ApplyUpdateV1(probe, update.Update, nil), crdt.ErrContentNotAllowed)
+	return deleted > inserted
 }
 
 func unitsOf(ids *crdt.IDSet) (units uint64) {

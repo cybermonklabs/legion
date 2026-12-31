@@ -39,6 +39,7 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 			change: `with unchanged as (update doc_updates set content_changed = false where artifact_id = $1)
 				update artifact_versions set doc_update_version = 0 where artifact_id = $1`},
 		{name: "a text of a newer build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion + 1},
+		{name: "a text that this build cannot read, with no schema declared", stored: older + "\n:::future_block{#later}\nBody.\n:::\n", renderer: 10},
 		{name: "a version of a newer build whose schema this build does not read", stored: older, renderer: 10,
 			change: fmt.Sprintf(`insert into artifact_version_forms (version_id, schema_version)
 				select id, %d from artifact_versions where artifact_id = $1 order by number desc limit 1
