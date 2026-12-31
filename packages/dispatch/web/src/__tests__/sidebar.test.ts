@@ -462,7 +462,9 @@ test("the rail's Priorities entry carries no number where no priority exists", a
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
-    await waitFor(() => expect(sidebar.listPriorities).toHaveBeenCalledWith({ limit: 0, project: [] }));
+    await waitFor(() =>
+      expect(sidebar.listPriorities).toHaveBeenCalledWith({ limit: 0, project: [] })
+    );
     expect(entry.textContent).toBe("PrioritiesPriorities and the work under them");
   } finally {
     sidebar.view.unmount();
