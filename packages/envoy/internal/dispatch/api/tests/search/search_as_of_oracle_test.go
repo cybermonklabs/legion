@@ -214,7 +214,9 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // statements in the same database, in the same run and under the same scan settings
 // (cutReadsSampler). Counting whole arms includes both the ordered walk and the tests of windows
 // that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
-// in two changed after the cut, each for every reader and for a reader who may see few. With
+// in two changed after the cut, each for every reader and for a reader who may see few, whose
+// graph nodes it plants and takes out with the triggers off whose marks no search reads
+// (cutReadsWriteNodes: backlinks, question revisions, comment lists). With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
 // (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
 // cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
@@ -986,39 +988,56 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 	}
 }
 
+var (
+	cutReadsNodeMarks       = []string{"graph_nodes_question_revisions_inserted", "graph_nodes_question_revisions_deleted"}
+	cutReadsNodeMarksAlways = []string{
+		"backlink_mark_graph_nodes_insert", "backlink_mark_graph_nodes_delete",
+		"graph_nodes_scope_marks_insert", "graph_nodes_scope_marks_delete",
+	}
+)
+
+func cutReadsWriteNodes(t *testing.T, database *store.Store, write func()) {
+	t.Helper()
+	setTableTriggers(t, t.Context(), database, "graph_nodes", "disable", slices.Concat(cutReadsNodeMarks, cutReadsNodeMarksAlways)...)
+	write()
+	setTableTriggers(t, t.Context(), database, "graph_nodes", "enable", cutReadsNodeMarks...)
+	setTableTriggers(t, t.Context(), database, "graph_nodes", "enable always", cutReadsNodeMarksAlways...)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
 	if few {
 		cutReadsShowOneItemIn(t, database, 10)
 		return
 	}
-	if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
-		t.Fatal(err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
-		t.Fatal(err)
-	}
+	cutReadsWriteNodes(t, database, func() {
+		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func cutReadsShowOneItemIn(t *testing.T, database *store.Store, items int) {
 	t.Helper()
-	for _, part := range []struct{ kind, from string }{
-		{"issue", "select key as id from public.issues"},
-		{"artifact", "select ref_key as id from public.artifacts"},
-		{"comment", "select id::text from public.comments"},
-		{"ask", "select id::text from public.asks"},
-		{"message", "select id::text from public.messages"},
-	} {
-		if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+	cutReadsWriteNodes(t, database, func() {
+		for _, part := range []struct{ kind, from string }{
+			{"issue", "select key as id from public.issues"},
+			{"artifact", "select ref_key as id from public.artifacts"},
+			{"comment", "select id::text from public.comments"},
+			{"ask", "select id::text from public.asks"},
+			{"message", "select id::text from public.messages"},
+		} {
+			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select $1, s.id, $1, case when hashtext('visibility:' || s.id) % $2 = 0 then 'project' else 'author' end,
 			       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
 			  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind, items); err != nil {
-			t.Fatal(err)
+				t.Fatal(err)
+			}
 		}
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
-		t.Fatal(err)
-	}
+	})
 }
 
 func cutWalkLimit(kind string) int {

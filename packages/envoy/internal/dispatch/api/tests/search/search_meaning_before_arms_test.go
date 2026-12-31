@@ -156,7 +156,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				(*api.ServerReadWorkersForTest(served)).Wait()
 			}()
 			apitest.CreateTestProject(t, handler, beforeArmsLarge, beforeArmsSmall, beforeArmsHidden)
-			setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert", "meaning_vectors_update")
+			setTableTriggers(t, ctx, database, "embeddings", "disable", "meaning_vectors_insert", "meaning_vectors_update")
 			withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 				for _, rows := range []beforeArmsRows{
 					{beforeArmsLarge, 1, 120, 10, beforeArmsArc, 0.60, 0.30},
@@ -169,7 +169,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 					rows.write(t, database)
 				}
 			})
-			setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
+			setTableTriggers(t, ctx, database, "embeddings", "enable", "meaning_vectors_insert", "meaning_vectors_update")
 			apitest.SeedExec(t, database, "each question answered", `update asks set kind = 'question', state = 'answered', answer = '{"text":"Settled."}'`)
 			apitest.SeedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
 				select key, '{"kind":"user","id":"alice"}', 'Meridian remark on ' || key from issues where number <= 5`)

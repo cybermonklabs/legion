@@ -898,7 +898,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if !options.compact {
 		dropAsOfSyntheticVectorIndexes(t, database)
 	}
-	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
+	setTableTriggers(t, ctx, database, "embeddings", "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity(), options.compact)
 	if options.ties {
 		for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
@@ -910,14 +910,13 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			}
 		}
 	}
-	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	setTableTriggers(t, ctx, database, "embeddings", "enable", cutReadsMirrorTriggers...)
 	apitest.FillMeaningVectors(t, ctx, database)
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
 	}
 	if !options.compact {
 		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
-		// Nothing serves the template while it fills, so the production rest would protect no readers.
 		fillOfflineTextVersionsPast(t, database, cut)
 		if !options.unindexed {
 			asOfSyntheticFinish(t, database, "128MB", 0)
@@ -1081,7 +1080,6 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 	fenced := explainCountsBuffers(options)
 	settings := append(core.SearchScanSettingsForTest(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
 	if fenced {
-		// The workers of one plan share its blocks another way each time.
 		settings = append(settings, explainOneBlockReads, "set local max_parallel_workers = 0")
 	}
 	for _, setting := range settings {
