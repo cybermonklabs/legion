@@ -9,7 +9,7 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] 
   fi
   [[ $TEST_TIMEOUT =~ ^-?(0|[1-9][0-9]*)$ ]] ||
     { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
-  export LEGION_DEADLINE_END=$((stamp / 1000 - 4)) LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0))
+  export LEGION_DEADLINE_END=$(($(date +%s) + TEST_TIMEOUT - 5)) LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0))
 fi
 
 bun="$TEST_SRCDIR/$1"
