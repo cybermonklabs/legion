@@ -196,6 +196,25 @@ def test_two_tools_of_three_are_enough(
     assert told.started == ["one", "one"]
 
 
+@pytest.mark.parametrize("taken", _heard._FREE)
+def test_one_of_the_tools_that_python_names_for_nothing_can_be_taken(taken: int) -> None:
+    program = f"""
+import sys
+from incremental_watch import _heard
+sys.monitoring.use_tool_id({taken}, "another")
+class Told:
+    def is_of_library(self, code): return False
+    def starts(self, code): print(code.co_name)
+    def comes_to(self, code, line): return True
+def work(): pass
+assert _heard.heard.begin(Told())
+work()
+_heard.heard.stops()
+"""
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True)
+    assert "work" in done.stdout.splitlines(), done.stderr
+
+
 def test_where_others_have_the_tools_nobody_is_told_until_they_give_one_back(
     heard: _heard.Heard,
 ) -> None:
