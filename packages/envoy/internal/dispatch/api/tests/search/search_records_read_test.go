@@ -932,7 +932,11 @@ func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T)
 		t.Fatalf("read the search's record: %v", err)
 	}
 	if maker == nil || *maker != rig.Subject {
-		t.Errorf("the delegated token's search holds the session %v, want the session it acts for, %q, not the daemon's", maker, rig.Subject)
+		stored := "no session"
+		if maker != nil {
+			stored = fmt.Sprintf("the session %q", *maker)
+		}
+		t.Errorf("the delegated token's search holds %s, want the session it acts for, %q, not the daemon's", stored, rig.Subject)
 	}
 	now := time.Now().UTC()
 	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
