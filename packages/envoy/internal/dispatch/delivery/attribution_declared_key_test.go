@@ -484,18 +484,46 @@ func TestAPrivateProjectsKeyGetsNoProjectHoldWhereAPublicCheckShowsIt(t *testing
 			if tc.held {
 				return
 			}
-			reasons := map[int]string{}
-			for _, number := range []int{named.number, none.number} {
-				var reason string
-				if err := pool.QueryRow(ctx, `select coalesce(attribution_reason, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&reason); err != nil {
-					t.Fatalf("read the attribution reason of #%d: %v", number, err)
-				}
-				reasons[number] = reason
-			}
-			if reasons[named.number] != reasons[none.number] {
-				t.Errorf("the reason for #%d, whose title names %s, is %q, and for #%d, whose title's key names no issue, %q: want the same words",
-					named.number, issues.declared, reasons[named.number], none.number, reasons[none.number])
-			}
+			wantSameReason(t, ctx, pool, named.number, none.number, issues.declared)
 		})
 	}
+}
+
+// wantSameReason checks that the head rows of named, whose title names key, and of none, whose
+// title's key names no issue, give the same reason for their credit.
+func wantSameReason(t *testing.T, ctx context.Context, pool *store.Pool, named, none int, key string) {
+	t.Helper()
+	reasons := map[int]string{}
+	for _, number := range []int{named, none} {
+		var reason string
+		if err := pool.QueryRow(ctx, `select coalesce(attribution_reason, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&reason); err != nil {
+			t.Fatalf("read the attribution reason of #%d: %v", number, err)
+		}
+		reasons[number] = reason
+	}
+	if reasons[named] != reasons[none] {
+		t.Errorf("the reason for #%d, whose title names %s, is %q, and for #%d, whose title's key names no issue, %q: want the same words",
+			named, key, reasons[named], none, reasons[none])
+	}
+}
+
+// A project holds a pull request's repository id only while it names the repository it recorded
+// the id for, as its default repository or as an issue's own (recordProjectRepositoryIDs). Once no
+// issue of WORK names acme/gadgets, the id WORK recorded holds nothing, and a title's key of a WORK
+// issue answers there as a key that names no issue does.
+func TestAProjectThatNamesTheRepositoryNoMoreHoldsNoKeyThere(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedDeclaredKeyIssues(t, ctx, pool)
+	title := func(key string) string { return "Give the build nodes public addresses (" + key + ")" }
+	wantDeclaredKeyEachWay(t, ctx, pool, issues, firstSourceCase{number: 660,
+		pull: firstSourcePull{title: title(issues.declared), branch: "topic"}, want: issues.declared, from: sourceTitleBody})
+	if _, err := pool.Exec(ctx, `update issues set repo = 'acme/tools' where key = $1`, issues.mentioned); err != nil {
+		t.Fatalf("move %s to acme/tools: %v", issues.mentioned, err)
+	}
+	named := firstSourceCase{number: 661, pull: firstSourcePull{title: title(issues.declared), branch: "topic"}, from: sourceNone, readsCommits: true}
+	wantDeclaredKeyEachWay(t, ctx, pool, issues, named)
+	none := firstSourceCase{number: 662, pull: firstSourcePull{title: title("WORK-9999"), branch: "topic"}, from: sourceNone, readsCommits: true}
+	wantDeclaredKeyEachWay(t, ctx, pool, issues, none)
+	wantSameReason(t, ctx, pool, named.number, none.number, issues.declared)
 }

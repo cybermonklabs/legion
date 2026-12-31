@@ -83,11 +83,11 @@ import (
 // repository is often only its project's default, and one issue's work spans its project's
 // repositories, so the key a branch or a title names wins over a key that only the body or a commit
 // names. A branch that names two such keys is held as under 20. A key of an issue whose project
-// recorded no such id, and a private project's key where a public merge window check shows the pull
-// request, still answer as a key that names no issue (rule 16). An issue its project holds this way
-// is kept for an unknown id of its own repository only while a trailer, a mention or a citation names
-// it (storedIssueUnidentified). It is 22, not 21, because cybermonklabs/legion#4230 numbers its own
-// rules odd.
+// recorded no such id or names its repository no more, and a private project's key where a public
+// merge window check shows the pull request, still answer as a key that names no issue (rule 16).
+// An issue its project holds this way is kept for an unknown id of its own repository only while a
+// trailer, a mention or a citation names it (storedIssueUnidentified). It is 22, not 21, because
+// cybermonklabs/legion#4230 numbers its own rules odd.
 //
 // A pull request already credited to an issue keeps it while an id that would hold it is unknown:
 // the pull request's own, or the one the issue's project records. Dispatch learns each id from a
@@ -448,10 +448,11 @@ func attributionNamed(repo string) string {
 
 // attributionProjectHeld holds an issue's key for a pull request of repo whose held id
 // (attributionHeld) is any repository id the issue's project recorded, whatever repository the
-// issue resolves to. Its project recorded the id because the project, or one of its issues, names
-// that repository (recordProjectRepositoryIDs), so the hold tells a pull request's author nothing of
-// a project that does not name the repository: a key of such a project's issue answers as a key
-// that names no issue, as under attributionHeld.
+// issue resolves to, while the project still names the repository it recorded the id for: as its
+// default repository or as an issue's own, which is how it came to record the id
+// (recordProjectRepositoryIDs). So the hold tells a pull request's author nothing of a project that
+// does not name the repository, or names it no more: a key of such a project's issue answers as a
+// key that names no issue, as under attributionHeld.
 //
 // It holds no key of a private project's issue for a pull request of a merge window repository
 // that no read found private: GitHub shows that repository's merge window check to anyone, and the
@@ -461,7 +462,9 @@ func attributionNamed(repo string) string {
 // as the check counts it.
 func attributionProjectHeld(repo, repoID string) string {
 	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + repoID + ` > 0 and exists (
-		select from project_repository_ids b where b.project = i.project_key and b.repository_id = ` + repoID + `)
+		select from project_repository_ids b where b.project = i.project_key and b.repository_id = ` + repoID + `
+			and (exists (select from projects p where p.key = b.project and lower(p.default_repo) = b.repo)
+				or exists (select from issues j where j.project_key = b.project and lower(j.repo) = b.repo)))
 		and (exists (select from projects p where p.key = i.project_key and p.visibility <> 'private')
 			or not exists (select from merge_window_repositories w where lower(w.repo) = lower(` + repo + `) and w.private is not true)), false)`
 }
