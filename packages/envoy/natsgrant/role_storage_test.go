@@ -74,7 +74,7 @@ func engineSubjects(t *testing.T) []string {
 		"$JS.FC." + leases + ".watch.x1",
 		"$KV." + bus.RoleLeasesBucket + "." + plainRole.Key(),
 		"$KV." + bus.RoleLeasesBucket + "." + legionRole.Key(),
-		"$KV." + bus.RoleSuccessionBucket + "." + rolelease.SuspendedKey(plainRole),
+		"$KV." + bus.RoleSuccessionBucket + "." + rolelease.Link{Session: "ses_b", Replaced: "ses_a"}.Key(),
 		"$KV." + bus.RoleGroupsBucket + "." + bus.RoleGroupSmall,
 		"$KV." + bus.RoleGroupsBucket + "." + bus.RoleGroupRest,
 		"$KV." + bus.RoleOutcomesBucket + "." + copyID,
