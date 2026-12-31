@@ -633,13 +633,21 @@ func TestZZProbeJoined(t *testing.T) {
 				exec(t, f.Pool, `delete from embedding_queue where kind = 'issue' and id = $1`, issues[0].Key)
 				taken, err := lost(t.Context())
 				must(t, err)
-				window := ""
-				must(t, f.Pool.QueryRow(t.Context(), `select id from embeddings where kind = 'comment_block' and embedding is not null order by id limit 1`).Scan(&window))
-				exec(t, f.Pool, `update embeddings set content_hash = 'another text' where kind = 'comment_block' and id = $1`, window)
+				comment, err := post(issues[1], "A comment whose waiting window the test takes out of the queue.")
+				must(t, err)
+				for range 20 {
+					_, err := f.documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil)
+					must(t, err)
+				}
+				waits := number(t, f, `select count(*) from embedding_queue where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/`+comment+`'`)
+				before, err := lost(t.Context())
+				must(t, err)
+				exec(t, f.Pool, `delete from embedding_queue where kind = 'comment_block' and split_part(id, '#', 1) = $1`, "comment/"+comment)
 				both, err := lost(t.Context())
 				must(t, err)
-				t.Logf("LOST control: with the mark unapplied %v; with its queue row %v; without that row %v; and a window whose text left the queue %v", marked, queued, taken, both)
-				if len(repeated)+len(rest)+len(marked)+len(queued) != 0 || len(taken) != 1 || len(both) != 2 {
+				t.Logf("LOST control, issue: with its mark unapplied %v; with its queue row %v; without that row %v", marked, queued, taken)
+				t.Logf("LOST control, window of comment %s: %d rows wait in the queue and the count finds %v; without them %v", comment, waits, before, both)
+				if len(repeated)+len(rest)+len(marked)+len(queued) != 0 || len(taken) != 1 || waits != 1 || len(before) != 1 || len(both) != 2 {
 					t.Errorf("LOST the count is not 0 in a healthy database, or did not find both lost texts")
 				}
 			}
