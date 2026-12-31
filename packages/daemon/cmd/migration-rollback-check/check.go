@@ -18,9 +18,10 @@ import (
 // sets it in its updates, so each row it inserts holds the column's default, or NULL where the
 // column has none. A CHECK that reads only that column then accepts those rows exactly when it is
 // true or unknown (SQL NULL) for that value. checkOnAddedColumn decides this from the migration's
-// text, or says why it cannot. An AND whose part is false for the default is false for it, also
-// where the text cannot decide another part, since PostgreSQL then finds it false or fails; either
-// way it rejects the row. classifyMigration refuses, with no finding, a later change of the default
+// text, or says why it cannot. It tracks the results each part can give, so an AND with a part that
+// is false for the default, or an OR whose parts are each false or failing, is false for it also
+// where the text cannot decide a part: PostgreSQL then finds it false or fails, and either way
+// rejects the row. classifyMigration refuses, with no finding, a later change of the default or type
 // of a column that the candidate adds with a CHECK.
 //
 // The text decides it only where PostgreSQL compares the column with a literal by a pg_catalog
@@ -51,16 +52,6 @@ const (
 	truthFalse
 	truthTrue
 )
-
-func (t sqlTruth) not() sqlTruth {
-	switch t {
-	case truthTrue:
-		return truthFalse
-	case truthFalse:
-		return truthTrue
-	}
-	return truthUnknown
-}
 
 func truthOf(b bool) sqlTruth {
 	if b {
@@ -118,49 +109,82 @@ type undecided string
 
 func (u undecided) Error() string { return string(u) }
 
-// falseOrFails is why the text cannot decide a part of an AND whose other part is false for the
-// default. PostgreSQL then finds the AND false, or fails while it evaluates the undecided part, and
-// either way rejects the row, so the AND is false here too. A NOT or an OR of it is undecided.
-type falseOrFails struct{ reason error }
+// outcomes is the set of results that PostgreSQL can give for a part of a CHECK: true, false, NULL,
+// or a failure while it evaluates the part. A part that the text decides has one result; a part it
+// cannot decide can have any.
+type outcomes uint8
 
-func (f falseOrFails) Error() string { return f.reason.Error() }
+const (
+	canTrue outcomes = 1 << iota
+	canFalse
+	canNull
+	canFail
+	canAny = canTrue | canFalse | canNull | canFail
+)
 
-// andParts is the AND of parts, each a truth and the error that evaluating it gave. A part that
-// errs makes the AND undecided, unless another part is false, which makes it false or failing.
-func andParts(truths []sqlTruth, errs []error) (sqlTruth, error) {
-	var reason error
-	isFalse := false
-	for i, err := range errs {
-		var part falseOrFails
-		switch {
-		case errors.As(err, &part):
-			isFalse = true
-			err = part.reason
-		case err == nil:
-			isFalse = isFalse || truths[i] == truthFalse
-			continue
-		}
-		if reason == nil {
-			reason = err
-		}
+func outcomeOf(t sqlTruth) outcomes {
+	switch t {
+	case truthTrue:
+		return canTrue
+	case truthFalse:
+		return canFalse
 	}
-	switch {
-	case reason == nil:
-		return and(truths...), nil
-	case isFalse:
-		return truthFalse, falseOrFails{reason: reason}
-	}
-	return truthUnknown, reason
+	return canNull
 }
 
-// decided is err where a NOT or an OR applies to the part that gave it: a false or failing part of
-// an AND is undecided there, since NOT makes false true and OR reads its other parts.
-func decided(err error) error {
-	var part falseOrFails
-	if errors.As(err, &part) {
-		return part.reason
+// combine is the set of results of op over each pair of a result of a and a result of b.
+func combine(a, b outcomes, op func(x, y outcomes) outcomes) outcomes {
+	var result outcomes
+	for x := canTrue; x <= canFail; x <<= 1 {
+		for y := canTrue; y <= canFail; y <<= 1 {
+			if a&x != 0 && b&y != 0 {
+				result |= op(x, y)
+			}
+		}
 	}
-	return err
+	return result
+}
+
+// andOutcome is the AND of one result of each part. PostgreSQL can evaluate either part first and
+// stops at a false one, so a failing part beside a false one gives false or the failure.
+func andOutcome(x, y outcomes) outcomes {
+	switch {
+	case x|y == canFail|canFalse:
+		return canFail | canFalse
+	case x == canFail || y == canFail:
+		return canFail
+	case x == canFalse || y == canFalse:
+		return canFalse
+	case x == canNull || y == canNull:
+		return canNull
+	}
+	return canTrue
+}
+
+// orOutcome is the OR of one result of each part; PostgreSQL stops at a true part.
+func orOutcome(x, y outcomes) outcomes {
+	switch {
+	case x|y == canFail|canTrue:
+		return canFail | canTrue
+	case x == canFail || y == canFail:
+		return canFail
+	case x == canTrue || y == canTrue:
+		return canTrue
+	case x == canNull || y == canNull:
+		return canNull
+	}
+	return canFalse
+}
+
+func (o outcomes) not() outcomes {
+	result := o & (canNull | canFail)
+	if o&canTrue != 0 {
+		result |= canFalse
+	}
+	if o&canFalse != 0 {
+		result |= canTrue
+	}
+	return result
 }
 
 var integerBounds = map[string][2]int64{
@@ -171,9 +195,9 @@ var integerBounds = map[string][2]int64{
 
 // checkOnAddedColumn returns why the CHECK expression on the added column c can reject a row that
 // the previous daemon inserts, or "" when it cannot. falseForDefault says the CHECK evaluator decides,
-// with PostgreSQL's built-in types and operators, that the CHECK is false for the column's default,
-// also where an AND joins a false part with a part it cannot decide; undecided says the evaluator
-// cannot decide it. Neither is set where the reason is what the CHECK's text shows it reads.
+// with PostgreSQL's built-in types and operators, that the CHECK cannot be true or NULL for the
+// column's default, also where it cannot decide a part of it; undecided says the evaluator cannot
+// decide it. Neither is set where the reason is what the CHECK's text shows it reads.
 func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) (problem string, falseForDefault, undecided bool) {
 	if expr == nil {
 		return "whose expression the rollback check cannot read", false, false
@@ -183,13 +207,15 @@ func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgq
 	}
 	value, err := effectiveDefault(def, defaultExpr)
 	if err == nil {
-		var truth sqlTruth
-		truth, err = addedColumnCheck{column: c, defaultValue: value}.truth(expr)
-		if truth == truthFalse && (err == nil || errors.As(err, new(falseOrFails))) {
+		var results outcomes
+		results, err = addedColumnCheck{column: c, defaultValue: value}.possible(expr)
+		switch {
+		case results&(canTrue|canNull) == 0:
 			return "that is false for its default " + value.String(), true, false
-		}
-		if err == nil {
+		case results&^(canTrue|canNull) == 0:
 			return "", false, false
+		case err == nil:
+			err = errors.New("it can fail")
 		}
 	}
 	return "whose result for its default the rollback check cannot decide: " + err.Error(), false, true
@@ -329,37 +355,77 @@ type addedColumnCheck struct {
 	defaultValue sqlValue
 }
 
-// truth evaluates a CHECK expression with PostgreSQL's three-valued logic. It decides comparisons,
-// IN, BETWEEN, IS [NOT] NULL, AND, OR and NOT over the column and literals, and nothing else. An
-// AND, a NOT IN or a BETWEEN with a false part is false, with a falseOrFails error, where another
-// part is undecided.
-func (e addedColumnCheck) truth(node *pgquery.Node) (sqlTruth, error) {
-	switch {
-	case node.GetBoolExpr() != nil:
-		expr := node.GetBoolExpr()
-		var truths []sqlTruth
-		var errs []error
-		for _, arg := range expr.GetArgs() {
-			truth, err := e.truth(arg)
-			truths = append(truths, truth)
-			errs = append(errs, err)
-		}
-		if expr.GetBoolop() == pgquery.BoolExprType_AND_EXPR {
-			return andParts(truths, errs)
-		}
-		for _, err := range errs {
-			if err != nil {
-				return truthUnknown, decided(err)
+// possible is the set of results that a CHECK expression can give for the default, with why the
+// text cannot decide a part of it, or nil. It decides comparisons, IN, BETWEEN, IS [NOT] NULL, AND,
+// OR and NOT over the column and literals, and nothing else. AND, OR and NOT combine the results of
+// their parts, so an AND with a false part, or an OR whose parts are each false or failing, cannot
+// pass however an undecided part ends. BETWEEN is an AND of a >= and a <= comparison, each with its
+// own operator. IN resolves one operator for the whole list, from a common type of its values, so a
+// value it cannot decide leaves all of it undecided.
+func (e addedColumnCheck) possible(node *pgquery.Node) (outcomes, error) {
+	if expr := node.GetBoolExpr(); expr != nil && len(expr.GetArgs()) > 0 {
+		var results outcomes
+		var reason error
+		for i, arg := range expr.GetArgs() {
+			part, err := e.possible(arg)
+			if reason == nil {
+				reason = err
+			}
+			switch {
+			case i == 0:
+				results = part
+			case expr.GetBoolop() == pgquery.BoolExprType_AND_EXPR:
+				results = combine(results, part, andOutcome)
+			case expr.GetBoolop() == pgquery.BoolExprType_OR_EXPR:
+				results = combine(results, part, orOutcome)
 			}
 		}
 		switch expr.GetBoolop() {
-		case pgquery.BoolExprType_OR_EXPR:
-			return or(truths...), nil
+		case pgquery.BoolExprType_AND_EXPR, pgquery.BoolExprType_OR_EXPR:
+			return results, reason
 		case pgquery.BoolExprType_NOT_EXPR:
-			if len(truths) == 1 {
-				return truths[0].not(), nil
+			if len(expr.GetArgs()) == 1 {
+				return results.not(), reason
 			}
 		}
+	}
+	if expr := node.GetAExpr(); expr != nil && len(expr.GetName()) == 1 && expr.GetLexpr() != nil && len(expr.GetRexpr().GetList().GetItems()) == 2 &&
+		(expr.GetKind() == pgquery.A_Expr_Kind_AEXPR_BETWEEN || expr.GetKind() == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN) {
+		left, err := e.value(expr.GetLexpr())
+		if err != nil {
+			return canAny, err
+		}
+		bounds := expr.GetRexpr().GetList().GetItems()
+		parts := [2]outcomes{canAny, canAny}
+		var reason error
+		for i, operator := range []string{">=", "<="} {
+			value, err := e.value(bounds[i])
+			if err == nil {
+				var truth sqlTruth
+				if truth, err = compare(left, operator, value); err == nil {
+					parts[i] = outcomeOf(truth)
+				}
+			}
+			if reason == nil {
+				reason = err
+			}
+		}
+		results := combine(parts[0], parts[1], andOutcome)
+		if expr.GetKind() == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN {
+			results = results.not()
+		}
+		return results, reason
+	}
+	truth, err := e.truth(node)
+	if err != nil {
+		return canAny, err
+	}
+	return outcomeOf(truth), nil
+}
+
+// truth decides a comparison, an IN or an IS [NOT] NULL, or says why it cannot.
+func (e addedColumnCheck) truth(node *pgquery.Node) (sqlTruth, error) {
+	switch {
 	case node.GetNullTest() != nil:
 		test := node.GetNullTest()
 		value, err := e.value(test.GetArg())
@@ -391,22 +457,12 @@ func (e addedColumnCheck) aExpr(expr *pgquery.A_Expr) (sqlTruth, error) {
 	}
 	list := expr.GetRexpr().GetList()
 	var right []sqlValue
-	var rightErrs []error
-	var listErr error
 	for _, item := range list.GetItems() {
 		value, err := e.value(item)
+		if err != nil {
+			return truthUnknown, err
+		}
 		right = append(right, value)
-		rightErrs = append(rightErrs, err)
-		if listErr == nil {
-			listErr = err
-		}
-	}
-	// part compares the column with the i-th listed value, or gives the error of reading it.
-	part := func(operator string, i int) (sqlTruth, error) {
-		if rightErrs[i] != nil {
-			return truthUnknown, rightErrs[i]
-		}
-		return compare(left, operator, right[i])
 	}
 	switch kind := expr.GetKind(); {
 	case kind == pgquery.A_Expr_Kind_AEXPR_OP && list == nil:
@@ -419,35 +475,18 @@ func (e addedColumnCheck) aExpr(expr *pgquery.A_Expr) (sqlTruth, error) {
 		}
 		return compare(left, operator, value)
 	case kind == pgquery.A_Expr_Kind_AEXPR_IN && (operator == "=" || operator == "<>") && len(right) > 0:
-		truths := make([]sqlTruth, len(right))
-		errs := make([]error, len(right))
-		for i := range right {
-			truths[i], errs[i] = part(operator, i)
-		}
-		// NOT IN is an AND of <> parts, and IN an OR of = parts.
-		if operator == "<>" {
-			return andParts(truths, errs)
-		}
-		for _, err := range errs {
+		var parts []sqlTruth
+		for _, value := range right {
+			part, err := compare(left, operator, value)
 			if err != nil {
 				return truthUnknown, err
 			}
+			parts = append(parts, part)
 		}
-		return or(truths...), nil
-	case (kind == pgquery.A_Expr_Kind_AEXPR_BETWEEN || kind == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN) && len(right) == 2:
-		low, lowErr := part(">=", 0)
-		high, highErr := part("<=", 1)
-		truth, err := andParts([]sqlTruth{low, high}, []error{lowErr, highErr})
-		if kind == pgquery.A_Expr_Kind_AEXPR_NOT_BETWEEN {
-			if err != nil {
-				return truthUnknown, decided(err)
-			}
-			return truth.not(), nil
+		if operator == "<>" {
+			return and(parts...), nil
 		}
-		return truth, err
-	}
-	if listErr != nil {
-		return truthUnknown, listErr
+		return or(parts...), nil
 	}
 	return truthUnknown, unknownOperator
 }

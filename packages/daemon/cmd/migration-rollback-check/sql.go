@@ -276,8 +276,12 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 // searches for types before pg_catalog: by the alias pg_temp or by its own name pg_temp_N. A
 // relation has a row type of its own name: a table, also one that CREATE TABLE AS or SELECT INTO
 // makes, a view, a materialized view, a foreign table or a composite type. The names of the tables
-// that IMPORT FOREIGN SCHEMA into that schema makes are not in the text, so it gives "*".
+// that IMPORT FOREIGN SCHEMA into that schema makes are not in the text, so it gives "*". An EXPLAIN
+// creates nothing unless it runs its statement.
 func createdNames(stmt *pgquery.Node) []string {
+	if explain := stmt.GetExplainStmt(); explain != nil && !explainRuns(explain) {
+		return nil
+	}
 	temporary := func(schema string) bool { return schema == "pg_temp" || strings.HasPrefix(schema, "pg_temp_") }
 	var names []string
 	add := func(schema, name string) {
@@ -355,40 +359,91 @@ func createdNames(stmt *pgquery.Node) []string {
 	return names
 }
 
-// checkedDefaultChange says how a statement sets or drops the default of a column in checked, a
-// column that the candidate adds with a CHECK, or is "". The rule for a CHECK on an added column
-// reads the CHECK against the default the column is added with, so a later default can fail it.
+// explainRuns says whether an EXPLAIN runs its statement: whether its last ANALYZE option has no
+// value or a value other than one PostgreSQL reads as false.
+func explainRuns(explain *pgquery.ExplainStmt) bool {
+	runs := false
+	for _, option := range explain.GetOptions() {
+		def := option.GetDefElem()
+		if !strings.EqualFold(def.GetDefname(), "analyze") {
+			continue
+		}
+		switch arg := def.GetArg(); {
+		case arg.GetInteger() != nil:
+			runs = arg.GetInteger().GetIval() != 0
+		case arg.GetString_() != nil:
+			runs = !slices.Contains([]string{"false", "off"}, strings.ToLower(arg.GetString_().GetSval()))
+		default:
+			runs = true
+		}
+	}
+	return runs
+}
+
+// checkedOrigin is the migration that adds a column in checked with the table and column names of c,
+// in any schema, or "" for this one, and whether there is one. A table without a schema resolves by
+// the search path, and a table keeps its name when it moves to another schema, so the schema is not
+// compared.
+func checkedOrigin(checked map[column]string, c column) (string, bool) {
+	var origins []string
+	for tracked, origin := range checked {
+		if tracked.table == c.table && tracked.name == c.name {
+			origins = append(origins, origin)
+		}
+	}
+	if len(origins) == 0 {
+		return "", false
+	}
+	return slices.Min(origins), true
+}
+
+// checkedDefaultChange says how a statement sets or drops the default, or changes the type, of a
+// column in checked, a column that the candidate adds with a CHECK, or is "". The rule for a CHECK on
+// an added column reads the CHECK for the type and default the column is added with, so a later
+// default or type can fail it.
 func checkedDefaultChange(stmt *pgquery.Node, checked map[column]string) string {
 	alter := stmt.GetAlterTableStmt()
 	for _, command := range alter.GetCmds() {
 		cmd := command.GetAlterTableCmd()
-		if cmd.GetSubtype() != pgquery.AlterTableType_AT_ColumnDefault {
-			continue
-		}
 		c := column{relation: tableOf(alter.GetRelation()), name: cmd.GetName()}
-		origin, ok := checked[c]
+		origin, ok := checkedOrigin(checked, c)
 		if !ok {
 			continue
 		}
 		if origin == "" {
 			origin = "this migration"
 		}
-		return fmt.Sprintf("changes the default of %s, and the rollback check read the CHECK that %s adds to that column against the default it was added with", c, origin)
+		switch cmd.GetSubtype() {
+		case pgquery.AlterTableType_AT_ColumnDefault:
+			return fmt.Sprintf("changes the default of %s, and the rollback check read the CHECK that %s adds to that column against the default it was added with", c, origin)
+		case pgquery.AlterTableType_AT_AlterColumnType:
+			return fmt.Sprintf("changes the type of %s, and the rollback check read the CHECK that %s adds to that column for the type it was added with", c, origin)
+		}
 	}
 	return ""
 }
 
-// renameChecked moves a column in checked that a statement renames to its new name.
+// renameChecked adds the new name of a column in checked, or of its table, that a statement renames.
+// It keeps the old name too, since the schema is not compared: a rename of another schema's table
+// of that name must not drop the column.
 func renameChecked(stmt *pgquery.Node, checked map[column]string) {
 	rename := stmt.GetRenameStmt()
-	if rename.GetRenameType() != pgquery.ObjectType_OBJECT_COLUMN {
+	if rename == nil {
 		return
 	}
-	table := tableOf(rename.GetRelation())
-	from := column{relation: table, name: rename.GetSubname()}
-	if origin, ok := checked[from]; ok {
-		delete(checked, from)
-		checked[column{relation: table, name: rename.GetNewname()}] = origin
+	from := tableOf(rename.GetRelation())
+	for tracked, origin := range maps.Clone(checked) {
+		if tracked.table != from.table {
+			continue
+		}
+		switch rename.GetRenameType() {
+		case pgquery.ObjectType_OBJECT_COLUMN:
+			if tracked.name == rename.GetSubname() {
+				checked[column{relation: tracked.relation, name: rename.GetNewname()}] = origin
+			}
+		case pgquery.ObjectType_OBJECT_TABLE, pgquery.ObjectType_OBJECT_FOREIGN_TABLE:
+			checked[column{relation: relation{schema: tracked.schema, table: rename.GetNewname()}, name: tracked.name}] = origin
+		}
 	}
 }
 
