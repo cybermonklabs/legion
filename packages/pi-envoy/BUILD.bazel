@@ -54,6 +54,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -502,3 +504,99 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_starts_the_relay_without_the_open_follows",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/starts-the-relay-without-the-open-follows/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is registered on the relay after a restart, and one that was taken back is released there)'"],
+    data = _TEST_DATA + glob(["c/starts-the-relay-without-the-open-follows/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_releases_no_unlisted_end",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/releases-no-unlisted-end/src/borrowed-follows.ts packages/pi-envoy/src/borrowed-follows.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is registered on the relay after a restart, and one that was taken back is released there)'"],
+    data = _TEST_DATA + glob(["c/releases-no-unlisted-end/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_lists_no_open_follow",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/lists-no-open-follow/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(after a move and a restart at a listener that has lost its list)'"],
+    data = _TEST_DATA + glob(["c/lists-no-open-follow/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_starts_natively_without_the_open_follows",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/starts-natively-without-the-open-follows/beside/envoy-client/src/host/native-registry.ts packages/envoy-client/src/host/native-registry.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is the session.s own after a restart on the native path, which ends it at Envoy)'"],
+    data = _TEST_DATA + glob(["c/starts-natively-without-the-open-follows/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_takes_unlisted_borrowed_topics",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/takes-unlisted-borrowed-topics/src/borrowed-follows.ts packages/pi-envoy/src/borrowed-follows.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is not the session.s own where it)'"],
+    data = _TEST_DATA + glob(["c/takes-unlisted-borrowed-topics/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_no_warning_of_an_unlisted_follow",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/tells-no-warning-of-an-unlisted-follow/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is told once on the relay where no stream carries it)'"],
+    data = _TEST_DATA + glob(["c/tells-no-warning-of-an-unlisted-follow/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_each_warning_at_each_registration",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/tells-each-warning-at-each-registration/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is told once on the relay where no stream carries it)'"],
+    data = _TEST_DATA + glob(["c/tells-each-warning-at-each-registration/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_1",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-1/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(after a move and a restart at a listener that has lost its list|is not the session.s own where it|is registered on the relay after a restart, and one that was taken back is released there|is the session.s own after a restart on the native path, which ends it at Envoy|is told once on the relay where no stream carries it)'"],
+    data = _TEST_DATA + glob(["c/unchanged-1/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)

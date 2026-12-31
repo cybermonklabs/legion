@@ -17,7 +17,7 @@ const (
 	PerSessionFormMergeState PerSessionFormKind = "merge_state"
 	// PerSessionFormBrokerWake is the secrets broker's wake, native.BrokerWakeSubject.
 	PerSessionFormBrokerWake PerSessionFormKind = "broker_wake"
-	// PerSessionFormNotice is the listener's notice to a session, native.NoticeSubject.
+	// PerSessionFormNotice is Envoy's notice to a session, native.NoticeSubject.
 	PerSessionFormNotice PerSessionFormKind = "notice"
 )
 
