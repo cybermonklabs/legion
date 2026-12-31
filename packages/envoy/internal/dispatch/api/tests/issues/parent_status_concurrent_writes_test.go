@@ -151,10 +151,21 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newListedRuleRig(t)
+			var rig testserver.RuleRig
+			var profiler *ruleProfile
+			if c.name == "b1 two reopens under one closed chain" {
+				rig, profiler = newProfiledRuleRig(t)
+			} else {
+				rig = newListedRuleRig(t)
+			}
 			codes := &raceCodes{}
 			for i := range raceIterations {
+				handler := rig.Handler
+				if profiler != nil && i == ruleProfileRound {
+					rig.Handler = profiler.observe(t, handler)
+				}
 				writes := c.build(t, rig, i)
+				rig.Handler = handler
 				fns := make([]func(), 0, len(writes))
 				for _, w := range writes {
 					fns = append(fns, func() { raceSend(t, rig, w, codes) })
