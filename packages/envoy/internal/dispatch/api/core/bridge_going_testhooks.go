@@ -176,6 +176,8 @@ var GoingReadRowsOfForTest = goingReadRowsOf
 
 func GoingReadRowsOpenForTest(v *GoingReadRows) bool { return v.open }
 
+func GoingReadRowsOwnForTest(v *GoingReadRows) bool { return v.own }
+
 func GoingReadRowsUnheldForTest(v *GoingReadRows) bool { return v.unheld }
 
 var GoingReadSourcesByHandForTest = goingReadSourcesByHand
