@@ -1680,15 +1680,20 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		}
 	}
 	refresh := func() error {
-		if !recorded || legacy || removal.DirectoryPath == path || (!started && removal.Database == nil && !removal.Released) {
+		if !recorded || legacy || (!started && removal.Database == nil && !removal.Released) {
 			return nil
 		}
 		oldPath := removal.DirectoryPath
+		if oldPath == path && kind.decide(retirementIdentitySame) != retirementRemoveRecoveryLinks {
+			return nil
+		}
 		if err := remember(removal); err != nil {
 			return err
 		}
 		removal.Directory, removal.DirectoryPath, removal.DirectoryToken = directory, path, token
-		c.log("retire-index: rebound pending index from %q to %q", oldPath, path)
+		if oldPath != path {
+			c.log("retire-index: rebound pending index from %q to %q", oldPath, path)
+		}
 		return nil
 	}
 	if removal.Released {
