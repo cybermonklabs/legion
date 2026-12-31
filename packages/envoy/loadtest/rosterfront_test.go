@@ -110,6 +110,33 @@ func TestRosterFrontListsOnlyAskedSessionsAndResolvesThem(t *testing.T) {
 	}
 }
 
+func TestRosterFrontAddsNoSessionThatTheListenerLists(t *testing.T) {
+	t.Parallel()
+	gone := rosterFrontSession("copy-b", 1)
+	gone.State = "unresponsive"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]listenerwire.SessionInfo{rosterFrontSession("registered", 1), gone})
+	}))
+	defer upstream.Close()
+	up, _ := url.Parse(upstream.URL)
+	front := newRosterFront(up, []string{"copy-a", "copy-b", "copy-c"}, rosterFrontAll, newLogger("test", io.Discard))
+	for _, path := range []string{"/v1/sessions?include=unresponsive", "/v1/sessions?title=load", "/v1/sessions?ids=registered,copy-a,copy-b,copy-c"} {
+		rec := httptest.NewRecorder()
+		front.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		var rows []listenerwire.SessionInfo
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("%s answered %s: %v", path, rec.Body.Bytes(), err)
+		}
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.SessionID)
+		}
+		if !slices.Equal(ids, []string{"registered", "copy-b", "copy-a", "copy-c"}) || rows[1].State != "unresponsive" {
+			t.Errorf("%s lists %v, copy-b %s; want each session once and copy-b as the listener lists it", path, ids, rows[1].State)
+		}
+	}
+}
+
 func TestRosterFrontRefreshesLastSeenAfterAMinute(t *testing.T) {
 	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `[]`) }))

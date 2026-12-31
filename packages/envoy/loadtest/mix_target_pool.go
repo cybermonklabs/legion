@@ -448,7 +448,7 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 	for i, held := range reads {
 		read = func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error) {
 			rows, err := readMixTargets(ctx, conn, held, spec.needsProof, spec.decode, top, sources, form)
-			if spec.authored {
+			if e.authoredPerSecond() > 0 {
 				rows = s.ofRegisteredAuthors(rows)
 			}
 			return rows, err
