@@ -33,8 +33,29 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of the three, and a deleted post's member, which is not gone, carries its author. "+
 			"A caller that sent Dispatch-Trees: 1 is also given text_tree "+
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
-			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
-			"by the block's kind as GET /api/v1/reference-targets reads it. A member naming an interaction, a lens, a "+
+			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one. "+
+			"A finding of a lens is a block too, and is given the tree of its whole text, read through the finding's own "+
+			"visibility. The lines between a typed block's fences are read by the block's kind. A document's block has the "+
+			"closing fence's indentation taken out of each line, which a block in a list item or a footnote definition "+
+			"carries. A block of a comment, a message or an ask, stored from the start of its line, has its opening line's "+
+			"indentation, up to three spaces, taken off before the directive is read and up to as many columns taken off "+
+			"each later line; the indentation left on a line, and the spaces or tabs after a list marker or a quote marker, "+
+			"are written as spaces, each tab counted to the next multiple of four from its own column. With its opening line "+
+			"at column 0, such a block keeps every line as written; an opening line four spaces or a tab in opens no typed "+
+			"block, so that text is given the tree of its whole stored text, as is one whose closing fence stands four "+
+			"spaces or a tab in, since that fence closes nothing. A document's block that stands in a list item, a quote or "+
+			"a footnote definition, a list or a quote among them, has its containers' prefix taken off each line after the "+
+			"first, outermost first, the containers read from the block index, so a typed block in a quote is given the "+
+			"tree of its content, as one at the top level is, and a list in a list item the tree of its own items. A "+
+			"document's block whose bytes stand at two or more starts that container syntax allows in its outermost "+
+			"container's text, where two of those starts write different prefixes, takes its prefix from its own range in "+
+			"its document's parse, or from the first such start where that parse gives it no range or where the request has "+
+			"already read the %d documents it reads at most for such blocks and for footnote definitions. A document's block "+
+			"whose placement in its outermost container's text passes the request's budget of placement work takes its "+
+			"prefix from its own range in that parse too, within those documents, and past them, or where the parse gives "+
+			"it no range, reads as a block whose containers the block index does not record: a typed block has the prefix "+
+			"its closing fence carries taken off each line after the first, and any other block is given the tree of its "+
+			"stored text as it stands. A member naming an interaction, a lens, a "+
 			"risk, a constraint or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
 			"shown. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
@@ -47,7 +68,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
 			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
-			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
+			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.FootnoteDocumentsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
 		Handler:  (&server{Server: s}).listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
 		Query:       referenceTargetsV2Query{},

@@ -164,6 +164,8 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+const KindStreamForTest = KindStreamForAPI
+
 var MarkCISupersessionForTest = markCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs
@@ -204,7 +206,7 @@ const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
+const ProjectRepositoriesPatternForTest = "/access/projects/{key}/repositories"
 
 type ReceivingBodiesForTest = ReceivingBodies
 

@@ -364,6 +364,7 @@ type router struct {
 	eventHead     func(context.Context) (int64, error)
 	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
 }
@@ -450,6 +451,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 		r.eventHead = background.EventHead
 	}
 	r.pageLogin = background.PageLogin
+	r.askAtCommit = background.AskAtCommit
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
@@ -679,8 +681,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	var caller githubapi.Reader
 	if database := r.ctx.apiDeps.Store; database != nil {
-		restricted, err := api.RestrictedMember(req.Context(), database, login)
+		reader, err := api.ReadGitHubReader(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
@@ -688,17 +691,21 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
 			return
 		}
-		if restricted {
+		if reader.Restricted() {
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RestrictedMember, "the GitHub proxy is served to no restricted member")
 			return
 		}
+		if !reader.SeesEverything() {
+			caller = reader
+		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts, caller)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
+		core.ForgetEndedCaller(req.Context(), w.Header(), err)
 		writeSignInRefusal(w, req, err)
 		return "", false
 	}

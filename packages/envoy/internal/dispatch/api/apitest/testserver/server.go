@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -320,7 +319,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
-		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced.FileSearch = database.FileSearch
+		database = traced
 	}
 	broker := events.NewBroker()
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
@@ -352,7 +353,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Store:                  database,
 		Identity:               people,
 		IdentityCache:          options.IdentityCache,
-		IdentityCacheOff:       options.IdentityCacheOff,
 		AgentTokens:            apitest.SharedAgentTokens(t, "agent-token"),
 		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
 		Telemetry:              options.Telemetry,
@@ -398,6 +398,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
+	}
+	if options.IdentityCacheOff {
+		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
 	searchTestDeps(options.SearchTestOptions, &deps)
@@ -614,7 +617,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		if apitest.WorkRunning(&(*api.ServerDetachedForTest(served))) {
 			return at + ": detached work is running"
 		}
-		if apitest.WorkRunning((*api.ServerReadWorkersForTest(served))) {
+		if apitest.WorkRunning(api.ServerReadWorkersForTest(served)) {
 			return at + ": a read worker is running"
 		}
 	}
@@ -665,7 +668,6 @@ var quietServers = struct {
 }{byDatabase: map[string][]*QuietServer{}}
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
-	(*api.ServerReadWorkersForTest(served)) = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
 	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)
