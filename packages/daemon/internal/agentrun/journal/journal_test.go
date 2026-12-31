@@ -640,6 +640,52 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 	}
 }
 
+// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt began or a message
+// went into the turn.
+func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		first         []Kind
+		message, owes bool
+	}{
+		"right after the stop":         {},
+		"after a compaction":           {first: []Kind{KindCompact}},
+		"after another one":            {first: []Kind{KindProgram, KindCompact, KindProgram}},
+		"after a turn with a prompt":   {first: []Kind{KindProgram, KindWork}, owes: true},
+		"when a message went into it":  {message: true, owes: true},
+		"when one went into the first": {first: []Kind{KindProgram}, message: true, owes: true},
+	} {
+		for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonFailed, launcherwire.EndReasonInterrupted} {
+			t.Run(name+", "+string(reason), func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				turn := r.begin("message-1")
+				r.must(r.Stop(turn))
+				r.end(turn, launcherwire.EndReasonStopped)
+				for i, kind := range append(tc.first, KindProgram) {
+					begun, err := r.BeginTurn(kind, "", "", 0, false)
+					r.must(err)
+					if tc.message && i == 0 {
+						r.steer("message-2", "")
+					}
+					if turn = begun.ID; i < len(tc.first) {
+						r.end(turn, launcherwire.EndReasonCompleted)
+					}
+				}
+				end, err := r.EndTurn(turn, Ending{Reason: reason, NextTry: start.Add(time.Minute)}, nil)
+				r.must(err)
+				r.reopen()
+				if _, owes := r.Owed(); owes != tc.owes {
+					t.Errorf("a new try is owed: %t, want %t", owes, tc.owes)
+				}
+				if retry, _ := r.Retry(); tc.owes == (retry == Retry{}) && reason == launcherwire.EndReasonFailed || !tc.owes && !end.NextTry.IsZero() {
+					t.Errorf("Retry = %+v after the end %+v, want a new try: %t", retry, end, tc.owes)
+				}
+			})
+		}
+	}
+}
+
 func TestATurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

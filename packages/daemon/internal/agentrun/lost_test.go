@@ -131,13 +131,17 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		ends, again bool
-		works       bool
-		then        func(r *rig)
+		works, then func(r *rig)
 		next        string
 	}{
-		"the stopped turn had ended":             {ends: true, next: "\nGo on."},
-		"the stopped turn was still open":        {next: "\nGo on."},
-		"the program had a turn of its own then": {ends: true, works: true, next: "\nGo on."},
+		"the stopped turn had ended":      {ends: true, next: "\nGo on."},
+		"the stopped turn was still open": {next: "\nGo on."},
+		"the program had a turn of its own then": {ends: true, works: func(r *rig) {
+			r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Another job ended.") })
+		}, next: "\nGo on."},
+		"the program was in a turn of its own": {ends: true, works: func(r *rig) {
+			go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() })
+		}, next: "\nGo on."},
 		"the program tells of the job itself": {ends: true, then: func(r *rig) {
 			r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
 		}, next: "\nGo on."},
@@ -166,8 +170,8 @@ func TestTheNextTurnNamesTheJobsThatADeathTook(t *testing.T) {
 					pass(time.Second)
 				}
 				r.agent.Play = nil
-				if test.works {
-					r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Another job ended.") })
+				if test.works != nil {
+					test.works(r)
 					pass(time.Minute)
 				}
 				before := len(r.prompts())

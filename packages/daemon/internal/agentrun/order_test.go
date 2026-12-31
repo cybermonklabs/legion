@@ -125,8 +125,51 @@ func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
 	}
 }
 
-// A client that got no answer to its stop sends it again. That is the same stop: the end of a job that came in after
-// the first one keeps its new try.
+// After a person's stop nothing starts by itself. So the launcher does not go on with a turn that Claude Code started since
+// then for the end of a job: the model took "go on with your work" for the work that the person had stopped. The conversation
+// has the result for the next message.
+func TestATurnOfTheProgramAfterAStopGetsNoNewTry(t *testing.T) {
+	t.Parallel()
+	holds := func(r *rig) {
+		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() })
+		pass(time.Second)
+	}
+	for name, test := range map[string]struct {
+		play   func(r *rig)
+		reason launcherwire.EndReason
+	}{
+		"it fails": {func(r *rig) {
+			r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+		}, launcherwire.EndReasonFailed},
+		"the launcher dies in it": {func(r *rig) { holds(r); r.dies() }, launcherwire.EndReasonInterrupted},
+		"the program dies in it":  {func(r *rig) { holds(r); r.crash(); r.launch() }, launcherwire.EndReasonInterrupted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						return turn.Hold()
+					}
+					return turn.Reply("OK")
+				}
+				r.launch()
+				r.stopTurn(r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn)
+				pass(time.Second)
+				test.play(r)
+				pass(time.Hour)
+				wantReasons(t, r, launcherwire.EndReasonStopped, test.reason)
+				wantPrompts(t, r, "Do it.")
+				r.worksOn()
+			})
+		})
+	}
+}
+
+// A client that got no answer to its stop sends it again. That is the same stop: it does not stop the turn for a job that
+// ended after the first one.
 func TestARepeatedStopStopsNothingThatCameAfterIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -154,7 +197,7 @@ func TestARepeatedStopStopsNothingThatCameAfterIt(t *testing.T) {
 		synctest.Wait()
 		close(program.save)
 		pass(time.Hour)
-		wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted)
+		wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonFailed)
 	})
 }
 

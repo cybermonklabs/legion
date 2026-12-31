@@ -224,10 +224,8 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 	}
 }
 
-// The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing of what
-// was stopped, but for two times, which the contract names: Claude Code said that it works, and not yet on which message;
-// and it works in a turn of its own that it began after the stop, which is new work, also when the stop cuts it off later.
-// The next message brings the word about a job that ran at the death.
+// The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing. The next
+// message brings the word about a job that ran at the death.
 func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	t.Parallel()
 	directory := filepath.Join("testdata", "claude-code-stops")
@@ -240,17 +238,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, directory+string(filepath.Separator)), ".jsonl")
 		lines := readRecorded(t, name)
 		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
-		goesOn := false
 		for at := stop; at >= 0 && at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
-			switch line := lines[at]; {
-			case line.says("running"), line.says("status") && line.Claude["user_message_uuids"] == nil:
-				goesOn = true
-			case line.says("started"), line.says("idle"):
-				goesOn = false
-			}
-			if goesOn {
-				continue
-			}
 			said, err := json.Marshal(lines[at])
 			if err != nil {
 				t.Fatal(err)

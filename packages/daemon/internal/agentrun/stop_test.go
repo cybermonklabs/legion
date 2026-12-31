@@ -225,8 +225,8 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 		},
 		"when the program then starts a turn that fails": {
 			work:    true,
-			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted},
-			prompts: []string{"Do it.", "failed with an error of the model"},
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonFailed},
+			prompts: []string{"Do it."},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

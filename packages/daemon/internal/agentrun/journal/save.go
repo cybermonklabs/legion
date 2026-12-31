@@ -108,6 +108,15 @@ func (s *state) drop(dropped bool) {
 	}
 }
 
+func (s *state) wentInto(turn string) bool {
+	for _, m := range s.Messages {
+		if m.Turn == turn {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *state) lastEnd() (End, bool) {
 	for _, end := range slices.Backward(s.Ends) {
 		if end.Conversation == s.Conversation.ID && end.Number == s.Ended[end.Conversation] {
@@ -132,10 +141,13 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 			s.Retry = Retry{}
 		}
 	case launcherwire.EndReasonInterrupted:
-		if len(end.Saved) == 0 {
+		if len(end.Saved) == 0 && !end.Rests {
 			s.Owed = &Debt{End: end, Calls: cut(calls)}
 		}
 	case launcherwire.EndReasonFailed:
+		if end.Rests {
+			return
+		}
 		s.Retry.Failures++
 		if first || !end.NextTry.IsZero() {
 			s.Retry.Due = end.NextTry
