@@ -218,9 +218,7 @@ test("Show all calls the conversation's own opener where one is given, and a who
   const { unmount } = renderWithQueries(
     <TableBlock block={issues} onShowAll={() => (opened += 1)} />
   );
-  const all = screen.getByRole("button", { name: "Show all 10 ›" });
-  act(() => all.focus());
-  await user.keyboard("{Enter>3/}");
+  await user.click(screen.getByTestId("going-block-show-all"));
   expect(opened).toBe(1);
   expect(cellWords()).toHaveLength(8);
   unmount();

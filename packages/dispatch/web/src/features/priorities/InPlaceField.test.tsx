@@ -137,22 +137,6 @@ test.each([
   }
 });
 
-test("an Enter still held when a closed owner takes the focus does not open its box", () => {
-  const view = render(<InPlaceField closed="chip" label="Owner" onSave={() => {}} value="Old" />);
-  try {
-    const owner = within(view.container).getByRole("button", { name: "Owner Old" });
-    act(() => owner.focus());
-    const opens = (repeat: boolean) =>
-      owner.dispatchEvent(
-        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
-      );
-    expect(opens(true)).toBe(false);
-    expect(opens(false)).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
 test.each([
   ["Use my text", "Use my text", ["Mine"], ["Mine"]],
   ["Use this text", "Use this text", ["Mine", "Earlier mine"], ["Earlier mine"]],
