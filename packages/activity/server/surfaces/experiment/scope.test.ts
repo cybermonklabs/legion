@@ -281,7 +281,7 @@ test.each(["before", "after", "core"] as const)(
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const directories = temporaryDirectories("experiment-history-scope", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 
 test.each([false, true])(

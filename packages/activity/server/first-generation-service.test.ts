@@ -42,7 +42,7 @@ afterAll(async () => {
 });
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const directory = temporaryDirectory("activity-first-generation-service", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 beforeAll(async () => {
   const settings = await serviceSettings(directory, store.url);

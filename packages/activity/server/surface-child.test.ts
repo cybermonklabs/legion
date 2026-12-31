@@ -15,7 +15,7 @@ import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surfa
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const temp = temporaryDirectories("activity-surface-child", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 const entries = temporaryDirectories("activity-surface-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };

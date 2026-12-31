@@ -19,7 +19,7 @@ import { fakeReader } from "./record.fixture";
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const directories = temporaryDirectories("activity-record-replica", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 const hour = 3_600_000;
 /** The cut of the `n`th refresh, counted from 0: each is read 1 ms after the one before. */

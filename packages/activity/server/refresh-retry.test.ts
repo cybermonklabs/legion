@@ -16,7 +16,7 @@ import * as timeline from "./surfaces/timeline";
 
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const temp = temporaryDirectories("activity-store-retry", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 2 * 1024 * 1024 }),
 });
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
 

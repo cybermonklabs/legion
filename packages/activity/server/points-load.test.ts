@@ -17,7 +17,7 @@ import type { Sources } from "./sources/types";
 // store-lane worker holds none.
 // A busy shared disk must not set the time of a row that writes SQLite files.
 const temp = temporaryDirectories("activity-points-load", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
 const entries = temporaryDirectories("activity-points-load-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };

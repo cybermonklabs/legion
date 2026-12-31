@@ -11,7 +11,7 @@ import { recordedPool } from "./read-pool.fixture";
 // The read pool's store lane: routes that wait on the transcript store. The rest of the pool's
 // rows are in read-pool.test.ts; the two files run as separate Bazel lanes.
 const temp = temporaryDirectories("activity-read-pool-store", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 2 * 1024 * 1024 }),
 });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 

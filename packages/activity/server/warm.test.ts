@@ -11,13 +11,14 @@ import { childProcesses, serviceEntry, serviceSettings } from "./service.fixture
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import * as warm from "./warm";
 
-// A busy shared disk must not set the time of a row that writes SQLite files.
+const chunk = 8 * 1024 * 1024;
+// A busy shared disk must not set the time of a row that writes SQLite files. The rows keep up to
+// three chunks under the root at once; the need is twice that, rounded up to a power of two.
 const temp = temporaryDirectories("activity-warm", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 8 * chunk }),
 });
 const _entries = temporaryDirectories("activity-warm-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
-const chunk = 8 * 1024 * 1024;
 
 test("reads the whole file in order and reports progress up to one", async () => {
   const path = join(await temp(), "model.sqlite");

@@ -63,7 +63,7 @@ const member: ExperimentMembership = {
 // The rows that use these directories migrate, publish and checkpoint SQLite files, so a busy
 // shared disk would set their time.
 const directories = temporaryDirectories("experiment-first-generation", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 
 function sourcesFor(
