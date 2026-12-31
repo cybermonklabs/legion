@@ -29,7 +29,7 @@ func registerWriteAttempts(s *server, deps core.Deps) {
 		s.WriteAttemptsRetried = deps.Metrics.NewCounter("envoy_dispatch_write_attempts_retried_total",
 			"Writes run again because Postgres ended them with a serialization failure or a deadlock before they stored anything.")
 		s.WriteConflicts = deps.Metrics.NewCounter("envoy_dispatch_write_conflicts_total",
-			"Writes answered 503 WRITE_CONFLICT because no further attempt could run.")
+			"Writes that ended in a conflict with another write because no further attempt could run: 503 WRITE_CONFLICT, or 500 for what follows a call outside the database.")
 	}
 	s.mountConflictHook(deps)
 }
@@ -180,6 +180,7 @@ func (s *server) repeatAfterConflict(ctx context.Context, write func(context.Con
 			s.WriteConflicted(route[1], err)
 		}
 		if number == maxWriteAttempts || !s.awaitNextWriteAttempt(ctx, ctx, until, attempt) {
+			s.WriteConflicts.Inc(route)
 			return err
 		}
 		s.WriteAttemptsRetried.Inc(route)

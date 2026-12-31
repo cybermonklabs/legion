@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -295,8 +296,10 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 		name          string
 		expired       bool
 		afterShutdown bool
+		conflict      bool
 	}{
 		{name: "before cutoff"},
+		{name: "before cutoff, after a conflict", conflict: true},
 		{name: "at cutoff", expired: true},
 		{name: "after shutdown", afterShutdown: true},
 	} {
@@ -323,12 +326,19 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			defer shutdown()
 			fake := clocktest.New(time.Now())
 			logs := &logtest.Buffer{}
+			if row.conflict {
+				apitest.ExpectConflict(t)
+			}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				AgentStream: source, Clock: fake, EnvoyURL: withdrawalListenerURL(t), Lifetime: lifetime,
 				Logger: slog.New(slog.NewJSONHandler(logs, nil)),
 			})
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 			fake.Set(apitest.DatabaseClock(t, database))
+			if row.conflict {
+				(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration { return 0 }
+				plantWithdrawalConflicts(t, database, 1)
+			}
 			input := api.AgentInterruptInputForTest{TurnID: turn}
 			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, input, "alice")
 			key := uuid.NewString()
@@ -1495,35 +1505,41 @@ func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 	})
 }
 
+func plantWithdrawalConflicts(t *testing.T, database *store.Store, conflicts int) {
+	t.Helper()
+	apitest.SeedExec(t, database, "end the first records of a withdrawal in a conflict", fmt.Sprintf(`
+		create sequence withdrawal_runs;
+		create function meet_another_write() returns trigger language plpgsql security definer as $$
+		begin
+			if nextval('withdrawal_runs') <= %d then
+				raise exception 'planted conflict' using errcode = '40001';
+			end if;
+			return new;
+		end $$;
+		create trigger meet_another_write before update of withdrawn_at on message_deliveries
+		for each row execute function meet_another_write()`, conflicts))
+}
+
 func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 	t.Parallel()
+	const retried, conflicted = "envoy_dispatch_write_attempts_retried_total", "envoy_dispatch_write_conflicts_total"
 	for _, record := range []struct {
-		name              string
-		conflicts, status int
-		runs, withdrawals int64
+		name                             string
+		conflicts, status                int
+		runs, withdrawals, endedConflict int64
 	}{
-		{"whose record meets one conflict", 1, http.StatusOK, 2, 1},
-		{"whose record meets a conflict in each run", 9, http.StatusInternalServerError, 3, 0},
+		{"whose record meets one conflict", 1, http.StatusOK, 2, 1, 0},
+		{"whose record meets a conflict in each run", 9, http.StatusInternalServerError, 3, 0, 1},
 	} {
 		t.Run(record.name, func(t *testing.T) {
 			t.Parallel()
 			apitest.ExpectConflict(t)
-			stream := agentstream.NewMemory()
+			stream, registry := agentstream.NewMemory(), metrics.New()
 			handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t),
+				TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t), Metrics: registry,
 			})
 			apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
-			apitest.SeedExec(t, database, "end the first records of a withdrawal in a conflict", fmt.Sprintf(`
-				create sequence withdrawal_runs;
-				create function meet_another_write() returns trigger language plpgsql security definer as $$
-				begin
-					if nextval('withdrawal_runs') <= %d then
-						raise exception 'planted conflict' using errcode = '40001';
-					end if;
-					return new;
-				end $$;
-				create trigger meet_another_write before update of withdrawn_at on message_deliveries
-				for each row execute function meet_another_write()`, record.conflicts))
+			plantWithdrawalConflicts(t, database, record.conflicts)
 			response := postInterrupt(t, handler, "turn")
 			if response.Code != record.status {
 				t.Fatalf("the stop answered %d %s, want %d", response.Code, response.Body.String(), record.status)
@@ -1540,6 +1556,12 @@ func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 			marked := apitest.CountRows(t, database, `select count(*) from message_deliveries where withdrawn_at is not null`)
 			if events := withdrawalEvents(t, database); marked != record.withdrawals || int64(len(events)) != record.withdrawals {
 				t.Errorf("the stop recorded %d withdrawals and the events %+v, want %d of each", marked, events, record.withdrawals)
+			}
+			counted := string(registry.Text(retried, conflicted))
+			for name, want := range map[string]int64{retried: record.runs - 1, conflicted: record.endedConflict} {
+				if sample := fmt.Sprintf("%s{route=%q} %d\n", name, "POST /api/v1/agents/{session_id}/interrupts", want); !strings.Contains(counted, sample) {
+					t.Errorf("the counters lack %q: %s", sample, counted)
+				}
 			}
 		})
 	}
