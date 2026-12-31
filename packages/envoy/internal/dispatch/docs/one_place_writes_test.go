@@ -221,6 +221,43 @@ func TestAnInsertedSuggestionKeepsItsMarksUntilItsDecision(t *testing.T) {
 	}
 }
 
+func TestAnUploadMarksNoTypedWordsAsAnInsertedSuggestion(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	inParts := func(t *testing.T) *onePlaceDocument {
+		d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceInsert)
+		d.peerEdits(t, pasteUnmarked(1, "blue", " red"))
+		d.settle(t)
+		d.requireStanding(t, "before the upload", "Intro. | A [blue] red[ sky]. | Other. | Tail.")
+		return d
+	}
+	for _, row := range []struct{ name, find, with, uploaded, rejected string }{
+		{"in two parts of a paragraph it does not change", "Tail.", "Tail, changed.",
+			"Intro. | A [blue] red[ sky]. | Other. | Tail, changed.", "Intro. | A  red. | Other. | Tail, changed."},
+		{"in two parts of a paragraph it changes elsewhere", "A blue", "The blue",
+			"Intro. | The [blue] red[ sky]. | Other. | Tail.", "Intro. | The  red. | Other. | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := inParts(t)
+			d.upload(t, row.find, row.with)
+			d.requireDrawnUntilSettled(t, "after the upload", row.uploaded)
+			if err := d.reject(bob); err != nil {
+				t.Fatalf("reject the insert: %v", err)
+			}
+			d.requireDrawnUntilSettled(t, "after the reject", row.rejected)
+		})
+	}
+	t.Run("in one part whose own words the upload does not hold", func(t *testing.T) {
+		d := inParts(t)
+		d.peerEdits(t, deleteWords(1, " sky"), changeWords(1, "blue", "bluish"))
+		waitForLandedAppends(t, service, d.artifactID)
+		d.requireDrawn(t, "before the upload", "Intro. | A [bluish] red. | Other. | Tail.")
+		d.upload(t, "bluish red", "blue red sky")
+		d.requireDrawnUntilSettled(t, "after the upload", "Intro. | A blue red sky. | Other. | Tail.")
+	})
+}
+
 func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
