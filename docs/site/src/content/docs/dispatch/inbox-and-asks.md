@@ -103,7 +103,7 @@ shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
 of its rows holds its own card, a question with its controls, a thread with its messages and
-**Mark read**; **Mute** and **Dismiss** are in the card's head band and **Open page** in that
+**Mark read**; **Dismiss** is in the card's head band, and **Mute** and **Open page** are in that
 head's **More** (⋯).
 
 ## How the list is ordered and grouped
@@ -341,8 +341,9 @@ the thread of an ask you answered.
 To remove a thread until somebody else replies, choose **Dismiss** in the head band of its card,
 or on its row in the list. That reply brings the thread back unread.
 To keep a thread out of the Inbox and the unread counts through later replies, choose **Mute**,
-directly before **Dismiss** in the head band of its card. On a phone, **Mute** is in the head's
-**More** (⋯).
+directly before **Dismiss** in the head band of its card. Where that head is narrower than 516 px,
+as in the drawer, in the right column of a 1024 px window and on a phone, **Mute** is in the
+head's **More** (⋯).
 Press `e` to dismiss the current row, or `m` to mute it.
 If you select several rows, the selection bar dismisses them together.
 An open question has no **Dismiss** control: answer or snooze it instead.
@@ -361,8 +362,8 @@ If no row remains, focus moves to the empty message.
 
 The address `/replies` opens the Inbox with **Threads** selected.
 
-In the drawer each thread row is a card: **Mark read** at its foot, **Mute** and **Dismiss** in its
-head band, and **Open page**, which goes to the thread's own page, in the head's **More** (⋯).
+In the drawer each thread row is a card: **Mark read** at its foot, **Dismiss** in its head band,
+and **Mute** and **Open page**, which goes to the thread's own page, in the head's **More** (⋯).
 
 ## Done
 

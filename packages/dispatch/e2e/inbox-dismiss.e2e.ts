@@ -223,6 +223,7 @@ test("a muted thread stays out of the Inbox until Move to Inbox @phone", async (
   const alice = await asUser(browser, "alice");
   try {
     const page = isMobile ? await alice.newPage() : await inboxPage(alice);
+    if (!isMobile) await page.setViewportSize({ height: 900, width: 1440 });
     if (isMobile) {
       await page.setViewportSize({ height: 844, width: 390 });
       await holdReadMarks(page);
@@ -329,6 +330,7 @@ test("the desktop pane and the Inbox drawer offer the same Mute action, and the 
   const alice = await asUser(browser, "alice");
   try {
     const page = await inboxPage(alice);
+    await page.setViewportSize({ height: 900, width: 1440 });
     const id = replyRowId(seeded.reply);
     await selectRow(page, id);
     const mute = { name: `Mute: ${REPLY_SUBJECT}` };
@@ -343,7 +345,7 @@ test("the desktop pane and the Inbox drawer offer the same Mute action, and the 
     const opened = drawer(page);
     const drawn = opened.locator(`[data-inbox-row="${id}"]`);
     await expect(drawn).toBeVisible();
-    await (await cardMute(drawn, "head", mute.name)).click();
+    await (await cardMute(drawn, "More", mute.name)).click();
     await page.mouse.move(0, 0);
     await expect.poll(dismissedThreads).toBe(1);
     await expect(drawn).toHaveCount(0);
@@ -355,7 +357,7 @@ test("the desktop pane and the Inbox drawer offer the same Mute action, and the 
 });
 
 // SLOW(>=2s): Seed a real Inbox and mute the selected thread from the reading column's More.
-test("at the split width the card's head holds the thread's Mute directly before Dismiss", async ({
+test("at the split width the card's head is under 516 px and its More holds the thread's Mute", async ({
   browser,
 }) => {
   const seeded = await seedInbox();
@@ -370,19 +372,7 @@ test("at the split width the card's head holds the thread's Mute directly before
     const seen = await seenReplies();
     await selectRow(page, id);
     const writes = watchWrites(page, "POST", MUTE_PATH);
-    const card = await headControls(page);
-    const mute = await cardMute(card, "head", `Mute: ${REPLY_SUBJECT}`);
-    expect(
-      await card
-        .locator("[data-ask-head-controls] button")
-        .filter({ visible: true })
-        .evaluateAll((buttons) =>
-          buttons
-            .map((button) => button.getAttribute("aria-label") ?? "")
-            .filter((name) => /^(Mute|Dismiss): /u.test(name))
-        )
-    ).toEqual([`Mute: ${REPLY_SUBJECT}`, `Dismiss: ${REPLY_SUBJECT}`]);
-    await mute.click();
+    await (await cardMute(await headControls(page), "More", `Mute: ${REPLY_SUBJECT}`)).click();
     await expect.poll(dismissedThreads).toBe(1);
     expect(writes.map(({ input }) => input)).toEqual([
       { seen_replies: { [id]: seen[id] }, threads: [id] },

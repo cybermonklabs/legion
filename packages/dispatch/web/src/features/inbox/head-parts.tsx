@@ -330,8 +330,8 @@ const GIVES_WAY = {
     inMenu: "md:@min-card-head-assign/askhead:hidden",
   },
   mute: {
-    inHead: "md:not-empty:flex",
-    inMenu: "md:hidden",
+    inHead: "md:not-empty:@min-card-head-mute/askhead:flex",
+    inMenu: "md:@min-card-head-mute/askhead:hidden",
   },
   pin: {
     inHead: "md:not-empty:not-ask-tight:flex",

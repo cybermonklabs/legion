@@ -63,6 +63,7 @@ const MAIN_COLUMN_HEADER: Record<Kind, number> = {
 };
 const CONTROL_HEIGHT = 28;
 const MUTE_ON = (process.env.DISPATCH_E2E_INBOX_MUTE ?? "on") === "on";
+const MUTE_ROOM = 516;
 const PHONE_ABOVE_BODY: Record<Kind, number> = {
   approval: 92,
   decision: 92,
@@ -429,7 +430,10 @@ test("every control of a card's head is as high as the others, 28 px with a mous
               numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
             }
             const drawn =
-              kind === "thread" && MUTE_ON && size.width >= 768
+              kind === "thread" &&
+              MUTE_ON &&
+              size.width >= 768 &&
+              (await headSpace(card)) >= MUTE_ROOM
                 ? ["Priority", "Mute", "Dismiss", "More"]
                 : DRAWN_CONTROLS[kind];
             expect
@@ -918,7 +922,7 @@ function expectTitledHead(
       clear: [],
       controlLines,
       controlsBeside: !phone,
-      mute: MUTE_ON && dismisses ? [phone ? "More" : "head"] : [],
+      mute: MUTE_ON && dismisses ? [!phone && read.space >= MUTE_ROOM ? "head" : "More"] : [],
       titleLines: 1,
     });
   if (phone) {
