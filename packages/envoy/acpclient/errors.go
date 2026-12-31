@@ -98,12 +98,11 @@ const (
 //     and a caller puts a message into a running turn with Steer, never with a second Prompt.
 //   - reasonUnknownSession: automatalabs pi-acp 0.9.4 answers -32602 with
 //     {"errorKind":"unknown_session"} for a session it does not hold (dist/errors.js).
-//   - reasonTakenBack and reasonPlanMode: Legion's launcher answers -32600 with
-//     {"reason":"taken_back"} for a message that a person took back, and with
-//     {"reason":"plan_mode"} for one that begins with Codex's command /plan.
+//   - reasonTakenBack: Legion's launcher answers -32600 with {"reason":"taken_back"} for a message
+//     that a person took back. Its other reasons for a message that never goes in are
+//     legionacp.ReasonPlanMode and legionacp.ReasonProgramDied, with the same code.
 const (
 	reasonBusy           = "session_busy"
-	reasonPlanMode       = "plan_mode"
 	reasonTakenBack      = "taken_back"
 	reasonUnknownSession = "unknown_session"
 )

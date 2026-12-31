@@ -64,7 +64,7 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 // conversation must be able to tell these from a refusal that another try can change.
 func TestARefusalForGoodHasAName(t *testing.T) {
 	t.Parallel()
-	for reason, want := range map[string]bool{"taken_back": true, "plan_mode": true, "session_busy": false, "shell_busy": false} {
+	for reason, want := range map[string]bool{"taken_back": true, "plan_mode": true, "program_died": true, "stopped": false, "session_busy": false, "shell_busy": false} {
 		for method, call := range map[string]func(*Session) error{
 			legionacp.MethodSteering: func(s *Session) error {
 				return s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("take this")}, nil)

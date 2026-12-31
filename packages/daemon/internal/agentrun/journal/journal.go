@@ -265,8 +265,12 @@ const (
 // proof. For another one, it is the last turn that was started for the message, if there was one, and
 // Window is where the conversation can show the prompt of that turn. Dropped says that no turn starts for
 // it by itself: a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and
-// no turn completed since, or its own turn failed and gets no new try. Went is when a message without a
-// proof went to the program first, and Actor is who sent it.
+// no turn completed since, or its own turn failed and gets no new try. Unread says of a started message that
+// it went into a turn, and that nobody knows yet whether the model read it there. Alone says that a turn ended without
+// a proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
+// its own the program or the launcher did not survive. Went is when the message went to the program first,
+// and Actor is who sent it: a message whose turn completed keeps both, and its Window, because the
+// conversation can show it later than the end.
 type Message struct {
 	State   MessageState
 	Turn    string
@@ -274,6 +278,9 @@ type Message struct {
 	Proof   launcherwire.Proof
 	Window  Window
 	Dropped bool
+	Unread  bool
+	Alone   bool
+	Lost    int
 	Went    time.Time
 }
 
@@ -525,7 +532,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string) (Turn, error) {
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		for id, m := range s.Messages {
-			m.Stopped = false
+			m.Stopped, m.Inside = false, m.Inside && m.Proof == ""
 			if m.Window.Conversation != "" && m.Window.Until.IsZero() {
 				m.Window.Until = now
 			}
@@ -533,7 +540,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string) (Turn, error) {
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Actor: cmp.Or(actor, m.Actor), Deferred: m.Deferred, Own: m.Own, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Actor: cmp.Or(actor, m.Actor), Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -554,7 +561,30 @@ func (j *Journal) Steer(message, actor string) error {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Actor: cmp.Or(actor, m.Actor), Dropped: m.Dropped, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Actor: cmp.Or(actor, m.Actor), Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		return nil
+	})
+}
+
+// Unread gives the messages of which Message says that they are unread.
+func (j *Journal) Unread() (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Inside && m.Proof != "" {
+			messages = append(messages, id)
+		}
+	}
+	return messages
+}
+
+// Seen records that the model read the message.
+func (j *Journal) Seen(message string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if m, known := s.Messages[message]; known {
+			m.Inside = false
+			s.Messages[message] = m
+		}
 		return nil
 	})
 }
@@ -723,6 +753,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 				s.Messages[open.Message] = m
 			}
 		}
+		s.ended(*open, ending.Reason, now)
 		s.owe(open.Kind, end, calls)
 		s.Open = nil
 		return nil
@@ -836,16 +867,18 @@ func (j *Journal) Message(id string) Message {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	m, known := j.state.Messages[id]
+	message := Message{State: MessageOwed, Turn: m.Turn, Actor: m.Actor, Window: m.Window, Went: m.Went}
 	switch {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
+		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
+		return message
 	case m.Stopped:
-		return Message{State: MessageStopped, Turn: m.Turn, Actor: m.Actor, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
-	default:
-		return Message{State: MessageOwed, Turn: m.Turn, Actor: m.Actor, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
+		message.State = MessageStopped
 	}
+	message.Dropped, message.Alone, message.Lost = m.Dropped, m.Alone, m.Lost
+	return message
 }
 
 // Retry gives the failed tries in a row and the next one, or false when there are none.

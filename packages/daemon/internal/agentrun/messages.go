@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
-const slowestLate = 10 * time.Second
+const (
+	slowestLate = 10 * time.Second
+	mostLost    = 3
+)
 
 type message struct {
 	actor   string
@@ -58,7 +61,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 				return answer, refusal
 			}
 			continue
-		case a.commands[commandIn(m.Blocks)]:
+		case a.commands[commandIn(m.Blocks)], a.journal.Message(m.ID).Alone:
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
@@ -190,6 +193,9 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 		case looked:
 			return false, internal(errors.New("the conversation cannot be read"))
 		case a.absent(launcherwire.TurnRequest{Message: m.ID, Blocks: m.Blocks}, saved):
+			if saved.Lost >= mostLost {
+				return false, a.refuse(m, legionacp.ReasonProgramDied)
+			}
 			return false, nil
 		default:
 			looked = true
@@ -279,7 +285,13 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	case t.stopped, r.journal.Message(id).Dropped:
 		r.forgetMessage(t, id, read)
 		return true
-	case !read || !r.free() || r.owes() || r.triesAgain():
+	case read && r.journal.Message(id).Lost >= mostLost:
+		delete(r.messages, id)
+		delete(r.unshown, id)
+		r.refuse(acphub.Message{ID: id, Actor: m.actor, Blocks: m.blocks}, legionacp.ReasonProgramDied)
+		r.notify()
+		return true
+	case !read || !r.free() || r.owes() || r.triesAgain() || r.behind(id):
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
@@ -287,6 +299,16 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return false
 	}
 	return true
+}
+
+func (r *runner) behind(id string) bool {
+	went := r.journal.Message(id).Went
+	for other, m := range r.messages {
+		if m.steered && !m.turn.runs() && r.journal.Message(other).Went.Before(went) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *runner) forgetMessage(t *turn, id string, certain bool) {

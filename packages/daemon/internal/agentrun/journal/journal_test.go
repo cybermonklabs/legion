@@ -402,7 +402,7 @@ func TestAStopLeavesTheMessageOfAnInterruptedTurn(t *testing.T) {
 	interrupted := r.begin("message-1")
 	r.end(interrupted, launcherwire.EndReasonInterrupted)
 	r.must(r.Stop(r.begin("message-2")))
-	r.wantMessage("after the stop of another turn", "message-1", Message{State: MessageOwed, Turn: interrupted})
+	r.wantMessage("after the stop of another turn", "message-1", Message{State: MessageOwed, Turn: interrupted, Lost: 1})
 }
 
 func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
@@ -426,9 +426,77 @@ func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
 			wait(r)
 			own := r.begin("message-1")
 			r.end(own, launcherwire.EndReasonInterrupted)
-			r.wantMessage("after its own turn was interrupted", "message-1", Message{State: MessageOwed, Turn: own})
+			r.wantMessage("after its own turn was interrupted", "message-1", Message{State: MessageOwed, Turn: own, Lost: 1})
 			r.must(r.Stop(r.begin("message-3")))
-			r.wantMessage("after the stop of a later turn", "message-1", Message{State: MessageStopped, Turn: own})
+			r.wantMessage("after the stop of a later turn", "message-1", Message{State: MessageStopped, Turn: own, Lost: 1})
+		})
+	}
+}
+
+func TestTheEndOfATurnDecidesOnItsMessages(t *testing.T) {
+	t.Parallel()
+	for reason, want := range map[launcherwire.EndReason][2]Message{
+		launcherwire.EndReasonCompleted:   {{State: MessageStarted, Proof: launcherwire.ProofTurn}, {State: MessageOwed, Alone: true}},
+		launcherwire.EndReasonInterrupted: {{State: MessageOwed, Lost: 1}, {State: MessageOwed, Alone: true}},
+		launcherwire.EndReasonFailed:      {{State: MessageOwed}, {State: MessageOwed}},
+		launcherwire.EndReasonStopped:     {{State: MessageStopped}, {State: MessageStopped}},
+	} {
+		t.Run(string(reason), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turn := r.begin("own")
+			r.must(r.Steer("inside", ""))
+			if reason == launcherwire.EndReasonStopped {
+				r.must(r.Stop(turn))
+			}
+			r.end(turn, reason)
+			want[0].Turn, want[1].Turn = turn, turn
+			r.wantMessage("after the end", "own", want[0])
+			r.wantMessage("after the end", "inside", want[1])
+		})
+	}
+}
+
+func TestTheTurnsThatAMessageLostAreCounted(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for lost := range 3 {
+		turn := r.begin("message-1")
+		r.wantMessage("in a new turn", "message-1", Message{State: MessageOwed, Turn: turn, Lost: lost})
+		r.end(turn, launcherwire.EndReasonInterrupted)
+		other := r.begin("")
+		r.must(r.Steer("message-1", ""))
+		r.must(r.Stop(other))
+		r.end(other, launcherwire.EndReasonStopped)
+	}
+	if got := r.Message("message-1").Lost; got != 3 {
+		t.Errorf("the message lost %d turns, want 3", got)
+	}
+}
+
+func TestAMessageInsideATurnIsUnreadUntilTheModelHadIt(t *testing.T) {
+	t.Parallel()
+	for name, read := range map[string]func(r *rig){
+		"the model read it": func(r *rig) { r.must(r.Seen("inside")) },
+		"a new turn began":  func(r *rig) { r.begin("") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turn := r.begin("own")
+			r.must(r.Steer("inside", ""))
+			r.must(r.Shown(turn, "own"))
+			r.must(r.Shown(turn, "inside"))
+			r.end(turn, launcherwire.EndReasonCompleted)
+			r.wantMessage("after the end", "inside", Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, Unread: true})
+			r.reopen()
+			if got := r.Unread(); !slices.Equal(got, []string{"inside"}) {
+				t.Errorf("unread are %q, want only the message that went into the turn", got)
+			}
+			read(r)
+			if got := r.Unread(); len(got) > 0 {
+				t.Errorf("unread are still %q", got)
+			}
 		})
 	}
 }
@@ -497,7 +565,7 @@ func TestAMessageIsForgottenOnlyWhenItCannotComeAgain(t *testing.T) {
 	started := Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn}
 
 	r.at = start.Add(2 * envoyKeeps)
-	r.end(r.begin("later"), launcherwire.EndReasonCompleted)
+	r.end(r.begin("later"), launcherwire.EndReasonFailed)
 	r.wantMessage("after twice the time of Envoy", "started", started)
 
 	r.at = start.Add(messageLife + time.Second)

@@ -209,11 +209,18 @@ func (r row) content() []any {
 	case string:
 		return []any{text(content)}
 	case []any:
+		for i, block := range content {
+			if block, ok := block.(map[string]any); ok && block["type"] == "image" {
+				content[i] = picture
+			}
+		}
 		return content
 	default:
 		return nil
 	}
 }
+
+var picture any = map[string]any{"type": "image"}
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }
 
@@ -226,9 +233,7 @@ func written(blocks []acp.ContentBlock) (content []any, whole bool) {
 		case block.ResourceLink != nil:
 			content = append(content, text(link(block.ResourceLink.Uri)))
 		case block.Image != nil && block.Image.Data != "":
-			content = append(content, map[string]any{"type": "image", "source": map[string]any{
-				"type": "base64", "data": block.Image.Data, "media_type": block.Image.MimeType,
-			}})
+			content = append(content, picture)
 		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
 			file := block.Resource.Resource.TextResourceContents
 			content = append(content, text(link(file.Uri)))

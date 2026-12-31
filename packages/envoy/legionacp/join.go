@@ -111,6 +111,10 @@ const (
 // no tool of an agent of Legion leaves it.
 const ReasonPlanMode = "plan_mode"
 
+// ReasonProgramDied is why a message is refused that started turn after turn of its own, and the program
+// ended in each of them.
+const ReasonProgramDied = "program_died"
+
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
 // of the program.
 const (

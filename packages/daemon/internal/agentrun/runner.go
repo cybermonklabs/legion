@@ -393,7 +393,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	if !r.owes() || !r.free() {
 		r.announce()
 	}
-	return r.goOn()
+	err = r.goOn()
+	r.watchUnread()
+	return err
 }
 
 func (r *runner) goOn() error {
