@@ -13,12 +13,14 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -897,7 +899,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if noDelivery {
 			return nil
 		}
-		return m.Handle(ctx, delivery)
+		if err := m.Handle(ctx, delivery); err != nil || issue != snapshot.Issue {
+			return err
+		}
+		return w.giveEntryOfTaskLaunch(ctx, m, issue)
 	}
 	if awaitingProcessSession {
 		return nil
@@ -1036,6 +1041,23 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+func (w *workflowRuntime) giveEntryOfTaskLaunch(ctx context.Context, m *supervise.Machine, issue string) error {
+	token := m.View().Claim.Token
+	var latest record.Run
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := w.records.EntryRuns(ctx, tx, []string{issue})
+		for _, run := range runs {
+			if run.Claim == token && run.Entry.Entry > latest.Entry.Entry {
+				latest = run
+			}
+		}
+		return err
+	}); err != nil || latest.Entry.Entry == 0 {
+		return err
+	}
+	return m.EntryGiven(ctx, latest.Role, latest.Entry.Entry)
 }
 
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move
