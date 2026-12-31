@@ -242,6 +242,11 @@ func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.I
 	}
 	start := &supervise.ReleaseStart{Generation: generation, Row: id}
 	if !start.Holds(held) {
+		if held.State == supervise.StateLaunching {
+			if err := machine.SpawnAdmissionWait(); err != nil {
+				return nil, false, err
+			}
+		}
 		r.log.Info("outbox release restart no longer holds its stopped claim; finished without acting",
 			"row", id, "issue", issue.Key, "claim", held.Token, "state", held.State, "generation", held.Generation,
 			"release_generation", generation, "last_start_row", held.LastStartRow, "stopped_start_row", held.StoppedStartRow)
