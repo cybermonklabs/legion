@@ -346,11 +346,11 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 	}
 	var err error
 	mayBeStored := false
-	backoff, replyRoom := 50*time.Millisecond, 200*time.Millisecond
+	const replyRoom = 200 * time.Millisecond
+	backoff := 50 * time.Millisecond
 	deadline, bounded := ctx.Deadline()
 	for ctx.Err() == nil {
-		attemptedAt := r.config.Clock.Now()
-		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
+		if err != nil && !mayBeStored && bounded && deadline.Sub(r.config.Clock.Now()) < replyRoom {
 			return err
 		}
 		err = queue.PutWork(ctx, out, msg, lane, counts, observe)
@@ -359,10 +359,8 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 		}
 		mayBeStored = mayBeStored || !queue.DefinitelyNotStored(err)
 		if !mayBeStored && bounded {
-			now := r.config.Clock.Now()
-			replyRoom = max(replyRoom, now.Sub(attemptedAt))
 			// Keep a definite refusal if another publish would start too late to hear its answer.
-			if deadline.Sub(now) < backoff+replyRoom {
+			if deadline.Sub(r.config.Clock.Now()) < backoff+replyRoom {
 				return err
 			}
 		}

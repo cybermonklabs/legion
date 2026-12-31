@@ -183,6 +183,29 @@ func TestReceiverCountsAndCorrectsEachPublishAttempt(t *testing.T) {
 	}
 }
 
+func TestReceiverRetriesAfterASlowDefinitePubSubRefusal(t *testing.T) {
+	t.Parallel()
+	var publishes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, operation, _ string) error {
+		if operation != "Publish" || publishes.Add(1) != 1 {
+			return nil
+		}
+		timer := time.NewTimer(1200 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return status.Error(codes.PermissionDenied, "the first attempt stored nothing")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	process, public, observations := shortBoundsProcess(t, fixture)
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusOK)
+	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "retry-after-slow-denial", []byte(`{}`), nil)
+	require.Equal(t, http.StatusOK, intaketest.Send(t, request), "the second publish can confirm before the request deadline")
+	require.EqualValues(t, 2, publishes.Load())
+}
+
 func TestReceiverCorrectsAPermissionRefusalNearItsDeadline(t *testing.T) {
 	t.Parallel()
 	var attempts, refusals atomic.Int32
