@@ -97,7 +97,11 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
 
   let transcriptWriteMs = Number.NaN;
   let hostSpawnMs = Number.NaN;
-  async function startLongSession(storedSteps: number, extensions: readonly string[] = []) {
+  async function startLongSession(
+    storedSteps: number,
+    startupReport: string,
+    extensions: readonly string[] = []
+  ) {
     return await openSession(extensions, {
       profile: ["display:", "  collapseCompacted: false"],
       listsSends: true,
@@ -108,7 +112,11 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         transcriptWriteMs = written - writing;
         const terminal = spawnInteractive(
           binary,
-          { ...host, args: ["--resume", resumed] },
+          {
+            ...host,
+            args: ["--resume", resumed],
+            env: { ...host.env, LEGION_TEST_STOP_STARTUP_REPORT: startupReport },
+          },
           cleanup
         );
         hostSpawnMs = performance.now() - written;
@@ -138,12 +146,13 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     const timerDirectory = extensionDirectory();
     const loopReport = join(timerDirectory, "loop-report.json");
     const loopTimer = join(timerDirectory, "loop-timer.ts");
+    const startupReport = join(timerDirectory, "host-startup.jsonl");
     await writeFile(
       loopTimer,
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), loopReport)
     );
     const began = performance.now();
-    const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
+    const session = await startLongSession(LONG_SESSION_STEPS, startupReport, [loopTimer]);
     const sessionStarted = performance.now();
     console.log(
       "live Stop startup: " +
@@ -399,6 +408,10 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         `from the Stop through ${stopWatchMs === undefined ? "recovery" : `${stopWatchMs} ms after recovery`}: ${afterStop.length}, longest ${most(afterStop)} ms`,
         `phases: start ${seconds(sessionStarted - began)} s (writing the transcript ${seconds(transcriptWriteMs)} s), card turn and Sends ${seconds(sendsDone - sessionStarted)} s, settle ${seconds(settledAfterSends - sendsDone)} s, Stop and watch ${seconds(performance.now() - settledAfterSends)} s`,
       ].join("; ")
+    );
+    const marks = await readFile(startupReport, "utf8").catch(() => "");
+    console.log(
+      `live Stop host startup: ${JSON.stringify({ ...session.hostStartupBounds, marks })}`
     );
     return found;
   }

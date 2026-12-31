@@ -388,6 +388,10 @@ async function openSession<H>(
     sentAt,
     sessions,
     sid,
+    hostStartupBounds: {
+      hostLaunchedAt: performance.timeOrigin + hostLaunched,
+      registeredAt: performance.timeOrigin + registered,
+    },
     startup: {
       fixtureMs: profileBegan - began,
       profileMs: profileReady - profileBegan,
