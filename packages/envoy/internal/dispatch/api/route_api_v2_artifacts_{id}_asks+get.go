@@ -41,7 +41,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/items/*/thread/replies/*/deliveries/*/resolve_error", "/items/*/thread/replies/*/deliveries/*/created_at",
 			"/items/*/thread/replies/*/deliveries/*/delivery", "/items/*/thread/replies/*/deliveries/*/session_id",
 		)),
-		Refusals:    core.ListRefusals(core.ProjectDocumentRefusals(core.ActingSessionMismatchRefusal, core.FormNotServedAtACutRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		Refusals: core.ListRefusals(core.ProjectDocumentRefusals(core.ActingSessionMismatchRefusal, core.FormNotServedAtACutRefusal)...),
 	}
 })

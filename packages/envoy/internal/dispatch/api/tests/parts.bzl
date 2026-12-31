@@ -153,7 +153,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -650,7 +650,7 @@ def skipped_tests():
     return ["-test.skip", anchored(left)] if left else []
 
 def _declare(name, part, pattern, plain, long, capped, groups):
-    """Declares one part. For a plain part, `plain` names the part whose build it shares, if any."""
+    """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
     data = part.data
@@ -661,7 +661,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         name = name,
         size = limit.size,
         timeout = limit.timeout,
-        of = plain or _go_test_name(),
+        of = (part.plain and plain) or _go_test_name(),
         args = [
             "-test.run",
             pattern,
@@ -696,8 +696,7 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        shared_plain = plain if part.plain else None
-        _declare(name, part, part.pattern or anchored(tests), shared_plain, name in long_parts, name in capped_parts, groups)
+        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
         declared.append(name)
         if part.plain and not plain:
             plain = name
