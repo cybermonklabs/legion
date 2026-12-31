@@ -136,7 +136,7 @@ func TestANativeStopWalkJudgesAnIntermediateByTheNewerMirrorAlone(t *testing.T) 
 			}
 
 			notice := intake.StopReached{Issue: mid, By: "OTHER-1", Seq: 3, BySeq: 9, Cause: record.StopBacklog}
-			if err := queue.applyStopNotice(ctx, 2003, notice); err != nil {
+			if _, err := queue.applyStopNotice(ctx, 2003, notice); err != nil {
 				t.Fatalf("deliver the notice of %s at 3: %v", mid, err)
 			}
 			id := intake.DispatchEventID(2003)
