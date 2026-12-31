@@ -510,6 +510,7 @@ const (
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
 	onSessionConflict eventKind = "session_conflict"
+	onNewTriesSpent   eventKind = "new_tries_spent"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -602,6 +603,8 @@ func kindOf(ev Event) eventKind {
 		return onPodSessionTaken
 	case SessionConflict:
 		return onSessionConflict
+	case NewTriesSpent:
+		return onNewTriesSpent
 	}
 	return ""
 }
@@ -886,6 +889,12 @@ func fillTable(t *builder) {
 	t.ignore(onSessionConflict, "no process runs, and each launch of the claim is refused under the name until its launch budget fails it",
 		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
+
+	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends exhausted with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
+		newTriesSpent, []ClaimState{StateExhausted}, live...)
+	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report at their limit decides it then",
+		StateQueued)
+	t.ignore(onNewTriesSpent, failedClaim, gone...)
 
 	t.row(onFreshSession, "a fresh session: let the process or the launch go, leave the session behind and launch a new agent", freshSessionOf,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
@@ -1541,6 +1550,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
+	m.endUnreported = true
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -1557,9 +1567,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	if m.resultPending() {
 		return nil
-	}
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil || m.agentRun() {
-		m.report(m.current(), StateIdle)
 	}
 	return m.afterTurn(ctx)
 }
@@ -1738,7 +1745,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	var unsaved error
-	if p := m.claim.Pending; !p.Ran {
+	p := m.claim.Pending
+	repeated := p.Ran
+	if !repeated {
 		p.Ran = true
 		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
 			return unsaved
@@ -1749,6 +1758,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	case m.claim.State == StateWorking:
 		err = m.sendPending(ctx)
 	default:
+		if !repeated {
+			m.endUnreported = true
+		}
 		if err = m.settle(ctx); err == nil {
 			err = m.afterTurn(ctx)
 		}
