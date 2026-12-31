@@ -73,8 +73,9 @@ const (
 	// ClaimIntrospectors is the readers a token's exchange entry is bound to
 	// (BROKER_EXCHANGE_INTROSPECTORS): listed callers, and the NATS auth service's reader where the
 	// entry names nats, each spelled kind:address and joined by one space.
-	ClaimIntrospectors     = "introspectors"
-	ClaimActorUID          = "actor_uid"
+	ClaimIntrospectors = "introspectors"
+	// ClaimOwner and ClaimBindingGeneration are the owner and generation the token's authority
+	// names (Authority).
 	ClaimOwner             = "owner"
 	ClaimBindingGeneration = "binding_generation"
 	// ClaimPath is the session's mail path that the token's request was told: the key the token
@@ -89,8 +90,6 @@ const (
 	// ClaimRegistration is the registration of the pod's or the pane's session that admitted the
 	// token's request.
 	ClaimRegistration = "session_registration"
-	// ClaimBindingID is the actor binding that minted the token.
-	ClaimBindingID = "binding_id"
 	// ClaimLegionOwner is the owner of a session whose name a project's Legion daemon holds. It is
 	// a key of its own beside ClaimOwner, an actor's: a reader refuses ClaimOwner without a binding
 	// generation as malformed, and a broker of an earlier release, which ignores a key that it does
@@ -187,10 +186,11 @@ type Claims struct {
 	// spelled kind:address. The introspection route and the NATS auth service answer the token live
 	// to them alone (oauth.Provider.IntrospectAs), and answer this claim to nobody. Nil for a token
 	// whose entry no account is bound to.
-	Introspectors     []string `json:"introspectors,omitempty"`
-	ActorUID          string   `json:"actor_uid,omitempty"`
-	Owner             string   `json:"owner,omitempty"`
-	BindingGeneration int64    `json:"binding_generation,omitempty"`
+	Introspectors []string `json:"introspectors,omitempty"`
+	// Owner and BindingGeneration are the owner and generation the token's authority names
+	// (Authority), "" and 0 for a token that names none.
+	Owner             string `json:"owner,omitempty"`
+	BindingGeneration int64  `json:"binding_generation,omitempty"`
 	// Path and PathProblem are what the token's request was told of its session's mail path
 	// (sessionpath.Told), both "" where it was told nothing. A word of a later broker is kept as it
 	// is, so whoever judges the token refuses it.
@@ -205,8 +205,6 @@ type Claims struct {
 	// Registration is the registration that admitted the token's request, as the JSON list of its
 	// kind, what holds it and the session, or "" for a token that rests on none.
 	Registration string `json:"session_registration,omitempty"`
-	// BindingID is the id of the actor binding that minted the token, "" for every other token.
-	BindingID string `json:"binding_id,omitempty"`
 	// LegionOwner is legion-<project token> for a session whose name a project's Legion daemon
 	// holds, as the token's trade read it from that daemon's exchange entry, and "" for every other
 	// (Authority).
@@ -315,7 +313,6 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		extra[ClaimIntrospectors] = strings.Join(c.Introspectors, " ")
 	}
-	putString(extra, ClaimActorUID, c.ActorUID, false)
 	putString(extra, ClaimOwner, c.Owner, false)
 	if c.BindingGeneration != 0 {
 		extra[ClaimBindingGeneration] = c.BindingGeneration
@@ -331,7 +328,6 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	}
 	putString(extra, ClaimPersonSignInID, c.PersonSignInID, false)
 	putString(extra, ClaimRegistration, c.Registration, false)
-	putString(extra, ClaimBindingID, c.BindingID, false)
 	putString(extra, ClaimLegionOwner, c.LegionOwner, false)
 }
 
@@ -421,16 +417,15 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 			c.Introspectors = append([]string{}, strings.Fields(names)...)
 		}
 	}
-	readString(extra, ClaimActorUID, &c.ActorUID, &bad)
 	readString(extra, ClaimOwner, &c.Owner, &bad)
 	if v, ok := extra[ClaimBindingGeneration]; ok {
 		generation, err := unixSeconds(v)
-		if err != nil || generation <= 0 || generation > 1<<53-1 || c.ActorUID == "" || c.Owner == "" {
-			bad.add(ClaimBindingGeneration, fmt.Errorf("requires a positive generation, actor UID and owner"))
+		if err != nil || generation <= 0 || generation > 1<<53-1 || c.Owner == "" {
+			bad.add(ClaimBindingGeneration, fmt.Errorf("requires a positive generation and owner"))
 		}
 		c.BindingGeneration = generation
-	} else if c.ActorUID != "" || c.Owner != "" {
-		bad.add(ClaimBindingGeneration, fmt.Errorf("is missing from an actor binding"))
+	} else if c.Owner != "" {
+		bad.add(ClaimBindingGeneration, fmt.Errorf("is missing beside an owner"))
 	}
 	readString(extra, ClaimPath, &c.Path, &bad)
 	readString(extra, ClaimPathProblem, &c.PathProblem, &bad)
@@ -444,7 +439,6 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 	}
 	readString(extra, ClaimPersonSignInID, &c.PersonSignInID, &bad)
 	readString(extra, ClaimRegistration, &c.Registration, &bad)
-	readString(extra, ClaimBindingID, &c.BindingID, &bad)
 	readString(extra, ClaimLegionOwner, &c.LegionOwner, &bad)
 	if len(bad.Claims) > 0 {
 		return c, &bad

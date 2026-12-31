@@ -196,7 +196,7 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 ### Read-only trades
 
 A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
-of a job, a result or a deploy entry, of the actor-pilot account, for the approve placeholder and with `approve=true` or
+of a job, a result or a deploy entry, for the approve placeholder and with `approve=true` or
 `launcher_credential=true`.
 A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.

@@ -58,7 +58,6 @@ const (
 type ExchangeConfig struct {
 	Registry           *identity.Registry
 	KeysWaitArm        oidc.WaitArm
-	ActorPilot         *exchange.ActorPilot
 	MachineCredentials MachineCredentials
 	PersonSignIns      PersonSignIns
 	Projects           projectaccess.Access
@@ -364,15 +363,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	decided := session.Decided
 	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
-	if p.isPilotExchange(session.Principal, subjectTokenType) && (read || placeholderTrade) {
-		p.writeError(ctx, w, request, oauth2.ErrInvalidScope.WithHint("The actor pilot exchanges for its configured session access token only."))
-		return
-	}
-	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
-	}
-	binding, err := p.actorBootstrap(ctx, subjectTokenType, session, &decided)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -410,12 +400,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
-	if binding.ID != "" {
-		if binding, err = p.lockActorBinding(txCtx, binding.ID); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
-		}
-	}
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, subjectClaims.CredentialID); err != nil {
 			p.writeError(ctx, w, request, err)
@@ -435,7 +419,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	var credentialID string
 	var signIn SignInState
 	launcher := p.launcher(subjectTokenType)
-	if asked && launcher == identity.LauncherMachine && binding.ID == "" {
+	if asked && launcher == identity.LauncherMachine {
 		credentialID, credential, err = p.machineCredential(txCtx, r, subjectTokenType, session, &decided)
 		if err != nil {
 			p.writeError(ctx, w, request, err)
@@ -498,12 +482,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	if binding.ID != "" {
-		if err := p.trackActorResponse(txCtx, binding, resp); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
-		}
-	}
 	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
@@ -533,7 +511,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
 	}
-	if err := p.tellPath(ctx, request, resp, binding.ID != ""); err != nil {
+	if err := p.tellPath(ctx, request, resp); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -665,7 +643,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
-	session.RequestedProjects = projects
 	read := oauthstore.NarrowedRequest(request)
 	cut, err := readCut(form, read, request.GetRequestedAt())
 	if err != nil {
@@ -700,16 +677,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 				err = p.audience(actorType, actor)
 			}
 		}
-		if p.exchange.ActorPilot != nil && tt.Actor != "" && actor["email"] == p.exchange.ActorPilot.Account {
-			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
-		}
 		if err == nil {
-			asked := projects
-			if p.isPilotSubject(subjectTokenType, subjectToken) {
-				asked = nil
-			}
 			claims, err = provider.Decide(identity.Trade{
-				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: asked,
+				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects,
 				Context: ctx, Token: form.Get("subject_token"),
 			})
 		}
@@ -761,7 +731,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
 	written.Path, written.PathProblem, written.Programs = "", "", nil
-	written.PersonSignInID, written.Registration, written.BindingID = "", "", ""
+	written.PersonSignInID, written.Registration = "", ""
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err
 	}

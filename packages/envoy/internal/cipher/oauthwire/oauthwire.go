@@ -401,11 +401,10 @@ type Introspection struct {
 	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
-	// ActorUID identifies the actor that holds the binding, absent for other credentials.
-	ActorUID string `json:"actor_uid,omitempty"`
-	// Owner is the configured name of the service that registered the actor's key.
+	// Owner is the owner the token's claims name (Claims.Owner), absent for other credentials.
 	Owner string `json:"owner,omitempty"`
-	// BindingGeneration identifies which key registration for the session minted the token.
+	// BindingGeneration is the generation the token's claims name beside Owner
+	// (Claims.BindingGeneration).
 	BindingGeneration int64 `json:"binding_generation,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
@@ -608,9 +607,9 @@ type SessionPath struct {
 // rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
 // sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
 // session's registration for its pod, by the pod's uid and the session, or for its pane, by the
-// machine and the session. Binding is an actor's.
+// machine and the session.
 type TokenRecords struct {
-	Request, Credential, SignIn, Registration, Binding string
+	Request, Credential, SignIn, Registration string
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST
