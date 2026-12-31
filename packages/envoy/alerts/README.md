@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on the metadata of the waiting items.
+`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, on the role service's, and on the metadata of the waiting items.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -52,6 +52,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
+| `envoy_role_message_unplaced` | `sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}` | `0s` | `messages`: 0 | Such a message is a fault of the program that wrote it or of the rule that reads it; without the alert its sender hears of it only when it ends, after 72 hours |
 | `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_catchup_heartbeats_refused` | `(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable\|no_place\|not_sent\|bad_request\|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > ${heartbeats}) > ${ratio}` | `0s` | `ratio`: 0.05; `heartbeats`: 19 | A session that hears nothing or `unavailable` asks again within seconds, so single refusals cost nothing, and above 5 percent the store is slow or full, the limit of writes at one time is too small, or a library sends what the service does not understand, and each of its sessions then looks gone; a library reaches the sessions one by one, so a higher ratio would hide the first of them; a ratio of fewer than 20 heartbeats would fire for one that failed |
 | `envoy_waiting_items_near_full` | `max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > ${fraction}` | `0s` | `fraction`: 0.7 | Leave thirty percent capacity while operators restore access answers |
@@ -129,6 +130,15 @@ The rule's silence is no proof that the read service answers:
 A heartbeat that stands says nothing of mail.
 `envoy_probe_delivery_overdue` watches the probe's messages, which do not take the native path.
 
+## The role service's rules
+
+### envoy_role_message_unplaced
+
+`envoy_role_message_unplaced` fires when the role service has stored a message whose projects it cannot read.
+No reader may see such a message, so it lies in its mailbox until it ends after 72 hours.
+The error line in the service's log, "a role message is stored whose projects cannot be read, so nobody gets it", names the role, the copy, the event and the caller, and never the text.
+Look at that caller's program and at `frameprojects.Read`, correct the one that is wrong, and have the caller send the message again under a new id.
+
 ## The read service's rules
 
 Both rules have the owner `catchup`.
@@ -156,7 +166,7 @@ With `envoy_catchup_answers_refused_total` above 0, the answering login lacks it
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's every 30 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's every 30 s, and the listener's and the role service's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, a last send 150 s and 120 s old, and a heartbeat with no answer 110 s and 80 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
@@ -189,9 +199,9 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and the waiting-items collector serve, with the read service's outcomes, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `infra/waitingmetrics`, which `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestWaitingItemsCollectorAlertInputsAreCurrent` write under `-update`.
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service, the role service and the waiting-items collector serve, with the read service's outcomes, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup`, `internal/roleservice/server` and `infra/waitingmetrics`, which `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops`, `TestTheRoleServiceServesEverySeriesOfItsList` and `TestWaitingItemsCollectorAlertInputsAreCurrent` write under `-update`.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener, the probe, the read service or the waiting-items collector, or is `kube_deployment_spec_replicas`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener, the probe, the read service, the role service or the waiting-items collector, or is `kube_deployment_spec_replicas`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
   Each value of `outcome` that an expression or an input series of the rule tests names is one that the program serves, so a rule cannot go blind where an outcome is renamed.
   Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 

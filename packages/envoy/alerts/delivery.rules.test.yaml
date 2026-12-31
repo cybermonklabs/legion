@@ -857,6 +857,38 @@ tests:
       - {eval_time: 6m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
       - {eval_time: 6m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
       - {eval_time: 7m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+  # One replica of the role service stores a message whose projects it cannot read, just before its
+  # scrape at 2m. The alert fires then, and ends once ten minutes have passed over that message.
+  - name: 'envoy_role_message_unplaced: one message that nobody gets'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_unplaced_messages_total{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '0 0 1x13'
+      - series: 'envoy_role_service_unplaced_messages_total{pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '0x15'
+    promql_expr_test:
+      - expr: sum(increase(envoy_role_service_unplaced_messages_total[10m]))
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: sum(increase(envoy_role_service_unplaced_messages_total[10m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_message_unplaced, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_message_unplaced, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_message_unplaced, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_message_unplaced, exp_alerts: []}
+      - eval_time: 2m
+        alertname: envoy_role_message_unplaced
+        exp_alerts:
+          - exp_annotations:
+              summary: A role message was stored whose projects cannot be read, so nobody gets it.
+      - {eval_time: 13m, alertname: envoy_role_message_unplaced, exp_alerts: []}
+
   # Two replicas of the read service write their one record in turn, the last time at 2m, and then
   # both are gone, so their series end while the Deployment still asks for two. At 3m30s the record is
   # exactly 90 s old and the alert stays empty. It fires at 4m, and it still fires two days later, when

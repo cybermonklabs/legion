@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -123,6 +124,12 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 		return e.decide(ctx, in, role, m)
 	}
 	in.Found = err == nil
+	if in.Found && !m.record.Placed {
+		e.signals.unplaced.Inc()
+		e.logger.ErrorContext(ctx, "a role message is stored whose projects cannot be read, so nobody gets it",
+			"role", role.Key(), "copy", m.id, "event_id", m.eventID,
+			"caller_kind", m.record.From.Kind, "caller", cmp.Or(m.record.From.Session, m.record.From.Principal))
+	}
 	return decision, err
 }
 
