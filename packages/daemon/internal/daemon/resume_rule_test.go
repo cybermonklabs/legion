@@ -526,6 +526,19 @@ func (b *retainedBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt st
 		return confirmed, nil
 	}
 	held := slices.IndexFunc(b.attempt.Launches, func(launch dispatch.WorkflowLaunch) bool { return launch.Number == number })
+	if held < 0 && len(b.attempt.Launches) > 0 {
+		fmt.Printf("TESTER-STALE new launch %d while launch %+v is held, binding %+v\n", number, b.attempt.Launches[len(b.attempt.Launches)-1], binding)
+		return report.Confirmation{}, fmt.Errorf("tester: Dispatch would answer stale: new launch %d while a launch is held", number)
+	}
+	if held >= 0 {
+		stored := b.attempt.Launches[held]
+		if stored.BindingID != binding.BindingID || stored.Session != "" && binding.Session != "" && stored.Session != binding.Session ||
+			stored.Agent != "" && binding.AgentKey != "" && stored.Agent != binding.AgentKey {
+			fmt.Printf("TESTER-STALE launch %d stored %+v, confirmed again with %+v\n", number, stored, binding)
+			return report.Confirmation{}, fmt.Errorf("tester: Dispatch would answer stale: launch %d confirmed with another binding", number)
+		}
+		fmt.Printf("TESTER-RECONFIRM launch %d stored session=%q binding=%s agent=%q, again session=%q binding=%s agent=%q\n", number, stored.Session, stored.BindingID, stored.Agent, binding.Session, binding.BindingID, binding.AgentKey)
+	}
 	if held < 0 {
 		placement := *confirmed.Placement
 		b.attempt.Launches = append(b.attempt.Launches, dispatch.WorkflowLaunch{Number: number, Session: binding.Session,
