@@ -90,6 +90,11 @@ func refused(sessionID, path, record string, reasons ...Reason) Result {
 	return Result{ExitRefused, fmt.Sprintf("refused: %s. Nothing was written.\n%s", who, lines(reasons))}
 }
 
+// NotReached is the result of a call that found no hub, for err.
+func NotReached(sessionID string, err error) Result {
+	return refused(sessionID, "", "", Reason{"no_hub", err.Error()})
+}
+
 const unreadRecord = "cannot be read"
 
 func handedOver(record native.Transfer) Result {

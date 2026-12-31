@@ -65,6 +65,7 @@ type world struct {
 	raw        []byte
 	revision   uint64
 	unreadable error
+	damaged    bool
 	decoded    native.Transfer
 	decodedAt  uint64
 
@@ -141,7 +142,7 @@ func (w *world) record() native.Transfer {
 		return w.decoded
 	}
 	record, err := native.DecodeTransfer(w.raw)
-	if err != nil {
+	if err != nil && !w.damaged {
 		w.t.Fatalf("the stored record does not decode: %v\n%s", err, w.raw)
 	}
 	w.decoded, w.decodedAt = record, w.revision
@@ -325,6 +326,9 @@ func (r records) Write(_ context.Context, record native.Transfer, revision uint6
 		if revision != r.revision {
 			err = sessionmove.ErrRevision
 			return
+		}
+		if r.record().Kept && record.State == native.TransferOpen && !record.Delete && !record.Kept {
+			r.t.Error("the open record no longer says that the old consumer stands")
 		}
 		r.revision++
 		r.raw, stored = raw, r.revision
