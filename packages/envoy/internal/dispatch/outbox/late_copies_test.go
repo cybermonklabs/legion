@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -337,7 +339,7 @@ func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
 
 func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t)
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	var run *laneScan
 	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 	var copied []string
