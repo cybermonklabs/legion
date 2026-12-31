@@ -2,8 +2,8 @@ kind: Added
 body: |-
   With `ENVOY_GITHUB_BODIES=on`, the webhook listener carries GitHub's own body on each envelope
   of a non-CI kind it publishes (`pull_request`, `pull_request_review`,
-  `pull_request_review_comment`, `issue_comment`, `issues`, `sub_issues`, `push`, `merge_group`
-  and the four authority kinds), every mention copy and former-name copy among them:
+  `pull_request_review_comment`, `issue_comment`, `issues`, `sub_issues`, `push` and the four
+  authority kinds), every mention copy and former-name copy among them:
   `github_event` and `github_body`, the bytes GitHub sent, beside the capped `payload`. An envelope
   whose encoding would be within 8 KiB of the hub's max payload, or that the hub refuses as too
   large, is published as a marker instead, `github_body_omitted`, naming the delivery and its
