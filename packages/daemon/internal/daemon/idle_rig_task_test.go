@@ -467,7 +467,7 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
 	route := ""
 	if durable {
-		route = report.DurableWriteRoute
+		route = "" // mutant: the launch row keeps no durable route while the daemon is told it has one
 	}
 	if at < 0 {
 		placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: binding.Revision}
