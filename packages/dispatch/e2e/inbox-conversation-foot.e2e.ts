@@ -2004,6 +2004,48 @@ test("S4 at 1440 px: a reply that arrives while the approval is open changes its
   expect((await boxOf(send, "Reply")).top, "Reply stays where it is").toBe(before.send.top);
 });
 
+async function sendFace(send: Locator): Promise<{ fill: string; ink: string }> {
+  return send.evaluate((button) => {
+    let fill = "";
+    for (
+      let node: Element | null = button;
+      node !== null && fill === "";
+      node = node.parentElement
+    ) {
+      const color = getComputedStyle(node).backgroundColor;
+      if (color !== "rgba(0, 0, 0, 0)" && color !== "transparent") fill = color;
+    }
+    return { fill, ink: getComputedStyle(button).color };
+  });
+}
+
+for (const config of [WINDOWS[0], WINDOWS[2]] as Config[]) {
+  test(`at ${config.width} px an answered question's Reply looks as a question's Ask back does, with the box empty and with words in it`, async ({
+    page,
+  }) => {
+    const asked = await seedQuestion(0);
+    const answered = await seedAnswered(1, false);
+    const faces: Record<string, unknown> = {};
+    for (const [kind, seeded, name] of [
+      ["question", asked, "Ask back"],
+      ["answered", answered, "Reply"],
+    ] as const) {
+      const card = await openItem(page, config, seeded);
+      const send = foot(card).getByRole("button", { exact: true, name });
+      const empty = await sendFace(send);
+      await answerBox(card).fill("Hold the lease until the ledger answers.");
+      await expect(send, `${name} takes a press once the box holds words`).not.toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      const written = await sendFace(send);
+      await answerBox(card).fill("");
+      faces[kind] = { empty, written };
+    }
+    expect(faces.answered).toEqual(faces.question);
+  });
+}
+
 async function footRoom(card: Locator): Promise<{ pane: number; taken: number }> {
   await expect(scroller(card).locator('[aria-busy="true"]')).toHaveCount(0);
   return card.evaluate((frame) => {
