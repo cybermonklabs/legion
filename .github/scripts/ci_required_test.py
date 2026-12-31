@@ -693,6 +693,39 @@ sh_test rule //pkg/nested:unit
         result = self.select(head, rows + renamed, fails=True)
         self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
 
+    def test_a_gazelle_test_that_fails_on_main_is_omitted_not_stopped(self):
+        path = '.github/scripts/ci-required.py'
+        self.write(path, (self.root / path).read_text().replace(
+            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//:gazelle_test',", 1))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual('', result.stdout)
+        self.assertIn('Omitted from required check (fails on main): //:gazelle_test\n', result.stderr)
+
+    def test_a_demotion_exception_does_not_exempt_the_gazelle_test(self):
+        path = '.github/scripts/ci-required.py'
+        self.write(path, (self.root / path).read_text().replace(
+            'DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:gazelle_test'} | ", 1))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        self.write('pkg/gazelle.bzl', '# changes the test tags\n')
+        self.git('add', '--', 'pkg/BUILD.bazel', 'pkg/gazelle.bzl')
+        self.git('commit', '-qm', 'fixture')
+        head = self.git('rev-parse', 'HEAD')
+        rule = 'sh_test rule //:gazelle_test'
+        tags = {'//:gazelle_test': ['manual']}
+        self.results(rule, tags, path='gazelle')
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn('Approved change to required test: //:gazelle_test\n', result.stderr)
+        self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
+
     def test_a_change_gazelle_reads_beyond_build_files_selects_gazelle(self):
         self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
         self.write('pkg/lib.go', 'package pkg\n\nimport "fmt"\n')

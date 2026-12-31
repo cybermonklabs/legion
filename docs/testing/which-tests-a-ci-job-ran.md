@@ -21,6 +21,7 @@ Keep a small test at that label and add larger coverage under a new label, or fi
 The check reports removed or renamed tests without blocking the change, except the two broker checks that `BROKER_LABELS` in the comparison base's `.github/scripts/ci-required.py` lists.
 The selector runs those two for changes in other packages, so removing or renaming one fails the check as a demotion does; first merge a selector that no longer names it, or get a `DEMOTION_EXCEPTIONS` entry.
 When the change selects `//:gazelle_test`, the check fails if that label is missing or is not a small, non-manual test.
+An entry in `DEMOTION_EXCEPTIONS` does not exempt `//:gazelle_test` from that check.
 To rename that test on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` in `.github/scripts/ci-required.py`, and the second removes the old one.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
