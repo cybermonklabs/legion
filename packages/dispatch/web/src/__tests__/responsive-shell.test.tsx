@@ -656,7 +656,7 @@ test("the Open agents button, an open agent's grip and open beside, and a pane's
     text: control.textContent,
   });
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
   const column = await screen.findByTestId("open-agents-column");
   const button = (name: string) => within(column).findByRole("button", { name });
