@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -86,6 +87,140 @@ func TestASessionWithoutAPlaceStartsAtTheOldestKeptMessage(t *testing.T) {
 		}
 		if start.StartSeq != 1 || !start.Unplaced {
 			t.Fatalf("start %d, unplaced %t; want the stream's first sequence 1, unplaced", start.StartSeq, start.Unplaced)
+		}
+	})
+}
+
+// The session's record of names holds the start of its last consumer, which is a number of the stream
+// that was lost.
+func TestASessionWithoutAPlaceStartsAtTheOldestMessageOfAStreamThatWasMadeAnew(t *testing.T) {
+	t.Parallel()
+	const began = 4
+	for _, mode := range []namingMode{namingModes[0], {"fresh names", func(t *testing.T) (*Client, *SessionConsumers) {
+		owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: began}); err != nil {
+			t.Fatal(err)
+		}
+		return owner, consumers
+	}}} {
+		for _, c := range []struct {
+			name    string
+			deleted bool
+			asked   uint64
+		}{
+			{"deleted before", true, 0},
+			{"deleted before, the client names a start", true, 5},
+			{"lost with the stream", false, 0},
+			{"lost with the stream, the client names a start", false, 5},
+		} {
+			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				const session = "ses_move_new_stream"
+				ctx, subject := testwait.Context(t), contracts.LegacyAgentSubject(session)
+				owner, consumers := mode.open(t)
+				for range began {
+					publishStored(t, owner, subject, "old")
+				}
+				if made, err := consumers.Ensure(ctx, session, []string{subject}, began); err != nil || made.StartSeq != began {
+					t.Fatalf("the first consumer = %+v, %v; want it to start at %d", made, err, began)
+				}
+				if c.deleted {
+					if _, err := consumers.Delete(ctx, session, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := owner.JS().DeleteStream(Stream); err != nil {
+					t.Fatal(err)
+				}
+				again, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(again.Close)
+				for range began + 2 {
+					publishStored(t, again, subject, "new")
+				}
+				if _, err := prepareAt(t, consumers, session, c.asked, 0, NotCreated); !errors.Is(err, ErrPlaceUnknown) {
+					t.Fatalf("a create that needs a place = %v, want %v", err, ErrPlaceUnknown)
+				}
+				requireNoConsumer(t, consumers, session)
+				start, err := prepareAt(t, consumers, session, c.asked, 0, AtOldestKept)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if start.StartSeq != 1 || !start.Unplaced {
+					t.Errorf("start %d, unplaced %t; want the new stream's first message, unplaced", start.StartSeq, start.Unplaced)
+				}
+			})
+		}
+	}
+}
+
+func TestALastFloorOfThisStreamIsThePlaceOfASessionWhoseConsumerIsLost(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_last_floor"
+	for _, c := range []struct {
+		name        string
+		asked, want uint64
+	}{
+		{"the client names no start", 0, 3},
+		{"the client names an earlier start", 2, 2},
+		{"the client names a later start", 4, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, subject := testwait.Context(t), contracts.LegacyAgentSubject(session)
+			owner, consumers, _ := freshSessionConsumersOnStream(t)
+			for range 3 {
+				publishStored(t, owner, subject, "one")
+			}
+			made, err := consumers.Ensure(ctx, session, []string{subject}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := consumers.streamState(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := consumers.RecordLastFloor(ctx, session, made.Name, 2, state.id); err != nil {
+				t.Fatal(err)
+			}
+			if err := owner.JS().DeleteConsumer(Stream, made.Name); err != nil {
+				t.Fatal(err)
+			}
+			start, err := prepareAt(t, consumers, session, c.asked, 0, AtOldestKept)
+			if err != nil || start.StartSeq != c.want || start.Unplaced {
+				t.Fatalf("the consumer = %+v, %v; want it to start at %d, placed", start, err, c.want)
+			}
+		})
+	}
+}
+
+func TestASessionHearsOnceOfTheGapOfACreateWhoseAnswerWasLost(t *testing.T) {
+	t.Parallel()
+	const session = "ses_move_lost_answer"
+	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
+		ctx, subject := testwait.Context(t), contracts.LegacyAgentSubject(session)
+		publishStored(t, owner, subject, "before")
+		consumers.createFault = func(name string) error {
+			if _, err := consumers.upsert(ctx, name, consumers.freshConfig(name, session, 1, []string{subject}), "create"); err != nil {
+				return err
+			}
+			consumers.infoFault = func(string) error { return nats.ErrTimeout }
+			return ErrConsumerWriteUnconfirmed
+		}
+		if _, err := prepareAt(t, consumers, session, 0, 0, AtOldestKept); err == nil {
+			t.Fatal("the create whose answer was lost succeeded")
+		}
+		consumers.createFault, consumers.infoFault = nil, nil
+		if _, err := consumers.EnsurePlaced(ctx, session, []string{subject}); err != nil {
+			t.Fatalf("the repair of the consumer that landed = %v", err)
+		}
+		for call, untold := range []bool{true, false} {
+			start, err := prepareAt(t, consumers, session, 0, 0, AtOldestKept)
+			if err != nil || start.StartSeq != 1 || start.Unplaced != untold {
+				t.Fatalf("registration %d = %+v, %v; want the consumer at 1, unplaced %t", call+2, start, err, untold)
+			}
 		}
 	})
 }

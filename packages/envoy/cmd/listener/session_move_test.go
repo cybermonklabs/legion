@@ -372,6 +372,22 @@ func TestTheConsumerGoesOnceTheRecordPermitsIt(t *testing.T) {
 	}
 }
 
+func TestAListenerWithoutTheConsumerGrantLeavesTheDeleteToAnother(t *testing.T) {
+	t.Parallel()
+	const session = "ses_no_grant"
+	rig := newSessionConsumerRig(t)
+	records := followMoves(t, rig)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	delivery := rig.deps.consumers
+	delivery.noConsumerGrant = true
+	records.put(t, session, moveDeletes)
+	if answer := delivery.askSide(testwait.Context(t), session, nil); answer.Side != sessionpath.NotOld || !answer.Delete {
+		t.Fatalf("the answer = %+v, want the session on its way, and the delete permitted", answer)
+	}
+	delivery.handedOver.work.Wait()
+	rig.requireConsumer(t, session)
+}
+
 func TestAStartThatOnlyTheListenerHoldsIsWrittenDownWhenTheSessionMoves(t *testing.T) {
 	t.Parallel()
 	const session = "ses_start_held"
@@ -637,6 +653,94 @@ func TestARepairMakesNoConsumerWhileTheSideIsNotKnown(t *testing.T) {
 		}
 		rig.requireNoConsumer(t, session)
 	})
+}
+
+func TestARepairLeavesASessionWithoutAPlaceToItsNextRegistration(t *testing.T) {
+	t.Parallel()
+	const session = "ses_repair_without_place"
+	rig := newSessionConsumerRig(t)
+	records := followMoves(t, rig)
+	rig.store(t, contracts.LegacyAgentSubject("ses_another"))
+	rig.store(t, contracts.LegacyAgentSubject(session))
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	records.put(t, session, moveEnded(native.SideLegacy, false))
+	delivery := rig.deps.consumers
+	repair := func() repairResult {
+		return delivery.repairRegistered(testwait.Context(t), rig.deps, session, 0, repairAfterDelete)
+	}
+	if made := repair(); !made.confirmed || made.created {
+		t.Fatalf("the repair of a consumer that stands = %+v, want it confirmed", made)
+	}
+	if _, err := delivery.consumers.DeleteHandedOver(testwait.Context(t), session); err != nil {
+		t.Fatal(err)
+	}
+	if made := repair(); made.confirmed || made.created {
+		t.Fatalf("the repair = %+v, want no consumer made, since a repair tells the session of no gap", made)
+	}
+	rig.requireNoConsumer(t, session)
+	answer := rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap || answer.Delivery.ConsumerStart != 1 {
+		t.Fatalf("answer %s, want a gap and the consumer at the stream's first message", answer.raw)
+	}
+}
+
+func TestATopicAddedBesideACreateUnderWayGetsItsMail(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name          string
+		before, after bool
+	}{
+		{"the records answer", false, false},
+		{"the records fail after the first registration", false, true},
+		{"the records fail before it", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_topic_beside_create"
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+			records := followMoves(t, rig.sessionConsumerRig)
+			records.look(t)
+			standIn := startSessionStandIn(t, rig.url, session, answerDone)
+			rig.relays.setOwned(true)
+			held := holdCreates(t, rig.sessionConsumerRig, session, nil)
+			landed := make(chan string, 1)
+			rig.deps.consumers.afterLand = func(id string) { landed <- id }
+			records.reads.fail.Store(c.before)
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			records.reads.fail.Store(c.after)
+			rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+			held.let()
+			testwait.Receive(t, "the create to land", landed)
+			added, _ := rig.storeEvent(t, otherTopic)
+			own, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+			if c.after {
+				waitFor(t, "a restart that finds a topic missing", func() bool {
+					return len(linesIn(rig.harness.logs.String(), relayLacksATopic, map[string]any{"session_id": session})) > 0
+				})
+			}
+			rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+			for _, want := range []contracts.Envelope{added, own} {
+				if frame := testwait.Receive(t, "the next message", standIn.frames); frame.item.EventID != want.EventID {
+					t.Fatalf("got the message on %s, want the one on %s", frame.item.Topic, want.Topic)
+				}
+			}
+		})
+	}
+}
+
+func TestASideThatIsNotKnownRefusesOtherTopicsBesideACreateUnderWay(t *testing.T) {
+	t.Parallel()
+	const session = "ses_create_under_way"
+	rig := newSessionConsumerRig(t)
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	records := followMoves(t, rig)
+	held := holdCreates(t, rig, session, nil)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	records.damage(t, session)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-1", otherTopic)).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
+	held.let()
 }
 
 func TestASilentSessionComesBackWhileTheSideIsNotKnown(t *testing.T) {
@@ -1121,30 +1225,32 @@ func TestAStoreOfRecordsThatIsAwayAtTheStartIsReadOnceItIsBack(t *testing.T) {
 	rig.requireConsumer(t, noToken)
 }
 
-func TestASilentStoreOfRecordsDoesNotSlowEachRestart(t *testing.T) {
-	t.Parallel()
-	const within = 10 * time.Second
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	records := followMoves(t, rig.sessionConsumerRig)
-	sessions := rig.subscribeMany(t, 200)
-	records.reads.holdUntil(nil)
+type limitsClock struct {
+	clock.Clock
+	limits []time.Duration
+}
 
-	ctx, cancel := context.WithTimeout(testwait.Context(t), within)
-	defer cancel()
-	var restarting sync.WaitGroup
-	var served atomic.Int64
+func (c *limitsClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.limits = append(c.limits, d)
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+func TestARestartAsksASilentStoreOfRecordsOnceAndBriefly(t *testing.T) {
+	t.Parallel()
+	rig, waits := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), &limitsClock{Clock: clock.Real()}
+	records := followMovesOn(t, rig.sessionConsumerRig, waits)
+	sessions := rig.subscribeMany(t, 3)
+	waits.limits = nil
+	records.reads.fail.Store(true)
 	for _, session := range sessions {
-		restarting.Go(func() {
-			run := &relayRun{sessionID: session, resume: make(chan uint64, 1)}
-			if _, pull, _ := rig.relays.restart(ctx, run); pull != nil {
-				served.Add(1)
-				pull.Stop()
-			}
-		})
+		_, pull, _ := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: session, resume: make(chan uint64, 1)})
+		if pull == nil {
+			t.Fatalf("%s is not served on", session)
+		}
+		pull.Stop()
 	}
-	restarting.Wait()
-	if served := served.Load(); served != int64(len(sessions)) {
-		t.Fatalf("%d of %d sessions were served on within %s", served, len(sessions), within)
+	if want := []time.Duration{2 * time.Second, 200 * time.Millisecond, 200 * time.Millisecond}; !slices.Equal(waits.limits, want) {
+		t.Fatalf("the restarts waited for the records for at most %v, want %v", waits.limits, want)
 	}
 }
 

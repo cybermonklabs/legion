@@ -126,6 +126,7 @@ type SessionConsumers struct {
 	pending                    map[string]uint64
 	restartRecords             map[string]restartRecord
 	pendingPastEnd             map[string]bool
+	untoldGaps                 map[string]bool
 	unansweredFilters          map[string]unansweredFilter
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
@@ -364,16 +365,18 @@ func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) Sessio
 }
 
 func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
-	return s.ensure(ctx, sessionID, subjects, startSeq, false)
+	return s.ensure(ctx, sessionID, subjects, startSeq, AtOwnStart)
 }
 
-func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
-	return s.ensure(ctx, sessionID, subjects, startSeq, true)
+// EnsurePlaced is Ensure for a session whose place can be lost: it creates a missing consumer only at a
+// place that the session's note or this process holds, and else answers ErrPlaceUnknown.
+func (s *SessionConsumers) EnsurePlaced(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+	return s.ensure(ctx, sessionID, subjects, 0, NotCreated)
 }
 
-func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, unplaced Unplaced) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped, AtOwnStart)
+		return s.freshEnsure(ctx, sessionID, subjects, startSeq, false, unplaced)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -382,7 +385,9 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			created, err := s.create(ctx, sessionID, name, filters, s.startFor(name, startSeq, 0, wasStopped))
+			start := s.startFor(name, startSeq, 0, false)
+			start.unplaced = unplaced
+			created, err := s.create(ctx, sessionID, name, filters, start)
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
 			}
@@ -417,12 +422,20 @@ func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name stri
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed, Clamped: landed}.withPrior(info), err
 }
 
-func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
-	return s.PrepareAt(ctx, sessionID, subjects, startSeq, kept, wasStopped, AtOwnStart)
+// PrepareAt sets the filter of the session's consumer, or plans the create of one that is missing, for the
+// caller to send. unplaced is the caller's rule for a session that has no consumer and no place. A
+// consumer whose create failed without a place, and that the stream holds all the same, answers Unplaced
+// once: no caller has told its session of the gap.
+func (s *SessionConsumers) PrepareAt(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool, unplaced Unplaced) (SessionConsumerStart, *SessionConsumerCreate, error) {
+	start, create, err := s.prepareAt(ctx, sessionID, subjects, startSeq, kept, wasStopped, unplaced)
+	if err == nil && create == nil && s.untoldGap(sessionID) {
+		start.Unplaced = true
+		s.setUntoldGap(sessionID, false)
+	}
+	return start, create, err
 }
 
-// PrepareAt is Prepare with the caller's rule for a session that has no consumer and no place.
-func (s *SessionConsumers) PrepareAt(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool, unplaced Unplaced) (SessionConsumerStart, *SessionConsumerCreate, error) {
+func (s *SessionConsumers) prepareAt(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool, unplaced Unplaced) (SessionConsumerStart, *SessionConsumerCreate, error) {
 	if s.fresh != nil {
 		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped, unplaced)
 		return start, nil, err
@@ -939,6 +952,25 @@ func (s *SessionConsumers) isPendingPastEnd(name string) bool {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	return s.pendingPastEnd[name]
+}
+
+func (s *SessionConsumers) setUntoldGap(sessionID string, untold bool) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if !untold {
+		delete(s.untoldGaps, sessionID)
+		return
+	}
+	if s.untoldGaps == nil {
+		s.untoldGaps = map[string]bool{}
+	}
+	s.untoldGaps[sessionID] = true
+}
+
+func (s *SessionConsumers) untoldGap(sessionID string) bool {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.untoldGaps[sessionID]
 }
 
 type ConsumerPosition struct {
@@ -1579,6 +1611,7 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	if err == nil {
 		c.s.setPendingStart(c.Start.Name, 0)
 	}
+	c.s.setUntoldGap(c.sessionID, err != nil && c.Start.Unplaced)
 	return start, err
 }
 
