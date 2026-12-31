@@ -78,9 +78,12 @@ export class CallJudge {
       this.#fault("rule 7: a whole list carries a change of the host beside its topics");
     if (topics.some((topic) => !call.add.includes(topic) && !unsaved.has(topic)))
       this.#fault("rule 7: a whole list lacks a topic");
-    const isRemembered = (topic: string): boolean => !lost.isGiven && unsaved.has(topic);
-    if (call.add.some((topic) => !topics.includes(topic) && !isRemembered(topic)))
-      this.#fault("rule 7: a whole list has a topic too many");
+    const waiting = lost.isGiven ? [] : this.#topics.wishes.known;
+    if (waiting.some((topic) => !call.add.includes(topic)))
+      this.#fault("rule 7: a whole list lacks a topic whose follow still waits");
+    const mayName = (topic: string): boolean =>
+      topics.includes(topic) || waiting.includes(topic) || (!lost.isGiven && unsaved.has(topic));
+    if (!call.add.every(mayName)) this.#fault("rule 7: a whole list has a topic too many");
   }
 
   #goesInPieces(call: ListCall): void {

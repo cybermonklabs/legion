@@ -27,7 +27,7 @@ export const MADE_AND_ENDED: readonly Event[] = [
   ...SAVE,
 ];
 
-const LOST_IN_ANOTHER_STAY: readonly Event[] = [
+export const LOST_IN_ANOTHER_STAY: readonly Event[] = [
   "the service takes t off",
   ...BEAT,
   BACK,
@@ -37,14 +37,6 @@ const LOST_IN_ANOTHER_STAY: readonly Event[] = [
   "another program signs in",
   "the list is judged",
   "the list is answered",
-];
-
-export const FOLLOWED_AFTER_THE_SAVES: readonly Event[] = [
-  ...LOST_IN_ANOTHER_STAY,
-  ...SAVE,
-  ...SAVE,
-  ...SAVE,
-  "the host follows t",
 ];
 
 export const TOLD: readonly KnownOrder[] = [
@@ -166,8 +158,8 @@ export const TOLD: readonly KnownOrder[] = [
     order: [...LOST_IN_ANOTHER_STAY, "the host follows t", ...SAVE, ...SAVE, ...SAVE],
   },
   {
-    name: "a marked follow after those saves, which goes out",
-    order: FOLLOWED_AFTER_THE_SAVES,
+    name: "a follow after those saves, which goes out",
+    order: [...LOST_IN_ANOTHER_STAY, ...SAVE, ...SAVE, ...SAVE, "the host follows t"],
   },
   {
     name: "a refusal that waits for its save, the topic's return, and the same refusal again",

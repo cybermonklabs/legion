@@ -7,6 +7,7 @@ import { HIDDEN_PLACE_CONTROLS } from "../../test/native/mailbox-order-hidden";
 import { JOINED_CONTROLS, JOINED_RUNS } from "../../test/native/mailbox-order-joined";
 import { KNOWN_ORDERS } from "../../test/native/mailbox-order-known";
 import { LATE_CONTROLS } from "../../test/native/mailbox-order-late";
+import { LEFT_CONTROLS } from "../../test/native/mailbox-order-left";
 import { LOWER, LOWER_CONTROLS, LowerNamer } from "../../test/native/mailbox-order-lower";
 import { DECIDED_ORDERS, RUNS } from "../../test/native/mailbox-order-runs";
 import {
@@ -170,6 +171,7 @@ describe("control orders", () => {
 const NAMED_CONTROLS = [
   ...HIDDEN_PLACE_CONTROLS,
   ...LATE_CONTROLS,
+  ...LEFT_CONTROLS,
   ...AHEAD_CONTROLS,
   ...END_CONTROLS,
   ...LOWER_CONTROLS,
