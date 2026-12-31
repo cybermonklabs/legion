@@ -667,7 +667,10 @@ each unit not merged yet it:
 3. Reads the default branch's head, and asks the git worker whether the unit's tested heads still
    merge cleanly onto it. `main` may have moved since the test or between merges; the bot starts no
    new test for that. A unit that does not merge cleanly leaves as `conflict`, naming the files git
-   reports, with the stack layers above the member git names, and the other units go on. A stack
+   reports, with the stack layers above the member git names, and the other units go on. That
+   departure keeps no head out of a later group: readiness reads the conflict against `main` as it
+   is then, so the member goes in again once its head merges cleanly. A conflict found when a
+   staging starts still keeps its head out. A stack
    layer whose base is not the tested head of the layer below it leaves with a `not_ready`
    departure that names that base. Before the group's first merge, if the recorded window input
    changed, the bot waits for a new evaluation and posts no success in that step.
@@ -764,8 +767,11 @@ Before it merges a unit, the bot reads whether the unit's pull requests merged a
 counts as the bot's own merge when every layer merged at its tested head into the default branch
 and each squash commit has one parent: for the first layer any commit, since `main` may have moved
 under the merge, and for each later layer the commit of the layer below. A pull request that GitHub
-shows merged into another branch is no merge of the bot's: its row records the refusal and the
-landing stops. This covers a merge whose answer the bot lost, and a merge GitHub's
+shows merged into another branch, or whose base the bot cannot read, is no merge of the bot's: its
+row records the refusal and the landing stops. The bot reads the base before it confirms any merge:
+on the direct squash's reply, when it settles the journal and when it recovers a finished landing
+in stage mode. While the bot has not read the default branch, it confirms no such merge and waits.
+This covers a merge whose answer the bot lost, and a merge GitHub's
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
 request that is merged already, and the bot then applies the same rule. The journal confirms the
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
@@ -787,9 +793,9 @@ The landing then stops after the departure, and the lower layer stays merged.
 
 A member leaves the landing, with the stack layers above it, when its head, state or base changed,
 when it is read not ready, when it no longer merges cleanly into `main`, and when GitHub refuses
-its merge for a reason of its own (a 4xx answer that is not a 401, a 403, a 429, a rate limit or
-the airlock proxy's 407) or fails its stack merge: that departure is `refused`, with GitHub's reason
-as its test, and keeps no head out of a later group. GitHub's answer to a stack call names no
+its merge for a reason of its own (a 4xx answer that is not a 401, a 403, a 409 on a stack call, a
+429, a rate limit or the airlock proxy's 407) or fails its stack merge: that departure is `refused`,
+with GitHub's reason as its test, and keeps no head out of a later group. GitHub's answer to a stack call names no
 layer. Where no layer merged, the layer that the call named, the top, leaves; the layers below it
 are called again, so a refusal that belongs to a lower layer shows on that call, and that layer
 leaves with the layers above it. Where lower layers merged, GitHub stopped at the first layer that
@@ -799,16 +805,20 @@ it is then. The staging ends as landed once every member merged or left, and eac
 its one comment.
 
 On a GitHub fault, a call whose answer was lost, a call GitHub answered without acting on it (a
-401, a 403, a 429 or a rate limit), or a call that never reached GitHub, such as one the airlock
+401, a 403, a 429, a rate limit, or a 409 on a stack call while another asynchronous merge request
+of the pull request is pending), or a call that never reached GitHub, such as one the airlock
 proxy refused before it forwarded the call, the bot first reads whether the merge happened
 and starts no other merge until it knows. A unit that did not merge is called again after a wait:
 15 seconds after the first such call, then twice as long after each later one, up to 16 minutes.
 The bot measures each wait from the database time at which the failed call returned, which its
 journal stores, against the database clock of the step, and sets no timer. A call that never
-reached GitHub posts no detail of the proxy on the head; the bot logs it.
+reached GitHub posts no detail of the proxy on the head; the bot logs it. A stack call that GitHub
+faulted or whose answer the bot lost, where no layer merged, sets `merge-bot` back to failure on
+the unit's heads before the wait: GitHub evaluates rules when it merges, so a merge it may still run
+for that call cannot pass.
 
-A stack that merged only in part, a squash with wrong trailers and a stack merge in doubt still
-stop the landing. Where GitHub refused the rest of a stack that merged in part, the first unmerged
+A stack that merged only in part, a squash with wrong trailers, and a stack request that GitHub
+accepted but the bot could not record still stop the landing. Where GitHub refused the rest of a stack that merged in part, the first unmerged
 layer first leaves as `refused`, with the layers above it. The bot records the reason, waits while
 GitHub still runs a stack merge of the landing, sets `merge-bot` back to failure on each head where
 it posted success and that did not merge, and discards the staging. Members that merged stay merged.
@@ -843,9 +853,12 @@ before its post, as [a merge found done](#a-merge-found-done) requires; any othe
 none of the bot's, and its row records the refusal and the failure, never a confirmation.
 
 Right before a stack's `merge-async` call, the bot marks the unit's row as a stack call
-(`stack_call`). A process can stop, or lose GitHub's answer, after GitHub accepted the call and
-before the row recorded the call's request. A marked row with no request and a layer that did not
-merge is then in doubt: GitHub may still run that merge, and the bot has no request to read. The
+(`stack_call`), and it clears the mark when it records the call's end. A process can stop after
+GitHub accepted the call and before the row recorded the call's request or its end, or the bot can
+fail to record a request GitHub accepted. A marked row with no request and a layer that did not
+merge is then in doubt: GitHub may still run that merge, and the bot has no request to read. A
+lost answer in a running step is no such doubt: the bot reads the unit, posts the failure and
+calls again after the wait. The
 bot posts nothing on the unit's heads while the row is in doubt, in land and in drain, and the
 start sweep leaves them alone too. In land the landing ends in doubt: the bot records the landing's
 failure and discards the staging, which frees it for the next group. The row stays open, so a drain

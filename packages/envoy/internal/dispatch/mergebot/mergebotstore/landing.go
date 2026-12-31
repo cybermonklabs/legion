@@ -142,20 +142,12 @@ func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this direct reply", id))
 }
 
-// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it, or,
-// with call false, as a call that never reached GitHub. A marked row with no recorded request is a
-// call that GitHub may have taken. Only the pass that made the call knows that it was never sent,
-// so clearing the mark takes no fence.
-func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
-	const mark = `update merge_bot_merges set stack_call=$2
-		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
-	var tag pgconn.CommandTag
-	var err error
-	if call {
-		tag, err = duty.ExecFenced(ctx, s.pool, mark, id, call)
-	} else {
-		tag, err = s.pool.Exec(ctx, mark, id, call)
-	}
+// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it. A
+// marked row with no recorded request is a call that GitHub may have taken; RecordMergeCallEnd
+// clears the mark.
+func (s *Store) MarkStackCall(ctx context.Context, id int64) error {
+	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges set stack_call=true
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
@@ -169,11 +161,13 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 }
 
 // RecordMergeCallEnd stamps clock_timestamp() as the end of merge id's failed merge call
-// (MergeFailurePlan.CallEndedAt). Only the pass that made the call knows when it returned, so the
-// stamp takes no fence.
+// (MergeFailurePlan.CallEndedAt) and clears its stack call mark in the same write: GitHub answered
+// the call, or the bot read the unit after a fault, and it then sets merge-bot back to failure on
+// each head that did not merge, so the row is no longer a call GitHub may have taken unknown to
+// the bot. Only the pass that made the call knows when it returned, so the stamp takes no fence.
 func (s *Store) RecordMergeCallEnd(ctx context.Context, id int64) error {
 	tag, err := s.pool.Exec(ctx, `update merge_bot_merges
-		set failure_plan=failure_plan||jsonb_build_object('call_ended_at',clock_timestamp())
+		set failure_plan=failure_plan||jsonb_build_object('call_ended_at',clock_timestamp()), stack_call=false
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }

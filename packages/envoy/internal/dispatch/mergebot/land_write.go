@@ -31,7 +31,8 @@ type MergeNotSent struct{ Reason string }
 func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
 // MergeNotApplied means GitHub answered the merge call without acting on it, as for bad
-// credentials, a missing permission or a rate limit.
+// credentials, a missing permission, a rate limit, or a stack call while another asynchronous
+// merge request of the pull request is pending.
 type MergeNotApplied struct{ Reason string }
 
 func (e *MergeNotApplied) Error() string { return "GitHub did not act on the merge call: " + e.Reason }
@@ -190,7 +191,7 @@ type LandStore interface {
 	PostedSuccess(ctx context.Context, id int64) error
 	SetDirectMergePending(ctx context.Context, id int64, pending bool) error
 	RecordDirectMerge(ctx context.Context, id int64, commit string) error
-	MarkStackCall(ctx context.Context, id int64, call bool) error
+	MarkStackCall(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	RecordMergeCallEnd(ctx context.Context, id int64) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error

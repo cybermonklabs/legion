@@ -59,9 +59,15 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 }
 
 func (l *landing) step(ctx context.Context) error {
+	if seen, judged := l.b.latest[l.s.Repo]; judged {
+		l.branch = seen.snapshot.DefaultBranch
+	}
 	mode := l.b.Modes.Of(l.s.Repo)
 	if mode == ModeStage {
 		if l.s.Tester == TesterBuild && l.s.StartedMode == ModeLand && l.s.EndedMode == ModeLand {
+			if l.branch == "" {
+				return nil
+			}
 			recovered, err := l.recoverFinishedLanding(ctx)
 			if err != nil || recovered {
 				return err
@@ -102,7 +108,6 @@ func (l *landing) step(ctx context.Context) error {
 	if !judged || seen.evaluation.InputFingerprint == "" || seen.snapshot.DefaultBranch == "" {
 		return nil
 	}
-	l.branch = seen.snapshot.DefaultBranch
 	for range len(l.s.Members) + 1 {
 		err := l.mergeUnits(ctx, mode, seen)
 		if !errors.Is(err, errMemberLeft) {
@@ -294,8 +299,8 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
-	if reason == "" && l.branch != "" && pulls[0].Merged && pulls[0].Base != "" && pulls[0].Base != l.branch {
-		reason = fmt.Sprintf("#%d merged into %s, not %s", unit[0].Number, pulls[0].Base, l.branch)
+	if reason == "" && pulls[0].Merged {
+		reason = mergedElsewhere(unit[0].Number, pulls[0], l.branch)
 	}
 	if reason != "" {
 		switch {
@@ -450,6 +455,13 @@ func squashOn(ctx context.Context, reads LandReads, repo, parent string, number 
 		return read, fmt.Sprintf("#%d's merge %s has no readable tree", number, commit), nil
 	}
 	return read, "", nil
+}
+
+func mergedElsewhere(number int, pull PullRequestState, branch string) string {
+	if pull.Base == branch {
+		return ""
+	}
+	return fmt.Sprintf("#%d merged into %s, not %s", number, cmp.Or(pull.Base, "an unread branch"), branch)
 }
 
 func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []Member, parent string) (int64, bool, error) {
@@ -652,15 +664,22 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", l.fail(ctx, fmt.Sprintf("the commit GitHub returned for #%d is not a squash: %s", top.Number, commit))
 	}
 	layers := []MergeLayer{{Number: top.Number, Head: top.Head, Commit: commit, LandedAt: squash.CommittedAt}}
-	trailerReason, err := invalidLandTrailers(ctx, l.s, layers, []Commit{squash}, false)
+	refused, err := invalidLandTrailers(ctx, l.s, layers, []Commit{squash}, false)
 	if err != nil {
 		return false, "", err
 	}
-	if trailerReason != "" {
-		if err := l.store.RefuseMerge(ctx, id, RefusedMergedOutside, "unconfirmed merge: "+trailerReason); err != nil {
+	if refused == "" {
+		pull, err := l.reads.PullRequest(ctx, l.s.Repo, top.Number)
+		if err != nil {
 			return false, "", err
 		}
-		return false, "", l.fail(ctx, trailerReason)
+		refused = mergedElsewhere(top.Number, pull, l.branch)
+	}
+	if refused != "" {
+		if err := l.store.RefuseMerge(ctx, id, RefusedMergedOutside, "unconfirmed merge: "+refused); err != nil {
+			return false, "", err
+		}
+		return false, "", l.fail(ctx, refused)
 	}
 	bindLayerCommits(layers, []Commit{squash})
 	if reason != "" {
@@ -767,11 +786,12 @@ func (l *landing) mergesCleanly(ctx context.Context, unit []Member, mainAt strin
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	message := landMessage(l.s, false, unit...)
-	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
+	if err := l.store.MarkStackCall(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
 	}
 	request, err := l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, message, workflows)
-	if err == nil {
+	answered := err == nil
+	if answered {
 		err = l.store.RecordStackMerge(ctx, id, request)
 	} else {
 		var refusal *MergeRefusal
@@ -795,6 +815,8 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 			return true, commit, nil
 		case state == unitStopped:
 			return false, "", nil
+		case state == unitOpen && !answered:
+			return l.mergeFailed(ctx, unit, id, mainAt, err)
 		}
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
 	}
@@ -849,11 +871,6 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	var notApplied *MergeNotApplied
 	if !errors.As(err, &refusal) && !errors.As(err, &notSent) && !errors.As(err, &notApplied) {
 		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", err)
-	}
-	if refusal == nil {
-		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
-			return false, "", markErr
-		}
 	}
 	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if readErr != nil {
@@ -1072,6 +1089,18 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 						continue
 					}
 				}
+			}
+			if reason == "" {
+				seen, judged := b.latest[repo]
+				if !judged || seen.snapshot.DefaultBranch == "" {
+					found.waiting = true
+					continue
+				}
+				pull, err := reads.PullRequest(ctx, repo, layers[0].Number)
+				if err != nil {
+					return settlement{}, err
+				}
+				reason = mergedElsewhere(layers[0].Number, pull, seen.snapshot.DefaultBranch)
 			}
 			if reason == "" {
 				if err := store.ConfirmMerge(ctx, a.ID, layers, a.directReply() == "" && !found.merged[a.Request]); err != nil {
@@ -1432,6 +1461,13 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, action.requiresDirectTrailers(merges))
 		if err != nil {
 			return false, err
+		}
+		if reason == "" {
+			pull, err := l.reads.PullRequest(ctx, l.s.Repo, layers[0].Number)
+			if err != nil {
+				return false, err
+			}
+			reason = mergedElsewhere(layers[0].Number, pull, l.branch)
 		}
 		if reason != "" {
 			return true, l.fail(ctx, reason)
