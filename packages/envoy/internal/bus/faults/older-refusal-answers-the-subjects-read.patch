@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -951,7 +951,7 @@
+@@ -955,7 +955,7 @@
  	defer place.stop()
  	if err == nil {
  		var subjects []string
