@@ -1406,7 +1406,7 @@ func (g *Guard) endSinceStop(now time.Time, s Settings, reading, limit uint64, a
 	if chosen == nil {
 		return false
 	}
-	g.endChosen(now, s, reading, limit, a, *chosen, ruleSinceStop)
+	g.endChosen(now, s, reading, limit, a, *chosen, ruleLargest)
 	return true
 }
 
