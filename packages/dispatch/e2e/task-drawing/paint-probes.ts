@@ -29,11 +29,11 @@ const refs = "packages/dispatch/web/src/features/refs";
 const TARGETS: readonly ProbeTarget[] = [
   {
     body: "createDocumentFragment",
-    declaration: /^export const paintInlineMarkdown\b/,
+    declaration: /^export function paintInlineMarkdown\(/,
     document: 1,
-    form: "arrow",
+    form: "function",
     name: "paintInlineMarkdown",
-    parameters: 5,
+    parameters: 6,
     scope: 3,
     source: `${refs}/paint-inline-markdown.ts`,
   },
@@ -152,7 +152,7 @@ function insertionFor(target: ProbeTarget, code: string, from: number, chunk: st
   const header =
     target.form === "arrow"
       ? /\(((?:[A-Za-z_$][\w$]*|\{[\w$,:]+\})(?:,(?:[A-Za-z_$][\w$]*|\{[\w$,:]+\}))*)\)=>\{/g
-      : /function\*?\s*[A-Za-z_$][\w$]*\s*\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*)*)\)\{/g;
+      : /function\*?\s*[A-Za-z_$][\w$]*\s*\(((?:[A-Za-z_$][\w$]*(?:=[^,(){}]+)?|\{[\w$,:]+\})(?:,(?:[A-Za-z_$][\w$]*(?:=[^,(){}]+)?|\{[\w$,:]+\}))*)\)\{/g;
   header.lastIndex = from;
   const match = header.exec(code);
   if (match === null || match.index > from + 400) {
