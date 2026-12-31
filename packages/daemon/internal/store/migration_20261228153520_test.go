@@ -434,6 +434,33 @@ func TestTheSandboxCheckCutoverRetiresQueuedCheckoutWarnings(t *testing.T) {
 	}
 }
 
+// TestTheBootRetiresQueuedStallNoticesOfWaitsThatEndByThemselves seeds the update-stalled rows an
+// earlier daemon queued. Rows I32 (two pods) and I36 (a busy role machine) of INFRA-9487's routing
+// table send nothing, so the boot deletes their queued rows, for the controller or the architect.
+// The row of a round with no process to replace the pod through (row I33) stays.
+func TestTheBootRetiresQueuedStallNoticesOfWaitsThatEndByThemselves(t *testing.T) {
+	t.Parallel()
+	st := seedSandboxCheckCutover(t)
+	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('controller_notice', 'LEGION-104', '{"kind":"update-stalled","reason":"The bound of the update round is past. The claims of the issue record two pods. A replacement is in flight, and the round waits for it."}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"update-stalled","reason":"The bound of the update round is past. The pod replacement waits for a role''s machine, which was deciding something when the replacement tried to hold the role''s process. The daemon tries again at each sweep. The refusal, in quotes, is: the claim''s machine is busy."}', 0, now(), ''),
+		('notice', 'LEGION-104', '{"kind":"update-stalled","reason":"The bound of the update round is past. The claims of the issue record two pods. A replacement is in flight, and the round waits for it."}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"update-stalled","reason":"The bound of the update round is past. No claim of the issue records a process in the pod of the round. The daemon has no process to replace the pod through."}', 0, now(), '')`)
+	const queued = `select kind || ' ' || (payload->>'reason') from outbox
+		where issue = 'LEGION-104' and payload->>'kind' = 'update-stalled' order by id`
+	if before := rowsAsText(t, st, queued); len(before) != 4 {
+		t.Fatalf("setup: %d queued update-stalled rows, want 4: %q", len(before), before)
+	}
+
+	applyVersion(t, st, roundAndCloseReadNothingVersion)
+	retireSandboxChecksFor(t, st, "LEGION")
+
+	want := []string{"controller_notice The bound of the update round is past. No claim of the issue records a process in the pod of the round. The daemon has no process to replace the pod through."}
+	if got := rowsAsText(t, st, queued); !slices.Equal(got, want) {
+		t.Errorf("queued update-stalled rows after the boot = %q, want only the row of no process to replace through %q", got, want)
+	}
+}
+
 func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T) {
 	t.Parallel()
 	st := seedSandboxCheckCutover(t)
