@@ -565,7 +565,7 @@ func TestAMessageIsForgottenOnlyWhenItCannotComeAgain(t *testing.T) {
 	started := Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn}
 
 	r.at = start.Add(2 * envoyKeeps)
-	r.end(r.begin("later"), launcherwire.EndReasonCompleted)
+	r.end(r.begin("later"), launcherwire.EndReasonFailed)
 	r.wantMessage("after twice the time of Envoy", "started", started)
 
 	r.at = start.Add(messageLife + time.Second)
