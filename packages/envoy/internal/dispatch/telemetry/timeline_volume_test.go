@@ -3,7 +3,6 @@ package telemetry_test
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +32,7 @@ func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
 }
 
 // TestTheTimelineReadsOneIssueInUnderASecond runs in parts (readsOneIssueParts), in their order, on
-// one store: each part goes on from the store the part before it left (readsOneIssueAt), so each of
+// one store: each part goes on from the store the part before it left (runCasePart), so each of
 // the case's writes, refreshes and checks runs once, as in one case.
 func TestTheTimelineReadsOneIssueInUnderASecondSeeds(t *testing.T) { runReadsOneIssue(t) }
 
@@ -71,10 +70,7 @@ type readsOneIssue struct {
 }
 
 // readsOneIssueParts are the case's parts, in their order, by test name.
-var readsOneIssueParts = []struct {
-	name string
-	run  func(*readsOneIssue)
-}{
+var readsOneIssueParts = []casePart[*readsOneIssue]{
 	{"TestTheTimelineReadsOneIssueInUnderASecondSeeds", (*readsOneIssue).seeds},
 	{"TestTheTimelineReadsOneIssueInUnderASecondStoresTheFirstBatches", (*readsOneIssue).storesTheFirstBatches},
 	{"TestTheTimelineReadsOneIssueInUnderASecondStoresEveryIssue", (*readsOneIssue).storesEveryIssue},
@@ -84,60 +80,19 @@ var readsOneIssueParts = []struct {
 	{"TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls", (*readsOneIssue).readsWindowsAndPulls},
 }
 
-// readsOneIssueLeft is the part of TestTheTimelineReadsOneIssueInUnderASecond that ran last in
-// this test binary and passed, the index of the part after it, and how many stores the binary had
-// started then: that part goes on from its store, unless another test has started a store since,
-// which resets the same servers and takes that store away.
-var readsOneIssueLeft struct {
-	v      *readsOneIssue
-	next   int
-	stores uint64
-}
+var readsOneIssueLeft partsLeft[*readsOneIssue]
 
-// runReadsOneIssue runs the part of readsOneIssueParts the test names, and leaves its store to the
-// next part if it passed.
+// runReadsOneIssue runs the part of readsOneIssueParts the test names (runCasePart).
 func runReadsOneIssue(t *testing.T) {
 	t.Helper()
-	at := slices.IndexFunc(readsOneIssueParts, func(part struct {
-		name string
-		run  func(*readsOneIssue)
-	}) bool {
-		return part.name == t.Name()
-	})
-	if at < 0 {
-		t.Fatalf("readsOneIssueParts holds no part %s", t.Name())
-	}
-	v := readsOneIssueAt(t, at)
-	readsOneIssueParts[at].run(v)
-	if !t.Failed() {
-		readsOneIssueLeft.v, readsOneIssueLeft.next = v, at+1
-		readsOneIssueLeft.stores = telemetrytest.StoresStarted()
-	}
-}
-
-// readsOneIssueAt gives the part at index at of readsOneIssueParts. Where the part before it
-// passed in this test binary and no test has started a store since, the part goes on from the
-// store that part left. Otherwise, as when a part runs alone or another case took the servers, it
-// first runs the parts before it, with their checks.
-func readsOneIssueAt(t *testing.T, at int) *readsOneIssue {
-	t.Helper()
-	left := readsOneIssueLeft
-	readsOneIssueLeft.v = nil
-	if left.v != nil && left.next == at && left.stores == telemetrytest.StoresStarted() {
-		began := time.Now()
-		left.v.t = t
-		left.v.store.Continue(t)
-		t.Logf("went on from the store the part before it left in %s", time.Since(began))
-		return left.v
-	}
-	v := &readsOneIssue{t: t}
-	if at > 0 {
-		t.Logf("no part before it passed in this test binary, so it runs parts 0 to %d first", at-1)
-	}
-	for _, part := range readsOneIssueParts[:at] {
-		part.run(v)
-	}
-	return v
+	runCasePart(t, &readsOneIssueLeft, readsOneIssueParts, func(t *testing.T) *readsOneIssue { return &readsOneIssue{t: t} },
+		func(t *testing.T, v *readsOneIssue) {
+			t.Helper()
+			began := time.Now()
+			v.t = t
+			v.store.Continue(t)
+			t.Logf("went on from the store the part before it left in %s", time.Since(began))
+		})
 }
 
 // seeds fills the volume store and checks the tree's reads on it.
@@ -148,7 +103,13 @@ func (v *readsOneIssue) seeds() {
 	// The parts after this one go on with this reader, which saves each of them its start.
 	store.KeepReader(t)
 	waitForVolumeMerges(t, store, "the fill's merges to end")
+	// A stop in IssueRoots (t.Fatal) ends only the subtest and skips its writes after it, such as
+	// P1's project.created: this part then stops too, so it leaves no store to the parts after it
+	// (runCasePart), as a stop in the part itself does. A test filter that leaves the subtest out
+	// runs none of it, as before.
+	started, ranToItsEnd := false, false
 	t.Run("IssueRoots", func(t *testing.T) {
+		started = true
 		const at = "2026-12-19 09:00:00"
 		const issues = "P1-%"
 		// On a store that holds its views, this first refresh starts tree_fact_rows_refresh.
@@ -193,7 +154,11 @@ func (v *readsOneIssue) seeds() {
 				t.Errorf("%s as %s read %d rows, want at most %d", bar.query, bar.login.User, read.rows, bound)
 			}
 		}
+		ranToItsEnd = true
 	})
+	if started && !ranToItsEnd {
+		t.Fatal("the IssueRoots subtest stopped before its end, so its store is not the one the parts after this one go on from")
+	}
 }
 
 // The fill's refreshes run in two parts. With the volume's 2,001 changed issues and a batch of 250,
@@ -289,9 +254,9 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	}
 	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
 	// its send gives the refresh an event it has already stored beside the new one, as the one
-	// case did.
+	// case did. It also compares TL's stored rows with the live views before any other refresh, as
+	// the one case did, and again after checkTimelineRefreshMark's refresh of TL-1.
 	v.f = f
-	checkTimelineRefreshMark(t, store)
 }
 
 func checkTimelineRefreshMark(t *testing.T, store *telemetrytest.Store) {
@@ -334,8 +299,9 @@ FROM (SELECT arrayJoin([(mark - INTERVAL 1 MILLISECOND, 'TL-2'),
 	}
 }
 
-// refreshesFollowTheViews checks TL's stored rows against the live views after the fill, and that
-// a new visit no refresh stored makes them differ.
+// refreshesFollowTheViews checks TL's stored rows against the live views directly after the
+// refresh of TL-1's one new event, then checks the refresh's mark (checkTimelineRefreshMark) and
+// the row its refresh of TL-1 stored, and that a new visit no refresh stored makes them differ.
 func (v *readsOneIssue) refreshesFollowTheViews() {
 	t, store := v.t, v.store
 	// The fixture of the part before it, which still holds TL-1's event: send publishes every
@@ -345,6 +311,10 @@ func (v *readsOneIssue) refreshesFollowTheViews() {
 	f.t = t
 	if stored, live := storedAndLive(t, store); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", stored, live)
+	}
+	checkTimelineRefreshMark(t, store)
+	if stored, live := storedAndLive(t, store); stored != live {
+		t.Errorf("TL's stored visits and segments differ from the live views' after the mark check's refresh of TL-1:\nstored %s\n  live %s", stored, live)
 	}
 	f.comment("TL-2", "2026-12-11T09:20:00Z", farm, "Stage started: writer tl-2-writer\nSession: ses_w2\nModel: model-a")
 	if len(f.publish) != 2 {
