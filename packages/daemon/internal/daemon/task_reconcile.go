@@ -918,6 +918,10 @@ var errTaskRootAdmissionMoved = errors.New("the current issue is no longer a lab
 
 var errTaskStopOutdated = errors.New("the stop is older than the issue's current run")
 
+// errTodoPassedMoved rolls back the apply of a person's todo at the record's current facts
+// (workflow.TodoPassedByRead) whose custody write did not clear the stop: the move's own event applies.
+var errTodoPassedMoved = errors.New("the todo applied at the record's facts cleared no stop")
+
 func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (*intake.TaskRootHistoryRead, bool, error) {
 	through := snapshot.Revision
 	issue, err := store.ReadOnly(ctx, q.work.pool, "read the root before recovering its reopen", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
@@ -1211,6 +1215,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
 		return false, err
 	}
+	// passed is a person's todo of a stopped root whose own event a read of Dispatch's row already
+	// passed, rebased onto the record's current facts (workflow.TodoPassedByRead). Nil applies fact.
+	var passed *intake.DispatchIssue
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
 		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
 		issue, err := store.ReadOnly(ctx, q.work.pool, "distinguish first admission from a retained resume",
@@ -1219,6 +1226,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			})
 		if err != nil || issue == nil {
 			return false, err
+		}
+		if rebased, ok := workflow.TodoPassedByRead(*issue, fact); ok {
+			passed = &rebased
 		}
 	}
 	if resume && (change.Reopened || recovered) && snapshot.Parent == nil {
@@ -1318,6 +1328,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor)
 		} else if resumeStopped {
 			issue, _ := settled.(intake.DispatchIssue)
+			// A move applied at the record's facts clears the stop on its own event's checks. Where this
+			// transaction finds the record moved, or the checks refuse the move, the move's own event
+			// applies instead (errTodoPassedMoved), as it did before the read passed it.
+			refuse := func() error { return nil }
+			if passed != nil {
+				issue, refuse = fact, func() error { return errTodoPassedMoved }
+			}
 			// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
 			if asked && (!issue.PersonAskedOwnStatus() || issue.Status != "todo") {
 				return nil
@@ -1326,6 +1343,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil || current == nil {
 				return err
 			}
+			if passed != nil && (current.LastDispatchSeq != passed.Seq || current.DispatchStatus != passed.Status || current.StoppedBy == "") {
+				return refuse()
+			}
 			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
 			// this write clears never leaves the issue unheld outside its tree.
 			if !workflow.TodoMoveClearsStop(*current, issue) {
@@ -1333,7 +1353,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				pg.OnCommit(ctx, func() {
 					q.work.log.Info(todoNotMoveLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
 				})
-				return nil
+				return refuse()
 			}
 			// A hold whose record names no event is proven from the issue's own log, read before
 			// this transaction: a todo after that event clears it, as one after a recorded event does.
@@ -1348,10 +1368,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				pg.OnCommit(ctx, func() {
 					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at)
 				})
-				return nil
+				return refuse()
 			}
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
+			if err == nil && len(changed) == 0 {
+				err = refuse()
+			}
 		}
 		return err
 	})
@@ -1390,7 +1413,15 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...); err != nil {
+	if passed != nil {
+		if _, err = intake.ApplyFact(workflow.WithTodoPassedByRead(applyCtx, *passed), q.work.pool, source, event, *passed, handlers...); errors.Is(err, errTodoPassedMoved) {
+			passed = nil
+		}
+	}
+	if passed == nil {
+		_, err = intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...)
+	}
+	if err != nil {
 		if errors.Is(err, errTaskStopOutdated) {
 			q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", hint.Issue,
 				"seq", fact.Seq, "event_id", event)
