@@ -913,7 +913,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 		{name: "eight read-only changes wait and more rooms are behind than the queue holds", behind: roomWorkLimit + 128,
 			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
 				t.Helper()
-				writeIssueClosed(t, service.store, "DOC-2", true)
+				storeIssueClosed(t, service.store, "DOC-2", true)
 				for _, room := range rooms {
 					state := service.lockState(room)
 					state.settling++
