@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -185,7 +186,7 @@ func (p *homeParent) endRest(program int) error {
 	return endEvery(func() ([]descendant, error) {
 		pids, err := procPIDs("/proc")
 		var left []descendant
-		for _, pid := range pids {
+		for _, pid := range slices.Backward(pids) {
 			process, in, _ := inUserNamespaces(pid, []unix.Stat_t{space})
 			if !in && process.parent == os.Getpid() && pid != program {
 				state, _, _, _, there, _ := readStat("/proc", pid)
@@ -195,7 +196,9 @@ func (p *homeParent) endRest(program int) error {
 			if !in {
 				continue
 			}
-			if !process.live {
+			if process.live {
+				_ = killListed(process)
+			} else {
 				_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
 			}
 			left = append(left, process)
