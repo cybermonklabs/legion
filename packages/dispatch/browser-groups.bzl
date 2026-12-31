@@ -2,10 +2,12 @@
 
 BROWSER_REAL_GROUPS = [
     {
-        "seconds": 35,
+        "seconds": 40,
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",
+            "e2e/ask-card-state-pictures.e2e.ts",
+            "e2e/file-views-media.e2e.ts",
             "e2e/reference-picker.e2e.ts",
             "e2e/stock-browser-audio.e2e.ts",
         ],
@@ -559,6 +561,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/inbox-answer-dismisses.e2e.ts",
             "e2e/inbox-thread-pane.e2e.ts",
+            "e2e/keyboard-complete.e2e.ts",
             "e2e/keyboard-inbox.e2e.ts",
             "e2e/keyboard-palette.e2e.ts",
         ],
@@ -575,6 +578,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/inbox-approval-message.e2e.ts",
+            "e2e/inbox-drawer-bar.e2e.ts",
             "e2e/inbox-reading-pane.e2e.ts",
         ],
     },
@@ -705,15 +709,17 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 8,
+        "seconds": 70,
         "specs": [
             "e2e/push-replay.e2e.ts",
+            "e2e/typing-hold.e2e.ts",
+            "e2e/writing-box-height.e2e.ts",
         ],
     },
     {
         "seconds": 35,
         "specs": [
-            "e2e/search-tiers.e2e.ts",
+            "e2e/conversation-tree-contents-depth.e2e.ts",
         ],
     },
 ]

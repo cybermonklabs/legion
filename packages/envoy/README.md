@@ -9,6 +9,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
 | `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model-an-active-pod-and-standbys) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
 | `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md)) | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
@@ -17,6 +18,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
 | `event-jobs` | `cmd/event-jobs` | the Envoy image and the proof collector's image |
 | `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
+| `envoy-catchup` | `cmd/catchup` | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
@@ -30,8 +32,8 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -tags testhooks -timeout 20m ./...
-go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet -tags testhooks ./...
 go vet ./...
@@ -62,10 +64,15 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
+`TestListShortRuleModel` in `internal/catchup/mailrules` searches every order of a few small cases of the list rules.
+`ENVOY_LIST_RULE_MODEL=full go test -tags testhooks -timeout 0 -run '^TestListShortRuleModel$/^<row>$' ./internal/catchup/mailrules` searches a wider case; the longest ones take hours and tens of gigabytes.
+`ENVOY_LIST_RULE_STATES` raises its limit of 6,000,000 states.
+`ENVOY_LIST_RULE_MIRROR=check` also compares each state with its mirror image, in which the two programs have changed places, and `off` counts both.
+
 Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites.
 A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15_4` to that server's absolute path; without it, each test that starts the server fails at once.
-For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
-A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
+For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 GitHub's `ci` job runs the affected `small` Bazel tests, on a pull request and on each of the merge bot's staging pushes, and the deployment runs the full suite, with the tests that need Docker.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.

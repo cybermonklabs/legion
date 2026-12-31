@@ -178,6 +178,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	switch {
 	case issue.AwaitingPerson():
 		e.logOnCommit(ctx, "workflow: a root waiting on a person is told its open gate by its resume", "issue", issue.Key, "version", gate.LatestVersion)
+		return intake.Result{}, e.store.KeepIssue(ctx, tx, *issue)
 	case !alreadyOpen:
 		if err := e.tellOpened(ctx, tx, fact.Issue, gate, reviewer); err != nil {
 			return intake.Result{}, err
@@ -575,6 +576,10 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		if err != nil || pending {
 			return intake.Result{}, err
 		}
+		landed, err := record.OwnWriteLanded(ctx, e.store, tx, fact.Key, "todo", fact.Issue.LastSeq)
+		if err != nil || landed {
+			return intake.Result{}, err
+		}
 		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
 		if handover.root != nil && handover.root.StoppedBy != "" {
 			write.ApprovalSeq = fact.Mark.Seq
@@ -786,6 +791,9 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		}
 		if issue.AwaitingPerson() {
 			e.logOnCommit(ctx, "workflow: a root waiting on a person is told its gate's opening by its resume", "issue", key, "version", fact.Version)
+			if err := e.store.KeepIssue(ctx, tx, *issue); err != nil {
+				return err
+			}
 		} else if err := e.tellArtifactOpening(ctx, tx, gate, updated, fact, carried, withApproval); err != nil {
 			return err
 		}
@@ -1259,6 +1267,9 @@ func (e *Engine) tellChangesOnce(ctx context.Context, tx pgx.Tx, step record.Des
 	if byResume {
 		e.logOnCommit(ctx, "workflow: a changes request on a root waiting on a person is named by its resume, not by a notice",
 			"issue", fact.Key, "version", fact.Version)
+		if err := e.store.KeepIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
 	}
 	return e.tellChanges(ctx, tx, fact.Key, step, fact.ArtifactID, fact.Version, fact.Reason, fact.Actor.Name(), fact.Mark, !byResume)
 }
