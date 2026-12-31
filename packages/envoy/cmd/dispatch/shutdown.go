@@ -57,7 +57,7 @@ const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
 const httpDrainBeforeDocuments = stopGrace - shutdownAfterDrain
 
 func shutdownGrace(boot bootConfig) time.Duration {
-	return cmp.Or(boot.StopGrace, stopGrace)
+	return cmp.Or(boot.StopGrace, 20*time.Second)
 }
 
 func httpDrainWithin(grace time.Duration) time.Duration {
