@@ -1008,7 +1008,9 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	world.makeVault(t, model.ProjectPrivate)
 	world.hearNotices(t)
 	moved := make(chan error, 1)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "split_part(substring(lower(link.url)") },
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "split_part(substring(lower(link.url)")
+	},
 		func(ctx context.Context, _ *pgx.Conn) {
 			var deliveries, heads int
 			err := world.rig.Database.Pool.QueryRow(ctx, `
@@ -1197,6 +1199,33 @@ func TestARunningReadOfAProjectThatTurnsPrivateReachesNoOneOutsideIt(t *testing.
 			}
 		})
 	}
+}
+
+// TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt: VAULT is private and the listed member's
+// three views are made. The outsider comes onto VAULT's list, and the check that this owes has read what they see now
+// when they are taken off it again. That check then moves them into the listed member's views, and none of the bodies
+// kept there reaches them.
+func TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	pause := pauseNotes(world.hub.Hub)
+	world.makeVault(t, model.ProjectPrivate)
+	_, outsiders := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	outsider := outsiders[0]
+	outsider.takeWhatWasSent(t)
+
+	check := pause.At(testserver.NoteIs("readers read"))
+	world.listForVault(t, outsideMember)
+	check.Wait(t, "of the check that the outsider's place on VAULT's list owes")
+	epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+	apitest.AccessWrite(t, world.rig.Database, "take the outsider off VAULT's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, outsideMember, model.Actor{Kind: "user", ID: listedMember})
+		return err
+	})
+	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
+	check.proceed()
+	outsider.takeWithout(t, world.vaultMarkers, "views after they left VAULT's list", cameEach)
 }
 
 // TestASessionFindsItselfInItsOwnDeliveryViewsAndNoOtherReaderDoes: VAULT is private, and one of its
