@@ -3,13 +3,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { issuePatchRequest } from "../../api/client";
 import type {
   ArchitectureTree,
-  ArchitectureTreeIssueRef,
   IssueComponents,
   IssueComponentsInput,
   IssueDetails,
 } from "../../api/types";
 import { componentsWritten } from "../../api/write-events";
 import { predictTree } from "../architecture/logic/architecture-model";
+import type { IssueStatus } from "../project/board-model";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -44,7 +44,7 @@ function predictComponents(input: IssueComponentsInput): IssueComponents | undef
 }
 
 export function useIssueComponents(
-  issue: ArchitectureTreeIssueRef & { project: string }
+  issue: Pick<IssueDetails, "key" | "project" | "status" | "title">
 ): IssueComponentsWrite {
   const queryClient = useQueryClient();
   const detailKeys: readonly IssueDetailKey[] = [
@@ -78,7 +78,12 @@ export function useIssueComponents(
       queryClient.setQueryData<ArchitectureTree>(treeKey, (current) =>
         current === undefined
           ? undefined
-          : predictTree(current, issue, input, new Date().toISOString())
+          : predictTree(
+              current,
+              { ...issue, status: issue.status as IssueStatus },
+              input,
+              new Date().toISOString()
+            )
       );
       return snapshot;
     },
