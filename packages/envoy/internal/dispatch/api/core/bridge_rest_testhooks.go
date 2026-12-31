@@ -108,7 +108,7 @@ func MessageEventForTest[T any](message model.Message, kind model.EventPayload[T
 	return MessageEvent(message, kind, actor, payload)
 }
 
-const MessageReplyChainsQueryForTest = messageReplyChainsQuery
+var MessageReplyChainsQueryForTest = messageReplyChainsQuery
 
 var MessageReplyPreviewForTest = MessageReplyPreview
 
@@ -201,8 +201,6 @@ func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
-
-var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
 
 var SearchFailedForTest = SearchFailed
 
