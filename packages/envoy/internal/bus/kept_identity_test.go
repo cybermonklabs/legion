@@ -89,6 +89,50 @@ func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
 	}
 }
 
+func TestTheWindowKeepsAMessagePastTheDamagedCopiesUnderItsIdentity(t *testing.T) {
+	t.Parallel()
+	const role = "window-past-damaged"
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx, subject, window := testwait.Context(t), KeptRoleSubject(role), client.WindowUntil(nil)
+	for _, damaged := range []int{0, 1, 2} {
+		item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "kept body", SourceSession: "ses_sender"}, contracts.RoleTopicPrefix+role, fmt.Sprintf("past-%d-damaged", damaged))
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity := KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1}
+		last := identity
+		for range damaged {
+			planted := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.MsgIdHdr: {string(client.storageID("envelope", last.LogicalID()))}}}
+			ack, err := client.JS().PublishMsg(planted, nats.Context(ctx))
+			if err != nil || ack.Duplicate {
+				t.Fatalf("plant a damaged copy: %+v, %v", ack, err)
+			}
+			last.After = ack.Sequence
+		}
+		kept := uint64(0)
+		for range 2 {
+			if err := <-window.PublishStoredAsync(subject, item, identity.LogicalID(), &identity); err != nil {
+				t.Fatalf("past %d damaged copies: %v", damaged, err)
+			}
+			stored, err := client.LastStoredMessage(ctx, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept == 0 {
+				kept = stored.Sequence
+			}
+			if got, valid := validatedKeptIdentity(stored, item, role); !valid || got != last || stored.Sequence != kept {
+				t.Errorf("past %d damaged copies the lane's last copy is %+v at %d, want one copy under %+v at %d", damaged, stored.Keep.Copy, stored.Sequence, last, kept)
+			}
+		}
+	}
+}
+
 func TestKeptIdentityRequiresExactLineageAndTrustedCoordinates(t *testing.T) {
 	t.Parallel()
 	const role = "identity-validation"
@@ -121,9 +165,6 @@ func TestKeptIdentityRequiresExactLineageAndTrustedCoordinates(t *testing.T) {
 		func(s *StoredMessage) { s.Subject = contracts.LegacyAgentSubject("ses_other") },
 		func(s *StoredMessage) { s.Keep.Copy = &KeptCopyIdentity{Key: identity.Key, Role: "other", Attempt: 2} },
 		func(s *StoredMessage) { s.Keep.Copy = &KeptCopyIdentity{Key: "other", Role: role, Attempt: 2} },
-		func(s *StoredMessage) {
-			s.Keep.Copy = &KeptCopyIdentity{Key: identity.Key, Role: role, Attempt: 2, After: 9}
-		},
 	} {
 		bad := stored
 		change(&bad)
@@ -450,11 +491,6 @@ func TestKeptCopyFormerRequiresValidatedKeyedCoordinates(t *testing.T) {
 					bad.Key = "unrelated"
 					s.Keep.Copy = &bad
 				},
-				func(s *StoredMessage) {
-					bad := *s.Keep.Copy
-					bad.After = s.Sequence
-					s.Keep.Copy = &bad
-				},
 			} {
 				bad := stored
 				change(&bad)
@@ -675,7 +711,7 @@ func TestAnOmittedKeepKeyIsReadOnlyFromAValidatedKeyedCopy(t *testing.T) {
 		{"metadata beside a clear id", subject, TakenFrameMsgID(key, role, frame), metadata, 9, copied, ""},
 		{"no metadata", subject, keyed, "", 9, copied, ""},
 		{"no stored sequence", subject, keyed, metadata, 0, copied, ""},
-		{"lineage after its stored sequence", subject, keyed, strings.Replace(metadata, " 7 0 ", " 7 9 ", 1), 9, copied, ""},
+		{"a copy whose stream was numbered anew", subject, keyed, strings.Replace(metadata, " 7 0 ", " 7 90 ", 1), 9, copied, key},
 		{"another role's lane", KeptRoleForSubject(time.Hour, "another-role"), keyed, metadata, 9, copied, ""},
 		{"a listener forward rather than a kept lane", "notifications.agent.ses_omitted_keep_key", keyed, metadata, 9, copied, ""},
 	} {

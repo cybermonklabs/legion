@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message kept for a role is no longer lost where an earlier copy of it on the kept lane carries
+  damaged coordinates. Dispatch's outbox, a takeover's copy of a holder's message and the mark of a
+  withdrawn message now store past such a copy, as the listener's own keep already does. Before, the
+  store answered with the damaged copy, which reaches nobody, and counted as done.
+time: 2026-12-31T12:26:00Z
+custom:
+    Issue: INFRA-7057

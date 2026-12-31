@@ -264,7 +264,7 @@ func validatedKeptIdentity(stored StoredMessage, item contracts.Envelope, role s
 	if identity.Frame == 0 && identity.Key == "" {
 		identity.Key = MsgIDKey(item).String()
 	}
-	if !validCopyCoordinates(identity, item, role) || stored.Sequence != 0 && identity.After >= stored.Sequence {
+	if !validCopyCoordinates(identity, item, role) {
 		return KeptCopyIdentity{}, false
 	}
 	return identity, true

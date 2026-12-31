@@ -816,25 +816,82 @@ func TestAKeptMessageReachesTheHolderWhoseCopyWasWithdrawn(t *testing.T) {
 	}
 }
 
-func TestATakenCopyWithInvalidCoordinatesHoldsUpNoMessage(t *testing.T) {
+func TestAMessageWhoseLateFrameHasADamagedCopyArrivesAsWithoutOne(t *testing.T) {
 	t.Parallel()
-	rig := newPassRig(t, bus.WithEnvironment(keyedProofEnvironment(t)))
-	client := rig.harness.client
-	rig.claimed(t, passHolder, passRole, "INFRA")
-	message := func(words string) contracts.Envelope {
-		return passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), words)
+	for name, damaged := range map[string]bool{"no copy of the late frame": false, "a damaged copy of the late frame": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+			client := rig.harness.client
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			message := func(words string) contracts.Envelope {
+				return passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), words)
+			}
+			first, later := message("a message whose frame is stored late"), message("a message behind it")
+			frame := roleForward{item: first, sessionID: passHolder}.forwarded()
+			frame.DedupeKey = callersForwardKey(first)
+			keep := bus.ForwardKeep(frame.Topic, bus.Keep{})
+			frame, late := plantLateFrame(t, client, passHolder, frame, bus.KeyedMsgID(frame, contracts.LegacyAgentSubject(passHolder)), keep)
+			if damaged {
+				taken := buildTakenRoleCopy(passRole, frame, late, keep)
+				rig.plants(t, taken.subject, marshalListenerEnvelope(t, taken.item), plantedID(t, client, taken.keep.WriterCopy.LogicalID()))
+			}
+			keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
+			keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
+			rig.drainsItsLane(t)
+			requireInOrder(t, "the holder, beside the frame stored late,", rig.forwards(t, passHolder), first, later, first)
+		})
 	}
-	first, later := message("a message whose takeover copy is damaged"), message("a message behind it")
-	frame := roleForward{item: first, sessionID: passHolder}.forwarded()
-	frame.DedupeKey = callersForwardKey(first)
-	keep := bus.ForwardKeep(frame.Topic, bus.Keep{})
-	frame, late := plantLateFrame(t, client, passHolder, frame, bus.KeyedMsgID(frame, contracts.LegacyAgentSubject(passHolder)), keep)
-	taken := buildTakenRoleCopy(passRole, frame, late, keep)
-	rig.plants(t, taken.subject, marshalListenerEnvelope(t, taken.item), plantedID(t, client, taken.keep.WriterCopy.LogicalID()))
-	keepUnderCallersKey(t, client, passRole, first, bus.Keep{})
-	keepUnderCallersKey(t, client, passRole, later, bus.Keep{})
-	rig.drainsItsLane(t)
-	requireInOrder(t, "the holder, past the frame stored late,", rig.forwards(t, passHolder), first, first, later)
+}
+
+func TestATakeoverWriterStoresPastADamagedCopyAtItsFramesID(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		marks bool
+		write func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep)
+	}{
+		{"the takeover copy", false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+			if _, err := keepTakenRoleFrame(testwait.Context(t), delivery, originCopyTakeover, passRole, frame, late, keep); err != nil {
+				t.Fatalf("copy the frame to the lane: %v", err)
+			}
+		}},
+		{"the mark of a late forward", true, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+			if withdrawn, err := withdrawLateForward(testwait.Context(t), delivery, passRole, passHolder, frame, late, keep); err != nil || !withdrawn {
+				t.Fatalf("withdraw the late forward: %t, %v; want it withdrawn", withdrawn, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+			client, delivery := rig.harness.client, *rig.deps.delivery
+			item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message whose takeover copy is damaged")
+			frame := roleForward{item: item, sessionID: passHolder}.forwarded()
+			frame.DedupeKey = callersForwardKey(item)
+			keep := bus.ForwardKeep(frame.Topic, bus.Keep{})
+			frame, late := plantLateFrame(t, client, passHolder, frame, bus.KeyedMsgID(frame, contracts.LegacyAgentSubject(passHolder)), keep)
+			taken := buildTakenRoleCopy(passRole, frame, late, keep)
+			damaged := rig.plants(t, taken.subject, marshalListenerEnvelope(t, taken.item), plantedID(t, client, taken.keep.WriterCopy.LogicalID()))
+			for range 2 {
+				row.write(t, delivery, frame, late, keep)
+				lane := rig.stored(t, taken.subject)
+				if len(lane) != 2 || lane[1].Keep.Copy == nil || lane[1].Keep.Copy.Frame != late || lane[1].Keep.Copy.After != damaged {
+					t.Fatalf("the lane holds %+v, want the damaged copy and one of the frame at %d stored after it", lane, late)
+				}
+				if marked, reaches, err := keptMarkAt(testwait.Context(t), delivery, passRole, lane[1].Sequence); err != nil || marked != row.marks || !reaches {
+					t.Fatalf("the copy past the damaged one reads as withdrawn %t (%v), want %t", marked, err, row.marks)
+				}
+			}
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.drainsItsLane(t)
+			want := []contracts.Envelope{item}
+			if !row.marks {
+				want = append(want, item)
+			}
+			requireInOrder(t, "the holder, beside the late frame itself,", rig.forwards(t, passHolder), want...)
+		})
+	}
 }
 
 func TestARepeatOfAMessageWhoseKeptCopyHasInvalidCoordinatesIsKeptAnew(t *testing.T) {

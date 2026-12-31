@@ -639,8 +639,6 @@ var errRepeatTooLarge = errors.New("the stream already knew this message, and it
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, identity bus.KeptCopyIdentity, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	keep.WriterCopy = &identity
-	msgID := identity.LogicalID()
 	ownSend, known := false, false
 	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin)
 	fail := func(err error) (keptRoleCopy, error) {
@@ -655,33 +653,40 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		return keptRoleCopy{}, err
 	}
-	for {
-		published := cfg.now()
-		ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-			return publish(ctx, subject, item, msgID, keep)
-		})
-		ownSend = ownSend || ack.Resent || mayHaveStored(err)
-		if bus.Reconnected(ctx, err) {
-			continue
+	var msgID string
+	var published time.Time
+	var held keptRoleCopy
+	ack, err := bus.StoreKeptCopy(identity, func(identity bus.KeptCopyIdentity) (bus.StoredAck, error) {
+		msgID, keep.WriterCopy = identity.LogicalID(), &identity
+		for {
+			published = cfg.now()
+			ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+				return publish(ctx, subject, item, msgID, keep)
+			})
+			ownSend = ownSend || ack.Resent || mayHaveStored(err)
+			if bus.Reconnected(ctx, err) {
+				continue
+			}
+			if err != nil {
+				return ack, fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err)
+			}
+			return ack, nil
 		}
-		if err != nil {
-			return fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err))
-		}
-		if !ack.Duplicate {
-			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
-		}
+	}, func(seq uint64) (inside bool, err error) {
 		known = true
-		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
-		if err != nil {
-			return fail(fmt.Errorf("the role %s message under %s: %w", role, msgID, err))
+		if held, inside, err = heldKeptRoleCopy(ctx, cfg, role, seq); err != nil {
+			return false, fmt.Errorf("the role %s message under %s: %w", role, msgID, err)
 		}
-		if inside {
-			held.repeat = !ownSend || held.item.EventID != item.EventID
-			return held, nil
-		}
-		identity.After = ack.Sequence
-		msgID = identity.LogicalID()
+		return inside, nil
+	})
+	switch {
+	case err != nil:
+		return fail(err)
+	case ack.Duplicate:
+		held.repeat = !ownSend || held.item.EventID != item.EventID
+		return held, nil
 	}
+	return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
 }
 
 func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, published time.Time, keep bus.Keep) int64 {
@@ -708,17 +713,8 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if keptCopyExpired(cfg.now(), stored) {
 		return keptRoleCopy{}, false, nil
 	}
-	checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-	if refusal != "" {
-		refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
-		return keptRoleCopy{}, false, nil
-	}
-	frame, err := checked.RoleFrame()
-	if err != nil {
-		return keptRoleCopy{}, false, nil
-	}
-	item := frame.Envelope()
-	if bus.InvalidKeptIdentity(stored, item, role) {
+	item, reaches := readKeptCopy(cfg, stored, role)
+	if !reaches {
 		return keptRoleCopy{}, false, nil
 	}
 	cursor, err := cfg.client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
@@ -729,6 +725,14 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		return keptRoleCopy{}, false, nil
 	}
 	return keptRoleCopy{item: item, until: keptCopyDeadline(stored).UnixMilli(), sequence: seq}, true, nil
+}
+
+func readKeptCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage, role string) (contracts.Envelope, bool) {
+	item, refusal, reaches := bus.ReadKeptCopy(stored, role)
+	if refusal != "" {
+		refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
+	}
+	return item, reaches
 }
 
 func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq uint64) (bus.StoredMessage, keptLane, error) {
